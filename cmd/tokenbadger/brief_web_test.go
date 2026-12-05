@@ -1,0 +1,221 @@
+package main
+
+// Brief endpoint contract tests: the envelope key list, the scope filter, the
+// unknown-tag 400, the partial flag, the omission reasons, the no-secrets
+// rule and the provenance/single-total-source static scan. The endpoint
+// rides the shared snapshot cache, so the fixture is injected through the
+// cache's scan seam exactly as costs_web_test.go does.
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mschulkind-oss/tokenbadger/internal/derive"
+	"github.com/mschulkind-oss/tokenbadger/internal/local"
+	"github.com/mschulkind-oss/tokenbadger/internal/localfixture"
+	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
+)
+
+func briefMux(t *testing.T, res local.Result, tagsPath, generationsPath string, subs []pricing.Subscription) *http.ServeMux {
+	t.Helper()
+	cache := &exploreSnapshotCache{
+		wake: make(chan struct{}, 1), ttl: time.Hour,
+		scan: func(string) local.Result { return res },
+	}
+	mux := http.NewServeMux()
+	registerBriefRoutes(mux, cache, tagsPath, generationsPath, func() []pricing.Subscription { return subs })
+	return mux
+}
+
+// briefFixtureResult is the shared priced fixture with session keys added:
+// localfixture's rows carry none, so sessions and concurrency would be
+// vacuous on them.
+func briefFixtureResult() local.Result {
+	res := localfixture.PricedResult()
+	for i := range res.Observations {
+		res.Observations[i].Session = "sess-" + string(rune('a'+i))
+	}
+	return res
+}
+
+type briefEnvelope struct {
+	Data     derive.BriefPayload `json:"data"`
+	Partial  bool                `json:"partial"`
+	AsOf     time.Time           `json:"as_of"`
+	Grain    string              `json:"grain"`
+	Matched  int                 `json:"matched"`
+	N        int                 `json:"n"`
+	NUnit    string              `json:"n_unit"`
+	Scope    map[string]any      `json:"scope"`
+	Warnings []struct {
+		Code   string `json:"code"`
+		Source string `json:"source"`
+	} `json:"warnings"`
+	AgentLink struct {
+		CLI      string `json:"cli"`
+		Endpoint string `json:"endpoint"`
+	} `json:"agent_link"`
+	RateCardVersion          string `json:"rate_card_version"`
+	SubscriptionModelVersion string `json:"subscription_model_version"`
+}
+
+func getBrief(t *testing.T, mux *http.ServeMux, path string) (*httptest.ResponseRecorder, briefEnvelope) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+	var env briefEnvelope
+	if rec.Code == http.StatusOK {
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatalf("decode: %v\n%s", err, rec.Body.String())
+		}
+	}
+	return rec, env
+}
+
+func TestBriefEnvelope(t *testing.T) {
+	res, subs := briefFixtureResult(), []pricing.Subscription{localfixture.Subscription()}
+	mux := briefMux(t, res, writeTagFixture(t), "", subs)
+	rec, env := getBrief(t, mux, "/api/v1/brief?since=2026-10-12T00:00:00Z&as_of=2026-10-12T08:00:00Z")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if env.NUnit != "events" || env.N != len(env.Data.Events) {
+		t.Fatalf("n_unit=%q n=%d events=%d", env.NUnit, env.N, len(env.Data.Events))
+	}
+	if env.Matched == 0 {
+		t.Fatalf("matched = 0: the envelope must not leave it at its zero default")
+	}
+	if env.Grain == "" {
+		t.Fatalf("grain is empty")
+	}
+	if env.AsOf.IsZero() {
+		t.Fatalf("as_of is zero")
+	}
+	if env.AgentLink.CLI == "" || !strings.HasPrefix(env.AgentLink.Endpoint, "/api/v1/brief?") {
+		t.Fatalf("agent_link = %+v", env.AgentLink)
+	}
+	if env.RateCardVersion == "" || env.SubscriptionModelVersion == "" {
+		t.Fatalf("rate card / subscription model version missing")
+	}
+	if len(env.Scope) == 0 {
+		t.Fatalf("scope missing")
+	}
+	// The total carries its explain (M1): without it the card's hover/click
+	// promise is unbuildable.
+	e := env.Data.Totals.BlendedCost.Explain
+	if e == nil {
+		t.Fatalf("totals.blended_cost.explain is nil")
+	}
+	if e.Formula == "" || e.Inputs == "" || e.NullReasons == nil {
+		t.Fatalf("explain = %+v", e)
+	}
+	if env.Data.ShareLabel != "known_cost" || env.Data.CacheDenominator == "" || env.Data.IntervalSource == "" {
+		t.Fatalf("labels missing: share=%q cache=%q interval=%q",
+			env.Data.ShareLabel, env.Data.CacheDenominator, env.Data.IntervalSource)
+	}
+	if env.Data.Totals.CacheHitRate.Denominator != derive.CacheDenominator {
+		t.Fatalf("cache denominator = %q", env.Data.Totals.CacheHitRate.Denominator)
+	}
+	if len(env.Data.PeakConcurrency.Bins) != derive.SparklineBins {
+		t.Fatalf("bins = %d, want %d", len(env.Data.PeakConcurrency.Bins), derive.SparklineBins)
+	}
+}
+
+func TestBriefScopeFilterApplies(t *testing.T) {
+	res, subs := briefFixtureResult(), []pricing.Subscription{localfixture.Subscription()}
+	mux := briefMux(t, res, writeTagFixture(t), "", subs)
+	_, alpha := getBrief(t, mux, "/api/v1/brief?since=2026-10-12T00:00:00Z&as_of=2026-10-12T08:00:00Z&project=alpha")
+	_, beta := getBrief(t, mux, "/api/v1/brief?since=2026-10-12T00:00:00Z&as_of=2026-10-12T08:00:00Z&project=beta")
+	if alpha.Matched == beta.Matched {
+		t.Fatalf("project scope did not change the matched count (%d both)", alpha.Matched)
+	}
+	if alpha.Matched <= beta.Matched {
+		t.Fatalf("alpha matched %d, beta %d: the fixture has more alpha rows", alpha.Matched, beta.Matched)
+	}
+	for _, row := range alpha.Data.TopProjects {
+		if row.Repo != "alpha" {
+			t.Fatalf("project scope leaked: %q", row.Repo)
+		}
+	}
+}
+
+func TestBriefUnknownTag400(t *testing.T) {
+	res, subs := briefFixtureResult(), []pricing.Subscription{localfixture.Subscription()}
+	mux := briefMux(t, res, writeTagFixture(t), "", subs)
+	rec, _ := getBrief(t, mux, "/api/v1/brief?since=2026-10-12T00:00:00Z&as_of=2026-10-12T08:00:00Z&tag=nope")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "unknown_tag") {
+		t.Fatalf("body = %s, want unknown_tag", rec.Body.String())
+	}
+}
+
+func TestBriefEnvelopePartial(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tag_annotations.jsonl")
+	// One valid record and one corrupt line: the store is partial, and the
+	// envelope says so instead of dropping the warning.
+	body := costTagFixture + "{not json\n"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, subs := briefFixtureResult(), []pricing.Subscription{localfixture.Subscription()}
+	mux := briefMux(t, res, path, "", subs)
+	rec, env := getBrief(t, mux, "/api/v1/brief?since=2026-10-12T00:00:00Z&as_of=2026-10-12T08:00:00Z")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	if !env.Partial {
+		t.Fatalf("partial = false with a corrupt tag line")
+	}
+	found := false
+	for _, w := range env.Warnings {
+		if w.Source == "tags" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("warnings = %+v, want the tag warning", env.Warnings)
+	}
+}
+
+func TestBriefOmittedEventReasons(t *testing.T) {
+	res, subs := briefFixtureResult(), []pricing.Subscription{localfixture.Subscription()}
+	// A resolved generations path with no readable log: the type is omitted
+	// with its reason, never guessed from observations.
+	mux := briefMux(t, res, writeTagFixture(t), filepath.Join(t.TempDir(), "missing.jsonl"), subs)
+	_, env := getBrief(t, mux, "/api/v1/brief?since=2026-10-12T00:00:00Z&as_of=2026-10-12T08:00:00Z")
+	found := false
+	for _, o := range env.Data.EventsOmitted {
+		if o.Type == derive.EventNewProviderFirst && o.Reason == derive.OmitGenerationsUnavailable {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("events_omitted = %+v", env.Data.EventsOmitted)
+	}
+}
+
+func TestBriefNoSecrets(t *testing.T) {
+	res, subs := briefFixtureResult(), []pricing.Subscription{localfixture.Subscription()}
+	mux := briefMux(t, res, writeTagFixture(t), "", subs)
+	rec, env := getBrief(t, mux, "/api/v1/brief?since=2026-10-12T00:00:00Z&as_of=2026-10-12T08:00:00Z")
+	body := rec.Body.String()
+	for _, forbidden := range []string{"/home/", `"home"`, "prompt", "response", "sess-a"} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("payload carries %q: %s", forbidden, body)
+		}
+	}
+	for _, s := range env.Data.TopSessions {
+		if len(s.Key) != 24 {
+			t.Fatalf("session key = %q, want a 24-char hash", s.Key)
+		}
+	}
+}

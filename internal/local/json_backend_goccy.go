@@ -1,0 +1,19 @@
+//go:build goccyjson
+
+package local
+
+import goccyjson "github.com/goccy/go-json"
+
+// jsonMarshal and jsonUnmarshal are the collector's JSON decode/encode seam
+// (Spike B, docs/research/ingestion-efficiency.md). This opt-in build swaps
+// stdlib encoding/json for goccy/go-json; the default build is unchanged.
+//
+// Error-type warning: the two backends do NOT return the same concrete
+// error types. This build returns goccy's own *errors.SyntaxError /
+// *errors.UnmarshalTypeError (with messages identical to stdlib's), while
+// the default build returns encoding/json's types. Callers in internal/local
+// must therefore compare errors only by err != nil or by message, and must
+// never use errors.As / type assertions against stdlib json error types on
+// errors coming from this seam.
+func jsonMarshal(v any) ([]byte, error)      { return goccyjson.Marshal(v) }
+func jsonUnmarshal(data []byte, v any) error { return goccyjson.Unmarshal(data, v) }

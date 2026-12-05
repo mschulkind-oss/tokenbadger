@@ -1,0 +1,5 @@
+# Project-wide YOLO Jail configuration (generic, contributor-safe).
+# Put machine-specific mounts, env sources, ports, and host-request loopholes
+# in `yolo-jail.local.toml` (gitignored).
+#
+# See `yolo config-ref` for available keys and `yolo check` to validate.

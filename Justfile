@@ -1,0 +1,236 @@
+# Live LLM quota tracking, multi-plan management, edge correlation, and service deployment
+
+default:
+    @just --list
+
+# Build release binary into .yolo/durable/tokenbadger with trimpath and Git stamping
+build:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p .yolo/durable
+    rm -f .yolo/durable/usage
+    VERSION="$(git describe --tags --always --dirty 2>/dev/null || echo unknown)"
+    COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+    go build -trimpath -o .yolo/durable/tokenbadger ./cmd/tokenbadger
+    echo "✓ Built .yolo/durable/tokenbadger (${VERSION} @ ${COMMIT})"
+
+# Install tokenbadger binary to ~/.local/bin/tokenbadger and stage in .yolo/durable
+install: build
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p "${HOME}/.local/bin"
+    install -m 0755 .yolo/durable/tokenbadger "${HOME}/.local/bin/tokenbadger" || cp -f .yolo/durable/tokenbadger "${HOME}/.local/bin/tokenbadger"
+    rm -f "${HOME}/.local/bin/usage"
+    echo "✓ Installed tokenbadger to ${HOME}/.local/bin/tokenbadger"
+
+# Write the systemd user unit, then reload + enable it (idempotent)
+install-service: install
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export PATH="${HOME}/.local/bin:${PATH}"
+    tokenbadger service install --exec-path "${HOME}/.local/bin/tokenbadger" --yolo-host
+    if [ -z "${YOLO_VERSION:-}" ] && command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+        systemctl --user daemon-reload
+        if ! systemctl --user is-enabled --quiet tokenbadger.service 2>/dev/null; then
+            systemctl --user enable tokenbadger.service >/dev/null
+            echo "✓ Enabled tokenbadger.service"
+        fi
+    fi
+
+# Restart the systemd service, picking up any unit-file changes first
+restart-service:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -z "${YOLO_VERSION:-}" ] && command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+        systemctl --user daemon-reload
+        systemctl --user restart tokenbadger.service
+        sleep 0.5
+        if ! systemctl --user is-active --quiet tokenbadger.service; then
+            echo "ERROR: tokenbadger.service is not running after restart" >&2
+            systemctl --user status tokenbadger.service --no-pager --lines=20 >&2 || true
+            exit 1
+        fi
+        pid="$(systemctl --user show -P MainPID tokenbadger.service)"
+        if [ -n "$pid" ] && [ "$pid" != "0" ]; then
+            exe="$(readlink "/proc/$pid/exe" 2>/dev/null || true)"
+            case "$exe" in
+                *" (deleted)")
+                    echo "ERROR: daemon (pid $pid) is still running a replaced binary:" >&2
+                    echo "       $exe" >&2
+                    echo "       The restart did not take — the new build is NOT live." >&2
+                    exit 1
+                    ;;
+            esac
+        fi
+        echo "✓ tokenbadger.service active (pid ${pid})"
+    else
+        echo "ℹ In container: staged unit at .yolo/durable/tokenbadger.service and installer at .yolo/durable/install-quota-service-host.sh"
+    fi
+
+# Full rebuild, install, write/refresh unit, and restart daemon service
+deploy: install install-service restart-service
+    @echo "✓ tokenbadger deployed and service restarted"
+
+# Show service status
+status:
+    #!/usr/bin/env bash
+    export PATH="${HOME}/.local/bin:${PATH}"
+    if [ -z "${YOLO_VERSION:-}" ] && command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+        systemctl --user status tokenbadger.service --no-pager
+    else
+        tokenbadger service status
+    fi
+
+# View service logs (follow mode)
+logs:
+    journalctl --user -u tokenbadger.service -f
+
+# Run environment, service, and quota diagnostics via installed binary
+doctor *args:
+    tokenbadger doctor {{args}}
+
+# Manage systemd user service via installed binary (install, restart, start, stop, status, cat, uninstall)
+service cmd="status" *args:
+    tokenbadger service {{cmd}} {{args}}
+
+# Quality gate (local dev): format, lint, and run tests
+check: format lint test
+
+# Quality gate (CI / pre-commit): read-only verification without writing
+check-ci: lint-ci test
+
+# Verify Markdown line-anchored code references (file.go:NNN, #LNNN) still hit real lines.
+# Census TOTAL includes advisory skips (external/unresolved), so read ok/skipped, not just TOTAL.
+check-doc-anchors:
+    python3 scripts/check-doc-anchors.py
+
+# Self-test for check-doc-anchors: plants fixture anchors (blank line, past-EOF,
+# root-relative and RELATIVE missing file, all-blank range, symbol drift,
+# quoted-message drift, code-token drift, external skip)
+check-doc-anchors-selftest:
+    python3 scripts/test_check_doc_anchors.py
+
+# Install toolchain dependencies
+setup:
+    mise install
+
+# End-of-session verification gate
+done: check-ci
+
+# Print the latest semver tag
+last-release:
+    @git tag --list 'v[0-9]*' --sort=-v:refname | head -n 1
+
+# Cut and push a tagged release (run via oss-release)
+release version:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tag="v{{version}}"
+    just check-ci
+    git tag -a "$tag" -m "Release $tag"
+    git push origin "$tag"
+
+# Format Go code
+format:
+    go fmt ./...
+
+# Lint Go code with go vet and staticcheck
+lint:
+    go vet ./...
+    staticcheck ./...
+
+# Read-only lint check for CI and hooks
+lint-ci:
+    test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+    go vet ./...
+    staticcheck ./...
+
+# Run test suite
+test *args:
+    go test ./... {{args}}
+
+# Watch live quota on the host or in-jail across enabled plans (Codex, Metamuse)
+watch-quota interval="30":
+    tokenbadger quota watch --interval {{interval}}
+
+# Query live quota status and reset credits across active plans without burning tokens
+quota *args:
+    tokenbadger quota status {{args}}
+
+# List, enable, or disable quota plans (e.g. just quota-plans or just quota-enable metamuse-coder)
+quota-plans *args:
+    tokenbadger quota plans {{args}}
+
+quota-enable plan:
+    tokenbadger quota plans --enable {{plan}}
+
+quota-disable plan:
+    tokenbadger quota plans --disable {{plan}}
+
+# Correlate recorded edges and compute empirical model weights
+correlate-quota plan="":
+    tokenbadger quota correlate --plan "{{plan}}"
+
+# Incrementally update session processing cache across all repositories
+session-cache-scan:
+    tokenbadger session-cache scan
+
+# Ad hoc session analysis query across cached sessions
+session-query since="" repo="" role="":
+    tokenbadger session-cache query --since "{{since}}" --repo "{{repo}}" --role "{{role}}"
+
+# Sync OpenRouter upstream activity, generation records, and optionally reconcile with session cache
+openrouter-sync *args:
+    tokenbadger openrouter sync {{args}}
+
+# Run read-only web UI dashboard (uses port from ~/.config/tokenbadger/config.json if omitted)
+web port="":
+    tokenbadger web {{ if port != "" { "--port " + port } else { "" } }}
+
+# Dev live-reload dashboard: SECOND parallel web instance (prod uses :8010)
+# with Go rebuild+restart and static-asset browser live-reload. Web only:
+# no indexer/daemon is involved (web starts none). Ctrl+C stops all.
+dev port="8099":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    BIN=".yolo/durable/tokenbadger-dev"
+    STATIC_DIR="cmd/tokenbadger/web/static"
+    mkdir -p .yolo/durable
+    go build -o "$BIN" ./cmd/tokenbadger
+    start_srv() {
+        "$BIN" web --dev --static-dir "$STATIC_DIR" --port {{port}} --no-autosync &
+        SRV=$!
+    }
+    start_srv
+    cleanup() { kill "$SRV" 2>/dev/null || true; wait "$SRV" 2>/dev/null || true; }
+    trap cleanup EXIT INT TERM
+    # find(1) is unavailable in some sandboxes; probe once, else compare via go list.
+    if find . -maxdepth 0 >/dev/null 2>&1; then USE_FIND=1; else USE_FIND=0; fi
+    go_changed() {
+        if [ "$USE_FIND" = "1" ]; then
+            [ -n "$(find cmd internal -name '*.go' -newer "$BIN" 2>/dev/null)" ]
+        else
+            for dir in $(go list -f '{{{{.Dir}}' ./cmd/... ./internal/... 2>/dev/null); do
+                for f in "$dir"/*.go; do
+                    if [ "$f" -nt "$BIN" ]; then return 0; fi
+                done
+            done
+            return 1
+        fi
+    }
+    while sleep 2; do
+        if go_changed; then
+            echo "↻ Go sources changed; rebuilding..."
+            kill "$SRV" 2>/dev/null || true
+            wait "$SRV" 2>/dev/null || true
+            if go build -o "$BIN.next" ./cmd/tokenbadger; then
+                mv -f "$BIN.next" "$BIN"
+                echo "✓ rebuilt $BIN"
+            else
+                rm -f "$BIN.next"
+                echo "✗ build failed; restarting previous binary" >&2
+            fi
+            start_srv
+            echo "✓ dev server restarted on :{{port}}"
+        fi
+    done

@@ -1,0 +1,113 @@
+package serve
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
+	"github.com/mschulkind-oss/tokenbadger/internal/uistate"
+)
+
+// TestEnvelopeCarriesEveryKey is the plan §7.1 key list, asserted once:
+// every key is present even when its value is empty, so "absent" is a
+// visible false/[]/null rather than a missing field.
+func TestEnvelopeCarriesEveryKey(t *testing.T) {
+	asOf := time.Date(2026, 10, 21, 14, 32, 0, 0, time.UTC)
+	env := Build(map[string]any{"rows": 1}, Params{
+		AsOf:  asOf,
+		Scope: uistate.Scope{Range: uistate.Range24h, Tags: []string{"streamlake-pinned"}},
+		Grain: "sdk", N: 3, NUnit: "sessions",
+		RateCardVersion:          pricing.DefaultCardVersion,
+		SubscriptionModelVersion: pricing.SubscriptionModelVersion,
+		TagScope:                 []string{"streamlake-pinned"},
+		AgentLink:                &AgentLink{CLI: "tokenbadger report --show-cost", Endpoint: "/api/v1/costs/price"},
+	})
+	raw, err := json.Marshal(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{
+		"data", "coverage", "warnings", "stale", "matched", "limited",
+		"sdk_limited", "partial", "as_of", "scope", "grain", "n", "n_unit",
+		"rate_card_version", "subscription_model_version", "tag_scope", "agent_link",
+	} {
+		if _, ok := got[key]; !ok {
+			t.Errorf("envelope is missing %q", key)
+		}
+	}
+	if got["grain"] != "sdk" || got["n"].(float64) != 3 {
+		t.Errorf("grain/n did not survive: %v / %v", got["grain"], got["n"])
+	}
+	if _, ok := got["coverage"].([]any); !ok {
+		t.Errorf("coverage must be an array, got %T", got["coverage"])
+	}
+}
+
+// TestEnvelopeScopeRoundTrips pins the envelope's scope to the one grammar:
+// what a request encoded, the envelope reports back.
+func TestEnvelopeScopeRoundTrips(t *testing.T) {
+	scope, err := uistate.ParseQuery(map[string][]string{
+		"range": {"8h"}, "repo": {"alpha", "beta"},
+		"model": {"deepseek-floor"}, "tag": {"streamlake-pinned"},
+		"as_of": {"2026-10-21T00:00:00Z"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := Build(nil, Params{Scope: scope, AsOf: scope.AsOf})
+	view := env.Scope
+	if view.Range != "8h" {
+		t.Errorf("range = %q, want 8h", view.Range)
+	}
+	if len(view.Projects) != 2 || view.Projects[0] != "alpha" {
+		t.Errorf("projects = %v", view.Projects)
+	}
+	if view.AsOf != "2026-10-21T00:00:00Z" {
+		t.Errorf("as_of = %q", view.AsOf)
+	}
+	if len(view.Models) != 1 || view.Models[0] != "deepseek-floor" {
+		t.Errorf("models = %v", view.Models)
+	}
+	// The wire form re-parses through the same parser: one grammar.
+	round, err := uistate.ParseQuery(map[string][]string{
+		"range": {view.Range}, "repo": view.Projects,
+		"model": view.Models, "provider": view.Providers, "tag": view.Tags,
+		"as_of": {view.AsOf},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if round.Range != scope.Range || len(round.Tags) != len(scope.Tags) || !round.AsOf.Equal(scope.AsOf) {
+		t.Errorf("scope did not round-trip: %+v vs %+v", round, scope)
+	}
+}
+
+// TestNilCostSerializesNullNotZero is the null-never-zero rule at the wire:
+// an unpriced number is null, and no serializer turns it into 0.
+func TestNilCostSerializesNullNotZero(t *testing.T) {
+	raw, err := json.Marshal(Build(struct {
+		Cost *pricing.Cost `json:"cost"`
+	}{Cost: nil}, Params{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Data struct {
+			Cost *float64 `json:"cost"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Data.Cost != nil {
+		t.Fatalf("nil cost became %v", *got.Data.Cost)
+	}
+	if string(raw) == "" {
+		t.Fatal("empty envelope")
+	}
+}

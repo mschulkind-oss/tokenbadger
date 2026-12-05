@@ -1,0 +1,28 @@
+# Local machine overrides for YOLO Jail — never commit
+yolo-jail.local.jsonc
+yolo-jail.local.toml
+
+# Local toolchains and caches
+.venv/
+node_modules/
+__pycache__/
+*.pyc
+
+# Local build outputs (e.g. `go build ./cmd/tokenbadger` at repo root)
+/tokenbadger
+
+# Local secrets. `.env` holds the jail-visible key file; it is also covered by the
+# machine's global gitignore, but that file is not part of this repo, so pin it
+# here too — a fresh clone on another machine must not be able to commit it.
+.env
+.env.*
+!.env.example
+
+# Account-level generation identifiers and usage exports stay local.
+data/private/
+
+.DS_Store
+
+# The tag store is source, not a ctags index: the machine-global ignore
+# carries a bare `tags` pattern that would otherwise swallow this package.
+!internal/tags/

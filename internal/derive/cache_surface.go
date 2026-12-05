@@ -1,0 +1,576 @@
+package derive
+
+import (
+	"fmt"
+	"sort"
+	"time"
+
+	"github.com/mschulkind-oss/tokenbadger/internal/local"
+	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
+)
+
+// Cache is catalog entries 6, 7 and 8 for one window: the one payload
+// `GET /api/v1/cache` and `tokenbadger cache` both serialize. Neither
+// consumer computes, and no widget restates the denominator.
+//
+// One additive pass: the assembler filters once and hands the same rows to
+// every sub-function, so no bucket and no ranking sees a different
+// population.
+func Cache(res local.Result, f Filter, card *pricing.Card, subs []pricing.Subscription, in CacheInputs) CachePayload {
+	rows := additiveRows(res, f)
+	trend := cacheTrendOf(rows, f)
+	flapping := CacheFlapping(rows, f, in)
+	if len(in.TagSlugs) > 1 {
+		// Differently-tagged regimes are never blended (PA-6): no single
+		// window rate, one aggregate per named tag instead.
+		trend.Window = CacheHitRate{
+			Denominator: CacheDenominator, Units: trend.Window.Units,
+			UnitsUnavailable: trend.Window.UnitsUnavailable, NullReason: CacheNullMultiTag,
+		}
+		for _, slug := range in.TagSlugs {
+			for _, tag := range in.Tags {
+				if tag.Slug == slug {
+					trend.PerTag = append(trend.PerTag, tagAggregate(rows, f, tag))
+					break
+				}
+			}
+		}
+	}
+	trend.Bands = CacheBands(in.Tags, f)
+	return CachePayload{
+		CacheTrendPayload: trend,
+		Savings:           CacheSavings(rows, card, subs),
+		Flapping:          flapping,
+		Sources:           panelSources(in.Sources),
+		matched:           len(rows),
+	}
+}
+
+// CacheBands is the trend's shaded tag ranges: one band per current tag
+// record, clipped to the window and sorted by slug so the layout is
+// deterministic. A record whose clipped range is empty produces no band, and
+// overlapping tags stay overlapping regions — a merge would be the blended
+// regime the invariants forbid.
+func CacheBands(tags []TagRef, f Filter) []TagBand {
+	out := make([]TagBand, 0, len(tags))
+	for _, tag := range tags {
+		since := tag.Since
+		if since.IsZero() || (!f.Since.IsZero() && f.Since.After(since)) {
+			since = f.Since
+		}
+		until := tag.Until
+		if !f.AsOf.IsZero() && (until == nil || f.AsOf.Before(*until)) {
+			bound := f.AsOf
+			until = &bound
+		}
+		if !since.IsZero() && until != nil && !since.Before(*until) {
+			continue
+		}
+		band := TagBand{Slug: tag.Slug, Label: tag.Label}
+		if !since.IsZero() {
+			band.Since = since.UTC().Format(time.RFC3339)
+		}
+		if until != nil {
+			band.Until = until.UTC().Format(time.RFC3339)
+		}
+		out = append(out, band)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Slug < out[j].Slug })
+	return out
+}
+
+// CacheInputs carries what local.Result does not hold. The caller maps the
+// generations log, the tag store and the panel sources into these typed
+// values, so this package never reads a file, a store or a report.
+type CacheInputs struct {
+	Flapping          FlappingStats            // provider.AnalyzeSwitching over the window-filtered generations
+	FlappingByTag     map[string]FlappingStats // one per requested slug, for the multi-tag answer
+	Generations       []GenerationDay          // provider.ReadGenerationsLog, mapped by the caller (R2's type)
+	Tags              []TagRef                 // tags.Current, mapped by the caller (R2's type)
+	TagSlugs          []string                 // the requested tag scope, for per-tag aggregates and links
+	Sources           map[string]PanelSource   // per-panel CLI/endpoint pairs, built by the caller
+	Upstream          bool                     // a generations log was readable
+	GenerationsNewest *time.Time               // the log's newest day, for the freshness strip
+}
+
+// FlappingStats is provider.SwitchingStats' fields Cache reads, mapped by the
+// caller. Adherence and provider share belong to Models (R3) and are not
+// carried: a second reader of the same log would be a second derivation.
+type FlappingStats struct {
+	Sessions, SessionsMulti, Switches      int64
+	SwitchesPerSession                     float64
+	EmptySessionCount, DayPrecisionRecords int64
+	Caveat                                 string
+}
+
+// CachePayload is the wire shape. Each field has exactly one producer.
+type CachePayload struct {
+	CacheTrendPayload
+	Savings  SavingsPayload         `json:"savings"`
+	Flapping FlappingPayload        `json:"flapping"`
+	Sources  map[string]PanelSource `json:"sources"`
+
+	matched int
+}
+
+// MatchedRows is the number of additive observations the window examined.
+func (p CachePayload) MatchedRows() int { return p.matched }
+
+// ---------------------------------------------------------------------------
+// Catalog 7: savings
+
+// ShadowNullNoCacheRate names why the subscription figure is null: the
+// shipped capacity model prices cached and uncached tokens alike, so there is
+// no cache delta to report (PA-2).
+const ShadowNullNoCacheRate = "capacity_model_has_no_cache_rate"
+
+// SavingsNullNoMeteredRows names a savings figure with no row to price.
+const SavingsNullNoMeteredRows = "no_metered_rows_with_known_cache"
+
+// SavingsPayload is catalog entry 7: cached tokens × (uncached − cached rate)
+// at the pinned card. The two figures are always labeled separately; unknown
+// is null with a reason, never $0.
+type SavingsPayload struct {
+	ActualUSD                 *float64 `json:"savings_actual_usd"`
+	ShadowUSD                 *float64 `json:"savings_shadow_usd"`
+	ActualNullReason          string   `json:"actual_null_reason,omitempty"`
+	ShadowNullReason          string   `json:"shadow_null_reason,omitempty"`
+	RateCardVersion           string   `json:"rate_card_version"`
+	UncachedRatePerM          *float64 `json:"uncached_rate_per_m"`
+	CachedRatePerM            *float64 `json:"cached_rate_per_m"`
+	CachedTokens              int64    `json:"cached_tokens"`
+	ExcludedModels            []string `json:"excluded_models"`
+	ExcludedCachedTokens      int64    `json:"excluded_cached_tokens"`
+	ExcludedReportedRows      int      `json:"excluded_reported_rows"`
+	ExcludedTokenUnknownRows  int      `json:"excluded_token_unknown_rows"`
+	ExcludedRegimeUnknownRows int      `json:"excluded_regime_unknown_rows"`
+	SubscriptionRows          int      `json:"subscription_rows"`
+	Caption                   string   `json:"caption"`
+
+	matched int
+}
+
+// MatchedRows is the number of additive rows the savings figure examined.
+func (p SavingsPayload) MatchedRows() int { return p.matched }
+
+// CacheSavings is catalog entry 7. A reported bill already reflects caching
+// and cannot be split into a cache delta, so it is excluded and counted
+// (PA-7); a model whose regime has no rate is excluded, named and counted;
+// subscription tokens are never repriced with the card (PA-2).
+func CacheSavings(rows []local.Observation, card *pricing.Card, subs []pricing.Subscription) SavingsPayload {
+	out := SavingsPayload{
+		ExcludedModels: []string{}, RateCardVersion: "", matched: len(rows),
+	}
+	if card != nil {
+		out.RateCardVersion = card.Version
+		uncached, cached := card.InputPerM, card.CacheReadPerM
+		out.UncachedRatePerM, out.CachedRatePerM = &uncached, &cached
+	}
+	excluded := map[string]bool{}
+	actual := 0.0
+	included := 0
+	for _, o := range rows {
+		cachedTokens := o.Tokens.CacheRead.Value
+		mix := MixOf(o)
+		price := pricing.Price(mix, card, subs)
+		switch mix.Regime {
+		case pricing.RegimeMetered, pricing.RegimeMarketplace:
+			if price.ActualBasis == pricing.BasisReported {
+				out.ExcludedReportedRows++
+				continue
+			}
+			if cachedTokens == nil {
+				out.ExcludedTokenUnknownRows++
+				continue
+			}
+			if card == nil || price.ActualNull == pricing.ReasonRateUnknown ||
+				price.ActualNull == pricing.ReasonRegimeUnknown {
+				excluded[o.Model] = true
+				out.ExcludedCachedTokens += *cachedTokens
+				continue
+			}
+			actual += float64(*cachedTokens) * (card.InputPerM - card.CacheReadPerM) / 1e6
+			out.CachedTokens += *cachedTokens
+			included++
+		case pricing.RegimeSubscription:
+			// The capacity model has no cache rate: nothing to price, and
+			// the card is never applied to subscription-covered tokens.
+			out.SubscriptionRows++
+		default:
+			// An unclassifiable regime is a rate unknown: excluded, named
+			// and counted, never $0. The count does not depend on the row's
+			// cached tokens being known — otherwise such a row leaves no
+			// trace and the dispositions stop adding up to matched.
+			out.ExcludedRegimeUnknownRows++
+			if o.Model != "" {
+				excluded[o.Model] = true
+			}
+			if cachedTokens != nil {
+				out.ExcludedCachedTokens += *cachedTokens
+			}
+		}
+	}
+	for model := range excluded {
+		out.ExcludedModels = append(out.ExcludedModels, model)
+	}
+	sort.Strings(out.ExcludedModels)
+	if included > 0 {
+		out.ActualUSD = &actual
+	} else {
+		out.ActualNullReason = SavingsNullNoMeteredRows
+	}
+	out.ShadowNullReason = ShadowNullNoCacheRate
+	out.Caption = savingsCaption(out, included)
+	return out
+}
+
+func savingsCaption(s SavingsPayload, included int) string {
+	card := s.RateCardVersion
+	if card == "" {
+		card = "no card"
+	}
+	return fmt.Sprintf(
+		"card %s: $%s uncached / $%s cached per Mtok over %d metered row(s), %d cached tokens; excl. %d model(s), rate unknown (%d cached tokens); excl. %d reported-bill row(s); shadow n/a — the capacity model prices cached and uncached tokens alike (%s)",
+		card, rateText(s.UncachedRatePerM), rateText(s.CachedRatePerM), included, s.CachedTokens,
+		len(s.ExcludedModels), s.ExcludedCachedTokens, s.ExcludedReportedRows,
+		pricing.SubscriptionModelVersion)
+}
+
+func rateText(v *float64) string {
+	if v == nil {
+		return "unknown"
+	}
+	return trimFloat(*v)
+}
+
+// ---------------------------------------------------------------------------
+// Catalog 8: flapping
+
+// SwitchesLabel labels the switch count as the lower bound it is: the
+// generations log carries day-precision records, so adjacent ordering can
+// undercount switches.
+const SwitchesLabel = "lower bound — generations log is day-precision"
+
+// CacheOmitGenerationsUnreadable names an unreadable generations log: the
+// flapping section is an omission with a reason, never zeros.
+const CacheOmitGenerationsUnreadable = "generations_log_unreadable"
+
+// CacheNullNoSessions names a ratio with no keyed session to divide by.
+const CacheNullNoSessions = "no_sessions_in_window"
+
+// ImpactReasonNoSessionRoute is the tier-2 honesty label: the route log
+// carries no session key, so no miss↔switch join is claimable (PA-3).
+const ImpactReasonNoSessionRoute = "session_keyed_route_log_absent"
+
+// CandidatesNote is the design's static tier-2 sentence (§1.5), verbatim.
+const CandidatesNote = "Correlation candidates — impact rows suggest, not prove, cache impact until session-keyed route logging exists (Open Q6). No miss↔switch join is claimed."
+
+// NewProviderRow is one provider+model pair first seen inside the window at
+// the generations log's day precision.
+type NewProviderRow struct {
+	Provider     string `json:"provider"`
+	Model        string `json:"model"`
+	Day          string `json:"day"`
+	DayPrecision bool   `json:"day_precision"`
+}
+
+// TagFlapping is one tag regime's own flapping lead, so a multi-tag scope
+// never produces one blended stability number (PA-6).
+type TagFlapping struct {
+	Slug                  string   `json:"slug"`
+	SessionsTotal         int64    `json:"sessions_total"`
+	SessionsMultiProvider int64    `json:"sessions_multi_provider"`
+	MultiRatioPct         *float64 `json:"multi_ratio_pct"`
+	NullReason            string   `json:"null_reason,omitempty"`
+	SwitchesLowerBound    int64    `json:"switches_lower_bound"`
+}
+
+// ColdHeavyRow is one session's own cache rate, ranked coldest first.
+type ColdHeavyRow struct {
+	Key         string   `json:"key"`
+	Project     string   `json:"project"`
+	Provider    *string  `json:"provider"`
+	Providers   []string `json:"providers"`
+	Start       string   `json:"start"`
+	HitRatePct  *float64 `json:"hit_rate_pct"`
+	Cached      *int64   `json:"cached_input_tokens"`
+	Input       *int64   `json:"uncached_input_tokens"`
+	Output      *int64   `json:"output_tokens"`
+	Denominator string   `json:"denominator"`
+	Link        string   `json:"link"`
+}
+
+// ColdHeavyPayload ranks the sessions with the lowest cache rate over the PD
+// output floor; a session below the floor or with unknown output is counted,
+// never ranked.
+type ColdHeavyPayload struct {
+	Rows               []ColdHeavyRow `json:"rows"`
+	FloorTokens        int64          `json:"floor_tokens"`
+	TopN               int            `json:"top_n"`
+	RowsWithoutSession int            `json:"rows_without_session"`
+	BelowFloor         int            `json:"below_floor"`
+	OutputUnknown      int            `json:"output_unknown"`
+	TokensUnknown      int            `json:"tokens_unknown"`
+}
+
+// FlappingPayload is catalog entry 8: the order-free lead metric first, the
+// order-dependent switch count as a labeled lower bound second, then
+// first-seen providers and the coldest sessions. Field order is the row
+// order every rendering follows.
+type FlappingPayload struct {
+	SessionsTotal         int64            `json:"sessions_total"`
+	SessionsMultiProvider int64            `json:"sessions_multi_provider"`
+	MultiRatioPct         *float64         `json:"multi_ratio_pct"`
+	NullReason            string           `json:"null_reason,omitempty"`
+	SwitchesLowerBound    int64            `json:"switches_lower_bound"`
+	SwitchesPerSession    *float64         `json:"switches_per_session"`
+	SwitchesLabel         string           `json:"switches_label"`
+	SwitchesCaveat        string           `json:"switches_caveat,omitempty"`
+	Precision             string           `json:"precision"`
+	GenerationsAsOf       string           `json:"generations_as_of,omitempty"`
+	EmptySessionCount     int64            `json:"empty_session_count"`
+	DayPrecisionRecords   int64            `json:"day_precision_records"`
+	Omitted               string           `json:"omitted,omitempty"`
+	FirstSeen             []NewProviderRow `json:"first_seen"`
+	ColdHeavy             ColdHeavyPayload `json:"cold_heavy"`
+	PerTag                []TagFlapping    `json:"per_tag,omitempty"`
+	ImpactClaimable       bool             `json:"impact_claimable"`
+	ImpactReason          string           `json:"impact_reason"`
+	CandidatesNote        string           `json:"candidates_note"`
+
+	matched int
+}
+
+// MatchedRows is the number of additive rows the flapping payload examined.
+func (p FlappingPayload) MatchedRows() int { return p.matched }
+
+// CacheFlapping is catalog entry 8. The lead metric is provider's own
+// order-free count; switches are provider's own lower bound with its caveat
+// string; no miss↔switch join is computed.
+func CacheFlapping(rows []local.Observation, f Filter, in CacheInputs) FlappingPayload {
+	out := FlappingPayload{
+		SwitchesLabel: SwitchesLabel, Precision: "day",
+		ImpactClaimable: false, ImpactReason: ImpactReasonNoSessionRoute,
+		CandidatesNote: CandidatesNote, FirstSeen: []NewProviderRow{},
+		matched: len(rows),
+	}
+	if !in.Upstream {
+		out.Omitted = CacheOmitGenerationsUnreadable
+	}
+	stats := in.Flapping
+	out.SessionsTotal = stats.Sessions
+	out.SessionsMultiProvider = stats.SessionsMulti
+	out.SwitchesLowerBound = stats.Switches
+	out.SwitchesCaveat = stats.Caveat
+	out.EmptySessionCount = stats.EmptySessionCount
+	out.DayPrecisionRecords = stats.DayPrecisionRecords
+	if stats.Sessions > 0 {
+		ratio := float64(stats.SessionsMulti) / float64(stats.Sessions) * 100
+		perSession := stats.SwitchesPerSession
+		out.MultiRatioPct, out.SwitchesPerSession = &ratio, &perSession
+	} else if in.Upstream {
+		out.NullReason = CacheNullNoSessions
+	}
+	if in.GenerationsNewest != nil {
+		out.GenerationsAsOf = formatInstant(*in.GenerationsNewest)
+	}
+	out.FirstSeen = FirstSeenProviders(in.Generations, f)
+	out.ColdHeavy = coldHeavy(rows, f, in.TagSlugs)
+	if len(in.TagSlugs) > 1 {
+		for _, slug := range in.TagSlugs {
+			tag := TagFlapping{Slug: slug}
+			if s, ok := in.FlappingByTag[slug]; ok {
+				tag.SessionsTotal = s.Sessions
+				tag.SessionsMultiProvider = s.SessionsMulti
+				tag.SwitchesLowerBound = s.Switches
+				if s.Sessions > 0 {
+					ratio := float64(s.SessionsMulti) / float64(s.Sessions) * 100
+					tag.MultiRatioPct = &ratio
+				} else {
+					tag.NullReason = CacheNullNoSessions
+				}
+			} else {
+				tag.NullReason = CacheNullNoSessions
+			}
+			out.PerTag = append(out.PerTag, tag)
+		}
+	}
+	return out
+}
+
+// FirstSeenProviders is the one spelling of "new provider": a provider+model
+// pair whose earliest generation day inside the window has no record in the
+// trailing horizon before it. The horizon lives inside, so a caller cannot
+// spell "new" a second way; Brief's new-provider event and Cache's list read
+// this function and cannot disagree.
+func FirstSeenProviders(gens []GenerationDay, f Filter) []NewProviderRow {
+	if len(gens) == 0 {
+		return []NewProviderRow{}
+	}
+	if f.Since.IsZero() || f.AsOf.IsZero() || !f.Since.Before(f.AsOf) {
+		return []NewProviderRow{}
+	}
+	// Day precision: the log's own grain. A generation is in-window when its
+	// calendar day is touched by the window, and prior evidence when its day
+	// precedes the window but not the horizon.
+	windowStartDay := dayStart(f.Since)
+	horizonStart := dayStart(f.Since.Add(-time.Duration(TrailingWindows) * f.AsOf.Sub(f.Since)))
+	prior := map[string]bool{}
+	earliest := map[string]time.Time{}
+	label := map[string]string{}
+	for _, g := range gens {
+		key := g.Provider + "|" + g.Model
+		if g.Day.Before(windowStartDay) {
+			if !g.Day.Before(horizonStart) {
+				prior[key] = true
+			}
+			continue
+		}
+		if g.Day.After(f.AsOf) {
+			continue
+		}
+		if cur, ok := earliest[key]; !ok || g.Day.Before(cur) {
+			earliest[key] = g.Day
+		}
+		label[key] = g.Provider + "\x00" + g.Model
+	}
+	keys := make([]string, 0, len(earliest))
+	for k := range earliest {
+		if !prior[k] {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	out := make([]NewProviderRow, 0, len(keys))
+	for _, k := range keys {
+		provider, model := splitPair(label[k])
+		out = append(out, NewProviderRow{
+			Provider: provider, Model: model,
+			Day: earliest[k].UTC().Format("2006-01-02"), DayPrecision: true,
+		})
+	}
+	return out
+}
+
+// coldHeavy ranks sessions by their own cache rate over the PD output floor.
+// Order: rate asc, then cached desc, then hashed key asc; top ColdHeavyTopN.
+func coldHeavy(rows []local.Observation, f Filter, tagSlugs []string) ColdHeavyPayload {
+	out := ColdHeavyPayload{
+		Rows: []ColdHeavyRow{}, FloorTokens: MinOutputTokens, TopN: ColdHeavyTopN,
+	}
+	type session struct {
+		cached, input int64
+		output        int64
+		outputKnown   bool
+		tokensKnown   bool
+		providers     map[string]struct{}
+		repos         map[string]struct{}
+		start         time.Time
+	}
+	byKey := map[string]*session{}
+	order := []string{}
+	for _, o := range rows {
+		if o.Session == "" {
+			out.RowsWithoutSession++
+			continue
+		}
+		s := byKey[o.Session]
+		if s == nil {
+			s = &session{providers: map[string]struct{}{}, repos: map[string]struct{}{}, start: o.Time}
+			byKey[o.Session] = s
+			order = append(order, o.Session)
+		}
+		if o.Time.Before(s.start) {
+			s.start = o.Time
+		}
+		if o.Provider != "" {
+			s.providers[o.Provider] = struct{}{}
+		}
+		if o.Repo != "" {
+			s.repos[o.Repo] = struct{}{}
+		}
+		if o.Tokens.Input.Value != nil && o.Tokens.CacheRead.Value != nil {
+			s.input += *o.Tokens.Input.Value
+			s.cached += *o.Tokens.CacheRead.Value
+			s.tokensKnown = true
+		}
+		if o.Tokens.Output.Value != nil {
+			s.output += *o.Tokens.Output.Value
+			s.outputKnown = true
+		}
+	}
+	type ranked struct {
+		row    ColdHeavyRow
+		rate   float64
+		cached int64
+	}
+	candidates := make([]ranked, 0, len(order))
+	for _, raw := range order {
+		s := byKey[raw]
+		if !s.tokensKnown || s.input+s.cached == 0 {
+			out.TokensUnknown++
+			continue
+		}
+		if !s.outputKnown {
+			out.OutputUnknown++
+			continue
+		}
+		if s.output < MinOutputTokens {
+			out.BelowFloor++
+			continue
+		}
+		cached, input, output := s.cached, s.input, s.output
+		rate := float64(cached) / float64(input+cached) * 100
+		providers := sortedKeys(s.providers)
+		var provider *string
+		if len(providers) == 1 {
+			provider = &providers[0]
+		}
+		candidates = append(candidates, ranked{
+			cached: cached, rate: rate,
+			row: ColdHeavyRow{
+				Key: HashedSessionKey(raw), Project: firstKey(s.repos), Provider: provider,
+				Providers: providers, Start: formatInstant(s.start),
+				HitRatePct: &rate, Cached: &cached, Input: &input, Output: &output,
+				Denominator: CacheDenominator,
+				Link:        briefLink("sessions", f, f.Since, f.AsOf, tagSlugs),
+			},
+		})
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		a, b := candidates[i], candidates[j]
+		if a.rate != b.rate {
+			return a.rate < b.rate
+		}
+		if a.cached != b.cached {
+			return a.cached > b.cached
+		}
+		return a.row.Key < b.row.Key
+	})
+	if len(candidates) > ColdHeavyTopN {
+		candidates = candidates[:ColdHeavyTopN]
+	}
+	for _, c := range candidates {
+		out.Rows = append(out.Rows, c.row)
+	}
+	return out
+}
+
+func sortedKeys(set map[string]struct{}) []string {
+	out := make([]string, 0, len(set))
+	for k := range set {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// firstKey is the deterministic project label for a session that may span
+// repos: the lexicographically smallest non-empty one.
+func firstKey(set map[string]struct{}) string {
+	keys := sortedKeys(set)
+	if len(keys) == 0 {
+		return ""
+	}
+	return keys[0]
+}

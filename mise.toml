@@ -1,0 +1,5 @@
+[tools]
+go = "1.23"
+just = "latest"
+staticcheck = "2026.1"
+python = "3.13"

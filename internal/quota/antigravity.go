@@ -1,0 +1,421 @@
+package quota
+
+import (
+	"fmt"
+	"io"
+	"sort"
+	"time"
+
+	"github.com/mschulkind-oss/tokenbadger/internal/local"
+)
+
+// antigravityLabelModels is the OPERATOR-SUPPLIED mapping from an ai-usagebar
+// antigravity window label to the models that pool into it. It is not a
+// measured fact: the telemetry labels windows by pool name, and nothing in the
+// recorded data ties a label to a model. Treat it as a reporting hint, and
+// keep the per-model and per-label totals separate so a wrong mapping cannot
+// corrupt the measured numbers.
+//
+//	"Gemini"           -> Gemini 3.8 Flash + Gemini 4 Hydrogen (shared pool)
+//	"Claude & GPT OSS" -> unused models
+//	"Weekly"           -> Gemini 4 Argon (Argon has no 5h window)
+var antigravityLabelModels = map[string][]string{
+	"Gemini":           {"Gemini 3.8 Flash", "Gemini 4 Hydrogen"},
+	"Claude & GPT OSS": {},
+	"Weekly":           {"Gemini 4 Argon"},
+}
+
+// AntigravityModelAttribution is one model's (and reasoning level's) share of
+// the tokens attributed to antigravity quota edges.
+type AntigravityModelAttribution struct {
+	Model            string  `json:"model"`
+	ReasoningLevel   string  `json:"reasoning_level,omitempty"`
+	Sessions         int     `json:"sessions"`
+	Segments         int     `json:"segments"`
+	Input            int64   `json:"input"`
+	CacheRead        int64   `json:"cache_read"`
+	Output           int64   `json:"output"`
+	Total            int64   `json:"total"`
+	Edges            int     `json:"edges"`
+	DeltaPercent     float64 `json:"delta_percent"`
+	TokensPerPercent float64 `json:"tokens_per_percent"`
+	PercentPerMtok   float64 `json:"percent_per_mtok"`
+}
+
+// AntigravityLabelAttribution is one telemetry window label's share: the
+// percent the recorded edges burned in that window and the tokens attributed
+// to them. Models lists the operator-supplied pool membership, never a
+// measured join.
+type AntigravityLabelAttribution struct {
+	Label            string   `json:"label"`
+	WindowMinutes    int      `json:"window_minutes"`
+	Models           []string `json:"models,omitempty"`
+	Edges            int      `json:"edges"`
+	DeltaPercent     float64  `json:"delta_percent"`
+	AttributedTokens int64    `json:"attributed_tokens"`
+	TokensPerPercent float64  `json:"tokens_per_percent"`
+	PercentPerMtok   float64  `json:"percent_per_mtok"`
+}
+
+// AntigravityProjectModelAttribution is one project+model's share of
+// attributed AGY tokens and quota edges.
+type AntigravityProjectModelAttribution struct {
+	Repo             string  `json:"repo"`
+	Model            string  `json:"model"`
+	ReasoningLevel   string  `json:"reasoning_level,omitempty"`
+	Segments         int     `json:"segments"`
+	Sessions         int     `json:"sessions"`
+	Edges            int     `json:"edges"`
+	DeltaPercent     float64 `json:"delta_percent"`
+	Input            int64   `json:"input"`
+	CacheRead        int64   `json:"cache_read"`
+	Output           int64   `json:"output"`
+	Total            int64   `json:"total"`
+	TokensPerPercent float64 `json:"tokens_per_percent"`
+	PercentPerMtok   float64 `json:"percent_per_mtok"`
+}
+
+// AntigravityAttribution is the antigravity correlate report: recorded quota
+// edges joined to AGY brain-transcript model segments by time window.
+type AntigravityAttribution struct {
+	Plan                 string                               `json:"plan"`
+	Edges                int                                  `json:"edges"`
+	ConsumptionEdges     int                                  `json:"consumption_edges"`
+	TotalDeltaPercent    float64                              `json:"total_delta_percent"`
+	AttributedTokens     int64                                `json:"attributed_tokens"`
+	UnattributedTokens   int64                                `json:"unattributed_tokens"`
+	UnattributedSegments int                                  `json:"unattributed_segments"`
+	Segments             int                                  `json:"segments"`
+	Models               []AntigravityModelAttribution        `json:"models"`
+	ProjectModels        []AntigravityProjectModelAttribution `json:"project_models,omitempty"`
+	Labels               []AntigravityLabelAttribution        `json:"labels"`
+	Notes                []string                             `json:"notes"`
+}
+
+// AttributeAntigravity joins antigravity quota edges to AGY session segments.
+//
+// A segment is attributed to the consumption edge whose [StartTime, EndTime]
+// window contains the segment's span (its first and last metered step). A
+// segment that no edge contains is attributed to the edge it brackets (the
+// segment's span covers the edge's whole window), which is the case where a
+// long session spans a poll boundary. Each segment is attributed at most once,
+// so the totals never double-count, and a segment that matches no edge lands
+// in the explicit unattributed bucket instead of being reported as zero.
+func AttributeAntigravity(edges []*EdgeRecord, segments []local.AntigravitySegment) *AntigravityAttribution {
+	rep := &AntigravityAttribution{Plan: "antigravity", Segments: len(segments)}
+	var burn []*EdgeRecord
+	for _, e := range edges {
+		if e == nil || NormalizePlanID(e.Plan) != "antigravity" {
+			continue
+		}
+		rep.Edges++
+		if !EdgeCountsAsConsumption(e) {
+			continue
+		}
+		burn = append(burn, e)
+		rep.ConsumptionEdges++
+		rep.TotalDeltaPercent += e.DeltaPercent
+	}
+
+	// edgesOf maps a segment index to the consumption edge(s) it is attributed to.
+	edgesOf := make([][]*EdgeRecord, len(segments))
+	for i, seg := range segments {
+		first, last := seg.First, seg.Last
+		if first.IsZero() {
+			first = last
+		}
+		if last.IsZero() {
+			last = first
+		}
+		if first.IsZero() {
+			continue
+		}
+		for _, e := range burn {
+			if !first.Before(e.StartTime) && !last.After(e.EndTime) {
+				edgesOf[i] = []*EdgeRecord{e}
+				break
+			}
+		}
+		if len(edgesOf[i]) > 0 {
+			continue
+		}
+		// Bracketed: a long segment's span covers one or more poll edges;
+		// distribute across every covered edge proportionally by DeltaPercent.
+		var bracketed []*EdgeRecord
+		for _, e := range burn {
+			if !first.After(e.StartTime) && !last.Before(e.EndTime) {
+				bracketed = append(bracketed, e)
+			}
+		}
+		if len(bracketed) > 0 {
+			edgesOf[i] = bracketed
+			continue
+		}
+		// Partial overlap: segment crosses one boundary of a short poll edge.
+		var best *EdgeRecord
+		var bestOverlap time.Duration
+		for _, e := range burn {
+			if !first.Before(e.EndTime) || !last.After(e.StartTime) {
+				continue
+			}
+			lo := first
+			if e.StartTime.After(lo) {
+				lo = e.StartTime
+			}
+			hi := last
+			if e.EndTime.Before(hi) {
+				hi = e.EndTime
+			}
+			if ov := hi.Sub(lo); ov > 0 && (best == nil || ov > bestOverlap) {
+				best, bestOverlap = e, ov
+			}
+		}
+		if best != nil {
+			edgesOf[i] = []*EdgeRecord{best}
+			continue
+		}
+		// Accumulation window: segment ran during the plateau between the
+		// previous same-window consumption tick and this tick (no reset between).
+		var bestTick *EdgeRecord
+		for j, e := range burn {
+			if last.After(e.EndTime) {
+				continue
+			}
+			var prevEnd time.Time
+			for k := j - 1; k >= 0; k-- {
+				if labelKey(burn[k]) == labelKey(e) {
+					prevEnd = burn[k].EndTime
+					break
+				}
+			}
+			if prevEnd.IsZero() || first.Before(prevEnd) {
+				continue
+			}
+			if e.EndTime.Sub(prevEnd) > 5*time.Hour {
+				continue
+			}
+			hasReset := false
+			for _, re := range edges {
+				if re != nil && NormalizePlanID(re.Plan) == "antigravity" && !EdgeCountsAsConsumption(re) &&
+					re.EndTime.After(prevEnd) && !re.EndTime.After(e.EndTime) && labelKey(re) == labelKey(e) {
+					hasReset = true
+					break
+				}
+			}
+			if hasReset {
+				continue
+			}
+			if bestTick == nil || e.EndTime.Before(bestTick.EndTime) {
+				bestTick = e
+			}
+		}
+		if bestTick != nil {
+			edgesOf[i] = []*EdgeRecord{bestTick}
+		}
+	}
+
+	type modelKey struct{ model, level string }
+	type projectModelKey struct{ repo, model, level string }
+	models := map[modelKey]*AntigravityModelAttribution{}
+	modelSessions := map[modelKey]map[string]bool{}
+	projectModels := map[projectModelKey]*AntigravityProjectModelAttribution{}
+	pmSessions := map[projectModelKey]map[string]bool{}
+	labels := map[string]*AntigravityLabelAttribution{}
+	labelEdges := map[string]map[string]bool{}
+	edgeModels := map[string]map[modelKey]bool{}
+	edgeProjectModels := map[string]map[projectModelKey]bool{}
+
+	for i, seg := range segments {
+		inVal, crVal, outVal := int64(0), int64(0), int64(0)
+		if seg.Input != nil {
+			inVal = *seg.Input
+		}
+		if seg.CacheRead != nil {
+			crVal = *seg.CacheRead
+		}
+		if seg.Output != nil {
+			outVal = *seg.Output
+		}
+		total := inVal + crVal + outVal
+		matched := edgesOf[i]
+		if len(matched) == 0 {
+			rep.UnattributedTokens += total
+			rep.UnattributedSegments++
+			continue
+		}
+		rep.AttributedTokens += total
+		k := modelKey{seg.Model, seg.ReasoningLevel}
+		m := models[k]
+		if m == nil {
+			m = &AntigravityModelAttribution{Model: seg.Model, ReasoningLevel: seg.ReasoningLevel}
+			models[k] = m
+			modelSessions[k] = map[string]bool{}
+		}
+		m.Segments++
+		modelSessions[k][seg.Session] = true
+		m.Input += inVal
+		m.CacheRead += crVal
+		m.Output += outVal
+		m.Total += total
+
+		repo := seg.Repo
+		if repo == "" {
+			repo = "unknown"
+		}
+		pk := projectModelKey{repo, seg.Model, seg.ReasoningLevel}
+		pm := projectModels[pk]
+		if pm == nil {
+			pm = &AntigravityProjectModelAttribution{Repo: repo, Model: seg.Model, ReasoningLevel: seg.ReasoningLevel}
+			projectModels[pk] = pm
+			pmSessions[pk] = map[string]bool{}
+		}
+		pm.Segments++
+		pmSessions[pk][seg.Session] = true
+		pm.Input += inVal
+		pm.CacheRead += crVal
+		pm.Output += outVal
+		pm.Total += total
+
+		sumDelta := 0.0
+		for _, e := range matched {
+			sumDelta += e.DeltaPercent
+		}
+		for idx, e := range matched {
+			share := 1.0 / float64(len(matched))
+			if sumDelta > 0 {
+				share = e.DeltaPercent / sumDelta
+			}
+			partTok := int64(float64(total) * share)
+			if idx == len(matched)-1 {
+				// Avoid rounding drift on single-edge or final slice.
+				var prior int64
+				for j := 0; j < idx; j++ {
+					s2 := 1.0 / float64(len(matched))
+					if sumDelta > 0 {
+						s2 = matched[j].DeltaPercent / sumDelta
+					}
+					prior += int64(float64(total) * s2)
+				}
+				partTok = total - prior
+			}
+			lk := labelKey(e)
+			l := labels[lk]
+			if l == nil {
+				l = &AntigravityLabelAttribution{Label: e.HeadlineWindowLabel, WindowMinutes: e.WindowMinutes, Models: antigravityLabelModels[e.HeadlineWindowLabel]}
+				labels[lk] = l
+				labelEdges[lk] = map[string]bool{}
+			}
+			l.AttributedTokens += partTok
+			if !labelEdges[lk][e.EdgeID] {
+				labelEdges[lk][e.EdgeID] = true
+				l.Edges++
+				l.DeltaPercent += e.DeltaPercent
+			}
+			if edgeModels[e.EdgeID] == nil {
+				edgeModels[e.EdgeID] = map[modelKey]bool{}
+			}
+			edgeModels[e.EdgeID][k] = true
+			if edgeProjectModels[e.EdgeID] == nil {
+				edgeProjectModels[e.EdgeID] = map[projectModelKey]bool{}
+			}
+			edgeProjectModels[e.EdgeID][pk] = true
+		}
+	}
+
+	for k, m := range models {
+		m.Sessions = len(modelSessions[k])
+		for _, e := range burn {
+			if edgeModels[e.EdgeID][k] {
+				m.Edges++
+				m.DeltaPercent += e.DeltaPercent
+			}
+		}
+		if m.DeltaPercent > 0 {
+			m.TokensPerPercent = float64(m.Total) / m.DeltaPercent
+			m.PercentPerMtok = m.DeltaPercent / (float64(m.Total) / 1e6)
+		}
+		rep.Models = append(rep.Models, *m)
+	}
+	sort.Slice(rep.Models, func(i, j int) bool { return rep.Models[i].Total > rep.Models[j].Total })
+
+	for pk, pm := range projectModels {
+		pm.Sessions = len(pmSessions[pk])
+		for _, e := range burn {
+			if edgeProjectModels[e.EdgeID][pk] {
+				pm.Edges++
+				pm.DeltaPercent += e.DeltaPercent
+			}
+		}
+		if pm.DeltaPercent > 0 {
+			pm.TokensPerPercent = float64(pm.Total) / pm.DeltaPercent
+			pm.PercentPerMtok = pm.DeltaPercent / (float64(pm.Total) / 1e6)
+		}
+		rep.ProjectModels = append(rep.ProjectModels, *pm)
+	}
+	sort.Slice(rep.ProjectModels, func(i, j int) bool { return rep.ProjectModels[i].Total > rep.ProjectModels[j].Total })
+
+	for _, l := range labels {
+		if l.DeltaPercent > 0 {
+			l.TokensPerPercent = float64(l.AttributedTokens) / l.DeltaPercent
+			l.PercentPerMtok = l.DeltaPercent / (float64(l.AttributedTokens) / 1e6)
+		}
+		rep.Labels = append(rep.Labels, *l)
+	}
+	sort.Slice(rep.Labels, func(i, j int) bool {
+		if rep.Labels[i].WindowMinutes != rep.Labels[j].WindowMinutes {
+			return rep.Labels[i].WindowMinutes < rep.Labels[j].WindowMinutes
+		}
+		return rep.Labels[i].Label < rep.Labels[j].Label
+	})
+
+	rep.Notes = append(rep.Notes,
+		"label->model mapping is operator-supplied, not measured: Gemini = Gemini 3.8 Flash + Gemini 4 Hydrogen (shared pool), Claude & GPT OSS = unused models, Weekly = Gemini 4 Argon (Argon has no 5h window)")
+	if rep.UnattributedSegments > 0 {
+		rep.Notes = append(rep.Notes, fmt.Sprintf("%d segment(s) fall outside every recorded consumption edge and are reported as unattributed, not zero", rep.UnattributedSegments))
+	}
+	return rep
+}
+
+// labelKey names one telemetry window series: the reported label plus its
+// window length, the same identity the tracker keys per-window edges by.
+func labelKey(e *EdgeRecord) string {
+	return fmt.Sprintf("%s/%d", e.HeadlineWindowLabel, e.WindowMinutes)
+}
+
+// RenderAntigravityAttribution prints the antigravity correlate report.
+func RenderAntigravityAttribution(w io.Writer, rep *AntigravityAttribution) {
+	fmt.Fprintf(w, "=== ANTIGRAVITY QUOTA / AGY TOKEN ATTRIBUTION ===\n")
+	fmt.Fprintf(w, "Plan:                  %s\n", rep.Plan)
+	fmt.Fprintf(w, "Recorded Edges:        %d (%d consumption edges)\n", rep.Edges, rep.ConsumptionEdges)
+	fmt.Fprintf(w, "Total Quota Consumed:  %.1f%%\n", rep.TotalDeltaPercent)
+	fmt.Fprintf(w, "Attributed Tokens:     %d (%s)\n", rep.AttributedTokens, FormatBigNumber(rep.AttributedTokens))
+	fmt.Fprintf(w, "Unattributed Tokens:   %d (%s, %d segment(s))\n", rep.UnattributedTokens, FormatBigNumber(rep.UnattributedTokens), rep.UnattributedSegments)
+	if rep.TotalDeltaPercent > 0 && rep.AttributedTokens > 0 {
+		fmt.Fprintf(w, "Tokens / 1%%:           %s\n", FormatBigNumber(int64(float64(rep.AttributedTokens)/rep.TotalDeltaPercent)))
+		fmt.Fprintf(w, "%% / Mtok:              %.4f\n", rep.TotalDeltaPercent/(float64(rep.AttributedTokens)/1e6))
+	}
+	if len(rep.Models) > 0 {
+		fmt.Fprintf(w, "------------------------------------------\n")
+		fmt.Fprintf(w, "%-28s %-8s %10s %10s %10s %10s %8s %10s\n", "MODEL", "LEVEL", "INPUT", "CACHE", "OUTPUT", "TOTAL", "EDGES", "TOK/1%")
+		for _, m := range rep.Models {
+			fmt.Fprintf(w, "%-28s %-8s %10d %10d %10d %10d %8d %10s\n", m.Model, m.ReasoningLevel, m.Input, m.CacheRead, m.Output, m.Total, m.Edges, FormatBigNumber(int64(m.TokensPerPercent)))
+		}
+	}
+	if len(rep.ProjectModels) > 0 {
+		fmt.Fprintf(w, "------------------------------------------\n")
+		fmt.Fprintf(w, "%-26s %-24s %-8s %10s %8s %8s %10s\n", "PROJECT", "MODEL", "LEVEL", "TOTAL", "EDGES", "DELTA%", "TOK/1%")
+		for _, pm := range rep.ProjectModels {
+			fmt.Fprintf(w, "%-26s %-24s %-8s %10d %8d %8.1f %10s\n", pm.Repo, pm.Model, pm.ReasoningLevel, pm.Total, pm.Edges, pm.DeltaPercent, FormatBigNumber(int64(pm.TokensPerPercent)))
+		}
+	}
+	if len(rep.Labels) > 0 {
+		fmt.Fprintf(w, "------------------------------------------\n")
+		fmt.Fprintf(w, "%-20s %8s %8s %10s %10s %10s\n", "WINDOW LABEL", "MINUTES", "EDGES", "DELTA%", "TOKENS", "%/MTOK")
+		for _, l := range rep.Labels {
+			fmt.Fprintf(w, "%-20s %8d %8d %10.1f %10d %10.4f\n", l.Label, l.WindowMinutes, l.Edges, l.DeltaPercent, l.AttributedTokens, l.PercentPerMtok)
+		}
+	}
+	for _, n := range rep.Notes {
+		fmt.Fprintf(w, "note: %s\n", n)
+	}
+}

@@ -1,0 +1,283 @@
+package aggregate
+
+import (
+	"math"
+	"testing"
+	"time"
+
+	"github.com/mschulkind-oss/tokenbadger/internal/local"
+)
+
+func i64(n int64) *int64     { return &n }
+func f64(n float64) *float64 { return &n }
+
+func sdkRow(model, provider string, tm time.Time, prompt, output, cacheRead, completed, first int64) local.SDKObservation {
+	return local.SDKObservation{
+		Provider: provider, Model: model, Repo: "r", Time: tm,
+		Outcome: "success", Pairing: "paired",
+		Grain: "sdk_stream_invocation",
+		Tokens: local.Tokens{
+			Input:      local.Token{Value: i64(prompt), Fidelity: "observed"},
+			Output:     local.Token{Value: i64(output), Fidelity: "observed"},
+			CacheRead:  local.Token{Value: i64(cacheRead), Fidelity: "observed"},
+			CacheWrite: local.Token{Value: i64(0), Fidelity: "observed"},
+		},
+		CompletedMS:    f64(float64(completed)),
+		FirstContentMS: f64(float64(first)),
+	}
+}
+
+// Known-slope recovery: completion = 2000 + 0.4*prompt + 25*output +
+// 0.05*cached with tiny deterministic noise. Prefill tax 400 ms/1k,
+// output coefficient 25 ms/tok -> marginal 40 tok/s.
+func TestSpeedKnownSlopeRegression(t *testing.T) {
+	res := local.Result{}
+	tm := time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < 40; i++ {
+		prompt := int64(1000 + i*700)
+		output := int64(50 + (i%7)*30)
+		cacheRead := int64((i % 5) * 100)
+		cached := float64(cacheRead)
+		ms := int64(2000 + 0.4*float64(prompt) + 25*float64(output) + 0.05*cached + float64(i%3))
+		res.SDKObservations = append(res.SDKObservations, sdkRow("m", "p", tm.Add(time.Duration(i)*time.Minute), prompt, output, cacheRead, ms, 500))
+	}
+	e, err := BuildContextEffect(res, SpeedFilter{Grain: SpeedGrainSDK})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(e.Cohorts) != 1 {
+		t.Fatalf("cohorts: %+v", e.Cohorts)
+	}
+	r := e.Cohorts[0].Regression
+	if r.Status != "ok" || r.MSPer1KPromptTok == nil || r.MSPerOutputTok == nil {
+		t.Fatalf("regression: %+v", r)
+	}
+	if math.Abs(*r.MSPer1KPromptTok-400) > 15 {
+		t.Fatalf("prefill tax %v, want ~400", *r.MSPer1KPromptTok)
+	}
+	if math.Abs(*r.MSPerOutputTok-25) > 1.5 {
+		t.Fatalf("output coef %v, want ~25", *r.MSPerOutputTok)
+	}
+	if r.MarginalTokS == nil || math.Abs(*r.MarginalTokS-40) > 3 {
+		t.Fatalf("marginal tok/s %v, want ~40", r.MarginalTokS)
+	}
+	if r.MSPer1KPromptTokSE == nil || *r.MSPer1KPromptTokSE <= 0 || r.RSquared == nil || *r.RSquared < 0.99 {
+		t.Fatalf("ses/r2: %+v", r)
+	}
+	if r.SpearmanRho == nil || *r.SpearmanRho < 0.85 {
+		t.Fatalf("spearman: %v", *r.SpearmanRho)
+	}
+}
+
+func TestSpeedGatesAndGrainsNeverPooled(t *testing.T) {
+	res := local.Result{}
+	tm := time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC)
+	// 3 SDK rows: below median min-n 5.
+	for i := 0; i < 3; i++ {
+		res.SDKObservations = append(res.SDKObservations, sdkRow("m", "p", tm, 1000, 50, 0, 2000, 500))
+	}
+	// 6 tokstats rows with distinct model so views stay separable.
+	for i := 0; i < 6; i++ {
+		res.Observations = append(res.Observations, local.Observation{
+			Agent: "pi", Model: "tm", Provider: "p", Repo: "r", Time: tm,
+			Tokens: local.Tokens{
+				Input: local.Token{Value: i64(int64(2000 + i*500))}, Output: local.Token{Value: i64(int64(100 + i*17 + (i*i%5)*11))},
+				CacheRead: local.Token{Value: i64(int64((i % 3) * 200))}, CacheWrite: local.Token{Value: i64(0)},
+				Reasoning: local.Token{Value: i64(int64(5 + i*2 + (i%2)*7))},
+			},
+			TokStats: &local.TokStats{Schema: 1, WaitMS: i64(100), E2EMS: i64(int64(3000 + i*400 + (i%2)*150)), FirstDeltaMS: f64(float64(900 + i*60))},
+		})
+	}
+	// One epoch-invalid tokstats row: counted, never timed.
+	res.Observations = append(res.Observations, local.Observation{
+		Agent: "pi", Model: "tm", Provider: "p", Repo: "r", Time: tm,
+		Tokens:   local.Tokens{Output: local.Token{Value: i64(10)}},
+		TokStats: &local.TokStats{Schema: 1, FirstDeltaInvalid: true},
+	})
+	p, err := BuildSpeedProfile(res, SpeedFilter{Grain: SpeedGrainAll})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Coverage) != 4 {
+		t.Fatalf("grain=all must carry 4 separate coverages: %+v", p.Coverage)
+	}
+	byGrain := map[string]SpeedGrainCoverage{}
+	for _, c := range p.Coverage {
+		byGrain[c.Grain] = c
+	}
+	if byGrain[SpeedGrainSDK].NTimed != 3 || byGrain[SpeedGrainSDK].NTotal != 3 {
+		t.Fatalf("sdk coverage: %+v", byGrain[SpeedGrainSDK])
+	}
+	if byGrain[SpeedGrainTokstats].NTimed != 6 || byGrain[SpeedGrainTokstats].NTotal != 7 || byGrain[SpeedGrainTokstats].NDiscardedInvalid != 1 {
+		t.Fatalf("tokstats coverage: %+v", byGrain[SpeedGrainTokstats])
+	}
+	// SDK-only view excludes tokstats rows entirely.
+	p, err = BuildSpeedProfile(res, SpeedFilter{Grain: SpeedGrainSDK})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Coverage) != 1 || p.Coverage[0].NTotal != 3 {
+		t.Fatalf("sdk-only view pooled: %+v", p.Coverage)
+	}
+	for _, r := range p.Rows {
+		if !r.InsufficientN || r.CompletionMS.P50 != nil {
+			t.Fatalf("below-min-n cell summarized: %+v", r)
+		}
+	}
+	// Regression below fit size: insufficient_n with nil coefficients.
+	e, err := BuildContextEffect(res, SpeedFilter{Grain: SpeedGrainSDK})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(e.Cohorts) != 1 || e.Cohorts[0].Regression.Status != "insufficient_n" || e.Cohorts[0].Regression.MSPer1KPromptTok != nil {
+		t.Fatalf("small-n regression: %+v", e.Cohorts)
+	}
+	// Tokstats cohort (6 rows, 4 regressors): coefficients without SEs.
+	e, err = BuildContextEffect(res, SpeedFilter{Grain: SpeedGrainTokstats})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(e.Cohorts) != 1 || e.Cohorts[0].Regression.Status != "ok_no_ses" || e.Cohorts[0].Regression.MSPer1KPromptTokSE != nil {
+		t.Fatalf("mid-n regression: %+v", e.Cohorts)
+	}
+	// Bins print the explicit constants.
+	if len(e.Cohorts[0].Bins) != 5 || e.Cohorts[0].Bins[0].Bin != "<10k" || e.Cohorts[0].Bins[4].Bin != "200k+" {
+		t.Fatalf("bins: %+v", e.Cohorts[0].Bins)
+	}
+}
+
+func TestSpeedTTFTDecomposition(t *testing.T) {
+	res := local.Result{}
+	tm := time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < 6; i++ {
+		// completion 2000, first 500, output 100 -> gen 15 ms/tok, share 0.25.
+		res.SDKObservations = append(res.SDKObservations, sdkRow("m", "p", tm, 1000, 100, 0, 2000, 500))
+	}
+	d, err := BuildTTFTDecomposition(res, SpeedFilter{Grain: SpeedGrainSDK})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Grains) != 1 || len(d.Grains[0].Rows) != 1 {
+		t.Fatalf("ttft: %+v", d)
+	}
+	r := d.Grains[0].Rows[0]
+	if r.TTFTMS.P50 == nil || *r.TTFTMS.P50 != 500 || r.GenMSPerOutputTok.P50 == nil || *r.GenMSPerOutputTok.P50 != 15 {
+		t.Fatalf("ttft row: %+v", r)
+	}
+	if r.FirstContentShare == nil || math.Abs(*r.FirstContentShare-0.25) > 1e-9 {
+		t.Fatalf("share: %+v", r.FirstContentShare)
+	}
+	// or-upstream is not available in P1, with the reason.
+	d, err = BuildTTFTDecomposition(res, SpeedFilter{Grain: SpeedGrainUpstream})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Grains) != 1 || d.Grains[0].Status != "not_available_for_grain" || d.Grains[0].Reason == "" {
+		t.Fatalf("upstream ttft: %+v", d)
+	}
+}
+
+func TestSpeedQuantileAndSpearman(t *testing.T) {
+	if v := speedQuantile([]float64{3, 1, 2}, 0.5); v == nil || *v != 2 {
+		t.Fatalf("quantile: %+v", v)
+	}
+	if v := speedQuantile(nil, 0.5); v != nil {
+		t.Fatal("empty quantile not nil")
+	}
+	if v := spearman([]float64{1, 2, 3, 4}, []float64{10, 20, 30, 40}); v == nil || math.Abs(*v-1) > 1e-9 {
+		t.Fatalf("spearman: %+v", v)
+	}
+	if v := spearman([]float64{1, 1, 1}, []float64{1, 2, 3}); v != nil {
+		t.Fatal("zero-variance spearman not nil")
+	}
+	if got := speedModelFamily("deepseek/deepseek-v4.1-flash"); got != "deepseek-v4.1-flash" {
+		t.Fatalf("family: %q", got)
+	}
+	if got := speedModelFamily("other-model"); got != "other-model" {
+		t.Fatalf("family passthrough: %q", got)
+	}
+}
+
+func TestSpeedInvalidFilter(t *testing.T) {
+	if _, err := BuildSpeedProfile(local.Result{}, SpeedFilter{Grain: "bogus"}); err == nil {
+		t.Fatal("bad grain accepted")
+	}
+	if _, err := BuildContextEffect(local.Result{}, SpeedFilter{Grain: "bogus"}); err == nil {
+		t.Fatal("bad grain accepted")
+	}
+	if _, err := BuildTTFTDecomposition(local.Result{}, SpeedFilter{Grain: "bogus"}); err == nil {
+		t.Fatal("bad grain accepted")
+	}
+}
+
+func TestEraWindowForLocal(t *testing.T) {
+	cutoff := time.Date(2026, time.October, 7, 18, 12, 0, 0, time.UTC)
+	// era2 with no explicit since starts at the cutoff.
+	since, asOf, err := EraWindowForLocal("era2", time.Time{}, time.Time{})
+	if err != nil || !since.Equal(cutoff) || !asOf.IsZero() {
+		t.Fatalf("era2 window: %v %v %v", since, asOf, err)
+	}
+	// era1 with no explicit as-of ends at the cutoff.
+	since, asOf, err = EraWindowForLocal("era1", time.Time{}, time.Time{})
+	if err != nil || !since.IsZero() || !asOf.Equal(cutoff) {
+		t.Fatalf("era1 window: %v %v %v", since, asOf, err)
+	}
+	// Explicit bounds intersect, never widen.
+	early := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	late := time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC)
+	if s, _, _ := EraWindowForLocal("era2", late, time.Time{}); !s.Equal(late) {
+		t.Fatalf("era2 must keep a later explicit since: %v", s)
+	}
+	if _, a, _ := EraWindowForLocal("era1", time.Time{}, early); !a.Equal(early) {
+		t.Fatalf("era1 must keep an earlier explicit as-of: %v", a)
+	}
+	if _, _, err := EraWindowForLocal("all", early, late); err != nil {
+		t.Fatal(err)
+	} else {
+		s, a, _ := EraWindowForLocal("all", early, late)
+		if !s.Equal(early) || !a.Equal(late) {
+			t.Fatalf("all must leave the window unchanged: %v %v", s, a)
+		}
+	}
+	if _, _, err := EraWindowForLocal("era9", time.Time{}, time.Time{}); err == nil {
+		t.Fatal("invalid era must error")
+	}
+}
+
+func TestSpeedOrUpstreamNotAvailable(t *testing.T) {
+	p, err := BuildSpeedProfile(local.Result{}, SpeedFilter{Grain: SpeedGrainUpstream})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Status != "not_available_for_grain" || p.Reason == "" {
+		t.Fatalf("or-upstream speed must be a not_available view: %+v", p)
+	}
+	if len(p.Rows) != 0 {
+		t.Fatalf("not_available view must carry no rows: %+v", p.Rows)
+	}
+}
+
+func TestTTFTFirstContentSharePlausibilityNote(t *testing.T) {
+	res := local.Result{}
+	tm := time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < 6; i++ {
+		// First content 1900 of 2000 completion: share 0.95, implausible.
+		res.SDKObservations = append(res.SDKObservations, sdkRow("m", "p", tm, 1000, 100, 0, 2000, 1900))
+	}
+	d, err := BuildTTFTDecomposition(res, SpeedFilter{Grain: SpeedGrainSDK})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, c := range d.Caveats {
+		if len(c) > 0 && contains(c, "> 0.9") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected first-content plausibility caveat, got %+v", d.Caveats)
+	}
+	if len(d.Grains[0].Rows) != 1 || d.Grains[0].Rows[0].InsufficientN {
+		t.Fatalf("reporting-only note must keep rows: %+v", d.Grains[0].Rows)
+	}
+}

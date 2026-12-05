@@ -1,0 +1,358 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mschulkind-oss/tokenbadger/internal/provider"
+	"github.com/mschulkind-oss/tokenbadger/internal/quota"
+)
+
+func TestDoctorCommand(t *testing.T) {
+	out := &bytes.Buffer{}
+	diag := &bytes.Buffer{}
+
+	code := runDoctor([]string{}, out, diag)
+	if code != 0 && code != 1 {
+		t.Fatalf("expected doctor exit code 0 or 1, got %d (diag: %s)", code, diag.String())
+	}
+	output := out.String()
+	if !strings.Contains(output, "tokenbadger doctor") {
+		t.Fatalf("expected doctor header in output, got: %s", output)
+	}
+	if !strings.Contains(output, "Runtime Environment") {
+		t.Fatalf("expected Runtime Environment check in output")
+	}
+	if !strings.Contains(output, "Go Toolchain") {
+		t.Fatalf("expected Go Toolchain check in output")
+	}
+	if !strings.Contains(output, "Plan Registry") {
+		t.Fatalf("expected Plan Registry check in output")
+	}
+
+	// Test --json flag
+	out.Reset()
+	diag.Reset()
+	code = runDoctor([]string{"--json"}, out, diag)
+	var rep DoctorReport
+	if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+		t.Fatalf("failed to parse json output: %v", err)
+	}
+	// Exit-code convention: 1 iff a check failed. Historical unmarked
+	// gap-recovery edges fail the continuity audit honestly, so ambient
+	// logs with pre-marker rows yield 1 by design, not by bug.
+	wantCode := 0
+	if rep.Failed > 0 {
+		wantCode = 1
+	}
+	if code != wantCode {
+		t.Fatalf("expected doctor --json exit code %d for %d failed checks, got %d", wantCode, rep.Failed, code)
+	}
+	foundContinuity := false
+	for _, c := range rep.Checks {
+		if c.Name == "Edge Continuity Audit" {
+			foundContinuity = true
+		}
+	}
+	if !foundContinuity {
+		t.Fatalf("expected Edge Continuity Audit check in report")
+	}
+	if rep.Passed == 0 {
+		t.Fatalf("expected at least one passed check in report, got %d", rep.Passed)
+	}
+	if len(rep.Checks) == 0 {
+		t.Fatalf("expected checks list in report")
+	}
+}
+
+func TestTopLevelDoctorAndServiceRouting(t *testing.T) {
+	out := &bytes.Buffer{}
+	diag := &bytes.Buffer{}
+
+	// Test top-level doctor routing through run()
+	code := run([]string{"doctor", "--json"}, out, diag, provider.Reader{})
+	var routed DoctorReport
+	if err := json.Unmarshal(out.Bytes(), &routed); err != nil {
+		t.Fatalf("failed to parse routed json report: %v", err)
+	}
+	wantRouted := 0
+	if routed.Failed > 0 {
+		wantRouted = 1
+	}
+	if code != wantRouted {
+		t.Fatalf("expected run doctor exit %d for %d failed checks, got %d", wantRouted, routed.Failed, code)
+	}
+	if !strings.Contains(out.String(), `"summary"`) {
+		t.Fatalf("expected json report from top-level doctor")
+	}
+
+	// Test top-level service routing through run()
+	out.Reset()
+	diag.Reset()
+	code = run([]string{"service", "cat"}, out, diag, provider.Reader{})
+	if code != 0 {
+		t.Fatalf("expected run service cat exit 0, got %d", code)
+	}
+	if !strings.Contains(out.String(), "tokenbadger.service") {
+		t.Fatalf("expected unit content from top-level service cat: %s", out.String())
+	}
+}
+
+// TestDoctorProberResolvesRegistryOverride proves the doctor-path prober
+// construction (quota.NewDefaultProber with the registry's WindowMinutes
+// resolver, as used by checkCodexProber/checkMetamuseProber) honors a registry
+// window override: with openai-codex overridden from the built-in 300 to
+// 10080, the Weekly window becomes the headline, while the nil-resolver
+// (built-in) construction keeps the Session headline.
+func TestDoctorProberResolvesRegistryOverride(t *testing.T) {
+	report := `{"version":1,"entries":[{"id":"openai","metrics":[` +
+		`{"label":"Session","percent":2,"value":"2%","detail":"Resets in 4h 09m","window_secs":18000},` +
+		`{"label":"Weekly","percent":4,"value":"4%","reset_at":"2026-10-26T00:00:00Z","window_secs":604800}` +
+		`]}]}`
+	reportPath := filepath.Join(t.TempDir(), "usage.json")
+	if err := os.WriteFile(reportPath, []byte(report), 0600); err != nil {
+		t.Fatalf("write report: %v", err)
+	}
+	binDir := t.TempDir()
+	stub := "#!/bin/sh\ncat " + reportPath + "\n"
+	if err := os.WriteFile(filepath.Join(binDir, "ai-usagebar"), []byte(stub), 0700); err != nil {
+		t.Fatalf("write ai-usagebar stub: %v", err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	cfgPath := filepath.Join(t.TempDir(), "quota_config.json")
+	cfg := `{"plans":{"openai-codex":{"enabled":true,"window_minutes":10080}}}`
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	reg, err := quota.NewRegistry(cfgPath)
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	if got := reg.WindowMinutes("openai-codex"); got != 10080 {
+		t.Fatalf("registry openai-codex window = %d, want 10080 (override)", got)
+	}
+
+	plan := &quota.Plan{ID: "openai-codex", Vendor: "openai"}
+	ctx := context.Background()
+
+	// Doctor-path construction with the registry resolver.
+	snap, err := quota.NewDefaultProber(reg.WindowMinutes).Probe(ctx, plan)
+	if err != nil {
+		t.Fatalf("registry-resolver probe: %v", err)
+	}
+	if snap.UsedPercent != 4 || snap.WindowMinutes != 10080 {
+		t.Errorf("registry headline = %v%%/%dm, want 4%%/10080m (Weekly override)",
+			snap.UsedPercent, snap.WindowMinutes)
+	}
+
+	// Control: built-in-only construction keeps the Session headline.
+	snap, err = quota.NewDefaultProber(nil).Probe(ctx, plan)
+	if err != nil {
+		t.Fatalf("built-in probe: %v", err)
+	}
+	if snap.UsedPercent != 2 || snap.WindowMinutes != 300 {
+		t.Errorf("built-in headline = %v%%/%dm, want 2%%/300m (Session)",
+			snap.UsedPercent, snap.WindowMinutes)
+	}
+}
+
+// TestDoctorCheckCodexProberUsesRegistryWindowOverride exercises the actual
+// doctor entry point (checkCodexProber -> doctorWindowResolver ->
+// quota.NewDefaultProber), not just the prober constructor replicated by
+// TestDoctorProberResolvesRegistryOverride above. That earlier test passes
+// reg.WindowMinutes / nil explicitly, so it would still pass if doctor.go
+// stopped wiring the registry resolver into its checks; this test would not.
+//
+// Built-in DefaultPlans window for openai-codex: 300 minutes (Session, 2%).
+// Registry override used here: 10080 minutes (Weekly, 4%). The fixture's two
+// windows therefore select different headlines under the two values, and the
+// doctor check surfaces the headline as the quota percentage in its Details.
+// The no-override half is included as a contrast pair through the same doctor
+// entry point: an empty config dir must fall back to the built-in headline.
+func TestDoctorCheckCodexProberUsesRegistryWindowOverride(t *testing.T) {
+	const builtinMinutes = 300    // DefaultPlans()["openai-codex"].WindowMinutes
+	const registryMinutes = 10080 // registry override below; deliberately != built-in
+	if got := quota.DefaultPlans()["openai-codex"].WindowMinutes; got != builtinMinutes {
+		t.Fatalf("built-in openai-codex window = %d, want %d", got, builtinMinutes)
+	}
+
+	report := `{"version":1,"entries":[{"id":"openai","metrics":[` +
+		`{"label":"Session","percent":2,"value":"2%","detail":"Resets in 4h 09m","window_secs":18000},` +
+		`{"label":"Weekly","percent":4,"value":"4%","reset_at":"2026-10-26T00:00:00Z","window_secs":604800}` +
+		`]}]}`
+	reportPath := filepath.Join(t.TempDir(), "usage.json")
+	if err := os.WriteFile(reportPath, []byte(report), 0600); err != nil {
+		t.Fatalf("write report: %v", err)
+	}
+	binDir := t.TempDir()
+	stub := "#!/bin/sh\ncat " + reportPath + "\n"
+	if err := os.WriteFile(filepath.Join(binDir, "ai-usagebar"), []byte(stub), 0700); err != nil {
+		t.Fatalf("write ai-usagebar stub: %v", err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	// Registry override at the path doctorWindowResolver loads via
+	// quota.NewRegistry("") (DefaultConfigPath under TOKENBADGER_DB_DIR).
+	overrideDir := t.TempDir()
+	cfg := `{"plans":{"openai-codex":{"enabled":true,"window_minutes":10080}}}`
+	if err := os.WriteFile(filepath.Join(overrideDir, "quota_config.json"), []byte(cfg), 0600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	t.Setenv("TOKENBADGER_DB_DIR", overrideDir)
+	if resolver := doctorWindowResolver(); resolver == nil || resolver("openai-codex") != registryMinutes {
+		t.Fatalf("doctorWindowResolver with override = %v, want resolver returning %d", resolver, registryMinutes)
+	}
+	result := checkCodexProber()
+	if result.Name != "OpenAI Codex Prober" {
+		t.Fatalf("doctor check name = %q, want OpenAI Codex Prober", result.Name)
+	}
+	if !strings.Contains(result.Details, "quota: 4.0%") {
+		t.Errorf("doctor headline with registry window %dm = %q, want quota: 4.0%% (Weekly)", registryMinutes, result.Details)
+	}
+
+	// Contrast: same doctor entry point with no override falls back to the
+	// built-in 300m Session headline (2%).
+	t.Setenv("TOKENBADGER_DB_DIR", t.TempDir())
+	if resolver := doctorWindowResolver(); resolver == nil || resolver("openai-codex") != builtinMinutes {
+		t.Fatalf("doctorWindowResolver without override = %v, want resolver returning %d", resolver, builtinMinutes)
+	}
+	result = checkCodexProber()
+	if !strings.Contains(result.Details, "quota: 2.0%") {
+		t.Errorf("doctor headline with built-in window %dm = %q, want quota: 2.0%% (Session)", builtinMinutes, result.Details)
+	}
+}
+
+// TestDoctorCheckMetamuseProberUsesRegistryWindowOverride is the Metamuse
+// counterpart of TestDoctorCheckCodexProberUsesRegistryWindowOverride. It
+// exercises the actual doctor entry point (checkMetamuseProber ->
+// doctorWindowResolver -> quota.NewDefaultProber), which the Codex test
+// cannot cover: the resolver is plan-keyed and the prober matches a
+// different ai-usagebar entry (id "metamuse", canonicalized to
+// metamuse-coder), so wiring or matching regressions specific to
+// metamuse-coder would pass the Codex test while breaking this one. The
+// no-override contrast is repeated through this entry point for the same
+// reason: the Codex contrast only proves the shared resolver's fallback
+// when queried for openai-codex, not for metamuse-coder.
+//
+// Built-in DefaultPlans window for metamuse-coder: 300 minutes (Session,
+// 11%) — the same 300 as openai-codex, verified below against DefaultPlans.
+// Registry override used here: 10080 minutes (Weekly, 23%). The fixture's
+// two windows therefore select different headlines under the two values,
+// and the doctor check surfaces the headline as the quota percentage in
+// its Details.
+func TestDoctorCheckMetamuseProberUsesRegistryWindowOverride(t *testing.T) {
+	const builtinMinutes = 300    // DefaultPlans()["metamuse-coder"].WindowMinutes
+	const registryMinutes = 10080 // registry override below; deliberately != built-in
+	if got := quota.DefaultPlans()["metamuse-coder"].WindowMinutes; got != builtinMinutes {
+		t.Fatalf("built-in metamuse-coder window = %d, want %d", got, builtinMinutes)
+	}
+
+	report := `{"version":1,"entries":[{"id":"metamuse","metrics":[` +
+		`{"label":"Session","percent":11,"value":"11%","detail":"Resets in 4h 09m","window_secs":18000},` +
+		`{"label":"Weekly","percent":23,"value":"23%","reset_at":"2026-10-26T00:00:00Z","window_secs":604800}` +
+		`]}]}`
+	reportPath := filepath.Join(t.TempDir(), "usage.json")
+	if err := os.WriteFile(reportPath, []byte(report), 0600); err != nil {
+		t.Fatalf("write report: %v", err)
+	}
+	binDir := t.TempDir()
+	stub := "#!/bin/sh\ncat " + reportPath + "\n"
+	if err := os.WriteFile(filepath.Join(binDir, "ai-usagebar"), []byte(stub), 0700); err != nil {
+		t.Fatalf("write ai-usagebar stub: %v", err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	// Registry override at the path doctorWindowResolver loads via
+	// quota.NewRegistry("") (DefaultConfigPath under TOKENBADGER_DB_DIR).
+	overrideDir := t.TempDir()
+	cfg := `{"plans":{"metamuse-coder":{"enabled":true,"window_minutes":10080}}}`
+	if err := os.WriteFile(filepath.Join(overrideDir, "quota_config.json"), []byte(cfg), 0600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	t.Setenv("TOKENBADGER_DB_DIR", overrideDir)
+	if resolver := doctorWindowResolver(); resolver == nil || resolver("metamuse-coder") != registryMinutes {
+		t.Fatalf("doctorWindowResolver with override = %v, want resolver returning %d", resolver, registryMinutes)
+	}
+	result := checkMetamuseProber(t.TempDir())
+	if result.Name != "Meta Muse Coder Prober" {
+		t.Fatalf("doctor check name = %q, want Meta Muse Coder Prober", result.Name)
+	}
+	if !strings.Contains(result.Details, "quota: 23.0%") {
+		t.Errorf("doctor headline with registry window %dm = %q, want quota: 23.0%% (Weekly)", registryMinutes, result.Details)
+	}
+
+	// Contrast: same doctor entry point with no override falls back to the
+	// built-in 300m Session headline (11%).
+	t.Setenv("TOKENBADGER_DB_DIR", t.TempDir())
+	if resolver := doctorWindowResolver(); resolver == nil || resolver("metamuse-coder") != builtinMinutes {
+		t.Fatalf("doctorWindowResolver without override = %v, want resolver returning %d", resolver, builtinMinutes)
+	}
+	result = checkMetamuseProber(t.TempDir())
+	if !strings.Contains(result.Details, "quota: 11.0%") {
+		t.Errorf("doctor headline with built-in window %dm = %q, want quota: 11.0%% (Session)", builtinMinutes, result.Details)
+	}
+}
+
+func writeDoctorTelemetryRow(t *testing.T, path, ts string) {
+	t.Helper()
+	row := `{"plan":"openai-codex","timestamp":"` + ts + `","used_percent":40.0,"source":"test"}` + "\n"
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	if err != nil {
+		t.Fatalf("open telemetry: %v", err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(row); err != nil {
+		t.Fatalf("write telemetry: %v", err)
+	}
+}
+
+// A telemetry log with an 8h outage must downgrade the readiness check to
+// WARN instead of reporting a healthy log; a tight log stays PASS.
+func TestDoctorTelemetryLogSurfacesGaps(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "quota_telemetry.jsonl")
+	writeDoctorTelemetryRow(t, path, "2026-10-10T00:00:00Z")
+	writeDoctorTelemetryRow(t, path, "2026-10-10T00:00:30Z")
+
+	if got := checkTelemetryLogs(dir); got.RawCode != StatusPass {
+		t.Fatalf("tight log check = %v (%s), want PASS", got.RawCode, got.Details)
+	}
+
+	writeDoctorTelemetryRow(t, path, "2026-10-10T08:00:00Z")
+	got := checkTelemetryLogs(dir)
+	if got.RawCode != StatusWarn {
+		t.Fatalf("gapped log check = %v (%s), want WARN", got.RawCode, got.Details)
+	}
+	if !strings.Contains(got.Details, "telemetry gap") {
+		t.Fatalf("WARN details must name the telemetry gap: %q", got.Details)
+	}
+	if got.Remedy == "" {
+		t.Fatalf("WARN must carry a remedy")
+	}
+}
+
+// A live probe that returned the no-reading sentinel must not be reported as a
+// measured 0.0% quota; a genuine 0% keeps its number.
+func TestDoctorQuotaTextRendersNoReadingSentinel(t *testing.T) {
+	sentinel := &quota.QuotaSnapshot{Plan: "openai-codex", Timestamp: time.Now().UTC(), UsedPercent: 0, Source: "ai-usagebar", RawText: "\u26a0"}
+	if got := doctorQuotaText(sentinel); got != "no reading ⚠" {
+		t.Errorf("sentinel quota text = %q, want the no-reading marker", got)
+	}
+	reported := &quota.QuotaSnapshot{Plan: "antigravity", Timestamp: time.Now().UTC(), UsedPercent: 0, WindowMinutes: 300, Source: "ai-usagebar"}
+	if got := doctorQuotaText(reported); got != "0.0%" {
+		t.Errorf("reported 0%% quota text = %q, want 0.0%%", got)
+	}
+	// A non-glyph row with no window identity is a no-reading on ingest, so
+	// doctor must not present its bare percent as a measurement either.
+	identityless := &quota.QuotaSnapshot{Plan: "deepseek", Timestamp: time.Now().UTC(), UsedPercent: 40, Source: "ai-usagebar"}
+	if got := doctorQuotaText(identityless); got != "no reading ⚠" {
+		t.Errorf("identity-less quota text = %q, want the no-reading marker", got)
+	}
+}

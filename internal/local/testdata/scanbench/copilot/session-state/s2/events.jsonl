@@ -1,0 +1,1 @@
+{"type":"session.shutdown","timestamp":"2026-09-23T01:00:00Z","data":{"totalPremiumRequests":1,"modelMetrics":{"m":{"usage":{"inputTokens":50,"outputTokens":60,"cacheReadTokens":5,"cacheWriteTokens":2}}}}}

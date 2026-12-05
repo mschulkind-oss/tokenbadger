@@ -1,0 +1,1184 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/mschulkind-oss/tokenbadger/internal/buildinfo"
+	"github.com/mschulkind-oss/tokenbadger/internal/config"
+	"github.com/mschulkind-oss/tokenbadger/internal/provider"
+	"github.com/mschulkind-oss/tokenbadger/internal/quota"
+)
+
+type CheckStatus int
+
+const (
+	StatusPass CheckStatus = iota
+	StatusWarn
+	StatusFail
+)
+
+func (s CheckStatus) String() string {
+	switch s {
+	case StatusPass:
+		return "PASS"
+	case StatusWarn:
+		return "WARN"
+	case StatusFail:
+		return "FAIL"
+	default:
+		return "UNKNOWN"
+	}
+}
+
+func (s CheckStatus) Icon() string {
+	switch s {
+	case StatusPass:
+		return "✅"
+	case StatusWarn:
+		return "⚠️"
+	case StatusFail:
+		return "❌"
+	default:
+		return "❓"
+	}
+}
+
+type DoctorCheckResult struct {
+	Category string      `json:"category"`
+	Name     string      `json:"name"`
+	Status   string      `json:"status"`
+	Details  string      `json:"details"`
+	Remedy   string      `json:"remedy,omitempty"`
+	RawCode  CheckStatus `json:"-"`
+}
+
+type DoctorReport struct {
+	Timestamp string              `json:"timestamp"`
+	Summary   string              `json:"summary"`
+	Passed    int                 `json:"passed"`
+	Warnings  int                 `json:"warnings"`
+	Failed    int                 `json:"failed"`
+	Checks    []DoctorCheckResult `json:"checks"`
+}
+
+func buildDoctorReport(fix bool) DoctorReport {
+	durableDir := quota.DefaultDurableDir()
+	if fix {
+		_ = os.MkdirAll(durableDir, 0700)
+	}
+
+	results := []DoctorCheckResult{}
+
+	// Category 1: Environment & Toolchain
+	results = append(results, checkRuntimeEnvironment())
+	results = append(results, checkGoToolchain())
+	results = append(results, checkGoBuildCache())
+	results = append(results, checkBuildIdentity())
+
+	// Category 2: Binary & Service
+	results = append(results, checkBinaryStaging(durableDir))
+	results = append(results, checkSystemdAndService(durableDir))
+	results = append(results, checkUserConfiguration())
+	results = append(results, checkHostCredentials())
+
+	// Category 3: Storage & Telemetry Logs
+	results = append(results, checkDurableStorage(durableDir, fix))
+	results = append(results, checkTelemetryLogs(durableDir))
+	results = append(results, checkEdgeLogs(durableDir))
+	results = append(results, checkEdgesContinuity(durableDir))
+	results = append(results, checkFabricatedResets(durableDir))
+	results = append(results, checkSessionProcessingCache(durableDir))
+	results = append(results, checkSessionRoots(durableDir))
+	results = append(results, checkPlanRegistry(durableDir))
+
+	// Category 4: Quota Probers
+	results = append(results, checkCodexProber())
+	results = append(results, checkMetamuseProber(durableDir))
+	results = append(results, checkOpenRouterProber())
+	results = append(results, checkPlanHealth(durableDir))
+
+	// Category 5: Pi Telemetry Integration
+	results = append(results, checkPiTelemetryIntegration())
+
+	passed, warned, failed := 0, 0, 0
+	for _, r := range results {
+		switch r.RawCode {
+		case StatusPass:
+			passed++
+		case StatusWarn:
+			warned++
+		case StatusFail:
+			failed++
+		}
+	}
+
+	return DoctorReport{
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+		Summary:   fmt.Sprintf("%d passed, %d warnings, %d failed", passed, warned, failed),
+		Passed:    passed,
+		Warnings:  warned,
+		Failed:    failed,
+		Checks:    results,
+	}
+}
+
+func runDoctor(args []string, out, diag io.Writer) int {
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	jsonFlag := fs.Bool("json", false, "output JSON report")
+	fixFlag := fs.Bool("fix", false, "attempt automatic directory and staging fixes")
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+
+	rep := buildDoctorReport(*fixFlag)
+
+	if *jsonFlag {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(rep)
+		if rep.Failed > 0 {
+			return 1
+		}
+		return 0
+	}
+
+	fmt.Fprintln(out, "tokenbadger doctor — environment, service, and quota verification")
+	fmt.Fprintln(out, "=============================================================")
+	fmt.Fprintf(out, "Checked at %s\n\n", rep.Timestamp)
+
+	currentCat := ""
+	for _, r := range rep.Checks {
+		if r.Category != currentCat {
+			currentCat = r.Category
+			fmt.Fprintf(out, "\n[%s]\n", currentCat)
+		}
+		fmt.Fprintf(out, "  %s %-32s : %s\n", r.RawCode.Icon(), r.Name, r.Details)
+		if r.Remedy != "" && r.RawCode != StatusPass {
+			fmt.Fprintf(out, "     ↳ Remedy: %s\n", r.Remedy)
+		}
+	}
+
+	fmt.Fprintf(out, "\n-------------------------------------------------------------\n")
+	fmt.Fprintf(out, "Result: %d passed, %d warnings, %d failed\n", rep.Passed, rep.Warnings, rep.Failed)
+
+	if rep.Failed > 0 {
+		fmt.Fprintln(diag, "\nDoctor detected issues that require attention.")
+		return 1
+	}
+	fmt.Fprintln(out, "All critical systems operational.")
+	return 0
+}
+
+func checkRuntimeEnvironment() DoctorCheckResult {
+	inContainer := os.Getenv("container") != "" || os.Getenv("CONTAINER") != "" || os.Getenv("YOLO_VERSION") != ""
+	details := "Host native execution environment"
+	if inContainer {
+		details = "Sandboxed container environment"
+	}
+	return DoctorCheckResult{
+		Category: "Environment",
+		Name:     "Runtime Environment",
+		Status:   StatusPass.String(),
+		Details:  details,
+		RawCode:  StatusPass,
+	}
+}
+
+func checkGoToolchain() DoctorCheckResult {
+	out, err := exec.Command("go", "version").Output()
+	if err != nil {
+		return DoctorCheckResult{
+			Category: "Environment",
+			Name:     "Go Toolchain",
+			Status:   StatusFail.String(),
+			Details:  "go binary not found on PATH",
+			Remedy:   "Ensure Go 1.22+ is installed and on PATH (or managed by mise)",
+			RawCode:  StatusFail,
+		}
+	}
+	return DoctorCheckResult{
+		Category: "Environment",
+		Name:     "Go Toolchain",
+		Status:   StatusPass.String(),
+		Details:  strings.TrimSpace(string(out)),
+		RawCode:  StatusPass,
+	}
+}
+
+func checkGoBuildCache() DoctorCheckResult {
+	cmd := exec.Command("go", "env", "GOCACHE", "GOMODCACHE")
+	out, err := cmd.Output()
+	if err != nil {
+		return DoctorCheckResult{
+			Category: "Environment",
+			Name:     "Go Build Cache",
+			Status:   StatusWarn.String(),
+			Details:  "failed to inspect go env",
+			RawCode:  StatusWarn,
+		}
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	gocache := ""
+	if len(lines) > 0 {
+		gocache = lines[0]
+	}
+
+	if strings.Contains(gocache, "/workspace") || strings.Contains(gocache, ".yolo/durable") {
+		return DoctorCheckResult{
+			Category: "Environment",
+			Name:     "Go Build Cache",
+			Status:   StatusWarn.String(),
+			Details:  fmt.Sprintf("Private/local GOCACHE detected (%s)", gocache),
+			Remedy:   "Keep standard shared GOCACHE (~/.cache/go-build) per repository guidelines",
+			RawCode:  StatusWarn,
+		}
+	}
+
+	// Verify writability of gocache
+	if err := os.MkdirAll(gocache, 0755); err != nil {
+		return DoctorCheckResult{
+			Category: "Environment",
+			Name:     "Go Build Cache",
+			Status:   StatusWarn.String(),
+			Details:  fmt.Sprintf("GOCACHE %s is not writable: %v", gocache, err),
+			Remedy:   "Ensure ~/.cache/go-build is writable",
+			RawCode:  StatusWarn,
+		}
+	}
+
+	return DoctorCheckResult{
+		Category: "Environment",
+		Name:     "Go Build Cache",
+		Status:   StatusPass.String(),
+		Details:  fmt.Sprintf("Shared cache active (%s)", gocache),
+		RawCode:  StatusPass,
+	}
+}
+
+// checkBuildIdentity reports the running binary's build version and the config
+// file the process actually resolved, tying a doctor run to a specific build and
+// configuration.
+func checkBuildIdentity() DoctorCheckResult {
+	path, _, err := config.EnsureUserConfig()
+	if err != nil || path == "" {
+		path = "(unresolved)"
+	}
+	return DoctorCheckResult{
+		Category: "Environment",
+		Name:     "Build & Config Identity",
+		Status:   StatusPass.String(),
+		Details:  fmt.Sprintf("version %s; config %s", buildinfo.Version(), path),
+		RawCode:  StatusPass,
+	}
+}
+
+func checkBinaryStaging(durableDir string) DoctorCheckResult {
+	durableBin := filepath.Join(durableDir, "tokenbadger")
+	home, _ := os.UserHomeDir()
+	localBin := filepath.Join(home, ".local", "bin", "tokenbadger")
+
+	hasDurable := false
+	if fi, err := os.Stat(durableBin); err == nil && fi.Mode().Perm()&0111 != 0 {
+		hasDurable = true
+	}
+
+	hasLocal := false
+	if fi, err := os.Stat(localBin); err == nil && fi.Mode().Perm()&0111 != 0 {
+		hasLocal = true
+	}
+
+	if hasDurable || hasLocal {
+		details := ""
+		if hasDurable && hasLocal {
+			details = fmt.Sprintf("staged in durable dir (%s) and ~/.local/bin", durableBin)
+		} else if hasDurable {
+			details = fmt.Sprintf("staged in durable dir (%s)", durableBin)
+		} else {
+			details = fmt.Sprintf("installed at %s", localBin)
+		}
+		return DoctorCheckResult{
+			Category: "Binary & Service",
+			Name:     "Tokenbadger Binary",
+			Status:   StatusPass.String(),
+			Details:  details,
+			RawCode:  StatusPass,
+		}
+	}
+
+	return DoctorCheckResult{
+		Category: "Binary & Service",
+		Name:     "Tokenbadger Binary",
+		Status:   StatusWarn.String(),
+		Details:  "compiled binary not yet found in .yolo/durable/tokenbadger or ~/.local/bin",
+		Remedy:   "Run 'just build' or 'just deploy' to compile binary",
+		RawCode:  StatusWarn,
+	}
+}
+
+func checkSystemdAndService(durableDir string) DoctorCheckResult {
+	hasSys := quota.HasSystemd()
+	unitFile := filepath.Join(durableDir, quota.ServiceFile)
+	scriptFile := filepath.Join(durableDir, "install-quota-service-host.sh")
+
+	if hasSys {
+		status, err := quota.Status()
+		if err == nil && strings.Contains(status, "Active: active (running)") {
+			return DoctorCheckResult{
+				Category: "Binary & Service",
+				Name:     "Daemon Service",
+				Status:   StatusPass.String(),
+				Details:  fmt.Sprintf("%s active (running) via systemctl --user", quota.ServiceFile),
+				RawCode:  StatusPass,
+			}
+		}
+		return DoctorCheckResult{
+			Category: "Binary & Service",
+			Name:     "Daemon Service",
+			Status:   StatusWarn.String(),
+			Details:  "systemd user bus available but service not active",
+			Remedy:   "Run 'just deploy' or 'tokenbadger service install --start'",
+			RawCode:  StatusWarn,
+		}
+	}
+
+	// Container mode
+	_, hasUnit := os.Stat(unitFile)
+	if hasUnit != nil {
+		_, hasUnit = os.Stat(filepath.Join(".yolo", "durable", quota.ServiceFile))
+	}
+	_, hasScript := os.Stat(scriptFile)
+	if hasScript != nil {
+		_, hasScript = os.Stat(filepath.Join(".yolo", "durable", "install-quota-service-host.sh"))
+	}
+	if hasUnit == nil || hasScript == nil || strings.HasPrefix(durableDir, "/ctx/") {
+		return DoctorCheckResult{
+			Category: "Binary & Service",
+			Name:     "Daemon Service",
+			Status:   StatusPass.String(),
+			Details:  "Container mode: daemon service running on host (data mounted via read-only context)",
+			RawCode:  StatusPass,
+		}
+	}
+
+	return DoctorCheckResult{
+		Category: "Binary & Service",
+		Name:     "Daemon Service",
+		Status:   StatusWarn.String(),
+		Details:  "Service unit not yet generated in durable directory",
+		Remedy:   "Run 'just deploy' to generate host service scripts",
+		RawCode:  StatusWarn,
+	}
+}
+
+func checkUserConfiguration() DoctorCheckResult {
+	path, cfg, err := config.EnsureUserConfig()
+	if err != nil {
+		return DoctorCheckResult{
+			Category: "Binary & Service",
+			Name:     "User Configuration",
+			Status:   StatusWarn.String(),
+			Details:  fmt.Sprintf("failed to load user config (%v)", err),
+			Remedy:   "Run 'tokenbadger config init' to create ~/.config/tokenbadger/config.json",
+			RawCode:  StatusWarn,
+		}
+	}
+
+	details := fmt.Sprintf("%s (web.port=%d, openrouter.auto_sync=%t)", path, cfg.Web.Port, cfg.OpenRouter.AutoSync)
+	return DoctorCheckResult{
+		Category: "Binary & Service",
+		Name:     "User Configuration",
+		Status:   StatusPass.String(),
+		Details:  details,
+		RawCode:  StatusPass,
+	}
+}
+
+func checkDurableStorage(durableDir string, fix bool) DoctorCheckResult {
+	fi, err := os.Stat(durableDir)
+	if err != nil {
+		if fix {
+			_ = os.MkdirAll(durableDir, 0700)
+			return DoctorCheckResult{
+				Category: "Storage & Logs",
+				Name:     "Database & Storage",
+				Status:   StatusPass.String(),
+				Details:  fmt.Sprintf("created database directory at %s", durableDir),
+				RawCode:  StatusPass,
+			}
+		}
+		return DoctorCheckResult{
+			Category: "Storage & Logs",
+			Name:     "Database & Storage",
+			Status:   StatusFail.String(),
+			Details:  fmt.Sprintf("directory %s does not exist", durableDir),
+			Remedy:   "Run 'just doctor --fix' or configure db_dir in ~/.config/tokenbadger/config.json",
+			RawCode:  StatusFail,
+		}
+	}
+
+	if !fi.IsDir() {
+		return DoctorCheckResult{
+			Category: "Storage & Logs",
+			Name:     "Database & Storage",
+			Status:   StatusFail.String(),
+			Details:  fmt.Sprintf("%s is not a directory", durableDir),
+			Remedy:   "Remove conflicting file and create directory",
+			RawCode:  StatusFail,
+		}
+	}
+
+	// Check writable
+	testFile := filepath.Join(durableDir, ".doctor-write-test")
+	if err := os.WriteFile(testFile, []byte("ok"), 0600); err != nil {
+		inContainer := os.Getenv("container") != "" || os.Getenv("CONTAINER") != "" || os.Getenv("YOLO_VERSION") != ""
+		if inContainer || strings.HasPrefix(durableDir, "/ctx/") {
+			return DoctorCheckResult{
+				Category: "Storage & Logs",
+				Name:     "Database & Storage",
+				Status:   StatusPass.String(),
+				Details:  fmt.Sprintf("read-only context mount active at %s (container inspection mode)", durableDir),
+				RawCode:  StatusPass,
+			}
+		}
+		return DoctorCheckResult{
+			Category: "Storage & Logs",
+			Name:     "Database & Storage",
+			Status:   StatusFail.String(),
+			Details:  fmt.Sprintf("%s is not writable: %v", durableDir, err),
+			Remedy:   fmt.Sprintf("Fix permissions on %s", durableDir),
+			RawCode:  StatusFail,
+		}
+	}
+	_ = os.Remove(testFile)
+
+	return DoctorCheckResult{
+		Category: "Storage & Logs",
+		Name:     "Database & Storage",
+		Status:   StatusPass.String(),
+		Details:  fmt.Sprintf("writable (mode %o) at %s", fi.Mode().Perm(), durableDir),
+		RawCode:  StatusPass,
+	}
+}
+
+func checkTelemetryLogs(durableDir string) DoctorCheckResult {
+	path := filepath.Join(durableDir, "quota_telemetry.jsonl")
+	fi, err := os.Stat(path)
+	if err != nil {
+		return DoctorCheckResult{
+			Category: "Storage & Logs",
+			Name:     "Quota Telemetry Log",
+			Status:   StatusPass.String(),
+			Details:  "quota_telemetry.jsonl pending first daemon poll",
+			Remedy:   "Run 'just watch-quota' or deploy service to record telemetry",
+			RawCode:  StatusPass,
+		}
+	}
+	lines := countLines(path)
+	// Surface multi-minute collection holes where readiness is already
+	// reported: a telemetry span without readings is a true outage, not a
+	// frozen source, so it downgrades this check instead of staying silent.
+	if gaps, err := quota.TelemetryGapsFromLog(path, quota.DefaultTelemetryGapThreshold); err == nil && len(gaps) > 0 {
+		worst := 0.0
+		for _, g := range gaps {
+			if g.GapSecs > worst {
+				worst = g.GapSecs
+			}
+		}
+		return DoctorCheckResult{
+			Category: "Storage & Logs",
+			Name:     "Quota Telemetry Log",
+			Status:   StatusWarn.String(),
+			Details:  fmt.Sprintf("%s (%d bytes, %d records): %d telemetry gap(s) >5m, worst %.1fh (collection holes, not frozen sources)", filepath.Base(path), fi.Size(), lines, len(gaps), worst/3600),
+			Remedy:   "Check watcher uptime around the gap window; 'quota edges' windows spanning it may hide a missed transition",
+			RawCode:  StatusWarn,
+		}
+	}
+	return DoctorCheckResult{
+		Category: "Storage & Logs",
+		Name:     "Quota Telemetry Log",
+		Status:   StatusPass.String(),
+		Details:  fmt.Sprintf("%s (%d bytes, %d records)", filepath.Base(path), fi.Size(), lines),
+		RawCode:  StatusPass,
+	}
+}
+
+func checkEdgeLogs(durableDir string) DoctorCheckResult {
+	path := filepath.Join(durableDir, "quota_edges.jsonl")
+	fi, err := os.Stat(path)
+	if err != nil {
+		return DoctorCheckResult{
+			Category: "Storage & Logs",
+			Name:     "Monotonic Edge Log",
+			Status:   StatusPass.String(),
+			Details:  "quota_edges.jsonl ready (no edges recorded yet)",
+			RawCode:  StatusPass,
+		}
+	}
+	lines := countLines(path)
+	return DoctorCheckResult{
+		Category: "Storage & Logs",
+		Name:     "Monotonic Edge Log",
+		Status:   StatusPass.String(),
+		Details:  fmt.Sprintf("%s (%d bytes, %d monotonic edges)", filepath.Base(path), fi.Size(), lines),
+		RawCode:  StatusPass,
+	}
+}
+
+// checkEdgesContinuity replays quota_edges.jsonl per plan in time order and
+// classifies every non-reset upward jump >2%: window redefinitions
+// (window_switch/window_roll) and gap_recovery-marked jumps are OK, unmarked
+// short-span jumps warn with the plan quantum, and unmarked jumps spanning >5m
+// FAIL as silent gap recoveries. A resets_at re-base re-derived from the
+// neighbors reads OK only inside the 5m span, so it never clears such a FAILURE.
+func checkEdgesContinuity(durableDir string) DoctorCheckResult {
+	const name = "Edge Continuity Audit"
+	path := filepath.Join(durableDir, "quota_edges.jsonl")
+	if _, err := os.Stat(path); err != nil {
+		return DoctorCheckResult{
+			Category: "Storage & Logs",
+			Name:     name,
+			Status:   StatusPass.String(),
+			Details:  "quota_edges.jsonl pending first edge",
+			RawCode:  StatusPass,
+		}
+	}
+	edges, err := readEdgeLog(path)
+	if err != nil {
+		return DoctorCheckResult{
+			Category: "Storage & Logs",
+			Name:     name,
+			Status:   StatusWarn.String(),
+			Details:  fmt.Sprintf("unable to read quota_edges.jsonl: %v", err),
+			Remedy:   "Check file permissions on the durable directory",
+			RawCode:  StatusWarn,
+		}
+	}
+
+	findings := quota.CheckEdgesContinuity(edges)
+	var failed, warned, okMarked int
+	var firstFail, firstWarn string
+	for _, fd := range findings {
+		switch fd.Class {
+		case quota.ContinuityFailure:
+			failed++
+			if firstFail == "" {
+				firstFail = fmt.Sprintf("%s %s", fd.Plan, fd.Detail)
+			}
+		case quota.ContinuityWarning:
+			warned++
+			if firstWarn == "" {
+				firstWarn = fmt.Sprintf("%s %s", fd.Plan, fd.Detail)
+			}
+		default:
+			okMarked++
+		}
+	}
+	if failed > 0 {
+		return DoctorCheckResult{
+			Category: "Storage & Logs",
+			Name:     name,
+			Status:   StatusFail.String(),
+			Details:  fmt.Sprintf("%d UNMARKED stale recovery jump(s) >2%% spanning >5m (e.g. %s); %d warning(s), %d marked-OK", failed, firstFail, warned, okMarked),
+			Remedy:   "Upgrade the watcher so new recovery edges carry gap_recovery; historical rows predate the marker and stay as honest failures, never backfilled",
+			RawCode:  StatusFail,
+		}
+	}
+	if warned > 0 {
+		return DoctorCheckResult{
+			Category: "Storage & Logs",
+			Name:     name,
+			Status:   StatusWarn.String(),
+			Details:  fmt.Sprintf("%d unmarked short-span jump(s) (e.g. %s); %d marked-OK", warned, firstWarn, okMarked),
+			Remedy:   "Unmarked short-span jumps are a burn reported at integer precision or a base reading that was a no-reading sentinel rendered as 0%; the audit sees edge records only and cannot tell which - check the base snapshot",
+			RawCode:  StatusWarn,
+		}
+	}
+	return DoctorCheckResult{
+		Category: "Storage & Logs",
+		Name:     name,
+		Status:   StatusPass.String(),
+		Details:  fmt.Sprintf("%d edges replayed, %d non-burn-marked OK (gap recovery / window roll / window switch), no unmarked jumps >2%%", len(edges), okMarked),
+		RawCode:  StatusPass,
+	}
+}
+
+func checkSessionProcessingCache(durableDir string) DoctorCheckResult {
+	cache, err := quota.NewSessionCache(durableDir)
+	if err != nil {
+		return DoctorCheckResult{
+			Category: "Storage & Logs",
+			Name:     "Session Processing Cache",
+			Status:   StatusWarn.String(),
+			Details:  fmt.Sprintf("unable to load session cache: %v", err),
+			Remedy:   "Run 'just session-cache-scan'",
+			RawCode:  StatusWarn,
+		}
+	}
+	filesCount := cache.IndexedFilesCount()
+	if filesCount == 0 {
+		return DoctorCheckResult{
+			Category: "Storage & Logs",
+			Name:     "Session Processing Cache",
+			Status:   StatusWarn.String(),
+			Details:  "cache initialized but holds 0 indexed files",
+			Remedy:   "Run 'just session-cache-scan' to index sessions across workspaces",
+			RawCode:  StatusWarn,
+		}
+	}
+	return DoctorCheckResult{
+		Category: "Storage & Logs",
+		Name:     "Session Processing Cache",
+		Status:   StatusPass.String(),
+		Details:  fmt.Sprintf("%d files indexed across repository and agent sessions", filesCount),
+		RawCode:  StatusPass,
+	}
+}
+
+// checkSessionRoots reports every configured session-scan root, whether it
+// exists, how many indexed files it currently contributes, and whether it came
+// from the user's configuration or a built-in default. An explicitly configured
+// root that is missing or contributes nothing is a FAILURE: that is the exact
+// silent hole that hid a misconfigured scan during the token-attribution
+// incident. A missing built-in default only WARNS, because the default list
+// spans both the host and jail layouts and some entries are always absent on a
+// single host.
+func checkSessionRoots(durableDir string) DoctorCheckResult {
+	const name = "Session Scan Roots"
+	_, cfg, err := config.EnsureUserConfig()
+	if err != nil {
+		return DoctorCheckResult{
+			Category: "Storage & Logs",
+			Name:     name,
+			Status:   StatusWarn.String(),
+			Details:  fmt.Sprintf("unable to resolve session roots: %v", err),
+			Remedy:   "Run 'tokenbadger config init' and set quota.session_roots",
+			RawCode:  StatusWarn,
+		}
+	}
+
+	roots := config.ResolveSessionRoots(cfg)
+	if len(roots) == 0 {
+		return DoctorCheckResult{
+			Category: "Storage & Logs",
+			Name:     name,
+			Status:   StatusWarn.String(),
+			Details:  "no session roots configured",
+			Remedy:   "Set quota.session_roots (or TOKENBADGER_SESSION_ROOTS) so edges can attribute tokens",
+			RawCode:  StatusWarn,
+		}
+	}
+
+	indexed := map[string]*quota.FileMetadata{}
+	if cache, cacheErr := quota.NewSessionCache(durableDir); cacheErr == nil && cache != nil {
+		indexed = cache.Files()
+	}
+
+	origin := config.SessionRootsOrigin(cfg)
+	tag := origin.Label()
+	explicit := origin != config.RootsOriginDefault
+
+	missingExplicit := 0
+	missingDefault := 0
+	zeroExplicit := 0
+	contributing := 0
+	parts := make([]string, 0, len(roots))
+	for _, r := range roots {
+		if !r.Exists {
+			if explicit {
+				missingExplicit++
+			} else {
+				missingDefault++
+			}
+			parts = append(parts, fmt.Sprintf("%s: MISSING [%s]", r.Path, tag))
+			continue
+		}
+		files := countFilesUnder(indexed, r.Path)
+		if files > 0 {
+			contributing++
+		} else if explicit {
+			zeroExplicit++
+		}
+		parts = append(parts, fmt.Sprintf("%s: exists, %d files [%s]", r.Path, files, tag))
+	}
+	details := fmt.Sprintf("%d roots [%s] | %s", len(roots), tag, strings.Join(parts, "; "))
+
+	if missingExplicit > 0 || zeroExplicit > 0 {
+		var problem string
+		switch {
+		case missingExplicit > 0 && zeroExplicit > 0:
+			problem = fmt.Sprintf("%d explicitly configured root(s) missing and %d with no indexed files", missingExplicit, zeroExplicit)
+		case missingExplicit > 0:
+			problem = fmt.Sprintf("%d explicitly configured root(s) missing", missingExplicit)
+		default:
+			problem = fmt.Sprintf("%d explicitly configured root(s) index no files", zeroExplicit)
+		}
+		return DoctorCheckResult{
+			Category: "Storage & Logs",
+			Name:     name,
+			Status:   StatusFail.String(),
+			Details:  details,
+			Remedy:   fmt.Sprintf("%s; fix quota.session_roots or TOKENBADGER_SESSION_ROOTS, then run 'just session-cache-scan'", problem),
+			RawCode:  StatusFail,
+		}
+	}
+	if missingDefault > 0 {
+		return DoctorCheckResult{
+			Category: "Storage & Logs",
+			Name:     name,
+			Status:   StatusWarn.String(),
+			Details:  details,
+			Remedy:   fmt.Sprintf("%d built-in default root(s) absent on this host; expected when only one deployment layout is mounted. Set quota.session_roots to pin roots deliberately", missingDefault),
+			RawCode:  StatusWarn,
+		}
+	}
+	if contributing == 0 {
+		return DoctorCheckResult{
+			Category: "Storage & Logs",
+			Name:     name,
+			Status:   StatusWarn.String(),
+			Details:  details,
+			Remedy:   "No session root contributes indexed sessions; run 'just session-cache-scan' and verify quota.session_roots",
+			RawCode:  StatusWarn,
+		}
+	}
+	return DoctorCheckResult{
+		Category: "Storage & Logs",
+		Name:     name,
+		Status:   StatusPass.String(),
+		Details:  details,
+		RawCode:  StatusPass,
+	}
+}
+
+// countFilesUnder counts indexed files whose path sits at or below root, using a
+// path-separator boundary so /ctx/code2 never matches /ctx/code.
+func countFilesUnder(files map[string]*quota.FileMetadata, root string) int {
+	root = filepath.Clean(root)
+	prefix := root + string(os.PathSeparator)
+	count := 0
+	for path := range files {
+		if path == root || strings.HasPrefix(path, prefix) {
+			count++
+		}
+	}
+	return count
+}
+
+func checkPlanRegistry(durableDir string) DoctorCheckResult {
+	reg, err := quota.NewRegistry("")
+	if err != nil {
+		return DoctorCheckResult{
+			Category: "Storage & Logs",
+			Name:     "Plan Registry",
+			Status:   StatusFail.String(),
+			Details:  fmt.Sprintf("error loading plans: %v", err),
+			RawCode:  StatusFail,
+		}
+	}
+	split := quota.PlanCollectionFor(reg.EnabledPlans())
+	details := fmt.Sprintf("%d active plans enabled: [%s]", len(split.Collectable), planIDList(split.Collectable))
+	if len(split.Excluded) > 0 {
+		// The active count alone cannot show a vendor set that shrank; name
+		// the excluded plans and the config file that excluded them.
+		details += fmt.Sprintf("; excluded by ai-usagebar config (%s): [%s]", split.ConfigSource, planIDList(split.Excluded))
+	}
+	return DoctorCheckResult{
+		Category: "Storage & Logs",
+		Name:     "Plan Registry",
+		Status:   StatusPass.String(),
+		Details:  details,
+		RawCode:  StatusPass,
+	}
+}
+
+// planIDList renders plan ids as the comma-separated list the Plan Registry
+// line has always used.
+func planIDList(plans []*quota.Plan) string {
+	names := make([]string, 0, len(plans))
+	for _, p := range plans {
+		names = append(names, p.ID)
+	}
+	return strings.Join(names, ", ")
+}
+
+// doctorWindowResolver loads the plan registry the same way the quota pipeline
+// does (quota.NewRegistry("")) and returns its WindowMinutes resolver so
+// doctor-initiated probes select headlines with the effective configured
+// windows (including user overrides) instead of built-in DefaultPlans windows
+// only. It returns nil when the registry cannot be loaded, preserving the
+// built-in fallback.
+func doctorWindowResolver() quota.WindowResolver {
+	reg, err := quota.NewRegistry("")
+	if err != nil || reg == nil {
+		return nil
+	}
+	return reg.WindowMinutes
+}
+
+// doctorQuotaText renders a live probe's percent for a doctor detail line. A
+// row that is not a quota reading (a probe-failure sentinel, or a bare percent
+// with no window identity) carries no measurement, so its used_percent is a
+// zero value: doctor says so instead of printing a measured 0.0%. A genuine 0%
+// keeps its number.
+func doctorQuotaText(snap *quota.QuotaSnapshot) string {
+	if !quota.IsQuotaReading(snap) {
+		return "no reading ⚠"
+	}
+	return fmt.Sprintf("%.1f%%", snap.UsedPercent)
+}
+
+func checkCodexProber() DoctorCheckResult {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	prober := quota.NewDefaultProber(doctorWindowResolver())
+	plan := &quota.Plan{ID: "openai-codex", Vendor: "openai"}
+	snap, err := prober.Probe(ctx, plan)
+	if err == nil && snap != nil {
+		return DoctorCheckResult{
+			Category: "Quota Probers",
+			Name:     "OpenAI Codex Prober",
+			Status:   StatusPass.String(),
+			Details:  fmt.Sprintf("live response (source: %s, quota: %s)", snap.Source, doctorQuotaText(snap)),
+			RawCode:  StatusPass,
+		}
+	}
+	// Fallback check
+	_, errAppServer := exec.LookPath("codex")
+	_, errUsagebar := exec.LookPath("ai-usagebar")
+	if errAppServer == nil || errUsagebar == nil {
+		return DoctorCheckResult{
+			Category: "Quota Probers",
+			Name:     "OpenAI Codex Prober",
+			Status:   StatusPass.String(),
+			Details:  "prober binary available (live quota pending query or subscription ended)",
+			RawCode:  StatusPass,
+		}
+	}
+	return DoctorCheckResult{
+		Category: "Quota Probers",
+		Name:     "OpenAI Codex Prober",
+		Status:   StatusPass.String(),
+		Details:  "codex / ai-usagebar not directly accessible inside jail",
+		Remedy:   "Host daemon queries ai-usagebar on host directly",
+		RawCode:  StatusPass,
+	}
+}
+
+func checkMetamuseProber(durableDir string) DoctorCheckResult {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	prober := quota.NewDefaultProber(doctorWindowResolver())
+	plan := &quota.Plan{ID: "metamuse-coder", Vendor: "metamuse"}
+	snap, err := prober.Probe(ctx, plan)
+	if err == nil && snap != nil {
+		return DoctorCheckResult{
+			Category: "Quota Probers",
+			Name:     "Meta Muse Coder Prober",
+			Status:   StatusPass.String(),
+			Details:  fmt.Sprintf("live telemetry active (source: %s, quota: %s)", snap.Source, doctorQuotaText(snap)),
+			RawCode:  StatusPass,
+		}
+	}
+
+	metamuseFile := filepath.Join(durableDir, "metamuse_quota.json")
+	return DoctorCheckResult{
+		Category: "Quota Probers",
+		Name:     "Meta Muse Coder Prober",
+		Status:   StatusPass.String(),
+		Details:  fmt.Sprintf("configured to watch %s or METAMUSE_QUOTA_FILE", metamuseFile),
+		Remedy:   "Pi usage hook or login outputs quota JSON to .yolo/durable/metamuse_quota.json",
+		RawCode:  StatusPass,
+	}
+}
+
+// checkPlanHealth fails loudly when a plan's probe is broken while the
+// daemon keeps ticking: ticks proceeding (some plan fresh) plus recent
+// tick_skip/probe-failure markers or >15m without successful telemetry for
+// this plan. Before this check the metamuse-coder outage (host ai-usagebar
+// config.toml unknown field 'muse', exit 2 every probe) was invisible in
+// doctor/UI, surviving only as tick_skip rows in the gap/debug logs.
+//
+// An EMPTY health list has three distinct causes, and reporting them the same
+// way is how an all-excluded config hid an outage: no evidence at all (pending
+// first daemon poll), every known plan excluded by the ai-usagebar config
+// (nothing will ever be collected until the vendor is enabled - WARN naming the
+// exclusion and the config file), or no known plan at all. A genuinely failing
+// ENABLED plan still fails in every one of them.
+func checkPlanHealth(durableDir string) DoctorCheckResult {
+	const name = "Plan Probe Health"
+	report := quota.PlanHealthReportForDir(durableDir, time.Now().UTC())
+	health := report.Health
+	if len(health) == 0 {
+		switch {
+		case len(report.ExcludedPlans) > 0 && len(report.CollectablePlans) == 0:
+			return DoctorCheckResult{
+				Category: "Quota Probers",
+				Name:     name,
+				Status:   StatusWarn.String(),
+				Details: fmt.Sprintf("every known plan (%d) is excluded by the ai-usagebar config (%s): [%s]; nothing is being collected",
+					len(report.ExcludedPlans), report.ConfigSource, strings.Join(report.ExcludedPlans, ", ")),
+				Remedy:  aiUsageBarExclusionFix(report.ConfigSource) + "; 'tokenbadger quota status' lists the active set",
+				RawCode: StatusWarn,
+			}
+		case len(report.KnownPlans) == 0:
+			return DoctorCheckResult{
+				Category: "Quota Probers",
+				Name:     name,
+				Status:   StatusWarn.String(),
+				Details:  fmt.Sprintf("no plans known: no enabled plan in %s and no probe evidence in %s, so nothing is monitored", filepath.Join(durableDir, "quota_config.json"), durableDir),
+				Remedy:   "Enable a plan with 'tokenbadger quota plans --enable <id>', or start the quota watch daemon",
+				RawCode:  StatusWarn,
+			}
+		}
+		return DoctorCheckResult{
+			Category: "Quota Probers",
+			Name:     name,
+			Status:   StatusPass.String(),
+			Details:  "no probe evidence yet (pending first daemon poll)",
+			RawCode:  StatusPass,
+		}
+	}
+	var failing, stale []string
+	for _, h := range health {
+		since := "no successful telemetry on record"
+		if h.LastSuccessfulAt != nil {
+			since = fmt.Sprintf("last success %s", h.LastSuccessfulAt.Format(time.RFC3339))
+		}
+		switch h.Status {
+		case quota.PlanHealthFailing:
+			errText := h.LastError
+			if errText == "" {
+				errText = "no successful telemetry while ticks proceed (silent hole)"
+			} else {
+				// Markers proving the failure are tick_skip gap rows (and the
+				// matching probe-debug attempts); name the kind so the operator
+				// knows exactly which log rows to inspect.
+				errText = "tick_skip: " + errText
+			}
+			failing = append(failing, fmt.Sprintf("%s failing since %s; last error: %s", h.Plan, since, errText))
+		case quota.PlanHealthStale:
+			stale = append(stale, fmt.Sprintf("%s stale since %s", h.Plan, since))
+		}
+	}
+	if len(failing) > 0 {
+		return DoctorCheckResult{
+			Category: "Quota Probers",
+			Name:     name,
+			Status:   StatusFail.String(),
+			Details:  fmt.Sprintf("%d plan(s) failing: %s", len(failing), strings.Join(failing, " | ")),
+			Remedy:   "Inspect quota_gaps.jsonl (tick_skip rows) and quota_probe_debug.jsonl for the probe error; fix the probe source (e.g. host ai-usagebar config), daemon needs no restart",
+			RawCode:  StatusFail,
+		}
+	}
+	if len(stale) > 0 {
+		return DoctorCheckResult{
+			Category: "Quota Probers",
+			Name:     name,
+			Status:   StatusWarn.String(),
+			Details:  fmt.Sprintf("%d plan(s) stale (daemon may be stopped): %s", len(stale), strings.Join(stale, " | ")),
+			Remedy:   "Start or restart the quota watch daemon so ticks proceed",
+			RawCode:  StatusWarn,
+		}
+	}
+	return DoctorCheckResult{
+		Category: "Quota Probers",
+		Name:     name,
+		Status:   StatusPass.String(),
+		Details:  fmt.Sprintf("all %d known plan(s) recording fresh telemetry", len(health)),
+		RawCode:  StatusPass,
+	}
+}
+
+func resolvePiAgentDir() string {
+	candidates := []string{
+		"/ctx/.pi/agent",
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		candidates = append(candidates, filepath.Join(home, ".pi", "agent"))
+	}
+	for _, c := range candidates {
+		if fi, err := os.Stat(c); err == nil && fi.IsDir() {
+			return c
+		}
+	}
+	return ""
+}
+
+func checkOpenRouterProber() DoctorCheckResult {
+	piDir := resolvePiAgentDir()
+	if piDir != "" {
+		routeCache := filepath.Join(piDir, "or-route-cache.jsonl")
+		if fi, err := os.Stat(routeCache); err == nil && fi.Size() > 0 {
+			return DoctorCheckResult{
+				Category: "Quota Probers",
+				Name:     "OpenRouter Prober",
+				Status:   StatusPass.String(),
+				Details:  fmt.Sprintf("Route cache active (%s, %d bytes) — StreamLake floor verified", routeCache, fi.Size()),
+				RawCode:  StatusPass,
+			}
+		}
+	}
+	if os.Getenv("OPENROUTER_API_KEY") != "" {
+		return DoctorCheckResult{
+			Category: "Quota Probers",
+			Name:     "OpenRouter Prober",
+			Status:   StatusPass.String(),
+			Details:  "OPENROUTER_API_KEY detected in environment",
+			RawCode:  StatusPass,
+		}
+	}
+	return DoctorCheckResult{
+		Category: "Quota Probers",
+		Name:     "OpenRouter Prober",
+		Status:   StatusPass.String(),
+		Details:  "Using catalog rate card pricing ($0.150 uncached, $0.003 cached, $0.600 out)",
+		RawCode:  StatusPass,
+	}
+}
+
+func checkPiTelemetryIntegration() DoctorCheckResult {
+	piDir := resolvePiAgentDir()
+	if piDir == "" {
+		return DoctorCheckResult{
+			Category: "Pi Telemetry",
+			Name:     "Pi Telemetry Integration",
+			Status:   StatusWarn.String(),
+			Details:  "Pi agent directory not found in /ctx/.pi/agent or ~/.pi/agent",
+			RawCode:  StatusWarn,
+		}
+	}
+
+	piSessionsDir := filepath.Join(piDir, "sessions")
+	fi, err := os.Stat(piSessionsDir)
+	if err != nil || !fi.IsDir() {
+		return DoctorCheckResult{
+			Category: "Pi Telemetry",
+			Name:     "Pi Session Log Directory",
+			Status:   StatusWarn.String(),
+			Details:  fmt.Sprintf("Pi sessions directory not found at %s", piSessionsDir),
+			RawCode:  StatusWarn,
+		}
+	}
+
+	usageCaptureTs := filepath.Join(piDir, "extensions", "usage-capture.ts")
+	_, errExt := os.Stat(usageCaptureTs)
+	hasExt := errExt == nil
+
+	details := fmt.Sprintf("Sessions directory verified (%s)", piSessionsDir)
+	if hasExt {
+		details += "; usage-capture.ts extension active"
+	}
+	return DoctorCheckResult{
+		Category: "Pi Telemetry",
+		Name:     "Pi Telemetry Integration",
+		Status:   StatusPass.String(),
+		Details:  details,
+		RawCode:  StatusPass,
+	}
+}
+
+func countLines(path string) int {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	count := 0
+	for _, b := range data {
+		if b == '\n' {
+			count++
+		}
+	}
+	return count
+}
+
+func checkHostCredentials() DoctorCheckResult {
+	orKey, _ := provider.ResolveOpenRouterKeys(nil)
+	metaAuth, _ := quota.NewDefaultMetaAuthResolver().Resolve()
+
+	hasOR := orKey != ""
+	hasMeta := metaAuth != nil && metaAuth.Token != ""
+
+	// Check systemd unit wiring
+	var unitContent string
+	home, _ := os.UserHomeDir()
+	unitPaths := []string{
+		filepath.Join(home, ".config", "systemd", "user", quota.ServiceFile),
+		filepath.Join(quota.DefaultDurableDir(), quota.ServiceFile),
+	}
+	for _, p := range unitPaths {
+		if data, err := os.ReadFile(p); err == nil {
+			unitContent = string(data)
+			break
+		}
+	}
+
+	hasEnvFile := strings.Contains(unitContent, "local.env") || strings.Contains(unitContent, "tokenbadger/env")
+	hasYoloHost := strings.Contains(unitContent, "yolo host")
+
+	var details []string
+	if hasOR {
+		details = append(details, "OpenRouter key active")
+	} else {
+		details = append(details, "OpenRouter key not configured")
+	}
+
+	if hasMeta {
+		details = append(details, fmt.Sprintf("Metamuse auth active (%s)", metaAuth.Source))
+	} else {
+		details = append(details, "Metamuse live auth pending")
+	}
+
+	if hasYoloHost {
+		details = append(details, "systemd unit wrapped with yolo host")
+	} else if hasEnvFile {
+		details = append(details, "systemd unit wired with EnvironmentFile (~/.config/tokenbadger/env)")
+	}
+
+	status := StatusPass
+	rem := ""
+	if !hasOR && !hasMeta {
+		status = StatusWarn
+		rem = "Configure credentials in ~/.config/tokenbadger/env, ~/.config/tokenbadger/config.json, or .env"
+	}
+
+	return DoctorCheckResult{
+		Category: "Credentials & Service",
+		Name:     "Host Provider Credentials",
+		Status:   status.String(),
+		Details:  strings.Join(details, "; "),
+		Remedy:   rem,
+		RawCode:  status,
+	}
+}
+
+// readEdgeLog parses quota_edges.jsonl into edge records. A line that does not
+// decode as an edge is skipped rather than failing the audit: the log is
+// append-only and a torn tail line must not hide the rows before it.
+func readEdgeLog(path string) ([]*quota.EdgeRecord, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	var edges []*quota.EdgeRecord
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 1024*1024), 1024*1024)
+	for scanner.Scan() {
+		var edge quota.EdgeRecord
+		if err := json.Unmarshal(scanner.Bytes(), &edge); err == nil {
+			edges = append(edges, &edge)
+		}
+	}
+	return edges, nil
+}

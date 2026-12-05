@@ -1,0 +1,3168 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "version": 1,
+  "source_dataset": "data/livebench/2026-10-18",
+  "total_models": 51,
+  "models": [
+    {
+      "model": "beam-1.0",
+      "display_name": "beam-1.0",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 58.5,
+      "architect_general_raw": 46.9,
+      "architect_general_eb": 58.5,
+      "architect_general_se": 11.0,
+      "architect_general_ci95": [
+        36.8,
+        80.1
+      ],
+      "architect_general_tier": "Tier 3 (Specialist)",
+      "architect_ux": 52.1,
+      "architect_ux_raw": 34.1,
+      "architect_ux_eb": 52.1,
+      "architect_ux_se": 12.0,
+      "architect_ux_ci95": [
+        28.5,
+        75.6
+      ],
+      "architect_ux_tier": "Tier 4 (Below Threshold)",
+      "implementer_raw": 47.8,
+      "implementer_adjusted": 47.8,
+      "implementer_eb": 42.1,
+      "implementer_se": 10.9,
+      "implementer_ci95": [
+        20.6,
+        63.5
+      ],
+      "implementer_tier": "Tier 4 (Below Threshold)",
+      "confabulation_penalty": 0.0,
+      "scout": 39.3,
+      "scout_raw": 26.2,
+      "scout_eb": 39.3,
+      "scout_se": 8.3,
+      "scout_ci95": [
+        23.1,
+        55.6
+      ],
+      "scout_tier": "Tier 4 (Below Threshold)",
+      "leaf_worker": 89.6,
+      "leaf_worker_raw": 94.8,
+      "leaf_worker_eb": 89.6,
+      "leaf_worker_se": 8.4,
+      "leaf_worker_ci95": [
+        73.2,
+        100.0
+      ],
+      "leaf_worker_tier": "Tier 1 (Lead)",
+      "leaf_blended_cost_per_mtok": null,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": null,
+      "output_price_per_m": null,
+      "cost_per_1k_output": null,
+      "contributor_quota": false,
+      "leaf_rank": 16
+    },
+    {
+      "model": "claude-fable-5",
+      "display_name": "claude-fable-5",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 91.2,
+      "architect_general_raw": 92.5,
+      "architect_general_eb": 91.2,
+      "architect_general_se": 8.3,
+      "architect_general_ci95": [
+        75.0,
+        100.0
+      ],
+      "architect_general_tier": "Tier 1 (Lead)",
+      "architect_ux": 91.8,
+      "architect_ux_raw": 91.9,
+      "architect_ux_eb": 91.8,
+      "architect_ux_se": 8.4,
+      "architect_ux_ci95": [
+        75.3,
+        100.0
+      ],
+      "architect_ux_tier": "Tier 1 (Lead)",
+      "implementer_raw": 66.7,
+      "implementer_adjusted": 66.7,
+      "implementer_eb": 66.7,
+      "implementer_se": 11.6,
+      "implementer_ci95": [
+        44.0,
+        89.3
+      ],
+      "implementer_tier": "Tier 3 (Specialist)",
+      "confabulation_penalty": 0.0,
+      "scout": 90.0,
+      "scout_raw": 89.9,
+      "scout_eb": 90.0,
+      "scout_se": 6.4,
+      "scout_ci95": [
+        77.4,
+        100.0
+      ],
+      "scout_tier": "Tier 1 (Lead)",
+      "leaf_worker": 98.4,
+      "leaf_worker_raw": 100.0,
+      "leaf_worker_eb": 98.4,
+      "leaf_worker_se": 5.9,
+      "leaf_worker_ci95": [
+        86.8,
+        100.0
+      ],
+      "leaf_worker_tier": "Tier 1 (Lead)",
+      "leaf_blended_cost_per_mtok": 18.0,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [
+        "architect_partner",
+        "autonomous_implementer",
+        "agentic_scout"
+      ],
+      "input_price_per_m": 10.0,
+      "output_price_per_m": 50.0,
+      "cost_per_1k_output": 0.05,
+      "contributor_quota": false,
+      "leaf_rank": 1
+    },
+    {
+      "model": "claude-fable-5.1",
+      "display_name": "claude-fable-5.1",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 88.0,
+      "architect_general_raw": 84.0,
+      "architect_general_eb": 88.0,
+      "architect_general_se": 8.9,
+      "architect_general_ci95": [
+        70.4,
+        100.0
+      ],
+      "architect_general_tier": "Tier 1 (Lead)",
+      "architect_ux": 91.1,
+      "architect_ux_raw": 86.8,
+      "architect_ux_eb": 91.1,
+      "architect_ux_se": 8.2,
+      "architect_ux_ci95": [
+        75.1,
+        100.0
+      ],
+      "architect_ux_tier": "Tier 1 (Lead)",
+      "implementer_raw": 81.9,
+      "implementer_adjusted": 81.9,
+      "implementer_eb": 84.1,
+      "implementer_se": 10.5,
+      "implementer_ci95": [
+        63.6,
+        100.0
+      ],
+      "implementer_tier": "Tier 2 (Workhorse)",
+      "confabulation_penalty": 0.0,
+      "scout": 92.6,
+      "scout_raw": 90.7,
+      "scout_eb": 92.6,
+      "scout_se": 5.7,
+      "scout_ci95": [
+        81.4,
+        100.0
+      ],
+      "scout_tier": "Tier 1 (Lead)",
+      "leaf_worker": 98.4,
+      "leaf_worker_raw": 100.0,
+      "leaf_worker_eb": 98.4,
+      "leaf_worker_se": 5.9,
+      "leaf_worker_ci95": [
+        86.8,
+        100.0
+      ],
+      "leaf_worker_tier": "Tier 1 (Lead)",
+      "leaf_blended_cost_per_mtok": 18.0,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [
+        "architect_partner",
+        "autonomous_implementer",
+        "agentic_scout"
+      ],
+      "input_price_per_m": 10.0,
+      "output_price_per_m": 50.0,
+      "cost_per_1k_output": 0.05,
+      "contributor_quota": false,
+      "leaf_rank": 2
+    },
+    {
+      "model": "claude-haiku-4.5",
+      "display_name": "claude-haiku-4.5",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 38.7,
+      "architect_general_raw": 39.3,
+      "architect_general_eb": 38.7,
+      "architect_general_se": 11.7,
+      "architect_general_ci95": [
+        15.9,
+        61.6
+      ],
+      "architect_general_tier": "Tier 4 (Below Threshold)",
+      "architect_ux": 37.6,
+      "architect_ux_raw": 39.3,
+      "architect_ux_eb": 37.6,
+      "architect_ux_se": 12.1,
+      "architect_ux_ci95": [
+        13.9,
+        61.3
+      ],
+      "architect_ux_tier": "Tier 4 (Below Threshold)",
+      "implementer_raw": 19.8,
+      "implementer_adjusted": 19.8,
+      "implementer_eb": 19.2,
+      "implementer_se": 10.0,
+      "implementer_ci95": [
+        0.0,
+        38.7
+      ],
+      "implementer_tier": "Tier 4 (Below Threshold)",
+      "confabulation_penalty": 0.0,
+      "scout": 38.1,
+      "scout_raw": 36.6,
+      "scout_eb": 38.1,
+      "scout_se": 9.3,
+      "scout_ci95": [
+        19.9,
+        56.3
+      ],
+      "scout_tier": "Tier 4 (Below Threshold)",
+      "leaf_worker": 37.0,
+      "leaf_worker_raw": 39.6,
+      "leaf_worker_eb": 37.0,
+      "leaf_worker_se": 11.6,
+      "leaf_worker_ci95": [
+        14.3,
+        59.7
+      ],
+      "leaf_worker_tier": "Tier 4 (Below Threshold)",
+      "leaf_blended_cost_per_mtok": 1.8,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": 1.0,
+      "output_price_per_m": 5.0,
+      "cost_per_1k_output": 0.005,
+      "contributor_quota": false,
+      "leaf_rank": 50
+    },
+    {
+      "model": "claude-haiku-5.5",
+      "display_name": "claude-haiku-5.5",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 78.5,
+      "architect_general_raw": 76.2,
+      "architect_general_eb": 78.5,
+      "architect_general_se": 10.4,
+      "architect_general_ci95": [
+        58.1,
+        99.0
+      ],
+      "architect_general_tier": "Tier 2 (Workhorse)",
+      "architect_ux": 78.3,
+      "architect_ux_raw": 72.4,
+      "architect_ux_eb": 78.3,
+      "architect_ux_se": 11.0,
+      "architect_ux_ci95": [
+        56.7,
+        99.8
+      ],
+      "architect_ux_tier": "Tier 2 (Workhorse)",
+      "implementer_raw": 63.5,
+      "implementer_adjusted": 63.5,
+      "implementer_eb": 64.1,
+      "implementer_se": 12.0,
+      "implementer_ci95": [
+        40.5,
+        87.7
+      ],
+      "implementer_tier": "Tier 3 (Specialist)",
+      "confabulation_penalty": 0.0,
+      "scout": 84.9,
+      "scout_raw": 86.7,
+      "scout_eb": 84.9,
+      "scout_se": 7.1,
+      "scout_ci95": [
+        70.9,
+        98.9
+      ],
+      "scout_tier": "Tier 2 (Workhorse)",
+      "leaf_worker": 86.9,
+      "leaf_worker_raw": 88.5,
+      "leaf_worker_eb": 86.9,
+      "leaf_worker_se": 8.9,
+      "leaf_worker_ci95": [
+        69.4,
+        100.0
+      ],
+      "leaf_worker_tier": "Tier 1 (Lead)",
+      "leaf_blended_cost_per_mtok": 0.18,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [
+        "agentic_scout"
+      ],
+      "input_price_per_m": 0.1,
+      "output_price_per_m": 0.5,
+      "cost_per_1k_output": 0.0005,
+      "contributor_quota": false,
+      "leaf_rank": 19
+    },
+    {
+      "model": "claude-opus-4.8",
+      "display_name": "claude-opus-4.8",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 83.4,
+      "architect_general_raw": 83.4,
+      "architect_general_eb": 83.4,
+      "architect_general_se": 9.2,
+      "architect_general_ci95": [
+        65.3,
+        100.0
+      ],
+      "architect_general_tier": "Tier 2 (Workhorse)",
+      "architect_ux": 84.0,
+      "architect_ux_raw": 85.5,
+      "architect_ux_eb": 84.0,
+      "architect_ux_se": 9.7,
+      "architect_ux_ci95": [
+        65.0,
+        100.0
+      ],
+      "architect_ux_tier": "Tier 2 (Workhorse)",
+      "implementer_raw": 51.7,
+      "implementer_adjusted": 51.7,
+      "implementer_eb": 53.1,
+      "implementer_se": 12.6,
+      "implementer_ci95": [
+        28.5,
+        77.8
+      ],
+      "implementer_tier": "Tier 4 (Below Threshold)",
+      "confabulation_penalty": 0.0,
+      "scout": 91.7,
+      "scout_raw": 92.6,
+      "scout_eb": 91.7,
+      "scout_se": 6.1,
+      "scout_ci95": [
+        79.7,
+        100.0
+      ],
+      "scout_tier": "Tier 1 (Lead)",
+      "leaf_worker": 69.6,
+      "leaf_worker_raw": 68.8,
+      "leaf_worker_eb": 69.6,
+      "leaf_worker_se": 11.1,
+      "leaf_worker_ci95": [
+        48.0,
+        91.3
+      ],
+      "leaf_worker_tier": "Tier 3 (Specialist)",
+      "leaf_blended_cost_per_mtok": 9.0,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [
+        "agentic_scout"
+      ],
+      "input_price_per_m": 5.0,
+      "output_price_per_m": 25.0,
+      "cost_per_1k_output": 0.025,
+      "contributor_quota": false,
+      "leaf_rank": 37
+    },
+    {
+      "model": "claude-opus-5",
+      "display_name": "claude-opus-5",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 85.0,
+      "architect_general_raw": 84.3,
+      "architect_general_eb": 85.0,
+      "architect_general_se": 9.2,
+      "architect_general_ci95": [
+        67.0,
+        100.0
+      ],
+      "architect_general_tier": "Tier 2 (Workhorse)",
+      "architect_ux": 82.4,
+      "architect_ux_raw": 80.3,
+      "architect_ux_eb": 82.4,
+      "architect_ux_se": 10.3,
+      "architect_ux_ci95": [
+        62.3,
+        100.0
+      ],
+      "architect_ux_tier": "Tier 2 (Workhorse)",
+      "implementer_raw": 70.8,
+      "implementer_adjusted": 70.8,
+      "implementer_eb": 70.6,
+      "implementer_se": 11.7,
+      "implementer_ci95": [
+        47.7,
+        93.6
+      ],
+      "implementer_tier": "Tier 2 (Workhorse)",
+      "confabulation_penalty": 0.0,
+      "scout": 85.7,
+      "scout_raw": 85.7,
+      "scout_eb": 85.7,
+      "scout_se": 7.3,
+      "scout_ci95": [
+        71.5,
+        99.9
+      ],
+      "scout_tier": "Tier 1 (Lead)",
+      "leaf_worker": 92.0,
+      "leaf_worker_raw": 93.8,
+      "leaf_worker_eb": 92.0,
+      "leaf_worker_se": 7.8,
+      "leaf_worker_ci95": [
+        76.6,
+        100.0
+      ],
+      "leaf_worker_tier": "Tier 1 (Lead)",
+      "leaf_blended_cost_per_mtok": 9.0,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [
+        "autonomous_implementer",
+        "agentic_scout"
+      ],
+      "input_price_per_m": 5.0,
+      "output_price_per_m": 25.0,
+      "cost_per_1k_output": 0.025,
+      "contributor_quota": false,
+      "leaf_rank": 12
+    },
+    {
+      "model": "claude-opus-5.5",
+      "display_name": "claude-opus-5.5",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 83.2,
+      "architect_general_raw": 81.0,
+      "architect_general_eb": 83.2,
+      "architect_general_se": 9.4,
+      "architect_general_ci95": [
+        64.8,
+        100.0
+      ],
+      "architect_general_tier": "Tier 2 (Workhorse)",
+      "architect_ux": 84.8,
+      "architect_ux_raw": 83.7,
+      "architect_ux_eb": 84.8,
+      "architect_ux_se": 9.5,
+      "architect_ux_ci95": [
+        66.2,
+        100.0
+      ],
+      "architect_ux_tier": "Tier 2 (Workhorse)",
+      "implementer_raw": 82.9,
+      "implementer_adjusted": 82.9,
+      "implementer_eb": 86.1,
+      "implementer_se": 10.0,
+      "implementer_ci95": [
+        66.5,
+        100.0
+      ],
+      "implementer_tier": "Tier 1 (Lead)",
+      "confabulation_penalty": 0.0,
+      "scout": 83.0,
+      "scout_raw": 84.2,
+      "scout_eb": 83.0,
+      "scout_se": 7.7,
+      "scout_ci95": [
+        68.0,
+        98.0
+      ],
+      "scout_tier": "Tier 2 (Workhorse)",
+      "leaf_worker": 97.6,
+      "leaf_worker_raw": 98.8,
+      "leaf_worker_eb": 97.6,
+      "leaf_worker_se": 6.2,
+      "leaf_worker_ci95": [
+        85.5,
+        100.0
+      ],
+      "leaf_worker_tier": "Tier 1 (Lead)",
+      "leaf_blended_cost_per_mtok": 7.2,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [
+        "autonomous_implementer",
+        "agentic_scout"
+      ],
+      "input_price_per_m": 4.0,
+      "output_price_per_m": 20.0,
+      "cost_per_1k_output": 0.02,
+      "contributor_quota": false,
+      "leaf_rank": 3
+    },
+    {
+      "model": "claude-sonnet-4.6",
+      "display_name": "claude-sonnet-4.6",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 62.3,
+      "architect_general_raw": 59.5,
+      "architect_general_eb": 62.3,
+      "architect_general_se": 11.6,
+      "architect_general_ci95": [
+        39.6,
+        85.1
+      ],
+      "architect_general_tier": "Tier 3 (Specialist)",
+      "architect_ux": 63.8,
+      "architect_ux_raw": 63.2,
+      "architect_ux_eb": 63.8,
+      "architect_ux_se": 12.2,
+      "architect_ux_ci95": [
+        40.0,
+        87.6
+      ],
+      "architect_ux_tier": "Tier 3 (Specialist)",
+      "implementer_raw": 44.1,
+      "implementer_adjusted": 44.1,
+      "implementer_eb": 38.7,
+      "implementer_se": 11.9,
+      "implementer_ci95": [
+        15.4,
+        62.0
+      ],
+      "implementer_tier": "Tier 4 (Below Threshold)",
+      "confabulation_penalty": 0.0,
+      "scout": 64.3,
+      "scout_raw": 61.8,
+      "scout_eb": 64.3,
+      "scout_se": 9.1,
+      "scout_ci95": [
+        46.4,
+        82.2
+      ],
+      "scout_tier": "Tier 3 (Specialist)",
+      "leaf_worker": 67.6,
+      "leaf_worker_raw": 72.9,
+      "leaf_worker_eb": 67.6,
+      "leaf_worker_se": 11.2,
+      "leaf_worker_ci95": [
+        45.7,
+        89.5
+      ],
+      "leaf_worker_tier": "Tier 3 (Specialist)",
+      "leaf_blended_cost_per_mtok": 5.4,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": 3.0,
+      "output_price_per_m": 15.0,
+      "cost_per_1k_output": 0.015,
+      "contributor_quota": false,
+      "leaf_rank": 39
+    },
+    {
+      "model": "claude-sonnet-5",
+      "display_name": "claude-sonnet-5",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 77.7,
+      "architect_general_raw": 76.5,
+      "architect_general_eb": 77.7,
+      "architect_general_se": 10.3,
+      "architect_general_ci95": [
+        57.4,
+        97.9
+      ],
+      "architect_general_tier": "Tier 2 (Workhorse)",
+      "architect_ux": 74.5,
+      "architect_ux_raw": 71.5,
+      "architect_ux_eb": 74.5,
+      "architect_ux_se": 11.5,
+      "architect_ux_ci95": [
+        52.0,
+        97.0
+      ],
+      "architect_ux_tier": "Tier 2 (Workhorse)",
+      "implementer_raw": 58.0,
+      "implementer_adjusted": 58.0,
+      "implementer_eb": 54.7,
+      "implementer_se": 12.1,
+      "implementer_ci95": [
+        30.9,
+        78.4
+      ],
+      "implementer_tier": "Tier 4 (Below Threshold)",
+      "confabulation_penalty": 0.0,
+      "scout": 78.4,
+      "scout_raw": 78.8,
+      "scout_eb": 78.4,
+      "scout_se": 8.2,
+      "scout_ci95": [
+        62.4,
+        94.4
+      ],
+      "scout_tier": "Tier 2 (Workhorse)",
+      "leaf_worker": 78.9,
+      "leaf_worker_raw": 79.2,
+      "leaf_worker_eb": 78.9,
+      "leaf_worker_se": 10.0,
+      "leaf_worker_ci95": [
+        59.2,
+        98.6
+      ],
+      "leaf_worker_tier": "Tier 2 (Workhorse)",
+      "leaf_blended_cost_per_mtok": 5.4,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": 3.0,
+      "output_price_per_m": 15.0,
+      "cost_per_1k_output": 0.015,
+      "contributor_quota": false,
+      "leaf_rank": 29
+    },
+    {
+      "model": "claude-sonnet-5.5",
+      "display_name": "claude-sonnet-5.5",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 84.8,
+      "architect_general_raw": 84.2,
+      "architect_general_eb": 84.8,
+      "architect_general_se": 9.3,
+      "architect_general_ci95": [
+        66.6,
+        100.0
+      ],
+      "architect_general_tier": "Tier 2 (Workhorse)",
+      "architect_ux": 84.7,
+      "architect_ux_raw": 82.3,
+      "architect_ux_eb": 84.7,
+      "architect_ux_se": 9.5,
+      "architect_ux_ci95": [
+        66.0,
+        100.0
+      ],
+      "architect_ux_tier": "Tier 2 (Workhorse)",
+      "implementer_raw": 76.9,
+      "implementer_adjusted": 76.9,
+      "implementer_eb": 80.9,
+      "implementer_se": 10.9,
+      "implementer_ci95": [
+        59.4,
+        100.0
+      ],
+      "implementer_tier": "Tier 2 (Workhorse)",
+      "confabulation_penalty": 0.0,
+      "scout": 86.2,
+      "scout_raw": 88.1,
+      "scout_eb": 86.2,
+      "scout_se": 7.1,
+      "scout_ci95": [
+        72.3,
+        100.0
+      ],
+      "scout_tier": "Tier 1 (Lead)",
+      "leaf_worker": 95.1,
+      "leaf_worker_raw": 95.4,
+      "leaf_worker_eb": 95.1,
+      "leaf_worker_se": 7.0,
+      "leaf_worker_ci95": [
+        81.5,
+        100.0
+      ],
+      "leaf_worker_tier": "Tier 1 (Lead)",
+      "leaf_blended_cost_per_mtok": 3.6,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [
+        "autonomous_implementer",
+        "agentic_scout"
+      ],
+      "input_price_per_m": 2.0,
+      "output_price_per_m": 10.0,
+      "cost_per_1k_output": 0.01,
+      "contributor_quota": false,
+      "leaf_rank": 7
+    },
+    {
+      "model": "deepseek-v4-flash",
+      "display_name": "deepseek-v4-flash (legacy)",
+      "version": "2026-06",
+      "release_date": "2026-06",
+      "canonical_status": "legacy",
+      "architect_general": 44.5,
+      "architect_general_raw": 27.9,
+      "architect_general_eb": 44.5,
+      "architect_general_se": 11.3,
+      "architect_general_ci95": [
+        22.3,
+        66.6
+      ],
+      "architect_general_tier": "Tier 4 (Below Threshold)",
+      "architect_ux": 34.0,
+      "architect_ux_raw": 9.6,
+      "architect_ux_eb": 34.0,
+      "architect_ux_se": 11.8,
+      "architect_ux_ci95": [
+        10.9,
+        57.1
+      ],
+      "architect_ux_tier": "Tier 4 (Below Threshold)",
+      "implementer_raw": 0.0,
+      "implementer_adjusted": 0.0,
+      "implementer_eb": 28.9,
+      "implementer_se": 11.4,
+      "implementer_ci95": [
+        6.5,
+        51.3
+      ],
+      "implementer_tier": "Tier 4 (Below Threshold)",
+      "confabulation_penalty": 0.0,
+      "scout": 36.7,
+      "scout_raw": 22.8,
+      "scout_eb": 36.7,
+      "scout_se": 8.5,
+      "scout_ci95": [
+        20.0,
+        53.3
+      ],
+      "scout_tier": "Tier 4 (Below Threshold)",
+      "leaf_worker": 37.4,
+      "leaf_worker_raw": 0.0,
+      "leaf_worker_eb": 37.4,
+      "leaf_worker_se": 11.7,
+      "leaf_worker_ci95": [
+        14.5,
+        60.2
+      ],
+      "leaf_worker_tier": "Tier 4 (Below Threshold)",
+      "leaf_blended_cost_per_mtok": null,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": null,
+      "output_price_per_m": null,
+      "cost_per_1k_output": null,
+      "contributor_quota": false,
+      "leaf_rank": 48
+    },
+    {
+      "model": "deepseek-v4-flash-vision",
+      "display_name": "deepseek-v4-flash-vision (exp)",
+      "version": "exp",
+      "release_date": "2026-07-31",
+      "canonical_status": "experimental",
+      "architect_general": 55.2,
+      "architect_general_raw": 53.7,
+      "architect_general_eb": 55.2,
+      "architect_general_se": 11.0,
+      "architect_general_ci95": [
+        33.7,
+        76.6
+      ],
+      "architect_general_tier": "Tier 3 (Specialist)",
+      "architect_ux": 46.0,
+      "architect_ux_raw": 41.8,
+      "architect_ux_eb": 46.0,
+      "architect_ux_se": 11.1,
+      "architect_ux_ci95": [
+        24.1,
+        67.8
+      ],
+      "architect_ux_tier": "Tier 4 (Below Threshold)",
+      "implementer_raw": 44.8,
+      "implementer_adjusted": 44.8,
+      "implementer_eb": 41.0,
+      "implementer_se": 12.3,
+      "implementer_ci95": [
+        16.9,
+        65.2
+      ],
+      "implementer_tier": "Tier 4 (Below Threshold)",
+      "confabulation_penalty": 0.0,
+      "scout": 65.8,
+      "scout_raw": 65.4,
+      "scout_eb": 65.8,
+      "scout_se": 9.2,
+      "scout_ci95": [
+        47.9,
+        83.7
+      ],
+      "scout_tier": "Tier 3 (Specialist)",
+      "leaf_worker": 40.1,
+      "leaf_worker_raw": 45.8,
+      "leaf_worker_eb": 40.1,
+      "leaf_worker_se": 11.6,
+      "leaf_worker_ci95": [
+        17.4,
+        62.9
+      ],
+      "leaf_worker_tier": "Tier 4 (Below Threshold)",
+      "leaf_blended_cost_per_mtok": 0.308,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": 0.22,
+      "output_price_per_m": 0.66,
+      "cost_per_1k_output": 0.0007,
+      "contributor_quota": false,
+      "leaf_rank": 47
+    },
+    {
+      "model": "deepseek-v4-pro",
+      "display_name": "deepseek-v4-pro",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 45.6,
+      "architect_general_raw": 27.7,
+      "architect_general_eb": 45.6,
+      "architect_general_se": 11.2,
+      "architect_general_ci95": [
+        23.7,
+        67.6
+      ],
+      "architect_general_tier": "Tier 4 (Below Threshold)",
+      "architect_ux": 34.4,
+      "architect_ux_raw": 9.4,
+      "architect_ux_eb": 34.4,
+      "architect_ux_se": 11.8,
+      "architect_ux_ci95": [
+        11.3,
+        57.5
+      ],
+      "architect_ux_tier": "Tier 4 (Below Threshold)",
+      "implementer_raw": 0.0,
+      "implementer_adjusted": 0.0,
+      "implementer_eb": 28.9,
+      "implementer_se": 11.4,
+      "implementer_ci95": [
+        6.5,
+        51.3
+      ],
+      "implementer_tier": "Tier 4 (Below Threshold)",
+      "confabulation_penalty": 0.0,
+      "scout": 38.1,
+      "scout_raw": 23.6,
+      "scout_eb": 38.1,
+      "scout_se": 8.4,
+      "scout_ci95": [
+        21.5,
+        54.6
+      ],
+      "scout_tier": "Tier 4 (Below Threshold)",
+      "leaf_worker": 37.4,
+      "leaf_worker_raw": 0.0,
+      "leaf_worker_eb": 37.4,
+      "leaf_worker_se": 11.7,
+      "leaf_worker_ci95": [
+        14.5,
+        60.2
+      ],
+      "leaf_worker_tier": "Tier 4 (Below Threshold)",
+      "leaf_blended_cost_per_mtok": null,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": null,
+      "output_price_per_m": null,
+      "cost_per_1k_output": null,
+      "contributor_quota": false,
+      "leaf_rank": 49
+    },
+    {
+      "model": "deepseek-v4.1-flash",
+      "display_name": "deepseek-v4.1-flash (0910)",
+      "version": "2026-09-10",
+      "release_date": "2026-09-10",
+      "canonical_status": "superseded",
+      "architect_general": 89.2,
+      "architect_general_raw": 92.2,
+      "architect_general_eb": 89.2,
+      "architect_general_se": 8.8,
+      "architect_general_ci95": [
+        72.0,
+        100.0
+      ],
+      "architect_general_tier": "Tier 1 (Lead)",
+      "architect_ux": 89.8,
+      "architect_ux_raw": 93.4,
+      "architect_ux_eb": 89.8,
+      "architect_ux_se": 8.9,
+      "architect_ux_ci95": [
+        72.4,
+        100.0
+      ],
+      "architect_ux_tier": "Tier 1 (Lead)",
+      "implementer_raw": 64.2,
+      "implementer_adjusted": 64.2,
+      "implementer_eb": 59.5,
+      "implementer_se": 11.7,
+      "implementer_ci95": [
+        36.6,
+        82.3
+      ],
+      "implementer_tier": "Tier 3 (Specialist)",
+      "confabulation_penalty": 0.0,
+      "scout": 83.0,
+      "scout_raw": 81.7,
+      "scout_eb": 83.0,
+      "scout_se": 7.4,
+      "scout_ci95": [
+        68.5,
+        97.6
+      ],
+      "scout_tier": "Tier 2 (Workhorse)",
+      "leaf_worker": 89.0,
+      "leaf_worker_raw": 87.8,
+      "leaf_worker_eb": 89.0,
+      "leaf_worker_se": 8.5,
+      "leaf_worker_ci95": [
+        72.4,
+        100.0
+      ],
+      "leaf_worker_tier": "Tier 1 (Lead)",
+      "leaf_blended_cost_per_mtok": 0.24,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [
+        "architect_partner",
+        "agentic_scout"
+      ],
+      "input_price_per_m": 0.15,
+      "output_price_per_m": 0.6,
+      "cost_per_1k_output": 0.0006,
+      "contributor_quota": false,
+      "leaf_rank": 17
+    },
+    {
+      "model": "deepseek-v4.1-flash-1017",
+      "display_name": "deepseek-v4.1-flash-1017 (1017)",
+      "version": "2026-10-17",
+      "release_date": "2026-10-17",
+      "canonical_status": "canonical_latest",
+      "architect_general": 83.2,
+      "architect_general_raw": 84.3,
+      "architect_general_eb": 83.2,
+      "architect_general_se": 9.8,
+      "architect_general_ci95": [
+        63.9,
+        100.0
+      ],
+      "architect_general_tier": "Tier 2 (Workhorse)",
+      "architect_ux": 84.4,
+      "architect_ux_raw": 84.5,
+      "architect_ux_eb": 84.4,
+      "architect_ux_se": 9.9,
+      "architect_ux_ci95": [
+        64.9,
+        100.0
+      ],
+      "architect_ux_tier": "Tier 2 (Workhorse)",
+      "implementer_raw": 72.6,
+      "implementer_adjusted": 72.6,
+      "implementer_eb": 68.2,
+      "implementer_se": 11.9,
+      "implementer_ci95": [
+        44.8,
+        91.5
+      ],
+      "implementer_tier": "Tier 3 (Specialist)",
+      "confabulation_penalty": 0.0,
+      "scout": 76.4,
+      "scout_raw": 76.0,
+      "scout_eb": 76.4,
+      "scout_se": 8.4,
+      "scout_ci95": [
+        59.9,
+        92.9
+      ],
+      "scout_tier": "Tier 2 (Workhorse)",
+      "leaf_worker": 96.5,
+      "leaf_worker_raw": 96.9,
+      "leaf_worker_eb": 96.5,
+      "leaf_worker_se": 6.6,
+      "leaf_worker_ci95": [
+        83.7,
+        100.0
+      ],
+      "leaf_worker_tier": "Tier 1 (Lead)",
+      "leaf_blended_cost_per_mtok": 0.24,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [
+        "autonomous_implementer"
+      ],
+      "input_price_per_m": 0.15,
+      "output_price_per_m": 0.6,
+      "cost_per_1k_output": 0.0006,
+      "contributor_quota": false,
+      "leaf_rank": 5
+    },
+    {
+      "model": "gemini-3.1-pro",
+      "display_name": "gemini-3.1-pro",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 40.7,
+      "architect_general_raw": 37.9,
+      "architect_general_eb": 40.7,
+      "architect_general_se": 10.3,
+      "architect_general_ci95": [
+        20.6,
+        60.8
+      ],
+      "architect_general_tier": "Tier 4 (Below Threshold)",
+      "architect_ux": 33.5,
+      "architect_ux_raw": 30.3,
+      "architect_ux_eb": 33.5,
+      "architect_ux_se": 10.3,
+      "architect_ux_ci95": [
+        13.3,
+        53.7
+      ],
+      "architect_ux_tier": "Tier 4 (Below Threshold)",
+      "implementer_raw": 45.6,
+      "implementer_adjusted": 45.6,
+      "implementer_eb": 41.1,
+      "implementer_se": 11.6,
+      "implementer_ci95": [
+        18.4,
+        63.9
+      ],
+      "implementer_tier": "Tier 4 (Below Threshold)",
+      "confabulation_penalty": 0.0,
+      "scout": 26.8,
+      "scout_raw": 27.5,
+      "scout_eb": 26.8,
+      "scout_se": 6.9,
+      "scout_ci95": [
+        13.3,
+        40.3
+      ],
+      "scout_tier": "Tier 4 (Below Threshold)",
+      "leaf_worker": 66.1,
+      "leaf_worker_raw": 66.7,
+      "leaf_worker_eb": 66.1,
+      "leaf_worker_se": 11.4,
+      "leaf_worker_ci95": [
+        43.8,
+        88.5
+      ],
+      "leaf_worker_tier": "Tier 3 (Specialist)",
+      "leaf_blended_cost_per_mtok": 4.0,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": 2.0,
+      "output_price_per_m": 12.0,
+      "cost_per_1k_output": 0.012,
+      "contributor_quota": false,
+      "leaf_rank": 40
+    },
+    {
+      "model": "gemini-3.7-flash",
+      "display_name": "gemini-3.7-flash (2026-02)",
+      "version": "2026-02",
+      "release_date": "2026-02",
+      "canonical_status": "superseded",
+      "architect_general": 71.3,
+      "architect_general_raw": 74.3,
+      "architect_general_eb": 71.3,
+      "architect_general_se": 10.8,
+      "architect_general_ci95": [
+        50.1,
+        92.4
+      ],
+      "architect_general_tier": "Tier 2 (Workhorse)",
+      "architect_ux": 70.3,
+      "architect_ux_raw": 75.1,
+      "architect_ux_eb": 70.3,
+      "architect_ux_se": 11.7,
+      "architect_ux_ci95": [
+        47.5,
+        93.2
+      ],
+      "architect_ux_tier": "Tier 2 (Workhorse)",
+      "implementer_raw": 54.5,
+      "implementer_adjusted": 54.5,
+      "implementer_eb": 48.6,
+      "implementer_se": 11.9,
+      "implementer_ci95": [
+        25.3,
+        72.0
+      ],
+      "implementer_tier": "Tier 4 (Below Threshold)",
+      "confabulation_penalty": 0.0,
+      "scout": 61.4,
+      "scout_raw": 61.1,
+      "scout_eb": 61.4,
+      "scout_se": 9.0,
+      "scout_ci95": [
+        43.9,
+        79.0
+      ],
+      "scout_tier": "Tier 3 (Specialist)",
+      "leaf_worker": 81.4,
+      "leaf_worker_raw": 83.3,
+      "leaf_worker_eb": 81.4,
+      "leaf_worker_se": 9.8,
+      "leaf_worker_ci95": [
+        62.2,
+        100.0
+      ],
+      "leaf_worker_tier": "Tier 2 (Workhorse)",
+      "leaf_blended_cost_per_mtok": 1.35,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": 0.75,
+      "output_price_per_m": 3.75,
+      "cost_per_1k_output": 0.0037,
+      "contributor_quota": false,
+      "leaf_rank": 25
+    },
+    {
+      "model": "gemini-3.8-flash",
+      "display_name": "gemini-3.8-flash (2026-08)",
+      "version": "2026-08",
+      "release_date": "2026-08",
+      "canonical_status": "canonical_latest",
+      "architect_general": 72.2,
+      "architect_general_raw": 72.2,
+      "architect_general_eb": 72.2,
+      "architect_general_se": 10.6,
+      "architect_general_ci95": [
+        51.4,
+        93.0
+      ],
+      "architect_general_tier": "Tier 2 (Workhorse)",
+      "architect_ux": 69.4,
+      "architect_ux_raw": 68.7,
+      "architect_ux_eb": 69.4,
+      "architect_ux_se": 11.5,
+      "architect_ux_ci95": [
+        46.8,
+        92.0
+      ],
+      "architect_ux_tier": "Tier 3 (Specialist)",
+      "implementer_raw": 56.0,
+      "implementer_adjusted": 56.0,
+      "implementer_eb": 49.8,
+      "implementer_se": 12.1,
+      "implementer_ci95": [
+        26.0,
+        73.5
+      ],
+      "implementer_tier": "Tier 4 (Below Threshold)",
+      "confabulation_penalty": 0.0,
+      "scout": 70.3,
+      "scout_raw": 71.5,
+      "scout_eb": 70.3,
+      "scout_se": 8.7,
+      "scout_ci95": [
+        53.3,
+        87.4
+      ],
+      "scout_tier": "Tier 2 (Workhorse)",
+      "leaf_worker": 80.8,
+      "leaf_worker_raw": 81.2,
+      "leaf_worker_eb": 80.8,
+      "leaf_worker_se": 10.0,
+      "leaf_worker_ci95": [
+        61.2,
+        100.0
+      ],
+      "leaf_worker_tier": "Tier 2 (Workhorse)",
+      "leaf_blended_cost_per_mtok": 1.35,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": 0.75,
+      "output_price_per_m": 3.75,
+      "cost_per_1k_output": 0.0037,
+      "contributor_quota": false,
+      "leaf_rank": 26
+    },
+    {
+      "model": "gemini-4-argon",
+      "display_name": "gemini-4-argon",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 87.8,
+      "architect_general_raw": 88.7,
+      "architect_general_eb": 87.8,
+      "architect_general_se": 8.9,
+      "architect_general_ci95": [
+        70.2,
+        100.0
+      ],
+      "architect_general_tier": "Tier 1 (Lead)",
+      "architect_ux": 88.6,
+      "architect_ux_raw": 88.8,
+      "architect_ux_eb": 88.6,
+      "architect_ux_se": 9.1,
+      "architect_ux_ci95": [
+        70.8,
+        100.0
+      ],
+      "architect_ux_tier": "Tier 1 (Lead)",
+      "implementer_raw": 68.9,
+      "implementer_adjusted": 68.9,
+      "implementer_eb": 72.6,
+      "implementer_se": 11.5,
+      "implementer_ci95": [
+        50.1,
+        95.1
+      ],
+      "implementer_tier": "Tier 2 (Workhorse)",
+      "confabulation_penalty": 0.0,
+      "scout": 86.6,
+      "scout_raw": 85.4,
+      "scout_eb": 86.6,
+      "scout_se": 7.1,
+      "scout_ci95": [
+        72.6,
+        100.0
+      ],
+      "scout_tier": "Tier 1 (Lead)",
+      "leaf_worker": 93.0,
+      "leaf_worker_raw": 95.8,
+      "leaf_worker_eb": 93.0,
+      "leaf_worker_se": 7.6,
+      "leaf_worker_ci95": [
+        78.1,
+        100.0
+      ],
+      "leaf_worker_tier": "Tier 1 (Lead)",
+      "leaf_blended_cost_per_mtok": 4.0,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [
+        "architect_partner",
+        "autonomous_implementer",
+        "agentic_scout"
+      ],
+      "input_price_per_m": 2.0,
+      "output_price_per_m": 12.0,
+      "cost_per_1k_output": 0.012,
+      "contributor_quota": false,
+      "leaf_rank": 10
+    },
+    {
+      "model": "gemma-4-31b",
+      "display_name": "gemma-4-31b",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 27.6,
+      "architect_general_raw": 24.3,
+      "architect_general_eb": 27.6,
+      "architect_general_se": 10.4,
+      "architect_general_ci95": [
+        7.2,
+        48.1
+      ],
+      "architect_general_tier": "Tier 4 (Below Threshold)",
+      "architect_ux": 23.7,
+      "architect_ux_raw": 20.5,
+      "architect_ux_eb": 23.7,
+      "architect_ux_se": 10.3,
+      "architect_ux_ci95": [
+        3.5,
+        43.8
+      ],
+      "architect_ux_tier": "Tier 4 (Below Threshold)",
+      "implementer_raw": 28.5,
+      "implementer_adjusted": 28.5,
+      "implementer_eb": 26.4,
+      "implementer_se": 10.4,
+      "implementer_ci95": [
+        5.9,
+        46.8
+      ],
+      "implementer_tier": "Tier 4 (Below Threshold)",
+      "confabulation_penalty": 0.0,
+      "scout": 19.7,
+      "scout_raw": 20.6,
+      "scout_eb": 19.7,
+      "scout_se": 7.1,
+      "scout_ci95": [
+        5.7,
+        33.6
+      ],
+      "scout_tier": "Tier 4 (Below Threshold)",
+      "leaf_worker": 51.3,
+      "leaf_worker_raw": 52.8,
+      "leaf_worker_eb": 51.3,
+      "leaf_worker_se": 11.8,
+      "leaf_worker_ci95": [
+        28.1,
+        74.4
+      ],
+      "leaf_worker_tier": "Tier 4 (Below Threshold)",
+      "leaf_blended_cost_per_mtok": 0.192,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": 0.14,
+      "output_price_per_m": 0.4,
+      "cost_per_1k_output": 0.0004,
+      "contributor_quota": false,
+      "leaf_rank": 45
+    },
+    {
+      "model": "glm-5.3",
+      "display_name": "glm-5.3",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 60.5,
+      "architect_general_raw": 52.2,
+      "architect_general_eb": 60.5,
+      "architect_general_se": 10.8,
+      "architect_general_ci95": [
+        39.4,
+        81.6
+      ],
+      "architect_general_tier": "Tier 3 (Specialist)",
+      "architect_ux": 54.4,
+      "architect_ux_raw": 40.7,
+      "architect_ux_eb": 54.4,
+      "architect_ux_se": 11.8,
+      "architect_ux_ci95": [
+        31.3,
+        77.5
+      ],
+      "architect_ux_tier": "Tier 4 (Below Threshold)",
+      "implementer_raw": 49.2,
+      "implementer_adjusted": 49.2,
+      "implementer_eb": 48.8,
+      "implementer_se": 12.1,
+      "implementer_ci95": [
+        25.1,
+        72.5
+      ],
+      "implementer_tier": "Tier 4 (Below Threshold)",
+      "confabulation_penalty": 0.0,
+      "scout": 42.6,
+      "scout_raw": 31.9,
+      "scout_eb": 42.6,
+      "scout_se": 8.0,
+      "scout_ci95": [
+        27.0,
+        58.3
+      ],
+      "scout_tier": "Tier 4 (Below Threshold)",
+      "leaf_worker": 73.5,
+      "leaf_worker_raw": 70.8,
+      "leaf_worker_eb": 73.5,
+      "leaf_worker_se": 10.8,
+      "leaf_worker_ci95": [
+        52.4,
+        94.7
+      ],
+      "leaf_worker_tier": "Tier 2 (Workhorse)",
+      "leaf_blended_cost_per_mtok": 2.0,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": 1.4,
+      "output_price_per_m": 4.4,
+      "cost_per_1k_output": 0.0044,
+      "contributor_quota": false,
+      "leaf_rank": 32
+    },
+    {
+      "model": "glm-5.3-flash",
+      "display_name": "glm-5.3-flash (2026-08)",
+      "version": "2026-08",
+      "release_date": "2026-08",
+      "canonical_status": "canonical_latest",
+      "architect_general": 76.0,
+      "architect_general_raw": 78.6,
+      "architect_general_eb": 76.0,
+      "architect_general_se": 10.4,
+      "architect_general_ci95": [
+        55.7,
+        96.4
+      ],
+      "architect_general_tier": "Tier 2 (Workhorse)",
+      "architect_ux": 75.2,
+      "architect_ux_raw": 75.6,
+      "architect_ux_eb": 75.2,
+      "architect_ux_se": 10.9,
+      "architect_ux_ci95": [
+        53.9,
+        96.6
+      ],
+      "architect_ux_tier": "Tier 2 (Workhorse)",
+      "implementer_raw": 52.9,
+      "implementer_adjusted": 52.9,
+      "implementer_eb": 46.7,
+      "implementer_se": 11.9,
+      "implementer_ci95": [
+        23.4,
+        70.1
+      ],
+      "implementer_tier": "Tier 4 (Below Threshold)",
+      "confabulation_penalty": 0.0,
+      "scout": 77.2,
+      "scout_raw": 76.3,
+      "scout_eb": 77.2,
+      "scout_se": 8.1,
+      "scout_ci95": [
+        61.4,
+        93.0
+      ],
+      "scout_tier": "Tier 2 (Workhorse)",
+      "leaf_worker": 75.0,
+      "leaf_worker_raw": 77.1,
+      "leaf_worker_eb": 75.0,
+      "leaf_worker_se": 10.5,
+      "leaf_worker_ci95": [
+        54.4,
+        95.6
+      ],
+      "leaf_worker_tier": "Tier 2 (Workhorse)",
+      "leaf_blended_cost_per_mtok": 0.22,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": 0.15,
+      "output_price_per_m": 0.5,
+      "cost_per_1k_output": 0.0005,
+      "contributor_quota": false,
+      "leaf_rank": 31
+    },
+    {
+      "model": "gpt-5.5",
+      "display_name": "gpt-5.5",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 66.4,
+      "architect_general_raw": 73.3,
+      "architect_general_eb": 66.4,
+      "architect_general_se": 11.5,
+      "architect_general_ci95": [
+        43.9,
+        88.9
+      ],
+      "architect_general_tier": "Tier 3 (Specialist)",
+      "architect_ux": 69.9,
+      "architect_ux_raw": 79.9,
+      "architect_ux_eb": 69.9,
+      "architect_ux_se": 11.8,
+      "architect_ux_ci95": [
+        46.7,
+        93.1
+      ],
+      "architect_ux_tier": "Tier 3 (Specialist)",
+      "implementer_raw": 70.3,
+      "implementer_adjusted": 70.3,
+      "implementer_eb": 62.4,
+      "implementer_se": 12.1,
+      "implementer_ci95": [
+        38.7,
+        86.2
+      ],
+      "implementer_tier": "Tier 3 (Specialist)",
+      "confabulation_penalty": 0.0,
+      "scout": 44.9,
+      "scout_raw": 38.9,
+      "scout_eb": 44.9,
+      "scout_se": 9.0,
+      "scout_ci95": [
+        27.2,
+        62.6
+      ],
+      "scout_tier": "Tier 4 (Below Threshold)",
+      "leaf_worker": 78.9,
+      "leaf_worker_raw": 79.2,
+      "leaf_worker_eb": 78.9,
+      "leaf_worker_se": 10.0,
+      "leaf_worker_ci95": [
+        59.2,
+        98.6
+      ],
+      "leaf_worker_tier": "Tier 2 (Workhorse)",
+      "leaf_blended_cost_per_mtok": 10.0,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [
+        "autonomous_implementer"
+      ],
+      "input_price_per_m": 5.0,
+      "output_price_per_m": 30.0,
+      "cost_per_1k_output": 0.03,
+      "contributor_quota": false,
+      "leaf_rank": 30
+    },
+    {
+      "model": "gpt-5.6-luna",
+      "display_name": "gpt-5.6-luna",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 65.6,
+      "architect_general_raw": 72.9,
+      "architect_general_eb": 65.6,
+      "architect_general_se": 11.3,
+      "architect_general_ci95": [
+        43.4,
+        87.8
+      ],
+      "architect_general_tier": "Tier 3 (Specialist)",
+      "architect_ux": 67.5,
+      "architect_ux_raw": 72.5,
+      "architect_ux_eb": 67.5,
+      "architect_ux_se": 11.9,
+      "architect_ux_ci95": [
+        44.3,
+        90.7
+      ],
+      "architect_ux_tier": "Tier 3 (Specialist)",
+      "implementer_raw": 53.0,
+      "implementer_adjusted": 53.0,
+      "implementer_eb": 47.3,
+      "implementer_se": 12.0,
+      "implementer_ci95": [
+        23.7,
+        70.9
+      ],
+      "implementer_tier": "Tier 4 (Below Threshold)",
+      "confabulation_penalty": 0.0,
+      "scout": 64.0,
+      "scout_raw": 66.2,
+      "scout_eb": 64.0,
+      "scout_se": 9.2,
+      "scout_ci95": [
+        45.9,
+        82.1
+      ],
+      "scout_tier": "Tier 3 (Specialist)",
+      "leaf_worker": 69.6,
+      "leaf_worker_raw": 68.8,
+      "leaf_worker_eb": 69.6,
+      "leaf_worker_se": 10.9,
+      "leaf_worker_ci95": [
+        48.3,
+        91.0
+      ],
+      "leaf_worker_tier": "Tier 3 (Specialist)",
+      "leaf_blended_cost_per_mtok": 2.0,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": 1.0,
+      "output_price_per_m": 6.0,
+      "cost_per_1k_output": 0.006,
+      "contributor_quota": false,
+      "leaf_rank": 36
+    },
+    {
+      "model": "gpt-5.6-sol",
+      "display_name": "gpt-5.6-sol",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 72.1,
+      "architect_general_raw": 70.3,
+      "architect_general_eb": 72.1,
+      "architect_general_se": 10.5,
+      "architect_general_ci95": [
+        51.6,
+        92.7
+      ],
+      "architect_general_tier": "Tier 2 (Workhorse)",
+      "architect_ux": 80.9,
+      "architect_ux_raw": 80.5,
+      "architect_ux_eb": 80.9,
+      "architect_ux_se": 10.1,
+      "architect_ux_ci95": [
+        61.1,
+        100.0
+      ],
+      "architect_ux_tier": "Tier 2 (Workhorse)",
+      "implementer_raw": 67.1,
+      "implementer_adjusted": 67.1,
+      "implementer_eb": 63.8,
+      "implementer_se": 11.9,
+      "implementer_ci95": [
+        40.6,
+        87.1
+      ],
+      "implementer_tier": "Tier 3 (Specialist)",
+      "confabulation_penalty": 0.0,
+      "scout": 76.3,
+      "scout_raw": 76.3,
+      "scout_eb": 76.3,
+      "scout_se": 8.1,
+      "scout_ci95": [
+        60.4,
+        92.2
+      ],
+      "scout_tier": "Tier 2 (Workhorse)",
+      "leaf_worker": 92.0,
+      "leaf_worker_raw": 93.8,
+      "leaf_worker_eb": 92.0,
+      "leaf_worker_se": 7.8,
+      "leaf_worker_ci95": [
+        76.6,
+        100.0
+      ],
+      "leaf_worker_tier": "Tier 1 (Lead)",
+      "leaf_blended_cost_per_mtok": 10.0,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [
+        "autonomous_implementer"
+      ],
+      "input_price_per_m": 5.0,
+      "output_price_per_m": 30.0,
+      "cost_per_1k_output": 0.03,
+      "contributor_quota": false,
+      "leaf_rank": 13
+    },
+    {
+      "model": "gpt-5.6-terra",
+      "display_name": "gpt-5.6-terra",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 75.7,
+      "architect_general_raw": 79.0,
+      "architect_general_eb": 75.7,
+      "architect_general_se": 10.5,
+      "architect_general_ci95": [
+        55.1,
+        96.4
+      ],
+      "architect_general_tier": "Tier 2 (Workhorse)",
+      "architect_ux": 79.1,
+      "architect_ux_raw": 80.1,
+      "architect_ux_eb": 79.1,
+      "architect_ux_se": 10.5,
+      "architect_ux_ci95": [
+        58.5,
+        99.6
+      ],
+      "architect_ux_tier": "Tier 2 (Workhorse)",
+      "implementer_raw": 63.1,
+      "implementer_adjusted": 63.1,
+      "implementer_eb": 61.0,
+      "implementer_se": 12.2,
+      "implementer_ci95": [
+        37.2,
+        84.8
+      ],
+      "implementer_tier": "Tier 3 (Specialist)",
+      "confabulation_penalty": 0.0,
+      "scout": 72.5,
+      "scout_raw": 70.5,
+      "scout_eb": 72.5,
+      "scout_se": 8.5,
+      "scout_ci95": [
+        55.8,
+        89.3
+      ],
+      "scout_tier": "Tier 2 (Workhorse)",
+      "leaf_worker": 82.4,
+      "leaf_worker_raw": 81.2,
+      "leaf_worker_eb": 82.4,
+      "leaf_worker_se": 9.8,
+      "leaf_worker_ci95": [
+        63.3,
+        100.0
+      ],
+      "leaf_worker_tier": "Tier 2 (Workhorse)",
+      "leaf_blended_cost_per_mtok": 5.0,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": 2.5,
+      "output_price_per_m": 15.0,
+      "cost_per_1k_output": 0.015,
+      "contributor_quota": false,
+      "leaf_rank": 24
+    },
+    {
+      "model": "gpt-6-astra",
+      "display_name": "gpt-6-astra",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 86.9,
+      "architect_general_raw": 86.3,
+      "architect_general_eb": 86.9,
+      "architect_general_se": 9.2,
+      "architect_general_ci95": [
+        68.8,
+        100.0
+      ],
+      "architect_general_tier": "Tier 1 (Lead)",
+      "architect_ux": 88.1,
+      "architect_ux_raw": 87.5,
+      "architect_ux_eb": 88.1,
+      "architect_ux_se": 9.3,
+      "architect_ux_ci95": [
+        70.0,
+        100.0
+      ],
+      "architect_ux_tier": "Tier 1 (Lead)",
+      "implementer_raw": 76.5,
+      "implementer_adjusted": 76.5,
+      "implementer_eb": 81.7,
+      "implementer_se": 10.5,
+      "implementer_ci95": [
+        61.1,
+        100.0
+      ],
+      "implementer_tier": "Tier 2 (Workhorse)",
+      "confabulation_penalty": 0.0,
+      "scout": 83.1,
+      "scout_raw": 82.7,
+      "scout_eb": 83.1,
+      "scout_se": 7.6,
+      "scout_ci95": [
+        68.2,
+        98.0
+      ],
+      "scout_tier": "Tier 2 (Workhorse)",
+      "leaf_worker": 93.9,
+      "leaf_worker_raw": 93.8,
+      "leaf_worker_eb": 93.9,
+      "leaf_worker_se": 7.3,
+      "leaf_worker_ci95": [
+        79.5,
+        100.0
+      ],
+      "leaf_worker_tier": "Tier 1 (Lead)",
+      "leaf_blended_cost_per_mtok": 18.0,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [
+        "architect_partner",
+        "autonomous_implementer",
+        "agentic_scout"
+      ],
+      "input_price_per_m": 10.0,
+      "output_price_per_m": 50.0,
+      "cost_per_1k_output": 0.05,
+      "contributor_quota": false,
+      "leaf_rank": 8
+    },
+    {
+      "model": "gpt-6-luna",
+      "display_name": "gpt-6-luna",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 68.4,
+      "architect_general_raw": 74.6,
+      "architect_general_eb": 68.4,
+      "architect_general_se": 11.0,
+      "architect_general_ci95": [
+        46.9,
+        89.9
+      ],
+      "architect_general_tier": "Tier 3 (Specialist)",
+      "architect_ux": 76.5,
+      "architect_ux_raw": 81.6,
+      "architect_ux_eb": 76.5,
+      "architect_ux_se": 10.7,
+      "architect_ux_ci95": [
+        55.6,
+        97.4
+      ],
+      "architect_ux_tier": "Tier 2 (Workhorse)",
+      "implementer_raw": 54.8,
+      "implementer_adjusted": 54.8,
+      "implementer_eb": 57.1,
+      "implementer_se": 12.4,
+      "implementer_ci95": [
+        32.7,
+        81.5
+      ],
+      "implementer_tier": "Tier 3 (Specialist)",
+      "confabulation_penalty": 0.0,
+      "scout": 60.7,
+      "scout_raw": 60.1,
+      "scout_eb": 60.7,
+      "scout_se": 9.0,
+      "scout_ci95": [
+        43.1,
+        78.4
+      ],
+      "scout_tier": "Tier 3 (Specialist)",
+      "leaf_worker": 83.3,
+      "leaf_worker_raw": 81.2,
+      "leaf_worker_eb": 83.3,
+      "leaf_worker_se": 9.4,
+      "leaf_worker_ci95": [
+        64.8,
+        100.0
+      ],
+      "leaf_worker_tier": "Tier 2 (Workhorse)",
+      "leaf_blended_cost_per_mtok": 0.18,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": 0.1,
+      "output_price_per_m": 0.5,
+      "cost_per_1k_output": 0.0005,
+      "contributor_quota": false,
+      "leaf_rank": 23
+    },
+    {
+      "model": "gpt-6-sol",
+      "display_name": "gpt-6-sol",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 78.5,
+      "architect_general_raw": 74.8,
+      "architect_general_eb": 78.5,
+      "architect_general_se": 10.2,
+      "architect_general_ci95": [
+        58.6,
+        98.4
+      ],
+      "architect_general_tier": "Tier 2 (Workhorse)",
+      "architect_ux": 83.6,
+      "architect_ux_raw": 80.4,
+      "architect_ux_eb": 83.6,
+      "architect_ux_se": 9.8,
+      "architect_ux_ci95": [
+        64.5,
+        100.0
+      ],
+      "architect_ux_tier": "Tier 2 (Workhorse)",
+      "implementer_raw": 75.9,
+      "implementer_adjusted": 75.9,
+      "implementer_eb": 75.5,
+      "implementer_se": 11.5,
+      "implementer_ci95": [
+        52.9,
+        98.1
+      ],
+      "implementer_tier": "Tier 2 (Workhorse)",
+      "confabulation_penalty": 0.0,
+      "scout": 83.5,
+      "scout_raw": 82.7,
+      "scout_eb": 83.5,
+      "scout_se": 7.5,
+      "scout_ci95": [
+        68.9,
+        98.2
+      ],
+      "scout_tier": "Tier 2 (Workhorse)",
+      "leaf_worker": 96.7,
+      "leaf_worker_raw": 100.0,
+      "leaf_worker_eb": 96.7,
+      "leaf_worker_se": 6.5,
+      "leaf_worker_ci95": [
+        84.0,
+        100.0
+      ],
+      "leaf_worker_tier": "Tier 1 (Lead)",
+      "leaf_blended_cost_per_mtok": 3.6,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [
+        "autonomous_implementer",
+        "agentic_scout"
+      ],
+      "input_price_per_m": 2.0,
+      "output_price_per_m": 10.0,
+      "cost_per_1k_output": 0.01,
+      "contributor_quota": false,
+      "leaf_rank": 4
+    },
+    {
+      "model": "gpt-6.1-sol",
+      "display_name": "gpt-6.1-sol",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 87.3,
+      "architect_general_raw": 85.3,
+      "architect_general_eb": 87.3,
+      "architect_general_se": 9.2,
+      "architect_general_ci95": [
+        69.2,
+        100.0
+      ],
+      "architect_general_tier": "Tier 1 (Lead)",
+      "architect_ux": 89.9,
+      "architect_ux_raw": 88.1,
+      "architect_ux_eb": 89.9,
+      "architect_ux_se": 8.7,
+      "architect_ux_ci95": [
+        72.9,
+        100.0
+      ],
+      "architect_ux_tier": "Tier 1 (Lead)",
+      "implementer_raw": 74.3,
+      "implementer_adjusted": 74.3,
+      "implementer_eb": 77.5,
+      "implementer_se": 11.1,
+      "implementer_ci95": [
+        55.8,
+        99.2
+      ],
+      "implementer_tier": "Tier 2 (Workhorse)",
+      "confabulation_penalty": 0.0,
+      "scout": 85.7,
+      "scout_raw": 84.7,
+      "scout_eb": 85.7,
+      "scout_se": 7.2,
+      "scout_ci95": [
+        71.6,
+        99.8
+      ],
+      "scout_tier": "Tier 1 (Lead)",
+      "leaf_worker": 96.0,
+      "leaf_worker_raw": 95.8,
+      "leaf_worker_eb": 96.0,
+      "leaf_worker_se": 6.7,
+      "leaf_worker_ci95": [
+        82.8,
+        100.0
+      ],
+      "leaf_worker_tier": "Tier 1 (Lead)",
+      "leaf_blended_cost_per_mtok": 3.6,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [
+        "architect_partner",
+        "autonomous_implementer",
+        "agentic_scout"
+      ],
+      "input_price_per_m": 2.0,
+      "output_price_per_m": 10.0,
+      "cost_per_1k_output": 0.01,
+      "contributor_quota": false,
+      "leaf_rank": 6
+    },
+    {
+      "model": "grok-4.5",
+      "display_name": "grok-4.5",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 77.2,
+      "architect_general_raw": 82.9,
+      "architect_general_eb": 77.2,
+      "architect_general_se": 9.6,
+      "architect_general_ci95": [
+        58.4,
+        96.1
+      ],
+      "architect_general_tier": "Tier 2 (Workhorse)",
+      "architect_ux": 74.8,
+      "architect_ux_raw": 81.3,
+      "architect_ux_eb": 74.8,
+      "architect_ux_se": 10.1,
+      "architect_ux_ci95": [
+        55.0,
+        94.7
+      ],
+      "architect_ux_tier": "Tier 2 (Workhorse)",
+      "implementer_raw": 59.6,
+      "implementer_adjusted": 59.6,
+      "implementer_eb": 53.4,
+      "implementer_se": 11.4,
+      "implementer_ci95": [
+        31.1,
+        75.7
+      ],
+      "implementer_tier": "Tier 4 (Below Threshold)",
+      "confabulation_penalty": 0.0,
+      "scout": 55.5,
+      "scout_raw": 53.5,
+      "scout_eb": 55.5,
+      "scout_se": 8.3,
+      "scout_ci95": [
+        39.2,
+        71.8
+      ],
+      "scout_tier": "Tier 3 (Specialist)",
+      "leaf_worker": 93.3,
+      "leaf_worker_raw": 92.3,
+      "leaf_worker_eb": 93.3,
+      "leaf_worker_se": 7.4,
+      "leaf_worker_ci95": [
+        78.7,
+        100.0
+      ],
+      "leaf_worker_tier": "Tier 1 (Lead)",
+      "leaf_blended_cost_per_mtok": 2.8,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": 2.0,
+      "output_price_per_m": 6.0,
+      "cost_per_1k_output": 0.006,
+      "contributor_quota": false,
+      "leaf_rank": 9
+    },
+    {
+      "model": "grok-4.6",
+      "display_name": "grok-4.6",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 77.7,
+      "architect_general_raw": 78.3,
+      "architect_general_eb": 77.7,
+      "architect_general_se": 10.0,
+      "architect_general_ci95": [
+        58.2,
+        97.3
+      ],
+      "architect_general_tier": "Tier 2 (Workhorse)",
+      "architect_ux": 75.6,
+      "architect_ux_raw": 75.8,
+      "architect_ux_eb": 75.6,
+      "architect_ux_se": 10.6,
+      "architect_ux_ci95": [
+        54.7,
+        96.4
+      ],
+      "architect_ux_tier": "Tier 2 (Workhorse)",
+      "implementer_raw": 59.4,
+      "implementer_adjusted": 59.4,
+      "implementer_eb": 57.0,
+      "implementer_se": 11.9,
+      "implementer_ci95": [
+        33.6,
+        80.4
+      ],
+      "implementer_tier": "Tier 3 (Specialist)",
+      "confabulation_penalty": 0.0,
+      "scout": 72.1,
+      "scout_raw": 73.0,
+      "scout_eb": 72.1,
+      "scout_se": 8.5,
+      "scout_ci95": [
+        55.4,
+        88.7
+      ],
+      "scout_tier": "Tier 2 (Workhorse)",
+      "leaf_worker": 91.2,
+      "leaf_worker_raw": 92.7,
+      "leaf_worker_eb": 91.2,
+      "leaf_worker_se": 8.0,
+      "leaf_worker_ci95": [
+        75.4,
+        100.0
+      ],
+      "leaf_worker_tier": "Tier 1 (Lead)",
+      "leaf_blended_cost_per_mtok": 2.8,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": 2.0,
+      "output_price_per_m": 6.0,
+      "cost_per_1k_output": 0.006,
+      "contributor_quota": false,
+      "leaf_rank": 15
+    },
+    {
+      "model": "grok-4.7",
+      "display_name": "grok-4.7",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 72.7,
+      "architect_general_raw": 70.0,
+      "architect_general_eb": 72.7,
+      "architect_general_se": 10.3,
+      "architect_general_ci95": [
+        52.5,
+        92.9
+      ],
+      "architect_general_tier": "Tier 2 (Workhorse)",
+      "architect_ux": 67.0,
+      "architect_ux_raw": 62.1,
+      "architect_ux_eb": 67.0,
+      "architect_ux_se": 11.8,
+      "architect_ux_ci95": [
+        44.0,
+        90.1
+      ],
+      "architect_ux_tier": "Tier 3 (Specialist)",
+      "implementer_raw": 64.4,
+      "implementer_adjusted": 64.4,
+      "implementer_eb": 62.7,
+      "implementer_se": 11.9,
+      "implementer_ci95": [
+        39.4,
+        86.1
+      ],
+      "implementer_tier": "Tier 3 (Specialist)",
+      "confabulation_penalty": 0.0,
+      "scout": 70.2,
+      "scout_raw": 71.1,
+      "scout_eb": 70.2,
+      "scout_se": 8.2,
+      "scout_ci95": [
+        54.2,
+        86.2
+      ],
+      "scout_tier": "Tier 2 (Workhorse)",
+      "leaf_worker": 84.8,
+      "leaf_worker_raw": 84.4,
+      "leaf_worker_eb": 84.8,
+      "leaf_worker_se": 8.9,
+      "leaf_worker_ci95": [
+        67.3,
+        100.0
+      ],
+      "leaf_worker_tier": "Tier 2 (Workhorse)",
+      "leaf_blended_cost_per_mtok": 2.8,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": 2.0,
+      "output_price_per_m": 6.0,
+      "cost_per_1k_output": 0.006,
+      "contributor_quota": false,
+      "leaf_rank": 22
+    },
+    {
+      "model": "inkling",
+      "display_name": "inkling",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 41.0,
+      "architect_general_raw": 36.9,
+      "architect_general_eb": 41.0,
+      "architect_general_se": 10.8,
+      "architect_general_ci95": [
+        19.8,
+        62.1
+      ],
+      "architect_general_tier": "Tier 4 (Below Threshold)",
+      "architect_ux": 34.8,
+      "architect_ux_raw": 28.6,
+      "architect_ux_eb": 34.8,
+      "architect_ux_se": 11.0,
+      "architect_ux_ci95": [
+        13.2,
+        56.3
+      ],
+      "architect_ux_tier": "Tier 4 (Below Threshold)",
+      "implementer_raw": 35.8,
+      "implementer_adjusted": 35.8,
+      "implementer_eb": 32.1,
+      "implementer_se": 10.9,
+      "implementer_ci95": [
+        10.7,
+        53.6
+      ],
+      "implementer_tier": "Tier 4 (Below Threshold)",
+      "confabulation_penalty": 0.0,
+      "scout": 34.5,
+      "scout_raw": 36.2,
+      "scout_eb": 34.5,
+      "scout_se": 8.5,
+      "scout_ci95": [
+        17.8,
+        51.1
+      ],
+      "scout_tier": "Tier 4 (Below Threshold)",
+      "leaf_worker": 67.6,
+      "leaf_worker_raw": 71.2,
+      "leaf_worker_eb": 67.6,
+      "leaf_worker_se": 11.3,
+      "leaf_worker_ci95": [
+        45.4,
+        89.8
+      ],
+      "leaf_worker_tier": "Tier 3 (Specialist)",
+      "leaf_blended_cost_per_mtok": 1.61,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": 1.0,
+      "output_price_per_m": 4.05,
+      "cost_per_1k_output": 0.004,
+      "contributor_quota": false,
+      "leaf_rank": 38
+    },
+    {
+      "model": "kimi-k3",
+      "display_name": "kimi-k3",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 49.3,
+      "architect_general_raw": 49.5,
+      "architect_general_eb": 49.3,
+      "architect_general_se": 10.7,
+      "architect_general_ci95": [
+        28.4,
+        70.2
+      ],
+      "architect_general_tier": "Tier 4 (Below Threshold)",
+      "architect_ux": 38.4,
+      "architect_ux_raw": 38.6,
+      "architect_ux_eb": 38.4,
+      "architect_ux_se": 11.6,
+      "architect_ux_ci95": [
+        15.7,
+        61.1
+      ],
+      "architect_ux_tier": "Tier 4 (Below Threshold)",
+      "implementer_raw": 48.9,
+      "implementer_adjusted": 48.9,
+      "implementer_eb": 46.3,
+      "implementer_se": 12.4,
+      "implementer_ci95": [
+        22.0,
+        70.6
+      ],
+      "implementer_tier": "Tier 4 (Below Threshold)",
+      "confabulation_penalty": 0.0,
+      "scout": 38.3,
+      "scout_raw": 37.6,
+      "scout_eb": 38.3,
+      "scout_se": 7.9,
+      "scout_ci95": [
+        22.7,
+        53.8
+      ],
+      "scout_tier": "Tier 4 (Below Threshold)",
+      "leaf_worker": 49.2,
+      "leaf_worker_raw": 50.0,
+      "leaf_worker_eb": 49.2,
+      "leaf_worker_se": 11.8,
+      "leaf_worker_ci95": [
+        26.0,
+        72.3
+      ],
+      "leaf_worker_tier": "Tier 4 (Below Threshold)",
+      "leaf_blended_cost_per_mtok": 5.4,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": 3.0,
+      "output_price_per_m": 15.0,
+      "cost_per_1k_output": 0.015,
+      "contributor_quota": false,
+      "leaf_rank": 46
+    },
+    {
+      "model": "mimo-v2.6-pro",
+      "display_name": "mimo-v2.6-pro",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 81.9,
+      "architect_general_raw": 83.2,
+      "architect_general_eb": 81.9,
+      "architect_general_se": 9.8,
+      "architect_general_ci95": [
+        62.6,
+        100.0
+      ],
+      "architect_general_tier": "Tier 2 (Workhorse)",
+      "architect_ux": 81.7,
+      "architect_ux_raw": 81.0,
+      "architect_ux_eb": 81.7,
+      "architect_ux_se": 10.3,
+      "architect_ux_ci95": [
+        61.6,
+        100.0
+      ],
+      "architect_ux_tier": "Tier 2 (Workhorse)",
+      "implementer_raw": 64.2,
+      "implementer_adjusted": 64.2,
+      "implementer_eb": 61.0,
+      "implementer_se": 12.2,
+      "implementer_ci95": [
+        37.1,
+        84.9
+      ],
+      "implementer_tier": "Tier 3 (Specialist)",
+      "confabulation_penalty": 0.0,
+      "scout": 84.5,
+      "scout_raw": 85.4,
+      "scout_eb": 84.5,
+      "scout_se": 7.3,
+      "scout_ci95": [
+        70.2,
+        98.7
+      ],
+      "scout_tier": "Tier 2 (Workhorse)",
+      "leaf_worker": 80.0,
+      "leaf_worker_raw": 78.1,
+      "leaf_worker_eb": 80.0,
+      "leaf_worker_se": 9.9,
+      "leaf_worker_ci95": [
+        60.6,
+        99.5
+      ],
+      "leaf_worker_tier": "Tier 2 (Workhorse)",
+      "leaf_blended_cost_per_mtok": 0.522,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [
+        "agentic_scout"
+      ],
+      "input_price_per_m": 0.435,
+      "output_price_per_m": 0.87,
+      "cost_per_1k_output": 0.0009,
+      "contributor_quota": false,
+      "leaf_rank": 28
+    },
+    {
+      "model": "minimax-m3",
+      "display_name": "minimax-m3",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 48.7,
+      "architect_general_raw": 49.1,
+      "architect_general_eb": 48.7,
+      "architect_general_se": 9.9,
+      "architect_general_ci95": [
+        29.3,
+        68.2
+      ],
+      "architect_general_tier": "Tier 4 (Below Threshold)",
+      "architect_ux": 44.0,
+      "architect_ux_raw": 44.9,
+      "architect_ux_eb": 44.0,
+      "architect_ux_se": 9.6,
+      "architect_ux_ci95": [
+        25.2,
+        62.9
+      ],
+      "architect_ux_tier": "Tier 4 (Below Threshold)",
+      "implementer_raw": 35.4,
+      "implementer_adjusted": 35.4,
+      "implementer_eb": 32.4,
+      "implementer_se": 10.4,
+      "implementer_ci95": [
+        11.9,
+        52.8
+      ],
+      "implementer_tier": "Tier 4 (Below Threshold)",
+      "confabulation_penalty": 0.0,
+      "scout": 31.7,
+      "scout_raw": 33.4,
+      "scout_eb": 31.7,
+      "scout_se": 7.3,
+      "scout_ci95": [
+        17.4,
+        46.0
+      ],
+      "scout_tier": "Tier 4 (Below Threshold)",
+      "leaf_worker": 71.1,
+      "leaf_worker_raw": 70.5,
+      "leaf_worker_eb": 71.1,
+      "leaf_worker_se": 10.9,
+      "leaf_worker_ci95": [
+        49.7,
+        92.5
+      ],
+      "leaf_worker_tier": "Tier 2 (Workhorse)",
+      "leaf_blended_cost_per_mtok": 0.48,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": 0.3,
+      "output_price_per_m": 1.2,
+      "cost_per_1k_output": 0.0012,
+      "contributor_quota": false,
+      "leaf_rank": 34
+    },
+    {
+      "model": "mistral-large-4",
+      "display_name": "mistral-large-4",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 27.5,
+      "architect_general_raw": 26.1,
+      "architect_general_eb": 27.5,
+      "architect_general_se": 10.2,
+      "architect_general_ci95": [
+        7.5,
+        47.5
+      ],
+      "architect_general_tier": "Tier 4 (Below Threshold)",
+      "architect_ux": 30.4,
+      "architect_ux_raw": 29.5,
+      "architect_ux_eb": 30.4,
+      "architect_ux_se": 10.5,
+      "architect_ux_ci95": [
+        9.8,
+        51.1
+      ],
+      "architect_ux_tier": "Tier 4 (Below Threshold)",
+      "implementer_raw": 34.5,
+      "implementer_adjusted": 34.5,
+      "implementer_eb": 30.4,
+      "implementer_se": 10.2,
+      "implementer_ci95": [
+        10.4,
+        50.3
+      ],
+      "implementer_tier": "Tier 4 (Below Threshold)",
+      "confabulation_penalty": 0.0,
+      "scout": 18.5,
+      "scout_raw": 21.2,
+      "scout_eb": 18.5,
+      "scout_se": 7.5,
+      "scout_ci95": [
+        3.8,
+        33.1
+      ],
+      "scout_tier": "Tier 4 (Below Threshold)",
+      "leaf_worker": 61.9,
+      "leaf_worker_raw": 64.4,
+      "leaf_worker_eb": 61.9,
+      "leaf_worker_se": 11.4,
+      "leaf_worker_ci95": [
+        39.5,
+        84.3
+      ],
+      "leaf_worker_tier": "Tier 3 (Specialist)",
+      "leaf_blended_cost_per_mtok": 0.962,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": 0.68,
+      "output_price_per_m": 2.09,
+      "cost_per_1k_output": 0.0021,
+      "contributor_quota": false,
+      "leaf_rank": 41
+    },
+    {
+      "model": "muse-spark-1.2",
+      "display_name": "muse-spark-1.2",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 54.3,
+      "architect_general_raw": 48.6,
+      "architect_general_eb": 54.3,
+      "architect_general_se": 11.3,
+      "architect_general_ci95": [
+        32.2,
+        76.3
+      ],
+      "architect_general_tier": "Tier 4 (Below Threshold)",
+      "architect_ux": 52.9,
+      "architect_ux_raw": 47.8,
+      "architect_ux_eb": 52.9,
+      "architect_ux_se": 11.5,
+      "architect_ux_ci95": [
+        30.3,
+        75.4
+      ],
+      "architect_ux_tier": "Tier 4 (Below Threshold)",
+      "implementer_raw": 49.9,
+      "implementer_adjusted": 49.9,
+      "implementer_eb": 43.4,
+      "implementer_se": 11.5,
+      "implementer_ci95": [
+        20.8,
+        65.9
+      ],
+      "implementer_tier": "Tier 4 (Below Threshold)",
+      "confabulation_penalty": 0.0,
+      "scout": 49.5,
+      "scout_raw": 50.4,
+      "scout_eb": 49.5,
+      "scout_se": 9.1,
+      "scout_ci95": [
+        31.6,
+        67.4
+      ],
+      "scout_tier": "Tier 4 (Below Threshold)",
+      "leaf_worker": 80.6,
+      "leaf_worker_raw": 82.3,
+      "leaf_worker_eb": 80.6,
+      "leaf_worker_se": 9.9,
+      "leaf_worker_ci95": [
+        61.1,
+        100.0
+      ],
+      "leaf_worker_tier": "Tier 2 (Workhorse)",
+      "leaf_blended_cost_per_mtok": 1.85,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": 1.25,
+      "output_price_per_m": 4.25,
+      "cost_per_1k_output": 0.0043,
+      "contributor_quota": false,
+      "leaf_rank": 27
+    },
+    {
+      "model": "muse-spark-1.3",
+      "display_name": "muse-spark-1.3",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 73.2,
+      "architect_general_raw": 69.5,
+      "architect_general_eb": 73.2,
+      "architect_general_se": 10.8,
+      "architect_general_ci95": [
+        52.1,
+        94.3
+      ],
+      "architect_general_tier": "Tier 2 (Workhorse)",
+      "architect_ux": 76.7,
+      "architect_ux_raw": 73.0,
+      "architect_ux_eb": 76.7,
+      "architect_ux_se": 10.8,
+      "architect_ux_ci95": [
+        55.5,
+        97.8
+      ],
+      "architect_ux_tier": "Tier 2 (Workhorse)",
+      "implementer_raw": 61.9,
+      "implementer_adjusted": 61.9,
+      "implementer_eb": 58.7,
+      "implementer_se": 11.8,
+      "implementer_ci95": [
+        35.4,
+        81.9
+      ],
+      "implementer_tier": "Tier 3 (Specialist)",
+      "confabulation_penalty": 0.0,
+      "scout": 79.6,
+      "scout_raw": 81.5,
+      "scout_eb": 79.6,
+      "scout_se": 7.9,
+      "scout_ci95": [
+        64.1,
+        95.1
+      ],
+      "scout_tier": "Tier 2 (Workhorse)",
+      "leaf_worker": 91.7,
+      "leaf_worker_raw": 92.7,
+      "leaf_worker_eb": 91.7,
+      "leaf_worker_se": 7.9,
+      "leaf_worker_ci95": [
+        76.2,
+        100.0
+      ],
+      "leaf_worker_tier": "Tier 1 (Lead)",
+      "leaf_blended_cost_per_mtok": 0.0,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": 1.25,
+      "output_price_per_m": 4.25,
+      "cost_per_1k_output": 0.0043,
+      "contributor_quota": true,
+      "leaf_rank": 14
+    },
+    {
+      "model": "muse-spark-open",
+      "display_name": "muse-spark-open",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 65.3,
+      "architect_general_raw": 68.6,
+      "architect_general_eb": 65.3,
+      "architect_general_se": 10.8,
+      "architect_general_ci95": [
+        44.1,
+        86.5
+      ],
+      "architect_general_tier": "Tier 3 (Specialist)",
+      "architect_ux": 59.7,
+      "architect_ux_raw": 62.9,
+      "architect_ux_eb": 59.7,
+      "architect_ux_se": 11.9,
+      "architect_ux_ci95": [
+        36.3,
+        83.1
+      ],
+      "architect_ux_tier": "Tier 3 (Specialist)",
+      "implementer_raw": 43.8,
+      "implementer_adjusted": 43.8,
+      "implementer_eb": 39.4,
+      "implementer_se": 11.1,
+      "implementer_ci95": [
+        17.6,
+        61.2
+      ],
+      "implementer_tier": "Tier 4 (Below Threshold)",
+      "confabulation_penalty": 0.0,
+      "scout": 50.3,
+      "scout_raw": 49.2,
+      "scout_eb": 50.3,
+      "scout_se": 8.7,
+      "scout_ci95": [
+        33.3,
+        67.3
+      ],
+      "scout_tier": "Tier 4 (Below Threshold)",
+      "leaf_worker": 72.5,
+      "leaf_worker_raw": 70.5,
+      "leaf_worker_eb": 72.5,
+      "leaf_worker_se": 10.8,
+      "leaf_worker_ci95": [
+        51.3,
+        93.6
+      ],
+      "leaf_worker_tier": "Tier 2 (Workhorse)",
+      "leaf_blended_cost_per_mtok": 1.85,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": 1.25,
+      "output_price_per_m": 4.25,
+      "cost_per_1k_output": 0.0043,
+      "contributor_quota": false,
+      "leaf_rank": 33
+    },
+    {
+      "model": "muse-wonder-1.0",
+      "display_name": "muse-wonder-1.0",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 87.0,
+      "architect_general_raw": 92.9,
+      "architect_general_eb": 87.0,
+      "architect_general_se": 8.9,
+      "architect_general_ci95": [
+        69.6,
+        100.0
+      ],
+      "architect_general_tier": "Tier 1 (Lead)",
+      "architect_ux": 85.9,
+      "architect_ux_raw": 92.3,
+      "architect_ux_eb": 85.9,
+      "architect_ux_se": 9.6,
+      "architect_ux_ci95": [
+        67.2,
+        100.0
+      ],
+      "architect_ux_tier": "Tier 1 (Lead)",
+      "implementer_raw": 64.9,
+      "implementer_adjusted": 64.9,
+      "implementer_eb": 63.7,
+      "implementer_se": 12.2,
+      "implementer_ci95": [
+        39.9,
+        87.6
+      ],
+      "implementer_tier": "Tier 3 (Specialist)",
+      "confabulation_penalty": 0.0,
+      "scout": 75.5,
+      "scout_raw": 75.1,
+      "scout_eb": 75.5,
+      "scout_se": 8.1,
+      "scout_ci95": [
+        59.6,
+        91.5
+      ],
+      "scout_tier": "Tier 2 (Workhorse)",
+      "leaf_worker": 85.1,
+      "leaf_worker_raw": 83.3,
+      "leaf_worker_eb": 85.1,
+      "leaf_worker_se": 9.2,
+      "leaf_worker_ci95": [
+        67.0,
+        100.0
+      ],
+      "leaf_worker_tier": "Tier 1 (Lead)",
+      "leaf_blended_cost_per_mtok": 7.2,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [
+        "architect_partner"
+      ],
+      "input_price_per_m": 4.0,
+      "output_price_per_m": 20.0,
+      "cost_per_1k_output": 0.02,
+      "contributor_quota": false,
+      "leaf_rank": 21
+    },
+    {
+      "model": "nemotron-lightning-3.5",
+      "display_name": "nemotron-lightning-3.5",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 33.0,
+      "architect_general_raw": 22.6,
+      "architect_general_eb": 33.0,
+      "architect_general_se": 11.4,
+      "architect_general_ci95": [
+        10.6,
+        55.4
+      ],
+      "architect_general_tier": "Tier 4 (Below Threshold)",
+      "architect_ux": 28.7,
+      "architect_ux_raw": 14.3,
+      "architect_ux_eb": 28.7,
+      "architect_ux_se": 11.7,
+      "architect_ux_ci95": [
+        5.8,
+        51.5
+      ],
+      "architect_ux_tier": "Tier 4 (Below Threshold)",
+      "implementer_raw": 19.5,
+      "implementer_adjusted": 19.5,
+      "implementer_eb": 16.1,
+      "implementer_se": 9.5,
+      "implementer_ci95": [
+        0.0,
+        34.8
+      ],
+      "implementer_tier": "Tier 4 (Below Threshold)",
+      "confabulation_penalty": 0.0,
+      "scout": 27.7,
+      "scout_raw": 13.9,
+      "scout_eb": 27.7,
+      "scout_se": 8.6,
+      "scout_ci95": [
+        10.8,
+        44.5
+      ],
+      "scout_tier": "Tier 4 (Below Threshold)",
+      "leaf_worker": 23.6,
+      "leaf_worker_raw": 25.3,
+      "leaf_worker_eb": 23.6,
+      "leaf_worker_se": 10.4,
+      "leaf_worker_ci95": [
+        3.2,
+        44.0
+      ],
+      "leaf_worker_tier": "Tier 4 (Below Threshold)",
+      "leaf_blended_cost_per_mtok": 0.08,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": 0.05,
+      "output_price_per_m": 0.2,
+      "cost_per_1k_output": 0.0002,
+      "contributor_quota": false,
+      "leaf_rank": 51
+    },
+    {
+      "model": "nemotron-super-vl-3.5",
+      "display_name": "nemotron-super-vl-3.5",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 41.0,
+      "architect_general_raw": 37.5,
+      "architect_general_eb": 41.0,
+      "architect_general_se": 10.1,
+      "architect_general_ci95": [
+        21.2,
+        60.7
+      ],
+      "architect_general_tier": "Tier 4 (Below Threshold)",
+      "architect_ux": 29.7,
+      "architect_ux_raw": 23.2,
+      "architect_ux_eb": 29.7,
+      "architect_ux_se": 10.3,
+      "architect_ux_ci95": [
+        9.5,
+        49.9
+      ],
+      "architect_ux_tier": "Tier 4 (Below Threshold)",
+      "implementer_raw": 41.6,
+      "implementer_adjusted": 41.6,
+      "implementer_eb": 36.0,
+      "implementer_se": 10.8,
+      "implementer_ci95": [
+        14.9,
+        57.2
+      ],
+      "implementer_tier": "Tier 4 (Below Threshold)",
+      "confabulation_penalty": 0.0,
+      "scout": 27.0,
+      "scout_raw": 26.3,
+      "scout_eb": 27.0,
+      "scout_se": 6.9,
+      "scout_ci95": [
+        13.4,
+        40.5
+      ],
+      "scout_tier": "Tier 4 (Below Threshold)",
+      "leaf_worker": 70.5,
+      "leaf_worker_raw": 75.0,
+      "leaf_worker_eb": 70.5,
+      "leaf_worker_se": 11.0,
+      "leaf_worker_ci95": [
+        49.0,
+        92.0
+      ],
+      "leaf_worker_tier": "Tier 2 (Workhorse)",
+      "leaf_blended_cost_per_mtok": 0.22,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": 0.15,
+      "output_price_per_m": 0.5,
+      "cost_per_1k_output": 0.0005,
+      "contributor_quota": false,
+      "leaf_rank": 35
+    },
+    {
+      "model": "nemotron-ultra-3",
+      "display_name": "nemotron-ultra-3",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 32.8,
+      "architect_general_raw": 17.8,
+      "architect_general_eb": 32.8,
+      "architect_general_se": 11.4,
+      "architect_general_ci95": [
+        10.5,
+        55.0
+      ],
+      "architect_general_tier": "Tier 4 (Below Threshold)",
+      "architect_ux": 28.2,
+      "architect_ux_raw": 8.3,
+      "architect_ux_eb": 28.2,
+      "architect_ux_se": 11.4,
+      "architect_ux_ci95": [
+        5.9,
+        50.6
+      ],
+      "architect_ux_tier": "Tier 4 (Below Threshold)",
+      "implementer_raw": 30.8,
+      "implementer_adjusted": 30.8,
+      "implementer_eb": 25.8,
+      "implementer_se": 10.3,
+      "implementer_ci95": [
+        5.6,
+        46.0
+      ],
+      "implementer_tier": "Tier 4 (Below Threshold)",
+      "confabulation_penalty": 0.0,
+      "scout": 29.7,
+      "scout_raw": 17.2,
+      "scout_eb": 29.7,
+      "scout_se": 8.7,
+      "scout_ci95": [
+        12.7,
+        46.6
+      ],
+      "scout_tier": "Tier 4 (Below Threshold)",
+      "leaf_worker": 51.8,
+      "leaf_worker_raw": 59.5,
+      "leaf_worker_eb": 51.8,
+      "leaf_worker_se": 11.8,
+      "leaf_worker_ci95": [
+        28.6,
+        75.0
+      ],
+      "leaf_worker_tier": "Tier 4 (Below Threshold)",
+      "leaf_blended_cost_per_mtok": 0.96,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": 0.6,
+      "output_price_per_m": 2.4,
+      "cost_per_1k_output": 0.0024,
+      "contributor_quota": false,
+      "leaf_rank": 43
+    },
+    {
+      "model": "qwen3.8-27b",
+      "display_name": "qwen3.8-27b",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 49.5,
+      "architect_general_raw": 42.3,
+      "architect_general_eb": 49.5,
+      "architect_general_se": 11.0,
+      "architect_general_ci95": [
+        28.1,
+        71.0
+      ],
+      "architect_general_tier": "Tier 4 (Below Threshold)",
+      "architect_ux": 47.9,
+      "architect_ux_raw": 37.8,
+      "architect_ux_eb": 47.9,
+      "architect_ux_se": 10.9,
+      "architect_ux_ci95": [
+        26.5,
+        69.3
+      ],
+      "architect_ux_tier": "Tier 4 (Below Threshold)",
+      "implementer_raw": 56.4,
+      "implementer_adjusted": 56.4,
+      "implementer_eb": 50.7,
+      "implementer_se": 11.4,
+      "implementer_ci95": [
+        28.3,
+        73.2
+      ],
+      "implementer_tier": "Tier 4 (Below Threshold)",
+      "confabulation_penalty": 0.0,
+      "scout": 45.3,
+      "scout_raw": 47.9,
+      "scout_eb": 45.3,
+      "scout_se": 8.9,
+      "scout_ci95": [
+        27.9,
+        62.7
+      ],
+      "scout_tier": "Tier 4 (Below Threshold)",
+      "leaf_worker": 87.5,
+      "leaf_worker_raw": 88.2,
+      "leaf_worker_eb": 87.5,
+      "leaf_worker_se": 8.8,
+      "leaf_worker_ci95": [
+        70.3,
+        100.0
+      ],
+      "leaf_worker_tier": "Tier 1 (Lead)",
+      "leaf_blended_cost_per_mtok": 0.936,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": 0.42,
+      "output_price_per_m": 3.0,
+      "cost_per_1k_output": 0.003,
+      "contributor_quota": false,
+      "leaf_rank": 18
+    },
+    {
+      "model": "qwen3.8-flash",
+      "display_name": "qwen3.8-flash (next)",
+      "version": "next",
+      "release_date": "2026-09",
+      "canonical_status": "canonical_latest",
+      "architect_general": 64.1,
+      "architect_general_raw": 60.9,
+      "architect_general_eb": 64.1,
+      "architect_general_se": 11.3,
+      "architect_general_ci95": [
+        41.9,
+        86.3
+      ],
+      "architect_general_tier": "Tier 3 (Specialist)",
+      "architect_ux": 61.2,
+      "architect_ux_raw": 56.5,
+      "architect_ux_eb": 61.2,
+      "architect_ux_se": 12.0,
+      "architect_ux_ci95": [
+        37.6,
+        84.8
+      ],
+      "architect_ux_tier": "Tier 3 (Specialist)",
+      "implementer_raw": 58.0,
+      "implementer_adjusted": 58.0,
+      "implementer_eb": 54.8,
+      "implementer_se": 12.1,
+      "implementer_ci95": [
+        31.1,
+        78.5
+      ],
+      "implementer_tier": "Tier 4 (Below Threshold)",
+      "confabulation_penalty": 0.0,
+      "scout": 55.7,
+      "scout_raw": 54.0,
+      "scout_eb": 55.7,
+      "scout_se": 9.4,
+      "scout_ci95": [
+        37.2,
+        74.2
+      ],
+      "scout_tier": "Tier 3 (Specialist)",
+      "leaf_worker": 92.2,
+      "leaf_worker_raw": 96.9,
+      "leaf_worker_eb": 92.2,
+      "leaf_worker_se": 7.7,
+      "leaf_worker_ci95": [
+        77.1,
+        100.0
+      ],
+      "leaf_worker_tier": "Tier 1 (Lead)",
+      "leaf_blended_cost_per_mtok": 0.214,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": 0.15,
+      "output_price_per_m": 0.47,
+      "cost_per_1k_output": 0.0005,
+      "contributor_quota": false,
+      "leaf_rank": 11
+    },
+    {
+      "model": "qwen3.8-max",
+      "display_name": "qwen3.8-max",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 51.6,
+      "architect_general_raw": 51.9,
+      "architect_general_eb": 51.6,
+      "architect_general_se": 11.5,
+      "architect_general_ci95": [
+        29.1,
+        74.1
+      ],
+      "architect_general_tier": "Tier 4 (Below Threshold)",
+      "architect_ux": 45.8,
+      "architect_ux_raw": 47.4,
+      "architect_ux_eb": 45.8,
+      "architect_ux_se": 12.3,
+      "architect_ux_ci95": [
+        21.7,
+        69.9
+      ],
+      "architect_ux_tier": "Tier 4 (Below Threshold)",
+      "implementer_raw": 58.0,
+      "implementer_adjusted": 58.0,
+      "implementer_eb": 51.3,
+      "implementer_se": 12.5,
+      "implementer_ci95": [
+        26.7,
+        75.9
+      ],
+      "implementer_tier": "Tier 4 (Below Threshold)",
+      "confabulation_penalty": 0.0,
+      "scout": 47.5,
+      "scout_raw": 48.5,
+      "scout_eb": 47.5,
+      "scout_se": 9.0,
+      "scout_ci95": [
+        29.8,
+        65.3
+      ],
+      "scout_tier": "Tier 4 (Below Threshold)",
+      "leaf_worker": 51.4,
+      "leaf_worker_raw": 52.1,
+      "leaf_worker_eb": 51.4,
+      "leaf_worker_se": 11.8,
+      "leaf_worker_ci95": [
+        28.2,
+        74.6
+      ],
+      "leaf_worker_tier": "Tier 4 (Below Threshold)",
+      "leaf_blended_cost_per_mtok": 2.8,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": 2.0,
+      "output_price_per_m": 6.0,
+      "cost_per_1k_output": 0.006,
+      "contributor_quota": false,
+      "leaf_rank": 44
+    },
+    {
+      "model": "smaug-flash",
+      "display_name": "smaug-flash (2026-09)",
+      "version": "2026-09",
+      "release_date": "2026-09",
+      "canonical_status": "canonical_latest",
+      "architect_general": 49.5,
+      "architect_general_raw": 35.9,
+      "architect_general_eb": 49.5,
+      "architect_general_se": 11.1,
+      "architect_general_ci95": [
+        27.9,
+        71.2
+      ],
+      "architect_general_tier": "Tier 4 (Below Threshold)",
+      "architect_ux": 38.1,
+      "architect_ux_raw": 18.2,
+      "architect_ux_eb": 38.1,
+      "architect_ux_se": 12.0,
+      "architect_ux_ci95": [
+        14.6,
+        61.6
+      ],
+      "architect_ux_tier": "Tier 4 (Below Threshold)",
+      "implementer_raw": 49.8,
+      "implementer_adjusted": 49.8,
+      "implementer_eb": 42.3,
+      "implementer_se": 12.1,
+      "implementer_ci95": [
+        18.7,
+        66.0
+      ],
+      "implementer_tier": "Tier 4 (Below Threshold)",
+      "confabulation_penalty": 0.0,
+      "scout": 39.4,
+      "scout_raw": 25.8,
+      "scout_eb": 39.4,
+      "scout_se": 8.3,
+      "scout_ci95": [
+        23.1,
+        55.6
+      ],
+      "scout_tier": "Tier 4 (Below Threshold)",
+      "leaf_worker": 61.2,
+      "leaf_worker_raw": 66.7,
+      "leaf_worker_eb": 61.2,
+      "leaf_worker_se": 11.7,
+      "leaf_worker_ci95": [
+        38.3,
+        84.1
+      ],
+      "leaf_worker_tier": "Tier 3 (Specialist)",
+      "leaf_blended_cost_per_mtok": 0.168,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": 0.14,
+      "output_price_per_m": 0.28,
+      "cost_per_1k_output": 0.0003,
+      "contributor_quota": false,
+      "leaf_rank": 42
+    },
+    {
+      "model": "step-5-preview",
+      "display_name": "step-5-preview",
+      "version": null,
+      "release_date": null,
+      "canonical_status": null,
+      "architect_general": 59.5,
+      "architect_general_raw": 61.5,
+      "architect_general_eb": 59.5,
+      "architect_general_se": 10.7,
+      "architect_general_ci95": [
+        38.5,
+        80.4
+      ],
+      "architect_general_tier": "Tier 3 (Specialist)",
+      "architect_ux": 54.4,
+      "architect_ux_raw": 54.4,
+      "architect_ux_eb": 54.4,
+      "architect_ux_se": 11.3,
+      "architect_ux_ci95": [
+        32.2,
+        76.6
+      ],
+      "architect_ux_tier": "Tier 4 (Below Threshold)",
+      "implementer_raw": 60.3,
+      "implementer_adjusted": 60.3,
+      "implementer_eb": 52.1,
+      "implementer_se": 11.6,
+      "implementer_ci95": [
+        29.4,
+        74.8
+      ],
+      "implementer_tier": "Tier 4 (Below Threshold)",
+      "confabulation_penalty": 0.0,
+      "scout": 39.4,
+      "scout_raw": 38.8,
+      "scout_eb": 39.4,
+      "scout_se": 8.2,
+      "scout_ci95": [
+        23.4,
+        55.4
+      ],
+      "scout_tier": "Tier 4 (Below Threshold)",
+      "leaf_worker": 86.2,
+      "leaf_worker_raw": 87.2,
+      "leaf_worker_eb": 86.2,
+      "leaf_worker_se": 8.9,
+      "leaf_worker_ci95": [
+        68.8,
+        100.0
+      ],
+      "leaf_worker_tier": "Tier 1 (Lead)",
+      "leaf_blended_cost_per_mtok": 1.34,
+      "leaf_speed_tok_s": null,
+      "recommended_roles": [],
+      "input_price_per_m": 1.0,
+      "output_price_per_m": 2.7,
+      "cost_per_1k_output": 0.0027,
+      "contributor_quota": false,
+      "leaf_rank": 20
+    }
+  ]
+}

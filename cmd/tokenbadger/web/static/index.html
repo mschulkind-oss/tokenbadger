@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>tokenbadger — Usage</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🦡</text></svg>">
+</head>
+<body>
+  <div class="app-container">
+    <!-- Top Header (S1 slimline: brand + page title + Snapshot + WS) -->
+    <header class="app-header">
+      <div class="header-brand">
+        <div class="brand-logo" aria-hidden="true">🦡</div>
+        <span class="brand-name">tokenbadger</span>
+        <span class="header-page-title" id="page-title" aria-live="polite">Brief</span>
+      </div>
+      <div class="header-status">
+        <div class="last-refreshed">
+          <span class="snapshot-label">Snapshot</span>
+          <span id="last-refreshed-time">--:--:--</span>
+        </div>
+        <div id="ws-status-badge" class="ws-status-badge" title="Real-time WebSocket delta streaming">
+          <span class="status-dot"></span>
+          <span id="ws-status-text">Live WS</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Five story surfaces (R6): Brief is the default landing. The session
+         drill (#/sessions, #/sessions/<key>) is a route, not a nav link. -->
+    <nav class="app-nav" aria-label="Dashboard">
+      <div class="nav-group">
+        <span class="nav-group-label" id="nav-group-usage">Usage</span>
+        <ul class="nav-list" aria-labelledby="nav-group-usage">
+          <li><a class="nav-tab active" data-tab="tab-brief" data-nav="brief" href="#/brief" aria-current="page">Brief</a></li>
+          <li><a class="nav-tab" data-tab="tab-projects" data-nav="projects" href="#/projects">Projects</a></li>
+          <li><a class="nav-tab" data-tab="tab-models" data-nav="models" href="#/models">Models</a></li>
+          <li><a class="nav-tab" data-tab="tab-coordination" data-nav="coordination" href="#/coordination">Coordination</a></li>
+          <li><a class="nav-tab" data-tab="tab-cache" data-nav="cache" href="#/cache">Cache</a></li>
+        </ul>
+      </div>
+    </nav>
+
+    <!-- Global scope control (design §2): the same seven canonical params on
+         every tab. Writes the URL hash; presets are the canonical six. -->
+    <div id="global-scope" class="global-scope" role="group" aria-label="Global scope">
+      <span class="filter-label">Scope:</span>
+      <button type="button" class="xp-seg-btn" data-scope-range="last-seen">Last seen</button>
+      <button type="button" class="xp-seg-btn" data-scope-range="8h">8h</button>
+      <button type="button" class="xp-seg-btn" data-scope-range="24h">24h</button>
+      <button type="button" class="xp-seg-btn" data-scope-range="7d">7d</button>
+      <button type="button" class="xp-seg-btn" data-scope-range="30d">30d</button>
+      <button type="button" class="xp-seg-btn" data-scope-range="custom">Custom</button>
+      <span id="global-project-chip" class="scope-chip" hidden>scoped: <strong id="global-project-chip-label"></strong><button type="button" id="global-project-chip-clear" class="scope-chip-clear" aria-label="Clear project scope" title="Clear project scope">✕</button></span>
+      <input id="global-tag" class="form-select" style="width:12em" placeholder="Tag scope" title="Tag scope: intersects the window, never extends it.">
+      <span id="global-notice" class="global-notice" role="status"></span>
+    </div>
+
+    <!-- Main Content Panels -->
+    <main class="app-main">
+      <!-- Error / Offline Banner -->
+      <div id="error-banner" class="alert alert-danger" style="display: none;"></div>
+
+
+      <!-- PANEL: Brief (R2) — the default landing surface. Single column,
+           newest-first feed, one sparkline, global filters only. -->
+      <section id="tab-brief" class="tab-panel active">
+        <div class="panel-header">
+          <div class="panel-header-main">
+            <h2>Brief</h2>
+            <p class="panel-desc">What ran, what it cost, and what was unusual in the window: blended cost against the trailing median of same-length windows, top projects and sessions, peak concurrency, and the ranked event feed. Unknown is null, never zero.</p>
+          </div>
+        </div>
+        <div id="brief-freshness" class="freshness-strip" role="status"></div>
+        <div id="brief-body" class="brief-body">
+          <section class="brief-card"><h3 class="brief-card-title">Window</h3><p class="brief-skeleton">Loading…</p></section>
+          <section class="brief-card"><h3 class="brief-card-title">Top projects</h3><p class="brief-skeleton">Loading…</p></section>
+          <section class="brief-card"><h3 class="brief-card-title">Top sessions</h3><p class="brief-skeleton">Loading…</p></section>
+          <section class="brief-card"><h3 class="brief-card-title">Peak concurrency</h3><p class="brief-skeleton">Loading…</p></section>
+          <section class="brief-card"><h3 class="brief-card-title">Events</h3><p class="brief-skeleton">Loading…</p></section>
+        </div>
+      </section>
+
+      <!-- PANEL: Projects (R1) — the canonical project ranking -->
+      <section id="tab-projects" class="tab-panel">
+        <div class="panel-header">
+          <div class="panel-header-main">
+            <h2>Projects</h2>
+            <p class="panel-desc">Canonical blended cost per project, with token split, sessions, share and previous-window delta. Unknown cost is null, never $0.</p>
+          </div>
+        </div>
+        <div id="projects-freshness" class="freshness-strip" role="status"></div>
+        <div id="projects-provenance"></div>
+        <div id="projects-share" class="projects-share" role="group" aria-label="Cost share by project"></div>
+        <div class="table-container">
+          <table class="data-table interactive" id="projects-table">
+            <thead>
+              <tr>
+                <th class="sortable" data-psort="repo">Project</th>
+                <th class="sortable" data-psort="cost">Blended cost</th>
+                <th class="sortable" data-psort="tokens">Tokens in / uncached / out</th>
+                <th class="sortable" data-psort="sessions">Sessions</th>
+                <th class="sortable" data-psort="share">Share %</th>
+                <th class="sortable" data-psort="delta">Δ vs prev window</th>
+                <th class="sortable" data-psort="model">Dominant model</th>
+              </tr>
+            </thead>
+            <tbody id="projects-table-body">
+              <tr><td colspan="7" class="text-center">Loading projects…</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div id="explain-panel" class="explain-panel"></div>
+      </section>
+
+      <!-- PANEL: Models (R3) — mix trend, ledger, waste, provider choice and
+           the readiness slot. One payload (/api/v1/models); grain/sense are
+           page-local URL params, never canonical scope keys. -->
+      <section id="tab-models" class="tab-panel">
+        <div class="panel-header">
+          <div class="panel-header-main">
+            <h2>Models</h2>
+            <p class="panel-desc">Model mix over time, the per-model efficiency ledger, waste sessions, provider choice and the comparison-readiness slot. One surface-wide timing grain, never pooled; unknown is null, never zero.</p>
+          </div>
+          <div class="panel-header-controls models-controls">
+            <label for="models-grain">Grain:</label>
+            <select id="models-grain" class="form-select">
+              <option value="">most-populated (default)</option>
+              <option value="tokstats">tokstats</option>
+              <option value="sdk">sdk</option>
+              <option value="core">core</option>
+              <option value="legacy_tokrate">legacy_tokrate</option>
+              <option value="or-upstream">or-upstream</option>
+            </select>
+            <label for="models-sense">Waste sense:</label>
+            <select id="models-sense" class="form-select">
+              <option value="shadow">shadow (subscription)</option>
+              <option value="actual">actual (metered)</option>
+            </select>
+            <span class="models-controls-label">Mix trend:</span>
+            <div class="models-mode-toggle" role="group" aria-label="Mix trend scale">
+              <button type="button" class="models-mode-btn active" data-models-mode="pct" aria-pressed="true">Percent</button>
+              <button type="button" class="models-mode-btn" data-models-mode="abs" aria-pressed="false">Absolute</button>
+            </div>
+          </div>
+        </div>
+        <div id="models-freshness" class="freshness-strip" role="status"></div>
+        <div id="models-body" class="models-body">
+          <section class="models-card"><h3 class="models-card-title">Mix trend</h3><p class="models-skeleton">Loading…</p></section>
+          <section class="models-card"><h3 class="models-card-title">Model ledger</h3><p class="models-skeleton">Loading…</p></section>
+          <section class="models-card"><h3 class="models-card-title">Waste ranking</h3><p class="models-skeleton">Loading…</p></section>
+          <section class="models-card"><h3 class="models-card-title">Provider choice</h3><p class="models-skeleton">Loading…</p></section>
+        </div>
+        <div id="models-explain-panel" class="explain-panel"></div>
+      </section>
+
+      <!-- PANEL: Coordination (R5) — catalog entry 10: the rollup strip, the
+           per-project coordination share and the per-run table whose rows
+           expand in place to their lane rows. Global filters only. -->
+      <section id="tab-coordination" class="tab-panel">
+        <div class="panel-header">
+          <div class="panel-header-main">
+            <h2>Coordination</h2>
+            <p class="panel-desc">Workflow runs, agents per run, peak concurrency, the coordinator-vs-worker token split, retry rate and the outcome mix — each figure names its own evidence base, and transcript, SDK and workflow tokens are never summed. A run row expands in place to its lane rows. Unknown is null, never zero.</p>
+          </div>
+        </div>
+        <div id="coordination-freshness" class="freshness-strip" role="status"></div>
+        <div id="coordination-body" class="coord-body">
+          <section class="coord-card"><h3 class="coord-card-title">Coordination</h3><p class="coord-skeleton">Loading…</p></section>
+        </div>
+      </section>
+
+      <!-- PANEL: Cache (R4) — hit-rate trend, total-vs-uncached split, savings
+           at the pinned card and flapping. One payload (/api/v1/cache); no
+           page-local param, no smoothing control, no grade. Unknown is null,
+           never zero. -->
+      <section id="tab-cache" class="tab-panel">
+        <div class="panel-header">
+          <div class="panel-header-main">
+            <h2>Cache</h2>
+            <p class="panel-desc">Hit rate over one denominator (cached ÷ total input including cached), the total-vs-uncached split, savings at the pinned card, and flapping — sessions with more than one provider lead, switches are a day-precision lower bound. Tag bands scope the panel; there is no smoothing control and no health grade.</p>
+          </div>
+        </div>
+        <div id="cache-freshness" class="freshness-strip" role="status"></div>
+        <div id="cache-body" class="cache-body">
+          <section class="cache-card"><h3 class="cache-card-title">Hit-rate trend</h3><p class="cache-skeleton">Loading…</p></section>
+          <section class="cache-card"><h3 class="cache-card-title">Total vs uncached input</h3><p class="cache-skeleton">Loading…</p></section>
+          <section class="cache-card"><h3 class="cache-card-title">Savings at the pinned card</h3><p class="cache-skeleton">Loading…</p></section>
+          <section class="cache-card"><h3 class="cache-card-title">Flapping</h3><p class="cache-skeleton">Loading…</p></section>
+        </div>
+        <div id="cache-explain-panel" class="explain-panel"></div>
+      </section>
+
+      <!-- PANEL 4: Sessions (R5) — the shared drill target. The list is the
+           middle step every outlier's scope-only link lands on; a row adds the
+           session key and lands on the vitals-only detail. The legacy repo
+           table, coordinator/worker cards and repo drilldown that lived here
+           are replaced (R6 retires the tab, not R5). -->
+      <section id="tab-sessions" class="tab-panel">
+        <div class="panel-header">
+          <div class="panel-header-main">
+            <h2>Sessions</h2>
+            <p class="panel-desc">One row per session, ranked by blended cost, each opening the vitals-only detail: header tokens by type, the one cache split, the request timeline per grain and the lane tree for a workflow session. Vitals only — no transcript, no content. Unknown is null, never zero.</p>
+          </div>
+          <div class="panel-header-actions"><a class="canonical-link" data-canonical-link href="#/projects">Canonical project totals → #/projects</a></div>
+        </div>
+        <div id="sessions-freshness" class="freshness-strip" role="status"></div>
+        <div id="sessions-body" class="session-body">
+          <section class="session-card"><h3 class="session-card-title">Sessions</h3><p class="session-skeleton">Loading…</p></section>
+        </div>
+      </section>
+    </main>
+
+    <!-- Footer -->
+    <footer class="app-footer">
+      <div class="footer-left">
+        <span>tokenbadger Web Dashboard</span>
+      </div>
+    </footer>
+  </div>
+
+  <script src="vendor/echarts.min.js"></script>
+  <script src="url_state.js"></script>
+  <script src="lastseen.js"></script>
+  <script src="provenance.js"></script>
+  <script src="projects_table.js"></script>
+  <script src="brief.js"></script>
+  <script src="models.js"></script>
+  <script src="cache.js"></script>
+  <script src="coordination.js"></script>
+  <script src="session.js"></script>
+  <script src="scroll_restore.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
