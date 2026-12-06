@@ -1,0 +1,29 @@
+{
+  "name": "tokenbadger-observer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Optional metadata-only Pi and Claude activity observers",
+  "engines": {
+    "node": ">=24"
+  },
+  "pi": {
+    "extensions": [
+      "./pi/observer.ts"
+    ]
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "fixtures": "node scripts/emit-fixtures.mjs",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "lint": "node scripts/check-syntax.mjs",
+    "check:pi-loader": "node scripts/check-pi-loader.mjs",
+    "typecheck:pi": "node scripts/typecheck-pi.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "24.13.4",
+    "prettier": "3.9.6",
+    "typescript": "5.9.3"
+  }
+}

@@ -1,0 +1,4 @@
+{
+  "description": "Read-only activity observer with private Node snapshot writer",
+  "modules": ["./register.mjs"]
+}

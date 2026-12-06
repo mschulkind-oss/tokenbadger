@@ -1,0 +1,29 @@
+{
+  "name": "agent-activity",
+  "description": "Opt-in metadata-only local activity observations for Pi and Claude; no agent actions or model calls",
+  "contributes": [
+    {
+      "kind": "requires",
+      "bin": "node",
+      "install_hints": {
+        "brew": "node",
+        "apt": "nodejs",
+        "dnf": "nodejs",
+        "pacman": "nodejs",
+        "nix": "nodejs"
+      }
+    },
+    { "kind": "files", "from": "pi", "into": ".local/share/agent-activity/pi" },
+    {
+      "kind": "files",
+      "from": "skills/agent-activity/hooks",
+      "into": ".local/share/agent-activity/skills/agent-activity/hooks"
+    },
+    {
+      "kind": "files",
+      "from": "pi-entry.ts",
+      "into": ".pi/agent/extensions/agent-activity.ts"
+    },
+    { "kind": "skills", "from": "skills", "into": ".claude/skills" }
+  ]
+}

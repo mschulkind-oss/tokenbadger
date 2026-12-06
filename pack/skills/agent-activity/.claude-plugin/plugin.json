@@ -1,0 +1,8 @@
+{
+  "name": "agent-activity",
+  "version": "0.1.0",
+  "description": "Optional private metadata-only activity snapshots; no transcript reads, model calls, or agent controls",
+  "author": {
+    "name": "Agent Activity"
+  }
+}

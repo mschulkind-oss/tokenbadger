@@ -132,22 +132,44 @@ release version:
 
 # Format Go code
 format:
-    go fmt ./...
+    gofmt -w cmd internal web
 
 # Lint Go code with go vet and staticcheck
 lint:
-    go vet ./...
-    staticcheck ./...
+    go vet ./cmd/... ./internal/... ./web/...
+    staticcheck ./cmd/... ./internal/... ./web/...
 
 # Read-only lint check for CI and hooks
 lint-ci:
-    test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
-    go vet ./...
-    staticcheck ./...
+    test -z "$(gofmt -l cmd internal web)" || (gofmt -l cmd internal web && exit 1)
+    go vet ./cmd/... ./internal/... ./web/...
+    staticcheck ./cmd/... ./internal/... ./web/...
 
-# Run test suite
+# Run Go test suite (-p 1 avoids SQLite IO contention across ledger/usage packages)
 test *args:
-    go test ./... {{args}}
+    go test -p 1 ./cmd/... ./internal/... ./web/... {{args}}
+
+# Build the React activity/ledger frontend into web/dist
+activity-web-sync:
+    npm --prefix frontend run build
+
+# Run frontend lint, typecheck, and vitest suite
+test-frontend:
+    npm --prefix frontend run lint
+    npm --prefix frontend run typecheck
+    npm --prefix frontend test
+
+# Run observer pack syntax lint and tests
+test-pack:
+    npm --prefix pack run lint
+    npm --prefix pack test
+
+# Run Python bedrock/pricing-index/backtest test suite
+test-python:
+    PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
+
+# Run all suites (Go + frontend + pack + Python)
+test-all: test test-frontend test-pack test-python
 
 # Watch live quota on the host or in-jail across enabled plans (Codex, Metamuse)
 watch-quota interval="30":

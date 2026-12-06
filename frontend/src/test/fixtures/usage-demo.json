@@ -1,0 +1,1602 @@
+{
+  "version": 1,
+  "mode": "demo",
+  "status": "ready",
+  "generatedAt": "2026-10-09T05:14:09.255992668Z",
+  "timezone": "UTC",
+  "coverageComplete": false,
+  "coverageNote": "Observed local usage only; never complete invoice or agent coverage. History is not liveness.",
+  "pricingScope": "Bedrock list estimates only; other providers' tokens remain visible but are excluded from this price estimate.",
+  "undatedEvents": 0,
+  "diagnostics": [{ "code": "history-demo-synthetic", "count": 1 }],
+  "windows": {
+    "today": {
+      "start": "2026-10-09T00:00:00Z",
+      "end": "2026-10-09T05:14:09Z",
+      "observed": {
+        "events": 2,
+        "tokens": {
+          "input": 7000,
+          "output": 1750,
+          "cacheRead": 400,
+          "cacheWrite": 100
+        },
+        "missing": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+        "writes": { "5m": 100 }
+      },
+      "pricing": {
+        "currency": "USD",
+        "listEstimate": true,
+        "knownCostUSD": "0.012",
+        "costUSD": null,
+        "partial": true,
+        "pricedEvents": 1,
+        "unpricedEvents": 0,
+        "excludedEvents": 1,
+        "zeroUsageEvents": 0,
+        "reasons": { "non-bedrock-provider": 1 }
+      },
+      "byModel": [
+        {
+          "key": "synthetic-bedrock-model",
+          "name": "synthetic-bedrock-model",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 4200,
+              "output": 1050,
+              "cacheRead": 200,
+              "cacheWrite": 50
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 50 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.012",
+            "costUSD": "0.012",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          }
+        },
+        {
+          "key": "synthetic-other-provider-model",
+          "name": "synthetic-other-provider-model",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 2800,
+              "output": 700,
+              "cacheRead": 200,
+              "cacheWrite": 50
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 50 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 0,
+            "unpricedEvents": 0,
+            "excludedEvents": 1,
+            "zeroUsageEvents": 0,
+            "reasons": { "non-bedrock-provider": 1 }
+          }
+        }
+      ],
+      "byAgent": [
+        {
+          "key": "pi",
+          "name": "Synthetic Pi",
+          "observed": {
+            "events": 2,
+            "tokens": {
+              "input": 7000,
+              "output": 1750,
+              "cacheRead": 400,
+              "cacheWrite": 100
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 100 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.012",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 1,
+            "zeroUsageEvents": 0,
+            "reasons": { "non-bedrock-provider": 1 }
+          }
+        }
+      ],
+      "byWorkspace": [
+        {
+          "key": "synthetic-workspace",
+          "name": "Synthetic demonstration",
+          "observed": {
+            "events": 2,
+            "tokens": {
+              "input": 7000,
+              "output": 1750,
+              "cacheRead": 400,
+              "cacheWrite": 100
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 100 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.012",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 1,
+            "zeroUsageEvents": 0,
+            "reasons": { "non-bedrock-provider": 1 }
+          }
+        }
+      ]
+    },
+    "lastHour": {
+      "start": "2026-10-09T04:14:09Z",
+      "end": "2026-10-09T05:14:09Z",
+      "observed": {
+        "events": 2,
+        "tokens": {
+          "input": 7000,
+          "output": 1750,
+          "cacheRead": 400,
+          "cacheWrite": 100
+        },
+        "missing": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+        "writes": { "5m": 100 }
+      },
+      "pricing": {
+        "currency": "USD",
+        "listEstimate": true,
+        "knownCostUSD": "0.012",
+        "costUSD": null,
+        "partial": true,
+        "pricedEvents": 1,
+        "unpricedEvents": 0,
+        "excludedEvents": 1,
+        "zeroUsageEvents": 0,
+        "reasons": { "non-bedrock-provider": 1 }
+      },
+      "byModel": [
+        {
+          "key": "synthetic-bedrock-model",
+          "name": "synthetic-bedrock-model",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 4200,
+              "output": 1050,
+              "cacheRead": 200,
+              "cacheWrite": 50
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 50 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.012",
+            "costUSD": "0.012",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          }
+        },
+        {
+          "key": "synthetic-other-provider-model",
+          "name": "synthetic-other-provider-model",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 2800,
+              "output": 700,
+              "cacheRead": 200,
+              "cacheWrite": 50
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 50 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 0,
+            "unpricedEvents": 0,
+            "excludedEvents": 1,
+            "zeroUsageEvents": 0,
+            "reasons": { "non-bedrock-provider": 1 }
+          }
+        }
+      ],
+      "byAgent": [
+        {
+          "key": "pi",
+          "name": "Synthetic Pi",
+          "observed": {
+            "events": 2,
+            "tokens": {
+              "input": 7000,
+              "output": 1750,
+              "cacheRead": 400,
+              "cacheWrite": 100
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 100 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.012",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 1,
+            "zeroUsageEvents": 0,
+            "reasons": { "non-bedrock-provider": 1 }
+          }
+        }
+      ],
+      "byWorkspace": [
+        {
+          "key": "synthetic-workspace",
+          "name": "Synthetic demonstration",
+          "observed": {
+            "events": 2,
+            "tokens": {
+              "input": 7000,
+              "output": 1750,
+              "cacheRead": 400,
+              "cacheWrite": 100
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 100 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.012",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 1,
+            "zeroUsageEvents": 0,
+            "reasons": { "non-bedrock-provider": 1 }
+          }
+        }
+      ]
+    },
+    "monthToDate": {
+      "start": "2026-10-01T00:00:00Z",
+      "end": "2026-10-09T05:14:09Z",
+      "observed": {
+        "events": 8,
+        "tokens": {
+          "input": 17200,
+          "output": 4300,
+          "cacheRead": 1600,
+          "cacheWrite": 400
+        },
+        "missing": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+        "writes": { "5m": 400 }
+      },
+      "pricing": {
+        "currency": "USD",
+        "listEstimate": true,
+        "knownCostUSD": "0.084",
+        "costUSD": null,
+        "partial": true,
+        "pricedEvents": 7,
+        "unpricedEvents": 0,
+        "excludedEvents": 1,
+        "zeroUsageEvents": 0,
+        "reasons": { "non-bedrock-provider": 1 }
+      },
+      "byModel": [
+        {
+          "key": "synthetic-bedrock-model",
+          "name": "synthetic-bedrock-model",
+          "observed": {
+            "events": 7,
+            "tokens": {
+              "input": 14400,
+              "output": 3600,
+              "cacheRead": 1400,
+              "cacheWrite": 350
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 350 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.084",
+            "costUSD": "0.084",
+            "partial": false,
+            "pricedEvents": 7,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          }
+        },
+        {
+          "key": "synthetic-other-provider-model",
+          "name": "synthetic-other-provider-model",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 2800,
+              "output": 700,
+              "cacheRead": 200,
+              "cacheWrite": 50
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 50 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 0,
+            "unpricedEvents": 0,
+            "excludedEvents": 1,
+            "zeroUsageEvents": 0,
+            "reasons": { "non-bedrock-provider": 1 }
+          }
+        }
+      ],
+      "byAgent": [
+        {
+          "key": "pi",
+          "name": "Synthetic Pi",
+          "observed": {
+            "events": 8,
+            "tokens": {
+              "input": 17200,
+              "output": 4300,
+              "cacheRead": 1600,
+              "cacheWrite": 400
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 400 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.084",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 7,
+            "unpricedEvents": 0,
+            "excludedEvents": 1,
+            "zeroUsageEvents": 0,
+            "reasons": { "non-bedrock-provider": 1 }
+          }
+        }
+      ],
+      "byWorkspace": [
+        {
+          "key": "synthetic-workspace",
+          "name": "Synthetic demonstration",
+          "observed": {
+            "events": 8,
+            "tokens": {
+              "input": 17200,
+              "output": 4300,
+              "cacheRead": 1600,
+              "cacheWrite": 400
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 400 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.084",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 7,
+            "unpricedEvents": 0,
+            "excludedEvents": 1,
+            "zeroUsageEvents": 0,
+            "reasons": { "non-bedrock-provider": 1 }
+          }
+        }
+      ]
+    },
+    "allTime": {
+      "start": "1970-01-01T00:00:00Z",
+      "end": "2026-10-10T00:00:00Z",
+      "observed": {
+        "events": 8,
+        "tokens": {
+          "input": 17200,
+          "output": 4300,
+          "cacheRead": 1600,
+          "cacheWrite": 400
+        },
+        "missing": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+        "writes": { "5m": 400 }
+      },
+      "pricing": {
+        "currency": "USD",
+        "listEstimate": true,
+        "knownCostUSD": "0.084",
+        "costUSD": null,
+        "partial": true,
+        "pricedEvents": 7,
+        "unpricedEvents": 0,
+        "excludedEvents": 1,
+        "zeroUsageEvents": 0,
+        "reasons": { "non-bedrock-provider": 1 }
+      },
+      "byModel": [
+        {
+          "key": "synthetic-bedrock-model",
+          "name": "synthetic-bedrock-model",
+          "observed": {
+            "events": 7,
+            "tokens": {
+              "input": 14400,
+              "output": 3600,
+              "cacheRead": 1400,
+              "cacheWrite": 350
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 350 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.084",
+            "costUSD": "0.084",
+            "partial": false,
+            "pricedEvents": 7,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          }
+        },
+        {
+          "key": "synthetic-other-provider-model",
+          "name": "synthetic-other-provider-model",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 2800,
+              "output": 700,
+              "cacheRead": 200,
+              "cacheWrite": 50
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 50 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 0,
+            "unpricedEvents": 0,
+            "excludedEvents": 1,
+            "zeroUsageEvents": 0,
+            "reasons": { "non-bedrock-provider": 1 }
+          }
+        }
+      ],
+      "byAgent": [
+        {
+          "key": "pi",
+          "name": "Synthetic Pi",
+          "observed": {
+            "events": 8,
+            "tokens": {
+              "input": 17200,
+              "output": 4300,
+              "cacheRead": 1600,
+              "cacheWrite": 400
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 400 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.084",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 7,
+            "unpricedEvents": 0,
+            "excludedEvents": 1,
+            "zeroUsageEvents": 0,
+            "reasons": { "non-bedrock-provider": 1 }
+          }
+        }
+      ],
+      "byWorkspace": [
+        {
+          "key": "synthetic-workspace",
+          "name": "Synthetic demonstration",
+          "observed": {
+            "events": 8,
+            "tokens": {
+              "input": 17200,
+              "output": 4300,
+              "cacheRead": 1600,
+              "cacheWrite": 400
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 400 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.084",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 7,
+            "unpricedEvents": 0,
+            "excludedEvents": 1,
+            "zeroUsageEvents": 0,
+            "reasons": { "non-bedrock-provider": 1 }
+          }
+        }
+      ]
+    }
+  },
+  "daily": [
+    {
+      "start": "2026-10-03T00:00:00Z",
+      "end": "2026-10-04T00:00:00Z",
+      "date": "2026-10-03",
+      "observed": {
+        "events": 1,
+        "tokens": {
+          "input": 2200,
+          "output": 550,
+          "cacheRead": 200,
+          "cacheWrite": 50
+        },
+        "missing": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+        "writes": { "5m": 50 }
+      },
+      "pricing": {
+        "currency": "USD",
+        "listEstimate": true,
+        "knownCostUSD": "0.012",
+        "costUSD": "0.012",
+        "partial": false,
+        "pricedEvents": 1,
+        "unpricedEvents": 0,
+        "excludedEvents": 0,
+        "zeroUsageEvents": 0,
+        "reasons": {}
+      },
+      "byModel": [
+        {
+          "key": "synthetic-bedrock-model",
+          "name": "synthetic-bedrock-model",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 2200,
+              "output": 550,
+              "cacheRead": 200,
+              "cacheWrite": 50
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 50 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.012",
+            "costUSD": "0.012",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          }
+        }
+      ],
+      "byAgent": [
+        {
+          "key": "pi",
+          "name": "Synthetic Pi",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 2200,
+              "output": 550,
+              "cacheRead": 200,
+              "cacheWrite": 50
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 50 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.012",
+            "costUSD": "0.012",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          }
+        }
+      ],
+      "byWorkspace": [
+        {
+          "key": "synthetic-workspace",
+          "name": "Synthetic demonstration",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 2200,
+              "output": 550,
+              "cacheRead": 200,
+              "cacheWrite": 50
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 50 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.012",
+            "costUSD": "0.012",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          }
+        }
+      ]
+    },
+    {
+      "start": "2026-10-04T00:00:00Z",
+      "end": "2026-10-05T00:00:00Z",
+      "date": "2026-10-04",
+      "observed": {
+        "events": 1,
+        "tokens": {
+          "input": 2000,
+          "output": 500,
+          "cacheRead": 200,
+          "cacheWrite": 50
+        },
+        "missing": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+        "writes": { "5m": 50 }
+      },
+      "pricing": {
+        "currency": "USD",
+        "listEstimate": true,
+        "knownCostUSD": "0.012",
+        "costUSD": "0.012",
+        "partial": false,
+        "pricedEvents": 1,
+        "unpricedEvents": 0,
+        "excludedEvents": 0,
+        "zeroUsageEvents": 0,
+        "reasons": {}
+      },
+      "byModel": [
+        {
+          "key": "synthetic-bedrock-model",
+          "name": "synthetic-bedrock-model",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 2000,
+              "output": 500,
+              "cacheRead": 200,
+              "cacheWrite": 50
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 50 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.012",
+            "costUSD": "0.012",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          }
+        }
+      ],
+      "byAgent": [
+        {
+          "key": "pi",
+          "name": "Synthetic Pi",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 2000,
+              "output": 500,
+              "cacheRead": 200,
+              "cacheWrite": 50
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 50 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.012",
+            "costUSD": "0.012",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          }
+        }
+      ],
+      "byWorkspace": [
+        {
+          "key": "synthetic-workspace",
+          "name": "Synthetic demonstration",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 2000,
+              "output": 500,
+              "cacheRead": 200,
+              "cacheWrite": 50
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 50 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.012",
+            "costUSD": "0.012",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          }
+        }
+      ]
+    },
+    {
+      "start": "2026-10-05T00:00:00Z",
+      "end": "2026-10-06T00:00:00Z",
+      "date": "2026-10-05",
+      "observed": {
+        "events": 1,
+        "tokens": {
+          "input": 1800,
+          "output": 450,
+          "cacheRead": 200,
+          "cacheWrite": 50
+        },
+        "missing": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+        "writes": { "5m": 50 }
+      },
+      "pricing": {
+        "currency": "USD",
+        "listEstimate": true,
+        "knownCostUSD": "0.012",
+        "costUSD": "0.012",
+        "partial": false,
+        "pricedEvents": 1,
+        "unpricedEvents": 0,
+        "excludedEvents": 0,
+        "zeroUsageEvents": 0,
+        "reasons": {}
+      },
+      "byModel": [
+        {
+          "key": "synthetic-bedrock-model",
+          "name": "synthetic-bedrock-model",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1800,
+              "output": 450,
+              "cacheRead": 200,
+              "cacheWrite": 50
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 50 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.012",
+            "costUSD": "0.012",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          }
+        }
+      ],
+      "byAgent": [
+        {
+          "key": "pi",
+          "name": "Synthetic Pi",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1800,
+              "output": 450,
+              "cacheRead": 200,
+              "cacheWrite": 50
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 50 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.012",
+            "costUSD": "0.012",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          }
+        }
+      ],
+      "byWorkspace": [
+        {
+          "key": "synthetic-workspace",
+          "name": "Synthetic demonstration",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1800,
+              "output": 450,
+              "cacheRead": 200,
+              "cacheWrite": 50
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 50 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.012",
+            "costUSD": "0.012",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          }
+        }
+      ]
+    },
+    {
+      "start": "2026-10-06T00:00:00Z",
+      "end": "2026-10-07T00:00:00Z",
+      "date": "2026-10-06",
+      "observed": {
+        "events": 1,
+        "tokens": {
+          "input": 1600,
+          "output": 400,
+          "cacheRead": 200,
+          "cacheWrite": 50
+        },
+        "missing": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+        "writes": { "5m": 50 }
+      },
+      "pricing": {
+        "currency": "USD",
+        "listEstimate": true,
+        "knownCostUSD": "0.012",
+        "costUSD": "0.012",
+        "partial": false,
+        "pricedEvents": 1,
+        "unpricedEvents": 0,
+        "excludedEvents": 0,
+        "zeroUsageEvents": 0,
+        "reasons": {}
+      },
+      "byModel": [
+        {
+          "key": "synthetic-bedrock-model",
+          "name": "synthetic-bedrock-model",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1600,
+              "output": 400,
+              "cacheRead": 200,
+              "cacheWrite": 50
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 50 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.012",
+            "costUSD": "0.012",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          }
+        }
+      ],
+      "byAgent": [
+        {
+          "key": "pi",
+          "name": "Synthetic Pi",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1600,
+              "output": 400,
+              "cacheRead": 200,
+              "cacheWrite": 50
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 50 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.012",
+            "costUSD": "0.012",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          }
+        }
+      ],
+      "byWorkspace": [
+        {
+          "key": "synthetic-workspace",
+          "name": "Synthetic demonstration",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1600,
+              "output": 400,
+              "cacheRead": 200,
+              "cacheWrite": 50
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 50 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.012",
+            "costUSD": "0.012",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          }
+        }
+      ]
+    },
+    {
+      "start": "2026-10-07T00:00:00Z",
+      "end": "2026-10-08T00:00:00Z",
+      "date": "2026-10-07",
+      "observed": {
+        "events": 1,
+        "tokens": {
+          "input": 1400,
+          "output": 350,
+          "cacheRead": 200,
+          "cacheWrite": 50
+        },
+        "missing": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+        "writes": { "5m": 50 }
+      },
+      "pricing": {
+        "currency": "USD",
+        "listEstimate": true,
+        "knownCostUSD": "0.012",
+        "costUSD": "0.012",
+        "partial": false,
+        "pricedEvents": 1,
+        "unpricedEvents": 0,
+        "excludedEvents": 0,
+        "zeroUsageEvents": 0,
+        "reasons": {}
+      },
+      "byModel": [
+        {
+          "key": "synthetic-bedrock-model",
+          "name": "synthetic-bedrock-model",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1400,
+              "output": 350,
+              "cacheRead": 200,
+              "cacheWrite": 50
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 50 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.012",
+            "costUSD": "0.012",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          }
+        }
+      ],
+      "byAgent": [
+        {
+          "key": "pi",
+          "name": "Synthetic Pi",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1400,
+              "output": 350,
+              "cacheRead": 200,
+              "cacheWrite": 50
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 50 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.012",
+            "costUSD": "0.012",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          }
+        }
+      ],
+      "byWorkspace": [
+        {
+          "key": "synthetic-workspace",
+          "name": "Synthetic demonstration",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1400,
+              "output": 350,
+              "cacheRead": 200,
+              "cacheWrite": 50
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 50 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.012",
+            "costUSD": "0.012",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          }
+        }
+      ]
+    },
+    {
+      "start": "2026-10-08T00:00:00Z",
+      "end": "2026-10-09T00:00:00Z",
+      "date": "2026-10-08",
+      "observed": {
+        "events": 1,
+        "tokens": {
+          "input": 1200,
+          "output": 300,
+          "cacheRead": 200,
+          "cacheWrite": 50
+        },
+        "missing": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+        "writes": { "5m": 50 }
+      },
+      "pricing": {
+        "currency": "USD",
+        "listEstimate": true,
+        "knownCostUSD": "0.012",
+        "costUSD": "0.012",
+        "partial": false,
+        "pricedEvents": 1,
+        "unpricedEvents": 0,
+        "excludedEvents": 0,
+        "zeroUsageEvents": 0,
+        "reasons": {}
+      },
+      "byModel": [
+        {
+          "key": "synthetic-bedrock-model",
+          "name": "synthetic-bedrock-model",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1200,
+              "output": 300,
+              "cacheRead": 200,
+              "cacheWrite": 50
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 50 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.012",
+            "costUSD": "0.012",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          }
+        }
+      ],
+      "byAgent": [
+        {
+          "key": "pi",
+          "name": "Synthetic Pi",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1200,
+              "output": 300,
+              "cacheRead": 200,
+              "cacheWrite": 50
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 50 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.012",
+            "costUSD": "0.012",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          }
+        }
+      ],
+      "byWorkspace": [
+        {
+          "key": "synthetic-workspace",
+          "name": "Synthetic demonstration",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1200,
+              "output": 300,
+              "cacheRead": 200,
+              "cacheWrite": 50
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 50 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.012",
+            "costUSD": "0.012",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          }
+        }
+      ]
+    },
+    {
+      "start": "2026-10-09T00:00:00Z",
+      "end": "2026-10-09T05:14:09Z",
+      "date": "2026-10-09",
+      "observed": {
+        "events": 2,
+        "tokens": {
+          "input": 7000,
+          "output": 1750,
+          "cacheRead": 400,
+          "cacheWrite": 100
+        },
+        "missing": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+        "writes": { "5m": 100 }
+      },
+      "pricing": {
+        "currency": "USD",
+        "listEstimate": true,
+        "knownCostUSD": "0.012",
+        "costUSD": null,
+        "partial": true,
+        "pricedEvents": 1,
+        "unpricedEvents": 0,
+        "excludedEvents": 1,
+        "zeroUsageEvents": 0,
+        "reasons": { "non-bedrock-provider": 1 }
+      },
+      "byModel": [
+        {
+          "key": "synthetic-bedrock-model",
+          "name": "synthetic-bedrock-model",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 4200,
+              "output": 1050,
+              "cacheRead": 200,
+              "cacheWrite": 50
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 50 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.012",
+            "costUSD": "0.012",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          }
+        },
+        {
+          "key": "synthetic-other-provider-model",
+          "name": "synthetic-other-provider-model",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 2800,
+              "output": 700,
+              "cacheRead": 200,
+              "cacheWrite": 50
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 50 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 0,
+            "unpricedEvents": 0,
+            "excludedEvents": 1,
+            "zeroUsageEvents": 0,
+            "reasons": { "non-bedrock-provider": 1 }
+          }
+        }
+      ],
+      "byAgent": [
+        {
+          "key": "pi",
+          "name": "Synthetic Pi",
+          "observed": {
+            "events": 2,
+            "tokens": {
+              "input": 7000,
+              "output": 1750,
+              "cacheRead": 400,
+              "cacheWrite": 100
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 100 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.012",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 1,
+            "zeroUsageEvents": 0,
+            "reasons": { "non-bedrock-provider": 1 }
+          }
+        }
+      ],
+      "byWorkspace": [
+        {
+          "key": "synthetic-workspace",
+          "name": "Synthetic demonstration",
+          "observed": {
+            "events": 2,
+            "tokens": {
+              "input": 7000,
+              "output": 1750,
+              "cacheRead": 400,
+              "cacheWrite": 100
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": { "5m": 100 }
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.012",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 1,
+            "zeroUsageEvents": 0,
+            "reasons": { "non-bedrock-provider": 1 }
+          }
+        }
+      ]
+    }
+  ]
+}
