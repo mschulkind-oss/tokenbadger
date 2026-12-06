@@ -10,7 +10,7 @@ func TestPlanErasRoundTripAndFilter(t *testing.T) {
 	if err := AppendPlanEra(dbDir, PlanEra{Plan: "antigravity", Tier: "ai-pro", Since: "2026-10-01T00:00:00Z"}); err != nil {
 		t.Fatalf("append pro: %v", err)
 	}
-	if err := AppendPlanEra(dbDir, PlanEra{Plan: "antigravity", Tier: "ai-ultra", Since: "2026-12-06T17:49:52Z"}); err != nil {
+	if err := AppendPlanEra(dbDir, PlanEra{Plan: "antigravity", Tier: "ai-ultra-5x", Since: "2026-12-06T17:49:52Z"}); err != nil {
 		t.Fatalf("append ultra: %v", err)
 	}
 	eras, err := ReadPlanEras(dbDir)
@@ -32,7 +32,7 @@ func TestPlanErasRoundTripAndFilter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("latest era error: %v", err)
 	}
-	if win == nil || win.Tier != "ai-ultra" || len(got) != 1 || got[0].EdgeID != "ultra-1" {
+	if win == nil || win.Tier != "ai-ultra-5x" || len(got) != 1 || got[0].EdgeID != "ultra-1" {
 		t.Fatalf("expected only ultra-1 in latest era, got win=%+v edges=%+v", win, got)
 	}
 

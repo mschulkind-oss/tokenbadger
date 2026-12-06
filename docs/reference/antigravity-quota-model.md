@@ -25,6 +25,8 @@ Antigravity (`$20/mo`) exposes two independent quota pools that behave as **API-
 
 Under `google-ai-studio/flex` (`50%` of standard list), full weekly utilization of the `$20/mo` subscription yields **`~$255/mo` of OR Flex value** (`~12.7x` subscription cost), split ~`86%` Gemini pool / ~`14%` Argon pool.
 
+> **Tier names (`plan_eras.jsonl`):** Use `ai-pro` (`1x`), `ai-ultra-5x` (`5x`), and `ai-ultra-20x` (`20x`) when recording tier transitions with `tokenbadger quota record-tier`. The pool fits in this document measure `ai-pro`; `ai-ultra-5x` and `ai-ultra-20x` are unmeasured until post-upgrade edges accumulate.
+
 ## 2. Controlled Cache-Read Experiment (Leg A, 2026-11-14)
 
 To test whether Argon ignores `cache_read` (`1 / 0 / 1`) or charges Google's `0.05x` cache rate (`1 / 0.05 / 5`), we ran a `31`-turn isolated session on `gemini-4-argon-low` (`cid = a56f3b5d-7f1c-47c9-8870-ef037392aed4`, `2026-11-15T02:35:27Z .. 02:40:39Z`):

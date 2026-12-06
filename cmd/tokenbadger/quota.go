@@ -630,7 +630,7 @@ func runQuotaEdges(args []string, out, diag io.Writer, tracker *quota.Tracker) i
 func runQuotaRecordTier(args []string, out, diag io.Writer, tracker *quota.Tracker) int {
 	fs := flag.NewFlagSet("quota record-tier", flag.ContinueOnError)
 	plan := fs.String("plan", "", "plan ID (e.g. antigravity)")
-	tier := fs.String("tier", "", "tier name (e.g. ai-pro, ai-ultra)")
+	tier := fs.String("tier", "", "tier name (e.g. ai-pro, ai-ultra-5x, ai-ultra-20x)")
 	sinceStr := fs.String("since", "", "RFC3339 effective timestamp (default: now UTC)")
 	note := fs.String("note", "", "optional note")
 	if fs.Parse(args) != nil {
