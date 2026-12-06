@@ -25,13 +25,13 @@ vantage:
 
 **Needs your ruling:** [OQ-1](#OQ-1), [OQ-2](#OQ-2), [OQ-3](#OQ-3).
 
-**Reads with:** [`token-badger-overhaul-plan.md`](token-badger-overhaul-plan.md) (the build hand-off — file map, reuse, traps, S1–S5 gates; takes precedence on nothing, the design wins on behavior), [`quota-web-frontend.md`](quota-web-frontend.md) (predecessor design; its P1–P5 invariants still bind), [`../reference/provider-routing-eras.md`](../reference/provider-routing-eras.md) (era-split obligation for all insights), [`../qa/quota-token-attribution.md`](../qa/quota-token-attribution.md) (why the edge/session index lost its token totals and what is still open).
+**Reads with:** [`token-badger-overhaul-plan.md`](token-badger-overhaul-plan.md) (the build hand-off — file map, reuse, traps, S1–S5 gates; takes precedence on nothing, the design wins on behavior), [`../reference/provider-routing-eras.md`](../reference/provider-routing-eras.md) (era-split obligation for all insights), [`../qa/quota-token-attribution.md`](../qa/quota-token-attribution.md) (why the edge/session index lost its token totals and what is still open).
 
 ---
 
 ## 1. Principles and invariants
 
-Inherited from `quota-web-frontend.md` P1–P5 (zero-token overhead, read-only GET/HEAD, zero content disclosure, zero-build single binary, empirical ground truth). This overhaul adds:
+Inherited web invariants (zero-token overhead, read-only GET/HEAD, zero content disclosure, single binary, empirical ground truth). This overhaul adds:
 
 - **P6. Parity by construction.** No breakdown, insight, or total exists in two implementations. The shared core computes; handlers and commands project. A parity test enforces it; a reviewer finding two implementations rejects the change.
 - **P7. Deterministic replays.** Same evidence in → byte-identical aggregates out, regardless of worker count, tick timing, or client mix. Concurrency must never move a `Duplicates`/`Conflicts` count.
@@ -191,7 +191,7 @@ Coordinator rulings, settled 2026-10-14. Recorded here; the plan quotes them as 
 - **WebSocket:** `cmd/tokenbadger/websocket.go` (message envelopes `RollupDeltaMessage`/`DeltaBundle`/`EdgesDelta`/`SessionsDelta`/`FullSnapshot`; `DeltaHub` and its poll loop in `Run`/`broadcastTick`; `ServeWS` + `BroadcastExploreUpdated`).
 - **Indexer:** `internal/local/local.go` (`Scan`; `readLines` line reader with the 256 KB buffer); `internal/local/cache.go` (`cachedLines`, `Collection`); `internal/local/workflows.go` (`readWorkflow` journal replay); `internal/local/core.go` (`readCoreStream`, the 256 KB buffer precedent).
 - **CLI/report:** `cmd/tokenbadger/main.go` (`run` dispatcher), `collect.go` (`Collection.ElapsedMS`), `quota.go` (`session-cache` usage text now lists only `scan`/`query`; `stats` was advertised but never implemented and was removed — see [§8](#8-cli-parity--every-view-has-a-command) CLI-7); `internal/report/report.go` (`Summary`/`Field` dims, `Summarize`, `SummarizeSDK`).
-- **Invariants:** `docs/reference/provider-routing-eras.md` (Era 1 vs Era 2, quota eras); `docs/design/quota-web-frontend.md` (P1–P5, predecessor OQs).
+- **Invariants:** `docs/reference/provider-routing-eras.md` (Era 1 vs Era 2, quota eras).
 
 ## 14. As shipped (2026-10-14)
 

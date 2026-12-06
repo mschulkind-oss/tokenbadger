@@ -12,8 +12,7 @@ vantage:
 **Status:** DESIGN, 2026-09-21; partially built. The event model, null-vs-zero fidelity,
 identity rule and aggregate coverage vocabulary ship in `internal/local/evidence.go`,
 `internal/aggregate/` and `internal/pricing/`, read-only through `cmd/tokenbadger/collect.go`.
-The persistent SQLite store in [§9](#9-storage-and-one-writer) does not exist (`go.mod` has no
-SQLite dependency), so [OQ-2](#OQ-2) and [OQ-6](#OQ-6) still gate it. Evidence verified across
+The persistent SQLite usage ledger now ships in `internal/ledger/` (backed by `modernc.org/sqlite`); see [`sqlite-usage-ledger.md`](sqlite-usage-ledger.md) and [`../reference/ledger-v1.md`](../reference/ledger-v1.md). Evidence verified across
 this machine's agent homes 2026-09-21 ([§16](#16-evidence-index)).
 
 > **In short.** Every usage event carries a value *and* a fidelity for each token field, because in this environment a missing count and a genuine zero are written identically — so the ledger's first property is that it never silently turns an unknown into a zero, in the event, in a price lookup, or in an aggregate.
@@ -28,7 +27,7 @@ this machine's agent homes 2026-09-21 ([§16](#16-evidence-index)).
 
 **Needs your ruling:** [OQ-1](#OQ-1), [OQ-2](#OQ-2), [OQ-4](#OQ-4), [OQ-5](#OQ-5), [OQ-6](#OQ-6), [OQ-7](#OQ-7), [OQ-8](#OQ-8), [OQ-9](#OQ-9), [OQ-10](#OQ-10).
 
-**Reads with:** the [companion implementation sketch](usage-ledger-plan.md), open beside this doc (build order, adapter detail, library notes — a parking lot, not a hand-off; it makes no decisions), [corpus inventory](../reference/corpus-inventory.md) (what the in-scope corpus contains), and [data sufficiency](../research/data-sufficiency.md) (what that corpus can and cannot answer).
+**Reads with:** the built [SQLite usage ledger design](sqlite-usage-ledger.md), [corpus inventory](../reference/corpus-inventory.md) (what the in-scope corpus contains), and [data sufficiency](../research/data-sufficiency.md) (what that corpus can and cannot answer).
 
 ---
 

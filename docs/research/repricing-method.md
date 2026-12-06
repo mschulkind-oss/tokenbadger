@@ -13,7 +13,7 @@ vantage:
 
 **Status:** RESEARCH, method, 2026-09-21. This document specifies *how* to compute a counterfactual cost and how to know when the computation is trustworthy. It is not the Kilo-versus-OpenRouter decision — that is [provider cost comparison](./provider-cost-comparison.md) — and it is not the rate table — that is [rate cards](../reference/rate-cards.md). Every rate, limit and performance claim below carries a source and a checked date; a cell that could not be verified is marked `unverified` rather than guessed.
 
-**Reads with:** [usage-ledger](../design/usage-ledger.md) (the fidelity, actual-vs-shadow, regime and coverage vocabulary this method extends), [usage-ledger-plan](../design/usage-ledger-plan.md) (the price-table row format), [data sufficiency](./data-sufficiency.md) (what the corpus can and cannot answer), [provider cost comparison](./provider-cost-comparison.md) (the one worked provider decision), [provider billing APIs](./provider-billing-apis.md) (the reconciliation surfaces), [Kilo pricing handoff](./kilo-pricing-handoff.md) (the measured 24-hour workload and its provenance), and [corpus inventory](../reference/corpus-inventory.md) (the stores the inputs come from).
+**Reads with:** [usage-ledger](../design/usage-ledger.md) (the fidelity, actual-vs-shadow, regime and coverage vocabulary this method extends), [sqlite-usage-ledger](../design/sqlite-usage-ledger.md) (the built SQLite ledger & price table), [data sufficiency](./data-sufficiency.md) (what the corpus can and cannot answer), [provider cost comparison](./provider-cost-comparison.md) (the one worked provider decision), [provider billing APIs](./provider-billing-apis.md) (the reconciliation surfaces), [Kilo pricing handoff](./kilo-pricing-handoff.md) (the measured 24-hour workload and its provenance), and [corpus inventory](../reference/corpus-inventory.md) (the stores the inputs come from).
 
 > [!IMPORTANT]
 > A reprice is a **derived** number, never an observed one. Its inputs are observed usage events plus a hypothetical rate card; its output is a **counterfactual cost** that is `estimated` by construction. The design's rule that a null is never coalesced to 0 ([usage-ledger §4.3](../design/usage-ledger.md#43-what-null-means)) applies with extra force here: a counterfactual computed from a missing input must come out **bounded** (an interval) or **refused** (null with a named reason), never a plausible-looking point value.
@@ -392,7 +392,7 @@ Prices, windows and limits are point-in-time. Re-check each before a reprice is 
 ## 9. Sources
 
 - [usage-ledger](../design/usage-ledger.md) — the fidelity, null, shadow/actual, regime, coverage, identity and reconciliation vocabulary this method extends.
-- [usage-ledger-plan](../design/usage-ledger-plan.md) — the price-table row format and the ingest commit boundary.
+- [sqlite-usage-ledger](../design/sqlite-usage-ledger.md) — the built SQLite ledger, pricing, and ingest commit boundary.
 - [rate cards](../reference/rate-cards.md) — the checked-in row-level table this method references instead of duplicating.
 - [data sufficiency](./data-sufficiency.md) — the self-referential-fit failure, the account-day reconciliation, and the per-regime validatability table.
 - [provider cost comparison](./provider-cost-comparison.md) — the Kilo-versus-OpenRouter decision, the full hit-rate sweep, and the measured 24-hour costing.
