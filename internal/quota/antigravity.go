@@ -71,6 +71,7 @@ type AntigravityProjectModelAttribution struct {
 	CacheRead        int64   `json:"cache_read"`
 	Output           int64   `json:"output"`
 	Total            int64   `json:"total"`
+	SharePercent     float64 `json:"share_percent"`
 	TokensPerPercent float64 `json:"tokens_per_percent"`
 	PercentPerMtok   float64 `json:"percent_per_mtok"`
 }
@@ -351,6 +352,9 @@ func AttributeAntigravity(edges []*EdgeRecord, segments []local.AntigravitySegme
 			pm.TokensPerPercent = float64(pm.Total) / pm.DeltaPercent
 			pm.PercentPerMtok = pm.DeltaPercent / (float64(pm.Total) / 1e6)
 		}
+		if rep.AttributedTokens > 0 {
+			pm.SharePercent = float64(pm.Total) * 100 / float64(rep.AttributedTokens)
+		}
 		rep.ProjectModels = append(rep.ProjectModels, *pm)
 	}
 	sort.Slice(rep.ProjectModels, func(i, j int) bool { return rep.ProjectModels[i].Total > rep.ProjectModels[j].Total })
@@ -404,9 +408,9 @@ func RenderAntigravityAttribution(w io.Writer, rep *AntigravityAttribution) {
 	}
 	if len(rep.ProjectModels) > 0 {
 		fmt.Fprintf(w, "------------------------------------------\n")
-		fmt.Fprintf(w, "%-26s %-24s %-8s %10s %8s %8s %10s\n", "PROJECT", "MODEL", "LEVEL", "TOTAL", "EDGES", "DELTA%", "TOK/1%")
+		fmt.Fprintf(w, "%-26s %-24s %-8s %10s %7s %8s %8s %10s\n", "PROJECT", "MODEL", "LEVEL", "TOTAL", "SHARE%", "EDGES", "DELTA%", "TOK/1%")
 		for _, pm := range rep.ProjectModels {
-			fmt.Fprintf(w, "%-26s %-24s %-8s %10d %8d %8.1f %10s\n", pm.Repo, pm.Model, pm.ReasoningLevel, pm.Total, pm.Edges, pm.DeltaPercent, FormatBigNumber(int64(pm.TokensPerPercent)))
+			fmt.Fprintf(w, "%-26s %-24s %-8s %10s %6.1f%% %8d %8.1f %10s\n", pm.Repo, pm.Model, pm.ReasoningLevel, FormatBigNumber(pm.Total), pm.SharePercent, pm.Edges, pm.DeltaPercent, FormatBigNumber(int64(pm.TokensPerPercent)))
 		}
 	}
 	if len(rep.Labels) > 0 {
