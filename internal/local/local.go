@@ -252,11 +252,12 @@ func collectorConfig() *config.UserConfig {
 
 // HomesFromRoots expands each existing collector root into concrete agent
 // homes. A root may hold agent-configuration homes ($HOME/.claude), workspace
-// homes (.yolo/home and .pi), yolo setup homes (.yolo/setups/<name>/home), a
-// dotfiles repo (.dotfiles), and code/projects/workspaces repo trees whose
-// .yolo/home, .pi, setup homes, and declared worktrees are scanned. Derived
-// homes that are absent are skipped; only the roots themselves are reported as
-// missing (by DefaultHomes) when they do not exist.
+// homes (.yolo/home, .yolo/unified-home, and .pi), yolo setup homes
+// (.yolo/setups/<name>/home), a dotfiles repo (.dotfiles), and
+// code/projects/workspaces repo trees whose .yolo/home, .yolo/unified-home,
+// .pi, setup homes, and declared worktrees are scanned. Derived homes that are
+// absent are skipped; only the roots themselves are reported as missing (by
+// DefaultHomes) when they do not exist.
 func HomesFromRoots(roots []string) []Home {
 	userHome, _ := os.UserHomeDir()
 	homes := []Home{}
@@ -284,8 +285,14 @@ func rootHomes(root, userHome string) []Home {
 	if p := filepath.Join(root, ".yolo", "home"); isDir(p) {
 		homes = append(homes, Home{Path: p, Repo: "LOCAL", Label: label + "-home"})
 	}
+	if p := filepath.Join(root, ".yolo", "unified-home"); isDir(p) {
+		homes = append(homes, Home{Path: p, Repo: "LOCAL", Label: label + "-unified-home"})
+	}
 	if p := filepath.Join(root, ".dotfiles", ".yolo", "home"); isDir(p) {
 		homes = append(homes, Home{Path: p, Repo: "DOTFILES", Label: "dotfiles"})
+	}
+	if p := filepath.Join(root, ".dotfiles", ".yolo", "unified-home"); isDir(p) {
+		homes = append(homes, Home{Path: p, Repo: "DOTFILES", Label: "dotfiles-unified"})
 	}
 	if p := filepath.Join(root, ".dotfiles", ".pi"); isDir(p) {
 		homes = append(homes, Home{Path: p, Repo: "DOTFILES", Label: "dotfiles/repo-pi"})
@@ -336,8 +343,16 @@ func repoGroupHomes(groupDir, group string) []Home {
 		}
 		label := group + "/" + d.Name()
 		homes = append(homes, worktreeHomes(repo, label)...)
-		if p := filepath.Join(repo, ".yolo", "home"); isDir(p) {
-			homes = append(homes, Home{Path: p, Repo: label, Label: label})
+		for _, sub := range []struct {
+			dir   string
+			label string
+		}{
+			{"home", label},
+			{"unified-home", label + "-unified"},
+		} {
+			if p := filepath.Join(repo, ".yolo", sub.dir); isDir(p) {
+				homes = append(homes, Home{Path: p, Repo: label, Label: sub.label})
+			}
 		}
 		// A repo that runs yolo keeps its setup homes under its own .yolo, the
 		// same shape a root does. Skipping them hid every AGY brain transcript
@@ -997,7 +1012,7 @@ func worktreeHomes(repo, label string) []Home {
 				}
 			}
 			for _, p := range paths {
-				for _, store := range []string{".pi", ".yolo/home"} {
+				for _, store := range []string{".pi", ".yolo/home", ".yolo/unified-home"} {
 					candidate := filepath.Join(p, store)
 					if st, e := os.Lstat(candidate); e == nil && st.IsDir() && st.Mode()&os.ModeSymlink == 0 {
 						out = append(out, Home{Path: candidate, Repo: label, Label: label + "/worktree/" + d.Name() + "/" + store})

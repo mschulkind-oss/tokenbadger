@@ -248,3 +248,40 @@ func TestDefaultHomesUsesConfigFileRoots(t *testing.T) {
 		t.Fatalf("DefaultHomes should expand the configured root: %+v", homes)
 	}
 }
+
+// TestHomesFromRootsExpandsUnifiedHomes pins that .yolo/unified-home stores
+// under the root, .dotfiles, repo groups, and worktrees are all discovered.
+func TestHomesFromRootsExpandsUnifiedHomes(t *testing.T) {
+	root := t.TempDir()
+	dirs := []string{
+		".yolo/unified-home/.gemini",
+		".dotfiles/.yolo/unified-home/.gemini",
+		"code/repo1/.yolo/unified-home/.gemini",
+		"projects/repo2/.yolo/unified-home/.gemini",
+		"workspaces/ws1/.yolo/unified-home/.gemini",
+		"code/repo1/.yolo/durable/worktrees/wt1/.yolo/unified-home/.gemini",
+	}
+	for _, d := range dirs {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+
+	got := map[string]string{}
+	for _, h := range HomesFromRoots([]string{root}) {
+		got[h.Path] = h.Repo
+	}
+	want := map[string]string{
+		filepath.Join(root, ".yolo/unified-home"):                                        "LOCAL",
+		filepath.Join(root, ".dotfiles/.yolo/unified-home"):                              "DOTFILES",
+		filepath.Join(root, "code/repo1/.yolo/unified-home"):                             "code/repo1",
+		filepath.Join(root, "projects/repo2/.yolo/unified-home"):                         "projects/repo2",
+		filepath.Join(root, "workspaces/ws1/.yolo/unified-home"):                         "workspaces/ws1",
+		filepath.Join(root, "code/repo1/.yolo/durable/worktrees/wt1/.yolo/unified-home"): "code/repo1",
+	}
+	for path, repo := range want {
+		if got[path] != repo {
+			t.Errorf("unified-home expansion missing %s (repo %s): got %v", path, repo, got)
+		}
+	}
+}
