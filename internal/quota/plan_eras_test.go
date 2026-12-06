@@ -3,22 +3,29 @@ package quota
 import (
 	"testing"
 	"time"
-
-	"github.com/mschulkind-oss/tokenbadger/internal/config"
 )
 
-func TestApplyPlanEraFilter(t *testing.T) {
+func TestPlanErasRoundTripAndFilter(t *testing.T) {
+	dbDir := t.TempDir()
+	if err := AppendPlanEra(dbDir, PlanEra{Plan: "antigravity", Tier: "ai-pro", Since: "2026-10-01T00:00:00Z"}); err != nil {
+		t.Fatalf("append pro: %v", err)
+	}
+	if err := AppendPlanEra(dbDir, PlanEra{Plan: "antigravity", Tier: "ai-ultra", Since: "2026-12-06T17:49:52Z"}); err != nil {
+		t.Fatalf("append ultra: %v", err)
+	}
+	eras, err := ReadPlanEras(dbDir)
+	if err != nil {
+		t.Fatalf("read eras: %v", err)
+	}
+	if len(eras) != 2 {
+		t.Fatalf("expected 2 eras, got %d", len(eras))
+	}
+
 	t0 := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
 	upgrade := time.Date(2026, 12, 6, 17, 49, 52, 0, time.UTC)
-	tAfter := upgrade.Add(5 * time.Minute)
-
 	edges := []*EdgeRecord{
 		{EdgeID: "pro-1", Plan: "antigravity", StartTime: t0, EndTime: t0.Add(time.Minute), DeltaPercent: 5},
-		{EdgeID: "ultra-1", Plan: "antigravity", StartTime: upgrade, EndTime: tAfter, DeltaPercent: 1},
-	}
-	eras := []config.PlanEra{
-		{Plan: "antigravity", Tier: "ai-pro", Since: "2026-10-01T00:00:00Z"},
-		{Plan: "antigravity", Tier: "ai-ultra", Since: "2026-12-06T17:49:52Z"},
+		{EdgeID: "ultra-1", Plan: "antigravity", StartTime: upgrade, EndTime: upgrade.Add(5 * time.Minute), DeltaPercent: 1},
 	}
 
 	got, win, err := ApplyPlanEraFilter(edges, "antigravity", eras, "", false)

@@ -83,6 +83,8 @@ func runQuota(args []string, out, diag io.Writer) int {
 		return runQuotaResets(subArgs, out, diag, reg.DurableDir())
 	case "correlate":
 		return runQuotaCorrelate(subArgs, out, diag, tracker)
+	case "record-tier":
+		return runQuotaRecordTier(subArgs, out, diag, tracker)
 	case "backfill":
 		return runQuotaBackfill(subArgs, out, diag, tracker)
 	case "analyze", "regression":
@@ -131,7 +133,8 @@ func printQuotaHelp(w io.Writer) {
 	fmt.Fprintln(w, "  watch  [--interval SECS] [--no-probe-debug]  Run foreground daemon watching quota and logging edges")
 	fmt.Fprintln(w, "  edges  [--limit N] [--plan ID]      Show recorded monotonic quota transitions")
 	fmt.Fprintln(w, "  resets [--plan ID] [--since T]      Show windows that reset before the instant they announced")
-	fmt.Fprintln(w, "  correlate [--plan ID]               Correlate recorded edges with session token consumption")
+	fmt.Fprintln(w, "  correlate [--plan ID] [--era TIER]  Correlate recorded edges with session token consumption")
+	fmt.Fprintln(w, "  record-tier --plan ID --tier NAME   Append a plan-tier transition to <db_dir>/plan_eras.jsonl")
 	fmt.Fprintln(w, "  backfill [--plan ID] [--out PATH]   Re-derive token attribution for recorded edges (non-destructive; writes the artifact the edges API reads, default <db_dir>/edge_attribution.json)")
 	fmt.Fprintln(w, "  analyze   [--plan ID] [--json]      Run empirical multi-model regression with error bars")
 	fmt.Fprintln(w, "  cache-lifetime [--vendor ID]        Analyze empirical prompt cache half-life and decay intervals")
@@ -624,6 +627,29 @@ func runQuotaEdges(args []string, out, diag io.Writer, tracker *quota.Tracker) i
 	return 0
 }
 
+func runQuotaRecordTier(args []string, out, diag io.Writer, tracker *quota.Tracker) int {
+	fs := flag.NewFlagSet("quota record-tier", flag.ContinueOnError)
+	plan := fs.String("plan", "", "plan ID (e.g. antigravity)")
+	tier := fs.String("tier", "", "tier name (e.g. ai-pro, ai-ultra)")
+	sinceStr := fs.String("since", "", "RFC3339 effective timestamp (default: now UTC)")
+	note := fs.String("note", "", "optional note")
+	if fs.Parse(args) != nil {
+		return 1
+	}
+	era := quota.PlanEra{
+		Plan:  *plan,
+		Tier:  *tier,
+		Since: *sinceStr,
+		Note:  *note,
+	}
+	if err := quota.AppendPlanEra(tracker.DurableDir(), era); err != nil {
+		fmt.Fprintf(diag, "record-tier failed: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(out, "Recorded tier %s for %s in %s\n", *tier, quota.NormalizePlanID(*plan), quota.PlanErasPath(tracker.DurableDir()))
+	return 0
+}
+
 func runQuotaCorrelate(args []string, out, diag io.Writer, tracker *quota.Tracker) int {
 	fs := flag.NewFlagSet("quota correlate", flag.ContinueOnError)
 	plan := fs.String("plan", "", "filter to plan ID")
@@ -651,9 +677,14 @@ func runQuotaCorrelate(args []string, out, diag io.Writer, tracker *quota.Tracke
 		if t, err := time.Parse(time.RFC3339, *sinceStr); err == nil {
 			edges = quota.FilterEdgesByWindow(edges, t, time.Time{})
 		}
-	} else if *plan != "" && userCfg != nil {
+	} else if *plan != "" {
+		eras, err := quota.ReadPlanEras(tracker.DurableDir())
+		if err != nil {
+			fmt.Fprintf(diag, "failed reading plan_eras: %v\n", err)
+			return 1
+		}
 		var win *quota.PlanEraWindow
-		edges, win, err = quota.ApplyPlanEraFilter(edges, *plan, userCfg.Quota.PlanEras, *eraTier, *allEras)
+		edges, win, err = quota.ApplyPlanEraFilter(edges, *plan, eras, *eraTier, *allEras)
 		if err != nil {
 			fmt.Fprintf(diag, "%v\n", err)
 			return 1
@@ -898,9 +929,14 @@ func runQuotaAnalyze(args []string, out, diag io.Writer, tracker *quota.Tracker)
 		if t, err := time.Parse(time.RFC3339, *sinceStr); err == nil {
 			edges = quota.FilterEdgesByWindow(edges, t, time.Time{})
 		}
-	} else if userCfg != nil {
+	} else {
+		eras, err := quota.ReadPlanEras(tracker.DurableDir())
+		if err != nil {
+			fmt.Fprintf(diag, "failed reading plan_eras: %v\n", err)
+			return 1
+		}
 		var win *quota.PlanEraWindow
-		edges, win, err = quota.ApplyPlanEraFilter(edges, *plan, userCfg.Quota.PlanEras, *eraTier, *allEras)
+		edges, win, err = quota.ApplyPlanEraFilter(edges, *plan, eras, *eraTier, *allEras)
 		if err != nil {
 			fmt.Fprintf(diag, "%v\n", err)
 			return 1
