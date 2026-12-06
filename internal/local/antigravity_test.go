@@ -398,3 +398,15 @@ func TestGeminiBrainHistoryWorkspaceAttribution(t *testing.T) {
 		t.Fatalf("expected repo code/alpha on segment, got %+v", r.AntigravitySegments)
 	}
 }
+
+func TestGeminiBrainHistoryContainerWorkspaceFallsBackToHomeRepo(t *testing.T) {
+	d := t.TempDir()
+	put(t, d, "gemini/antigravity-cli/history.jsonl",
+		`{"display":"prompt","timestamp":1784687598978,"workspace":"/workspace","conversationId":"conv-jail"}`+"\n")
+	put(t, d, brainPath("conv-jail"),
+		`{"step_index":0,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-09-20T00:01:00Z","input_tokens":10,"output_tokens":2}`+"\n")
+	r := run(d)
+	if len(r.Observations) != 1 || r.Observations[0].Repo != "projects/sample" {
+		t.Fatalf("expected fallback repo projects/sample, got %+v", r.Observations)
+	}
+}

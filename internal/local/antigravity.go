@@ -315,7 +315,7 @@ func antigravityHistoryWorkspaces(geminiBase string) map[string]string {
 
 func normalizeWorkspaceRepo(ws string) string {
 	ws = filepath.Clean(strings.TrimSpace(ws))
-	if ws == "" || ws == "." || ws == "/" {
+	if ws == "" || ws == "." || ws == "/" || ws == "/workspace" {
 		return ""
 	}
 	slash := filepath.ToSlash(ws)
