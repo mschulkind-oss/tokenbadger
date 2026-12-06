@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
 )
@@ -57,6 +58,19 @@ func (c *UserConfig) Validate() error {
 			return fmt.Errorf("pricing.subscriptions[%d] (%s): %s", i, s.Route, reason)
 		}
 	}
+	for i, era := range c.Quota.PlanEras {
+		if strings.TrimSpace(era.Plan) == "" {
+			return fmt.Errorf("quota.plan_eras[%d]: plan required", i)
+		}
+		if strings.TrimSpace(era.Tier) == "" {
+			return fmt.Errorf("quota.plan_eras[%d]: tier required", i)
+		}
+		if strings.TrimSpace(era.Since) != "" {
+			if _, err := time.Parse(time.RFC3339, strings.TrimSpace(era.Since)); err != nil {
+				return fmt.Errorf("quota.plan_eras[%d] (%s/%s): invalid since %q: %w", i, era.Plan, era.Tier, era.Since, err)
+			}
+		}
+	}
 	return nil
 }
 
@@ -77,12 +91,21 @@ type OpenRouterConfig struct {
 	ManagementKey       string `json:"management_key,omitempty"`
 }
 
+// PlanEra records a subscription tier transition for a quota plan so
+// calibration and regression never pool edges across different quota caps.
+type PlanEra struct {
+	Plan  string `json:"plan"`
+	Tier  string `json:"tier"`
+	Since string `json:"since,omitempty"`
+}
+
 // QuotaConfig configures prober intervals and database state.
 type QuotaConfig struct {
-	IntervalSec  int      `json:"interval_sec"`
-	DbDir        string   `json:"db_dir,omitempty"`
-	DurableDir   string   `json:"durable_dir,omitempty"` // legacy alias for DbDir
-	SessionRoots []string `json:"session_roots"`         // workspace trees indexed by the session token cache
+	IntervalSec  int       `json:"interval_sec"`
+	DbDir        string    `json:"db_dir,omitempty"`
+	DurableDir   string    `json:"durable_dir,omitempty"` // legacy alias for DbDir
+	SessionRoots []string  `json:"session_roots"`         // workspace trees indexed by the session token cache
+	PlanEras     []PlanEra `json:"plan_eras,omitempty"`
 	// EdgeAttributionPath is the derived edge_id -> tokens/models JSON artifact
 	// emitted by 'quota backfill' and read back by the edges API. When unset,
 	// both default to <db_dir>/edge_attribution.json; a relative value resolves

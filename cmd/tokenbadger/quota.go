@@ -628,6 +628,8 @@ func runQuotaCorrelate(args []string, out, diag io.Writer, tracker *quota.Tracke
 	fs := flag.NewFlagSet("quota correlate", flag.ContinueOnError)
 	plan := fs.String("plan", "", "filter to plan ID")
 	sinceStr := fs.String("since", "", "filter edges since RFC3339 timestamp")
+	eraTier := fs.String("era", "", "filter to configured plan tier (default: latest configured tier)")
+	allEras := fs.Bool("all-eras", false, "disable automatic latest-tier filtering and pool all eras")
 	attrPathFlag := fs.String("attribution-path", "", "path to derived edge_attribution.json artifact")
 	if fs.Parse(args) != nil {
 		return 1
@@ -644,13 +646,23 @@ func runQuotaCorrelate(args []string, out, diag io.Writer, tracker *quota.Tracke
 		return 0
 	}
 
+	_, userCfg, _ := config.EnsureUserConfig()
 	if *sinceStr != "" {
 		if t, err := time.Parse(time.RFC3339, *sinceStr); err == nil {
 			edges = quota.FilterEdgesByWindow(edges, t, time.Time{})
 		}
+	} else if *plan != "" && userCfg != nil {
+		var win *quota.PlanEraWindow
+		edges, win, err = quota.ApplyPlanEraFilter(edges, *plan, userCfg.Quota.PlanEras, *eraTier, *allEras)
+		if err != nil {
+			fmt.Fprintf(diag, "%v\n", err)
+			return 1
+		}
+		if win != nil {
+			fmt.Fprintf(out, "Plan Tier: %s (since %s; use --all-eras or --era <tier> for earlier tiers)\n", win.Tier, win.Since.Format(time.RFC3339))
+		}
 	}
 
-	_, userCfg, _ := config.EnsureUserConfig()
 	attrPath := resolveEdgeAttributionPath(*attrPathFlag, userCfg, tracker.DurableDir())
 	lookup := loadEdgeAttributionLookup(attrPath)
 	attachReconstructedAttribution(edges, lookup)
@@ -868,6 +880,8 @@ func runQuotaAnalyze(args []string, out, diag io.Writer, tracker *quota.Tracker)
 	plan := fs.String("plan", "metamuse-coder", "filter to plan ID (metamuse-coder|openai-codex)")
 	jsonFlag := fs.Bool("json", false, "output JSON format")
 	sinceStr := fs.String("since", "", "filter edges since RFC3339 timestamp")
+	eraTier := fs.String("era", "", "filter to configured plan tier (default: latest configured tier)")
+	allEras := fs.Bool("all-eras", false, "disable automatic latest-tier filtering and pool all eras")
 	attrPathFlag := fs.String("attribution-path", "", "path to derived edge_attribution.json artifact")
 	if fs.Parse(args) != nil {
 		return 1
@@ -879,13 +893,23 @@ func runQuotaAnalyze(args []string, out, diag io.Writer, tracker *quota.Tracker)
 		return 1
 	}
 
+	_, userCfg, _ := config.EnsureUserConfig()
 	if *sinceStr != "" {
 		if t, err := time.Parse(time.RFC3339, *sinceStr); err == nil {
 			edges = quota.FilterEdgesByWindow(edges, t, time.Time{})
 		}
+	} else if userCfg != nil {
+		var win *quota.PlanEraWindow
+		edges, win, err = quota.ApplyPlanEraFilter(edges, *plan, userCfg.Quota.PlanEras, *eraTier, *allEras)
+		if err != nil {
+			fmt.Fprintf(diag, "%v\n", err)
+			return 1
+		}
+		if win != nil && !*jsonFlag {
+			fmt.Fprintf(out, "Plan Tier: %s (since %s; use --all-eras or --era <tier> for earlier tiers)\n", win.Tier, win.Since.Format(time.RFC3339))
+		}
 	}
 
-	_, userCfg, _ := config.EnsureUserConfig()
 	attrPath := resolveEdgeAttributionPath(*attrPathFlag, userCfg, tracker.DurableDir())
 	lookup := loadEdgeAttributionLookup(attrPath)
 	attachReconstructedAttribution(edges, lookup)
