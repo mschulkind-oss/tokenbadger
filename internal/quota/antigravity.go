@@ -16,11 +16,11 @@ import (
 // keep the per-model and per-label totals separate so a wrong mapping cannot
 // corrupt the measured numbers.
 //
-//	"Gemini"           -> Gemini 3.8 Flash + Gemini 4 Hydrogen (shared pool)
+//	"Gemini"           -> Gemini 3.8 Flash + Gemini 4 Hydrogen + Gemini 4 Argon (unified pool)
 //	"Claude & GPT OSS" -> unused models
-//	"Weekly"           -> Gemini 4 Argon (Argon has no 5h window)
+//	"Weekly"           -> historical pre-unification Gemini 4 Argon pool
 var antigravityLabelModels = map[string][]string{
-	"Gemini":           {"Gemini 3.8 Flash", "Gemini 4 Hydrogen"},
+	"Gemini":           {"Gemini 3.8 Flash", "Gemini 4 Hydrogen", "Gemini 4 Argon"},
 	"Claude & GPT OSS": {},
 	"Weekly":           {"Gemini 4 Argon"},
 }
@@ -102,6 +102,7 @@ type AntigravityAttribution struct {
 // so the totals never double-count, and a segment that matches no edge lands
 // in the explicit unattributed bucket instead of being reported as zero.
 func AttributeAntigravity(edges []*EdgeRecord, segments []local.AntigravitySegment) *AntigravityAttribution {
+	segments = dedupeAntigravitySegments(segments)
 	rep := &AntigravityAttribution{Plan: "antigravity", Segments: len(segments)}
 	var burn []*EdgeRecord
 	for _, e := range edges {
@@ -369,7 +370,7 @@ func AttributeAntigravity(edges []*EdgeRecord, segments []local.AntigravitySegme
 	})
 
 	rep.Notes = append(rep.Notes,
-		"label->model mapping is operator-supplied, not measured: Gemini = Gemini 3.8 Flash + Gemini 4 Hydrogen (shared pool), Claude & GPT OSS = unused models, Weekly = Gemini 4 Argon (Argon has no 5h window)")
+		"label->model mapping is operator-supplied, not measured: Gemini = unified Gemini pool (Flash + Hydrogen + Argon; historical pre-unification edges may still carry a separate Argon/Weekly label), Claude & GPT OSS = unused models")
 	if rep.UnattributedSegments > 0 {
 		rep.Notes = append(rep.Notes, fmt.Sprintf("%d segment(s) fall outside every recorded consumption edge and are reported as unattributed, not zero", rep.UnattributedSegments))
 	}
@@ -418,4 +419,57 @@ func RenderAntigravityAttribution(w io.Writer, rep *AntigravityAttribution) {
 	for _, n := range rep.Notes {
 		fmt.Fprintf(w, "note: %s\n", n)
 	}
+}
+
+// dedupeAntigravitySegments collapses identical segments discovered across
+// multiple homes that share/mount the same .gemini/antigravity-cli store,
+// preferring a concrete repo label over generic home labels (LOCAL/HOST/DOTFILES).
+func dedupeAntigravitySegments(segments []local.AntigravitySegment) []local.AntigravitySegment {
+	type segKey struct {
+		session, model, level string
+		first, last           int64
+		steps, metered        int
+		in, cr, out           int64
+	}
+	val := func(p *int64) int64 {
+		if p == nil {
+			return -1
+		}
+		return *p
+	}
+	rankRepo := func(r string) int {
+		switch r {
+		case "", "unknown":
+			return 0
+		case "LOCAL", "HOST", "DOTFILES":
+			return 1
+		default:
+			return 2
+		}
+	}
+	idxByKey := make(map[segKey]int, len(segments))
+	out := make([]local.AntigravitySegment, 0, len(segments))
+	for _, s := range segments {
+		k := segKey{
+			session: s.Session,
+			model:   s.Model,
+			level:   s.ReasoningLevel,
+			first:   s.First.UnixNano(),
+			last:    s.Last.UnixNano(),
+			steps:   s.Steps,
+			metered: s.Metered,
+			in:      val(s.Input),
+			cr:      val(s.CacheRead),
+			out:     val(s.Output),
+		}
+		if idx, exists := idxByKey[k]; exists {
+			if rankRepo(s.Repo) > rankRepo(out[idx].Repo) {
+				out[idx] = s
+			}
+			continue
+		}
+		idxByKey[k] = len(out)
+		out = append(out, s)
+	}
+	return out
 }

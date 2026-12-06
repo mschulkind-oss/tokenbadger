@@ -908,7 +908,7 @@ func runQuotaBackfill(args []string, out, diag io.Writer, tracker *quota.Tracker
 
 func runQuotaAnalyze(args []string, out, diag io.Writer, tracker *quota.Tracker) int {
 	fs := flag.NewFlagSet("quota analyze", flag.ContinueOnError)
-	plan := fs.String("plan", "metamuse-coder", "filter to plan ID (metamuse-coder|openai-codex)")
+	plan := fs.String("plan", "metamuse-coder", "filter to plan ID (metamuse-coder|openai-codex|antigravity)")
 	jsonFlag := fs.Bool("json", false, "output JSON format")
 	sinceStr := fs.String("since", "", "filter edges since RFC3339 timestamp")
 	eraTier := fs.String("era", "", "filter to configured plan tier (default: latest configured tier)")
@@ -944,6 +944,18 @@ func runQuotaAnalyze(args []string, out, diag io.Writer, tracker *quota.Tracker)
 		if win != nil && !*jsonFlag {
 			fmt.Fprintf(out, "Plan Tier: %s (since %s; use --all-eras or --era <tier> for earlier tiers)\n", win.Tier, win.Since.Format(time.RFC3339))
 		}
+	}
+
+	if quota.NormalizePlanID(*plan) == "antigravity" {
+		segs := scanAntigravitySegments(diag)
+		rep := quota.AttributeAntigravity(edges, segs)
+		if *jsonFlag {
+			b, _ := json.MarshalIndent(rep, "", "  ")
+			fmt.Fprintln(out, string(b))
+			return 0
+		}
+		quota.RenderAntigravityAttribution(out, rep)
+		return 0
 	}
 
 	attrPath := resolveEdgeAttributionPath(*attrPathFlag, userCfg, tracker.DurableDir())

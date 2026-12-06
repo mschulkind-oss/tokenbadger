@@ -204,3 +204,22 @@ func TestAttributeAntigravityProjectModelsBreakdown(t *testing.T) {
 		t.Fatalf("unexpected second project-model row: %+v", rep.ProjectModels[1])
 	}
 }
+
+func TestAttributeAntigravityDedupesSharedSegments(t *testing.T) {
+	p64 := func(v int64) *int64 { return &v }
+	base := time.Date(2026, 12, 6, 17, 50, 0, 0, time.UTC)
+	edges := []*EdgeRecord{
+		{EdgeID: "e1", Plan: "antigravity", WindowMinutes: 300, HeadlineWindowLabel: "Gemini", StartTime: base, EndTime: base.Add(5 * time.Minute), DeltaPercent: 1},
+	}
+	segments := []local.AntigravitySegment{
+		{Session: "s1", Repo: "LOCAL", Model: "Gemini 4 Hydrogen", ReasoningLevel: "Medium", First: base.Add(1 * time.Minute), Last: base.Add(3 * time.Minute), Input: p64(100), CacheRead: p64(900), Output: p64(50)},
+		{Session: "s1", Repo: "code/tokenbadger", Model: "Gemini 4 Hydrogen", ReasoningLevel: "Medium", First: base.Add(1 * time.Minute), Last: base.Add(3 * time.Minute), Input: p64(100), CacheRead: p64(900), Output: p64(50)},
+	}
+	rep := AttributeAntigravity(edges, segments)
+	if rep.Segments != 1 || rep.AttributedTokens != 1050 {
+		t.Fatalf("expected 1 deduped segment with 1050 tokens, got segments=%d tokens=%d", rep.Segments, rep.AttributedTokens)
+	}
+	if len(rep.ProjectModels) != 1 || rep.ProjectModels[0].Repo != "code/tokenbadger" {
+		t.Fatalf("expected preferred repo code/tokenbadger, got %+v", rep.ProjectModels)
+	}
+}
