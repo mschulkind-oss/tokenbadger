@@ -1,0 +1,189 @@
+{
+  "about": "Rates derived from billed usage, for catalog models the public AWS price list does not price. Each rate is billed cost divided by billed quantity for one usage type, the same on every day it was observed. Rates only: no account, cost or quantity. tools/bedrock_catalog.py turns these into catalog entries; see docs/design/usage-ledger.md.",
+  "region": "us-east-1",
+  "long_context_thresholds": {
+    "openai.gpt-6.1-terra": 272000
+  },
+  "rates": [
+    {
+      "model": "moonshotai.kimi-k3.1",
+      "usage_type": "USE1-moonshotai.kimi-k3.1-mantle-cache-read-tokens-global-flex",
+      "unit": "1K tokens",
+      "usd": "0.0001",
+      "observed_from": "2026-11-13",
+      "observed_to": "2026-11-14",
+      "days": 2
+    },
+    {
+      "model": "moonshotai.kimi-k3.1",
+      "usage_type": "USE1-moonshotai.kimi-k3.1-mantle-input-tokens-global-flex",
+      "unit": "1K tokens",
+      "usd": "0.002",
+      "observed_from": "2026-11-10",
+      "observed_to": "2026-11-14",
+      "days": 3
+    },
+    {
+      "model": "moonshotai.kimi-k3.1",
+      "usage_type": "USE1-moonshotai.kimi-k3.1-mantle-input-tokens-global-standard",
+      "unit": "1K tokens",
+      "usd": "0.004",
+      "observed_from": "2026-11-09",
+      "observed_to": "2026-11-13",
+      "days": 3
+    },
+    {
+      "model": "moonshotai.kimi-k3.1",
+      "usage_type": "USE1-moonshotai.kimi-k3.1-mantle-output-tokens-global-flex",
+      "unit": "1K tokens",
+      "usd": "0.01",
+      "observed_from": "2026-11-10",
+      "observed_to": "2026-11-14",
+      "days": 3
+    },
+    {
+      "model": "moonshotai.kimi-k3.1",
+      "usage_type": "USE1-moonshotai.kimi-k3.1-mantle-output-tokens-global-standard",
+      "unit": "1K tokens",
+      "usd": "0.02",
+      "observed_from": "2026-11-09",
+      "observed_to": "2026-11-13",
+      "days": 3
+    },
+    {
+      "model": "openai.gpt-5.6-terra",
+      "usage_type": "USE1-MP:USE1_cache_read_tokens_global_standard-Units",
+      "unit": "1M tokens",
+      "usd": "0.2",
+      "observed_from": "2026-11-10",
+      "observed_to": "2026-11-10",
+      "days": 1
+    },
+    {
+      "model": "openai.gpt-5.6-terra",
+      "usage_type": "USE1-MP:USE1_cache_write_tokens_30m_global_standard-Units",
+      "unit": "1M tokens",
+      "usd": "2.5",
+      "observed_from": "2026-11-10",
+      "observed_to": "2026-11-10",
+      "days": 1
+    },
+    {
+      "model": "openai.gpt-5.6-terra",
+      "usage_type": "USE1-MP:USE1_input_tokens_global_standard-Units",
+      "unit": "1M tokens",
+      "usd": "2",
+      "observed_from": "2026-09-29",
+      "observed_to": "2026-11-10",
+      "days": 3
+    },
+    {
+      "model": "openai.gpt-5.6-terra",
+      "usage_type": "USE1-MP:USE1_output_tokens_global_standard-Units",
+      "unit": "1M tokens",
+      "usd": "12",
+      "observed_from": "2026-09-29",
+      "observed_to": "2026-11-10",
+      "days": 3
+    },
+    {
+      "model": "openai.gpt-6.1-terra",
+      "usage_type": "USE1-MP:USE1_cache_read_tokens_global_standard-Units",
+      "unit": "1M tokens",
+      "usd": "0.05",
+      "observed_from": "2026-11-07",
+      "observed_to": "2026-11-11",
+      "days": 5
+    },
+    {
+      "model": "openai.gpt-6.1-terra",
+      "usage_type": "USE1-MP:USE1_cache_read_tokens_long_ctx_global_standard-Units",
+      "unit": "1M tokens",
+      "usd": "0.1",
+      "observed_from": "2026-11-08",
+      "observed_to": "2026-11-09",
+      "days": 2
+    },
+    {
+      "model": "openai.gpt-6.1-terra",
+      "usage_type": "USE1-MP:USE1_cache_write_tokens_30m_global_standard-Units",
+      "unit": "1M tokens",
+      "usd": "1.25",
+      "observed_from": "2026-11-07",
+      "observed_to": "2026-11-11",
+      "days": 5
+    },
+    {
+      "model": "openai.gpt-6.1-terra",
+      "usage_type": "USE1-MP:USE1_cache_write_tokens_30m_long_ctx_global_standard-Units",
+      "unit": "1M tokens",
+      "usd": "2.5",
+      "observed_from": "2026-11-08",
+      "observed_to": "2026-11-09",
+      "days": 2
+    },
+    {
+      "model": "openai.gpt-6.1-terra",
+      "usage_type": "USE1-MP:USE1_input_tokens_global_standard-Units",
+      "unit": "1M tokens",
+      "usd": "1",
+      "observed_from": "2026-11-07",
+      "observed_to": "2026-11-11",
+      "days": 5
+    },
+    {
+      "model": "openai.gpt-6.1-terra",
+      "usage_type": "USE1-MP:USE1_input_tokens_long_ctx_global_standard-Units",
+      "unit": "1M tokens",
+      "usd": "2",
+      "observed_from": "2026-11-08",
+      "observed_to": "2026-11-09",
+      "days": 2
+    },
+    {
+      "model": "openai.gpt-6.1-terra",
+      "usage_type": "USE1-MP:USE1_output_tokens_global_standard-Units",
+      "unit": "1M tokens",
+      "usd": "5",
+      "observed_from": "2026-11-07",
+      "observed_to": "2026-11-11",
+      "days": 5
+    },
+    {
+      "model": "openai.gpt-6.1-terra",
+      "usage_type": "USE1-MP:USE1_output_tokens_long_ctx_global_standard-Units",
+      "unit": "1M tokens",
+      "usd": "7.5",
+      "observed_from": "2026-11-08",
+      "observed_to": "2026-11-09",
+      "days": 2
+    },
+    {
+      "model": "zai.glm-5.3",
+      "usage_type": "USE1-zai.glm-5.3-mantle-cache-read-tokens-global-standard",
+      "unit": "1K tokens",
+      "usd": "0.000312",
+      "observed_from": "2026-11-13",
+      "observed_to": "2026-11-14",
+      "days": 2
+    },
+    {
+      "model": "zai.glm-5.3",
+      "usage_type": "USE1-zai.glm-5.3-mantle-input-tokens-global-standard",
+      "unit": "1K tokens",
+      "usd": "0.00168",
+      "observed_from": "2026-11-13",
+      "observed_to": "2026-11-14",
+      "days": 2
+    },
+    {
+      "model": "zai.glm-5.3",
+      "usage_type": "USE1-zai.glm-5.3-mantle-output-tokens-global-standard",
+      "unit": "1K tokens",
+      "usd": "0.00528",
+      "observed_from": "2026-11-13",
+      "observed_to": "2026-11-14",
+      "days": 2
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "SYNTHETIC": true,
+  "export": {
+    "SYNTHETIC": true,
+    "columns": [
+      "bill_billing_period_start_date",
+      "bill_billing_period_end_date",
+      "line_item_usage_start_date",
+      "line_item_usage_end_date",
+      "line_item_usage_account_id",
+      "line_item_product_code",
+      "line_item_usage_type",
+      "line_item_operation",
+      "line_item_usage_amount",
+      "line_item_currency_code",
+      "line_item_line_item_type",
+      "line_item_unblended_cost",
+      "pricing_unit",
+      "product_sku",
+      "line_item_net_unblended_cost",
+      "pricing_public_on_demand_cost",
+      "product"
+    ],
+    "files": [
+      "SYNTHETIC/data/BILLING_PERIOD=2026-10/fake-00001.csv.gz",
+      "SYNTHETIC/data/BILLING_PERIOD=2026-10/fake-00002.csv.gz"
+    ],
+    "period": {
+      "start": "2026-10-01T00:00:00Z",
+      "end": "2026-11-01T00:00:00Z"
+    }
+  }
+}

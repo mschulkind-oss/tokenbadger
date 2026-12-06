@@ -1,0 +1,156 @@
+{
+  "version": 1,
+  "kind": "offline-billing-scope",
+  "interval": {
+    "start": "2026-10-01T00:00:00Z",
+    "end": "2026-10-02T00:00:00Z"
+  },
+  "localScope": {
+    "workspaceRoots": [
+      "/synthetic/workspace"
+    ],
+    "nativeRoots": {}
+  },
+  "bindings": [
+    {
+      "label": "fake-account-a",
+      "usageAccount": "123456789012",
+      "local": {
+        "provider": "amazon-bedrock",
+        "model": "global.synthetic.model.v1",
+        "route": "",
+        "tier": ""
+      },
+      "dimensions": {
+        "model": "synthetic.model.v1",
+        "route": "global",
+        "tier": "standard",
+        "billingRegion": "fake-region"
+      },
+      "provenance": {
+        "declaredAt": "2026-10-14T00:00:00Z",
+        "reference": "SYNTHETIC-only",
+        "verification": "operator-unverified-assertion"
+      }
+    }
+  ],
+  "meters": [
+    {
+      "source": {
+        "productCode": "AmazonBedrock",
+        "usageType": "FAKE-input",
+        "operation": "InvokeModel",
+        "sku": "FAKE-SKU",
+        "unit": "1000 tokens"
+      },
+      "dimensions": {
+        "model": "synthetic.model.v1",
+        "route": "global",
+        "tier": "standard",
+        "billingRegion": "fake-region"
+      },
+      "meter": "input",
+      "tokenMultiplier": "1000",
+      "cacheWriteTTL": null,
+      "unitProvenance": {
+        "declaredAt": "2026-10-14T00:00:00Z",
+        "reference": "SYNTHETIC-only",
+        "verification": "operator-unverified-assertion"
+      },
+      "provenance": {
+        "declaredAt": "2026-10-14T00:00:00Z",
+        "reference": "SYNTHETIC-only",
+        "verification": "operator-unverified-assertion"
+      }
+    },
+    {
+      "source": {
+        "productCode": "AmazonBedrock",
+        "usageType": "FAKE-output",
+        "operation": "InvokeModel",
+        "sku": "FAKE-SKU",
+        "unit": "1000 tokens"
+      },
+      "dimensions": {
+        "model": "synthetic.model.v1",
+        "route": "global",
+        "tier": "standard",
+        "billingRegion": "fake-region"
+      },
+      "meter": "output",
+      "tokenMultiplier": "1000",
+      "cacheWriteTTL": null,
+      "unitProvenance": {
+        "declaredAt": "2026-10-14T00:00:00Z",
+        "reference": "SYNTHETIC-only",
+        "verification": "operator-unverified-assertion"
+      },
+      "provenance": {
+        "declaredAt": "2026-10-14T00:00:00Z",
+        "reference": "SYNTHETIC-only",
+        "verification": "operator-unverified-assertion"
+      }
+    },
+    {
+      "source": {
+        "productCode": "AmazonBedrock",
+        "usageType": "FAKE-cache-read",
+        "operation": "InvokeModel",
+        "sku": "FAKE-SKU",
+        "unit": "1000 tokens"
+      },
+      "dimensions": {
+        "model": "synthetic.model.v1",
+        "route": "global",
+        "tier": "standard",
+        "billingRegion": "fake-region"
+      },
+      "meter": "cacheRead",
+      "tokenMultiplier": "1000",
+      "cacheWriteTTL": null,
+      "unitProvenance": {
+        "declaredAt": "2026-10-14T00:00:00Z",
+        "reference": "SYNTHETIC-only",
+        "verification": "operator-unverified-assertion"
+      },
+      "provenance": {
+        "declaredAt": "2026-10-14T00:00:00Z",
+        "reference": "SYNTHETIC-only",
+        "verification": "operator-unverified-assertion"
+      }
+    },
+    {
+      "source": {
+        "productCode": "AmazonBedrock",
+        "usageType": "FAKE-cache-write",
+        "operation": "InvokeModel",
+        "sku": "FAKE-SKU",
+        "unit": "1000 tokens"
+      },
+      "dimensions": {
+        "model": "synthetic.model.v1",
+        "route": "global",
+        "tier": "standard",
+        "billingRegion": "fake-region"
+      },
+      "meter": "cacheWrite",
+      "tokenMultiplier": "1000",
+      "cacheWriteTTL": "5m",
+      "unitProvenance": {
+        "declaredAt": "2026-10-14T00:00:00Z",
+        "reference": "SYNTHETIC-only",
+        "verification": "operator-unverified-assertion"
+      },
+      "provenance": {
+        "declaredAt": "2026-10-14T00:00:00Z",
+        "reference": "SYNTHETIC-only",
+        "verification": "operator-unverified-assertion"
+      }
+    }
+  ],
+  "provenance": {
+    "declaredAt": "2026-10-14T00:00:00Z",
+    "reference": "SYNTHETIC-only",
+    "verification": "operator-unverified-assertion"
+  }
+}

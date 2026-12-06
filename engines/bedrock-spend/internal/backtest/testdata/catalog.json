@@ -1,0 +1,26 @@
+{
+  "revision": "synthetic-catalog-v1",
+  "checked_on": "2026-10-14",
+  "per_tokens": 1000,
+  "entries": [
+    {
+      "model": "synthetic.model.v1",
+      "route": "global",
+      "tier": "standard",
+      "effective_from": "2026-01-01",
+      "effective_before": null,
+      "input": "0.003",
+      "output": "0.015",
+      "cache_read": "0.0003",
+      "cache_write": {
+        "5m": "0.00375"
+      },
+      "source_url": "SYNTHETIC-only",
+      "confidence": "verified",
+      "route_confidence": "verified",
+      "long_context_confidence": "verified",
+      "effective_time_precision": "day",
+      "rate_id": "synthetic-rate"
+    }
+  ]
+}

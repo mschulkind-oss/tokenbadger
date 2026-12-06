@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "kind": "offline-billing-estimate",
+  "interval": {
+    "start": "2026-10-01T00:00:00Z",
+    "end": "2026-10-02T00:00:00Z"
+  },
+  "cutoff": "2026-10-02T00:00:00Z",
+  "source": {
+    "databaseHash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "scopeHash": "57e573f98a99125ad25af539c9e380cc0f42557471c8ca8b7d770789115ac5ec",
+    "closedAcknowledged": true,
+    "integrity": "ok"
+  },
+  "coverageComplete": false,
+  "cache": {
+    "phase": "complete",
+    "complete": true,
+    "diagnostics": {}
+  },
+  "undatedRows": 0,
+  "outsideRows": 0,
+  "cohorts": [
+    {
+      "key": {
+        "day": "2026-10-01",
+        "scope": "fake-account-a",
+        "model": "synthetic.model.v1",
+        "route": "global",
+        "tier": "standard",
+        "billingRegion": "fake-region",
+        "currency": "USD"
+      },
+      "tokens": {
+        "input": 1000,
+        "output": 500,
+        "cacheRead": 2000,
+        "cacheWrite": 1000
+      },
+      "missing": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      },
+      "pricing": {
+        "knownUSD": "0.01485",
+        "completeUSD": "0.01485",
+        "partial": false,
+        "priced": 1,
+        "unpriced": 0,
+        "excluded": 0,
+        "zeroUsage": 0,
+        "unpricedTokens": 0,
+        "reasons": {},
+        "provenance": [
+          {
+            "catalogRevision": "synthetic-catalog-v1",
+            "mode": "historical",
+            "rateId": "synthetic-rate",
+            "rateSource": "SYNTHETIC-only",
+            "assumptions": {},
+            "tokenMismatch": 0
+          }
+        ]
+      }
+    }
+  ],
+  "nonadditive": {
+    "roleCounts": {},
+    "clientKnownUSD": "0",
+    "clientMissing": 0
+  },
+  "diagnostics": {}
+}

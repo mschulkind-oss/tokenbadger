@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "record_type": "request",
+  "producer": "claude-code",
+  "writer_id": "0123456789abcdef0123456789abcdef",
+  "sequence": 1,
+  "captured_at": "2026-10-09T00:00:00.000Z",
+  "session_id": "session-1",
+  "request_id": "req-1",
+  "telemetry_model": "anthropic.claude-opus-5-5",
+  "provider": "amazon-bedrock",
+  "provider_evidence": "native-bedrock-env",
+  "provider_reason": null,
+  "requested_model": null,
+  "route": null,
+  "tier": null,
+  "flags": {
+    "CLAUDE_CODE_USE_BEDROCK": "on",
+    "CLAUDE_CODE_USE_VERTEX": "unset",
+    "CLAUDE_CODE_USE_FOUNDRY": "unset",
+    "CLAUDE_CODE_USE_MANTLE": "unset",
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS": "unset",
+    "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "unset",
+    "CLAUDE_CODE_USE_GATEWAY": "unset",
+    "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST": "unset"
+  },
+  "endpoint_overrides": {
+    "ANTHROPIC_BASE_URL": "unset",
+    "ANTHROPIC_BEDROCK_BASE_URL": "unset",
+    "ANTHROPIC_BEDROCK_MANTLE_BASE_URL": "unset",
+    "ANTHROPIC_AWS_BASE_URL": "unset",
+    "ANTHROPIC_VERTEX_BASE_URL": "unset",
+    "ANTHROPIC_FOUNDRY_BASE_URL": "unset",
+    "AWS_ENDPOINT_URL": "unset",
+    "AWS_ENDPOINT_URL_BEDROCK_RUNTIME": "unset",
+    "AWS_ENDPOINT_URL_BEDROCK": "unset"
+  },
+  "diagnostics": []
+}

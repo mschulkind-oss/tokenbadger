@@ -1,0 +1,17 @@
+{
+  "unblended": "0.01485",
+  "public": "0.01485",
+  "net": "0.013365",
+  "primaryDelta": "0",
+  "netDelta": "-0.001485",
+  "meterDeltas": {
+    "input": "0",
+    "output": "0",
+    "cacheRead": "0",
+    "cacheWrite": "0"
+  },
+  "adjustments": {
+    "Credit": "-0.002",
+    "Tax": "0.001"
+  }
+}

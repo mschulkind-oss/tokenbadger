@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "kind": "offline-billing-delivery",
+  "partition": "2026-10",
+  "manifest": {
+    "path": "source-variant/original-manifest.json",
+    "sha256": "bf1ec65a9c01ba2111fcd13037bc9498db4570d85a48739dcd84e8d329dbb601",
+    "columnsPointer": "/export/columns",
+    "filesPointer": "/export/files",
+    "periodStartPointer": "/export/period/start",
+    "periodEndPointer": "/export/period/end"
+  },
+  "files": [
+    {
+      "objectKey": "SYNTHETIC/data/BILLING_PERIOD=2026-10/fake-00001.csv.gz",
+      "path": "source-variant/fake-00001.csv.gz",
+      "sha256": "67bb44c527fdbbb2e85f4255a1c1c9e5673be2cd3462e4584c54c7137bf3b23b",
+      "bytes": 354
+    },
+    {
+      "objectKey": "SYNTHETIC/data/BILLING_PERIOD=2026-10/fake-00002.csv.gz",
+      "path": "source-variant/fake-00002.csv.gz",
+      "sha256": "49e9b4a2e5dfe79fac6b1f58cc7138057dfe21560c9e6050bc26ba4c16e28e4a",
+      "bytes": 385
+    }
+  ],
+  "columns": {
+    "bill_billing_period_start_date": "bill_billing_period_start_date",
+    "bill_billing_period_end_date": "bill_billing_period_end_date",
+    "line_item_usage_start_date": "line_item_usage_start_date",
+    "line_item_usage_end_date": "line_item_usage_end_date",
+    "line_item_usage_account_id": "line_item_usage_account_id",
+    "line_item_product_code": "line_item_product_code",
+    "line_item_usage_type": "line_item_usage_type",
+    "line_item_operation": "line_item_operation",
+    "line_item_usage_amount": "line_item_usage_amount",
+    "line_item_currency_code": "line_item_currency_code",
+    "line_item_line_item_type": "line_item_line_item_type",
+    "line_item_unblended_cost": "line_item_unblended_cost",
+    "pricing_unit": "pricing_unit",
+    "product_sku": "product_sku",
+    "line_item_net_unblended_cost": "line_item_net_unblended_cost",
+    "pricing_public_on_demand_cost": "pricing_public_on_demand_cost",
+    "product": "product"
+  },
+  "configuration": {
+    "table": "COST_AND_USAGE_REPORT",
+    "granularity": "DAILY"
+  },
+  "execution": null,
+  "acquiredAt": "2026-10-14T00:00:00Z",
+  "maturity": "provisional",
+  "provenance": {
+    "declaredAt": "2026-10-14T00:00:00Z",
+    "reference": "SYNTHETIC-only",
+    "verification": "operator-unverified-assertion"
+  }
+}

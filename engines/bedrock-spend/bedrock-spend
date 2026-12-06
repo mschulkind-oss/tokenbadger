@@ -1,0 +1,12 @@
+#!/bin/sh
+# Checkout-local native entry point. Build once explicitly; watch never compiles.
+set -eu
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+BINARY="$HERE/bedrock-spend-go"
+if [ ! -x "$BINARY" ]; then
+    printf '%s\n' "bedrock-spend: native binary is missing: $BINARY" >&2
+    printf '%s\n' "Build it once with: (cd '$HERE' && CGO_ENABLED=0 go build -o ./bedrock-spend-go ./cmd/bedrock-spend)" >&2
+    printf '%s\n' "Python reference remains available as: $HERE/bedrock-spend-python" >&2
+    exit 127
+fi
+exec "$BINARY" "$@"
