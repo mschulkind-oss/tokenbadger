@@ -495,6 +495,10 @@ func (t *Tracker) Tick(ctx context.Context) ([]*EdgeRecord, error) {
 			}
 		}
 
+		if _, err := RecordObservedTierIfChanged(t.durableDir, plan.ID, snap.PlanType, snap.Timestamp); err != nil {
+			edgeErrs = append(edgeErrs, plan.ID+"/plan_era: "+err.Error())
+		}
+
 		t.state.LastSnapshots[plan.ID] = snap
 		return out
 	}

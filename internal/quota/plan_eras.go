@@ -101,6 +101,79 @@ func AppendPlanEra(dbDir string, era PlanEra) error {
 	return err
 }
 
+// NormalizeObservedTier maps a prober's PlanType string to a canonical tier
+// name for plan_eras.jsonl, returning "" for generic/unknown labels (such as
+// bare "Antigravity") so fallback strings never trigger spurious era transitions.
+func NormalizeObservedTier(planID, planType string) string {
+	normPlan := NormalizePlanID(planID)
+	raw := strings.TrimSpace(planType)
+	if raw == "" {
+		return ""
+	}
+	lower := strings.ToLower(raw)
+	if normPlan == "antigravity" {
+		switch lower {
+		case "antigravity":
+			return ""
+		case "ultra 5x", "ai-ultra-5x", "g1-ultra-lite-tier":
+			return "ai-ultra-5x"
+		case "ultra 20x", "ai-ultra-20x", "g1-ultra-tier":
+			return "ai-ultra-20x"
+		case "ai pro", "google ai pro", "pro", "ai-pro":
+			return "ai-pro"
+		}
+	}
+	return lower
+}
+
+// RecordObservedTierIfChanged appends a new era to <dbDir>/plan_eras.jsonl
+// when snap reports a concrete tier that differs from the latest recorded tier
+// for planID.
+func RecordObservedTierIfChanged(dbDir, planID, planType string, at time.Time) (bool, error) {
+	tier := NormalizeObservedTier(planID, planType)
+	if tier == "" || strings.TrimSpace(dbDir) == "" {
+		return false, nil
+	}
+	eras, err := ReadPlanEras(dbDir)
+	if err != nil {
+		return false, err
+	}
+	normPlan := NormalizePlanID(planID)
+	var latestSince time.Time
+	var latestTier string
+	var hasLatest bool
+	for _, e := range eras {
+		if NormalizePlanID(e.Plan) != normPlan {
+			continue
+		}
+		var since time.Time
+		if strings.TrimSpace(e.Since) != "" {
+			t, err := time.Parse(time.RFC3339, strings.TrimSpace(e.Since))
+			if err != nil {
+				continue
+			}
+			since = t
+		}
+		if !hasLatest || !since.Before(latestSince) {
+			latestSince = since
+			latestTier = strings.TrimSpace(e.Tier)
+			hasLatest = true
+		}
+	}
+	if hasLatest && strings.EqualFold(latestTier, tier) {
+		return false, nil
+	}
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	return true, AppendPlanEra(dbDir, PlanEra{
+		Plan:  normPlan,
+		Tier:  tier,
+		Since: at.UTC().Format(time.RFC3339),
+		Note:  "auto-detected from prober",
+	})
+}
+
 // ApplyPlanEraFilter filters edges to either the requested tier's window or,
 // by default, the latest recorded tier for planID so calibration and
 // regression never pool edges across plan-capacity upgrades. Returns nil window

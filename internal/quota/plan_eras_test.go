@@ -52,3 +52,37 @@ func TestPlanErasRoundTripAndFilter(t *testing.T) {
 		t.Fatalf("expected all 2 edges, got win=%+v len=%d", winAll, len(gotAll))
 	}
 }
+
+func TestRecordObservedTierIfChanged(t *testing.T) {
+	dbDir := t.TempDir()
+	ts := time.Date(2026, 12, 6, 18, 0, 0, 0, time.UTC)
+
+	// Generic fallback "Antigravity" must be ignored.
+	changed, err := RecordObservedTierIfChanged(dbDir, "antigravity", "Antigravity", ts)
+	if err != nil || changed {
+		t.Fatalf("expected generic fallback ignored, got changed=%v err=%v", changed, err)
+	}
+
+	// Concrete "Ultra 5x" records "ai-ultra-5x".
+	changed, err = RecordObservedTierIfChanged(dbDir, "antigravity", "Ultra 5x", ts)
+	if err != nil || !changed {
+		t.Fatalf("expected ai-ultra-5x recorded, got changed=%v err=%v", changed, err)
+	}
+
+	// Same tier again is a no-op (no duplicate line).
+	changed, err = RecordObservedTierIfChanged(dbDir, "antigravity", "Ultra 5x", ts.Add(time.Minute))
+	if err != nil || changed {
+		t.Fatalf("expected duplicate tier ignored, got changed=%v err=%v", changed, err)
+	}
+
+	// Upgrade to "Ultra 20x" appends a new era.
+	changed, err = RecordObservedTierIfChanged(dbDir, "antigravity", "Ultra 20x", ts.Add(2*time.Minute))
+	if err != nil || !changed {
+		t.Fatalf("expected ai-ultra-20x recorded, got changed=%v err=%v", changed, err)
+	}
+
+	eras, err := ReadPlanEras(dbDir)
+	if err != nil || len(eras) != 2 || eras[0].Tier != "ai-ultra-5x" || eras[1].Tier != "ai-ultra-20x" {
+		t.Fatalf("unexpected eras: %+v err=%v", eras, err)
+	}
+}
