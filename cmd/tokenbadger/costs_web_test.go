@@ -248,6 +248,7 @@ func TestAgentLinkCLIParsesOnItsVerb(t *testing.T) {
 	// fixture store.
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	cfgDir := filepath.Join(home, ".config", "tokenbadger")
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
