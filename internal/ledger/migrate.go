@@ -1,0 +1,243 @@
+package ledger
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+)
+
+// migrateChannels upgrades schema 1 to 2 in one transaction: it adds the billing channel, moves the
+// subscription facts out of pricing, and rebuilds both rollups from facts, so no history file is read again.
+func (s *Store) migrateChannels(ctx context.Context) error {
+	return s.write(ctx, func(tx *sql.Tx) (bool, error) {
+		var version int64
+		if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+			return false, err
+		}
+		if version != 1 {
+			return false, nil
+		}
+		stmts := []string{`ALTER TABLE facts ADD COLUMN channel TEXT NOT NULL DEFAULT 'metered' CHECK (channel IN ('metered','subscription'))`}
+		for _, table := range []string{"minute_usage", "run_totals"} {
+			for _, col := range strings.Fields(strings.ReplaceAll(subRollupCols, ",", "")) {
+				stmts = append(stmts, `ALTER TABLE `+table+` ADD COLUMN `+col+` INTEGER NOT NULL DEFAULT 0`)
+			}
+		}
+		for _, q := range stmts {
+			if _, err := tx.ExecContext(ctx, q); err != nil {
+				return false, err
+			}
+		}
+		if err := reclassify(ctx, tx); err != nil {
+			return false, err
+		}
+		for _, q := range []string{
+			`DELETE FROM minute_usage`,
+			`INSERT INTO minute_usage (minute, workspace, harness, model, role, ` + rollupColsV4 + `) ` + foldMinutesV4,
+			`DELETE FROM run_totals`,
+			`INSERT INTO run_totals (run_id, ` + rollupColsV4 + `, undated, first_ms, last_ms) SELECT run_id, ` + factSumsV4 +
+				`, coalesce(sum(at_ms IS NULL), 0), min(at_ms), max(at_ms) FROM facts GROUP BY run_id`,
+			`PRAGMA user_version = 2`,
+		} {
+			if _, err := tx.ExecContext(ctx, q); err != nil {
+				return false, err
+			}
+		}
+		_, err := bumpGeneration(ctx, tx)
+		return true, err
+	})
+}
+
+// reclassify applies channelOf to each stored (harness, bedrock) pair and clears pricing from subscription facts.
+func reclassify(ctx context.Context, tx *sql.Tx) error {
+	type pair struct {
+		harness string
+		bedrock bool
+	}
+	var pairs []pair
+	rs, err := tx.QueryContext(ctx, `SELECT DISTINCT harness, bedrock FROM facts`)
+	if err != nil {
+		return err
+	}
+	for rs.Next() {
+		var p pair
+		if err := rs.Scan(&p.harness, &p.bedrock); err != nil {
+			rs.Close()
+			return err
+		}
+		pairs = append(pairs, p)
+	}
+	rs.Close()
+	if err := rs.Err(); err != nil {
+		return err
+	}
+	for _, p := range pairs {
+		if channelOf(p.harness, p.bedrock, "") != chanSubscription {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE facts SET channel = 'subscription', priced = 0, cost_pico = 0, reason = NULL,
+		  rate_id = NULL, route = '', route_assumed = 0, duration_inferred = 0, long_context = 0
+		  WHERE harness = ? AND bedrock = ?`, p.harness, b2i(p.bedrock)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// migrateRequests upgrades schema 2 to 3 in one transaction: it adds the requests table and two skip
+// counters, and sends every Claude transcript and pi auto mode log back to byte 0, in any state, so old
+// facts learn their request ids and auto mode lines are read; re-reading folds into the same facts by max.
+// A gone or errored file keeps its state and is read from byte 0 if it comes back.
+func (s *Store) migrateRequests(ctx context.Context) error {
+	return s.write(ctx, func(tx *sql.Tx) (bool, error) {
+		var version int64
+		if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+			return false, err
+		}
+		if version != 2 {
+			return false, nil
+		}
+		i := strings.Index(schemaSQL, requestsDDL)
+		if i < 0 {
+			return false, errors.New("schema has no requests table")
+		}
+		for _, q := range []string{
+			`ALTER TABLE files ADD COLUMN skip_incomplete INTEGER NOT NULL DEFAULT 0`,
+			`ALTER TABLE files ADD COLUMN skip_other INTEGER NOT NULL DEFAULT 0`,
+			`ALTER TABLE facts ADD COLUMN request_named INTEGER NOT NULL DEFAULT 0`,
+			schemaSQL[i:],
+			`UPDATE files SET consumed = 0, head_hash = NULL, head_len = 0, skip_synthetic = 0, skip_api_error = 0,
+			  skip_malformed = 0, skip_oversize = 0, state = CASE WHEN state = 'current' THEN 'behind' ELSE state END
+			  WHERE kind = 'transcript'
+			  AND (harness = 'claude' OR (harness = 'pi' AND path LIKE '%` + autoModeSuffix + `'))`,
+			`PRAGMA user_version = 3`,
+		} {
+			if _, err := tx.ExecContext(ctx, q); err != nil {
+				return false, err
+			}
+		}
+		_, err := bumpGeneration(ctx, tx)
+		return true, err
+	})
+}
+
+// migratePiProviders upgrades schema 3 to 4 in one transaction: it adds facts.other_provider and sends every
+// pi transcript and usage log that still exists back to byte 0, so a response pi recorded as sent to a provider
+// other than Bedrock learns it and moves to the subscription channel. Re-reading folds into the same facts by
+// response id, so nothing is counted twice; it also applies every extractor change made since a line was first
+// read (such as the cache-write duration split). A gone file's row and facts are left exactly as they were;
+// it is read from byte 0 if it comes back, as any gone file is.
+func (s *Store) migratePiProviders(ctx context.Context) error {
+	return s.write(ctx, func(tx *sql.Tx) (bool, error) {
+		var version int64
+		if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+			return false, err
+		}
+		if version != 3 {
+			return false, nil
+		}
+		for _, q := range []string{
+			`ALTER TABLE facts ADD COLUMN other_provider TEXT NOT NULL DEFAULT '' CHECK (length(other_provider) <= 64)`,
+			`UPDATE files SET consumed = 0, head_hash = NULL, head_len = 0, skip_synthetic = 0, skip_api_error = 0,
+			  skip_malformed = 0, skip_oversize = 0, skip_incomplete = 0, skip_other = 0,
+			  state = CASE WHEN state = 'current' THEN 'behind' ELSE state END
+			  WHERE kind = 'transcript' AND harness = 'pi' AND state != 'gone'`,
+			`PRAGMA user_version = 4`,
+		} {
+			if _, err := tx.ExecContext(ctx, q); err != nil {
+				return false, err
+			}
+		}
+		_, err := bumpGeneration(ctx, tx)
+		return true, err
+	})
+}
+
+// migrateCarriedModels upgrades schema 4 to 5 in one transaction: it adds the carried-model columns to files,
+// facts.model_inferred and the model_inferred rollup counts, and sends every pi transcript and usage log that still
+// exists back to byte 0, so a compaction, branch-summary or usage row stored without a model learns its session's
+// carried model on the re-read. Re-reading folds into the same facts by response id. A ledger coming from schema 3
+// has just had the same cursors reset by migratePiProviders and read nothing since, so it re-reads history once.
+// A gone file's row and facts are left exactly as they were.
+func (s *Store) migrateCarriedModels(ctx context.Context) error {
+	return s.write(ctx, func(tx *sql.Tx) (bool, error) {
+		var version int64
+		if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+			return false, err
+		}
+		if version != 4 {
+			return false, nil
+		}
+		for _, q := range []string{
+			`ALTER TABLE files ADD COLUMN carried_model TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE files ADD COLUMN carried_bedrock INTEGER NOT NULL DEFAULT 0`,
+			`ALTER TABLE files ADD COLUMN carried_provider TEXT NOT NULL DEFAULT '' CHECK (length(carried_provider) <= 64)`,
+			`ALTER TABLE facts ADD COLUMN model_inferred INTEGER NOT NULL DEFAULT 0`,
+			`ALTER TABLE minute_usage ADD COLUMN model_inferred INTEGER NOT NULL DEFAULT 0`,
+			`ALTER TABLE run_totals ADD COLUMN model_inferred INTEGER NOT NULL DEFAULT 0`,
+			`UPDATE files SET consumed = 0, head_hash = NULL, head_len = 0, skip_synthetic = 0, skip_api_error = 0,
+			  skip_malformed = 0, skip_oversize = 0, skip_incomplete = 0, skip_other = 0,
+			  state = CASE WHEN state = 'current' THEN 'behind' ELSE state END
+			  WHERE kind = 'transcript' AND harness = 'pi' AND state != 'gone'`,
+			`PRAGMA user_version = 5`,
+		} {
+			if _, err := tx.ExecContext(ctx, q); err != nil {
+				return false, err
+			}
+		}
+		_, err := bumpGeneration(ctx, tx)
+		return true, err
+	})
+}
+
+// staleRevision is the catalog revision migrateSubscriptionPrices gives the facts it sends to Reprice: no
+// catalog has it, so no fast advance moves them.
+const staleRevision = "schema-6-reprice"
+
+// migrateSubscriptionPrices upgrades schema 5 to 6 in one transaction: it adds the subscription price columns
+// to both rollups and sends every subscription fact of a per-token provider to Reprice by giving it a revision
+// no catalog has. Those facts were stored unpriced, with no reason, so the new columns are filled with the fold
+// of facts (their unpriced count; cost and priced count are zero), which is what contribOf gives the stored
+// facts; Reprice then prices each one and applies its rollup difference. No history file is read again.
+func (s *Store) migrateSubscriptionPrices(ctx context.Context) error {
+	return s.write(ctx, func(tx *sql.Tx) (bool, error) {
+		var version int64
+		if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+			return false, err
+		}
+		if version != 5 {
+			return false, nil
+		}
+		var stmts []string
+		for _, table := range []string{"minute_usage", "run_totals"} {
+			for _, col := range strings.Fields(strings.ReplaceAll(subPriceCols, ",", "")) {
+				stmts = append(stmts, `ALTER TABLE `+table+` ADD COLUMN `+col+` INTEGER NOT NULL DEFAULT 0`)
+			}
+		}
+		set := `sub_cost_pico = x.cost, sub_priced = x.priced, sub_unpriced = x.unpriced`
+		sums := subPriceExprs[0] + ` AS cost, ` + subPriceExprs[1] + ` AS priced, ` + subPriceExprs[2] + ` AS unpriced`
+		stmts = append(stmts,
+			`UPDATE facts SET catalog_revision = '`+staleRevision+`' WHERE `+perTokenSQL,
+			`UPDATE minute_usage SET `+set+` FROM (SELECT (at_ms - ((at_ms % 60000) + 60000) % 60000) / 60000 AS minute,
+			  workspace, harness, model, role, `+sums+` FROM facts
+			  WHERE at_ms IS NOT NULL AND `+perTokenSQL+` GROUP BY 1, 2, 3, 4, 5) x
+			  WHERE minute_usage.minute = x.minute AND minute_usage.workspace = x.workspace
+			  AND minute_usage.harness = x.harness AND minute_usage.model = x.model AND minute_usage.role = x.role`,
+			`UPDATE run_totals SET `+set+` FROM (SELECT run_id, `+sums+` FROM facts WHERE `+perTokenSQL+
+				` GROUP BY run_id) x WHERE run_totals.run_id = x.run_id`,
+			`PRAGMA user_version = 6`)
+		for _, q := range stmts {
+			if _, err := tx.ExecContext(ctx, q); err != nil {
+				return false, err
+			}
+		}
+		_, err := bumpGeneration(ctx, tx)
+		return true, err
+	})
+}
+
+const (
+	requestsDDL    = "-- One provider request:"
+	autoModeSuffix = "-pi-automode.jsonl"
+)

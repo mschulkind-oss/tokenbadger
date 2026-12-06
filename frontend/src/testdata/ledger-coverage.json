@@ -1,0 +1,88 @@
+{
+  "version": "ledger-v1",
+  "generation": 4182,
+  "generatedAt": "2026-11-16T15:04:05.123Z",
+  "listEstimate": true,
+  "range": {
+    "from": null,
+    "to": null,
+    "source": "none"
+  },
+  "coverage": {
+    "workspaces": ["/home/user/code/alpha", "/home/user/code/beta"],
+    "filesBehind": 2,
+    "bytesBehind": 1048576,
+    "filesError": 0,
+    "filesGone": 3,
+    "oldestUnreadModifiedAt": "2026-10-02T08:00:00.000Z",
+    "responses": {
+      "nonTerminal": 1,
+      "undated": 0,
+      "unknownCounter": 0,
+      "unpriced": 2,
+      "routeAssumed": 140,
+      "durationInferred": 0,
+      "providerUnknown": 0,
+      "subscription": 0,
+      "modelInferred": 0
+    },
+    "unpricedReasons": {
+      "model-not-in-catalog": 2
+    },
+    "statement": "Headless and other-client usage may be absent. No answer claims complete coverage."
+  },
+  "byWorkspace": [
+    {
+      "workspace": "/home/user/code/alpha",
+      "coverage": {
+        "workspaces": ["/home/user/code/alpha"],
+        "filesBehind": 2,
+        "bytesBehind": 1048576,
+        "filesError": 0,
+        "filesGone": 3,
+        "oldestUnreadModifiedAt": "2026-10-02T08:00:00.000Z",
+        "responses": {
+          "nonTerminal": 1,
+          "undated": 0,
+          "unknownCounter": 0,
+          "unpriced": 2,
+          "routeAssumed": 140,
+          "durationInferred": 0,
+          "providerUnknown": 0,
+          "subscription": 0,
+          "modelInferred": 0
+        },
+        "unpricedReasons": {
+          "model-not-in-catalog": 2
+        },
+        "statement": "Headless and other-client usage may be absent. No answer claims complete coverage."
+      }
+    },
+    {
+      "workspace": "/home/user/code/beta",
+      "coverage": {
+        "workspaces": ["/home/user/code/beta"],
+        "filesBehind": 2,
+        "bytesBehind": 1048576,
+        "filesError": 0,
+        "filesGone": 3,
+        "oldestUnreadModifiedAt": "2026-10-02T08:00:00.000Z",
+        "responses": {
+          "nonTerminal": 1,
+          "undated": 0,
+          "unknownCounter": 0,
+          "unpriced": 2,
+          "routeAssumed": 140,
+          "durationInferred": 0,
+          "providerUnknown": 0,
+          "subscription": 0,
+          "modelInferred": 0
+        },
+        "unpricedReasons": {
+          "model-not-in-catalog": 2
+        },
+        "statement": "Headless and other-client usage may be absent. No answer claims complete coverage."
+      }
+    }
+  ]
+}

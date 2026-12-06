@@ -1,0 +1,2036 @@
+{
+  "cache": {
+    "phase": "ready",
+    "complete": true,
+    "stale": false,
+    "lastSuccessAt": "2026-10-09T19:38:33.844302665Z",
+    "updatedAt": "2026-10-09T19:38:33.844302665Z",
+    "filesCompleted": 1,
+    "filesPending": 0,
+    "bytesCommitted": 387,
+    "diagnostics": []
+  },
+  "version": 1,
+  "mode": "live",
+  "status": "ready",
+  "generatedAt": "2026-10-09T12:00:00Z",
+  "timezone": "Asia/Kolkata",
+  "coverageComplete": false,
+  "coverageNote": "Observed local usage only; never complete invoice or agent coverage. History is not liveness.",
+  "pricingScope": "Bedrock list estimates only; other providers' tokens remain visible but are excluded from this price estimate.",
+  "undatedEvents": 0,
+  "diagnostics": [],
+  "windows": {
+    "today": {
+      "clientCost": {
+        "knownUSD": "0",
+        "records": 0,
+        "missing": 0,
+        "nonAdditive": true
+      },
+      "independentEvidence": {
+        "readableCounters": {
+          "cache_creation_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "cache_read_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "output_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          }
+        },
+        "summaryReadableCounters": {
+          "cache_creation_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "cache_read_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "output_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          }
+        },
+        "summaryClientCost": {
+          "knownUSD": "0",
+          "records": 0,
+          "missing": 0,
+          "nonAdditive": true
+        },
+        "nonAdditive": true,
+        "operations": 0,
+        "tokens": {
+          "input": null,
+          "output": null,
+          "cacheRead": null,
+          "cacheWrite": null
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "summaryRecords": 0,
+        "diagnosticRecords": 0,
+        "summaryObserved": {
+          "events": 0,
+          "tokens": {
+            "input": null,
+            "output": null,
+            "cacheRead": null,
+            "cacheWrite": null
+          },
+          "missing": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "writes": {}
+        }
+      },
+      "start": "2026-10-09T00:00:00+05:30",
+      "end": "2026-10-09T17:30:00+05:30",
+      "observed": {
+        "events": 0,
+        "tokens": {
+          "input": null,
+          "output": null,
+          "cacheRead": null,
+          "cacheWrite": null
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "writes": {}
+      },
+      "pricing": {
+        "currency": "USD",
+        "listEstimate": true,
+        "knownCostUSD": "0",
+        "costUSD": "0",
+        "partial": false,
+        "pricedEvents": 0,
+        "unpricedEvents": 0,
+        "excludedEvents": 0,
+        "zeroUsageEvents": 0,
+        "reasons": {}
+      },
+      "byModel": [],
+      "byAgent": [],
+      "byWorkspace": []
+    },
+    "lastHour": {
+      "clientCost": {
+        "knownUSD": "0",
+        "records": 0,
+        "missing": 0,
+        "nonAdditive": true
+      },
+      "independentEvidence": {
+        "readableCounters": {
+          "cache_creation_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "cache_read_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "output_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          }
+        },
+        "summaryReadableCounters": {
+          "cache_creation_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "cache_read_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "output_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          }
+        },
+        "summaryClientCost": {
+          "knownUSD": "0",
+          "records": 0,
+          "missing": 0,
+          "nonAdditive": true
+        },
+        "nonAdditive": true,
+        "operations": 0,
+        "tokens": {
+          "input": null,
+          "output": null,
+          "cacheRead": null,
+          "cacheWrite": null
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "summaryRecords": 0,
+        "diagnosticRecords": 0,
+        "summaryObserved": {
+          "events": 0,
+          "tokens": {
+            "input": null,
+            "output": null,
+            "cacheRead": null,
+            "cacheWrite": null
+          },
+          "missing": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "writes": {}
+        }
+      },
+      "start": "2026-10-09T16:30:00+05:30",
+      "end": "2026-10-09T17:30:00+05:30",
+      "observed": {
+        "events": 0,
+        "tokens": {
+          "input": null,
+          "output": null,
+          "cacheRead": null,
+          "cacheWrite": null
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "writes": {}
+      },
+      "pricing": {
+        "currency": "USD",
+        "listEstimate": true,
+        "knownCostUSD": "0",
+        "costUSD": "0",
+        "partial": false,
+        "pricedEvents": 0,
+        "unpricedEvents": 0,
+        "excludedEvents": 0,
+        "zeroUsageEvents": 0,
+        "reasons": {}
+      },
+      "byModel": [],
+      "byAgent": [],
+      "byWorkspace": []
+    },
+    "monthToDate": {
+      "clientCost": {
+        "knownUSD": "0",
+        "records": 0,
+        "missing": 1,
+        "nonAdditive": true
+      },
+      "independentEvidence": {
+        "readableCounters": {
+          "cache_creation_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "cache_read_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "output_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          }
+        },
+        "summaryReadableCounters": {
+          "cache_creation_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "cache_read_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "output_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          }
+        },
+        "summaryClientCost": {
+          "knownUSD": "0",
+          "records": 0,
+          "missing": 0,
+          "nonAdditive": true
+        },
+        "nonAdditive": true,
+        "operations": 0,
+        "tokens": {
+          "input": null,
+          "output": null,
+          "cacheRead": null,
+          "cacheWrite": null
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "summaryRecords": 0,
+        "diagnosticRecords": 0,
+        "summaryObserved": {
+          "events": 0,
+          "tokens": {
+            "input": null,
+            "output": null,
+            "cacheRead": null,
+            "cacheWrite": null
+          },
+          "missing": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "writes": {}
+        }
+      },
+      "start": "2026-10-01T00:00:00+05:30",
+      "end": "2026-10-09T17:30:00+05:30",
+      "observed": {
+        "events": 1,
+        "tokens": {
+          "input": 2,
+          "output": 4,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "writes": {}
+      },
+      "pricing": {
+        "currency": "USD",
+        "listEstimate": true,
+        "knownCostUSD": "0",
+        "costUSD": null,
+        "partial": true,
+        "pricedEvents": 0,
+        "unpricedEvents": 1,
+        "excludedEvents": 0,
+        "zeroUsageEvents": 0,
+        "reasons": {
+          "provider-unknown": 1
+        }
+      },
+      "byModel": [
+        {
+          "clientCost": {
+            "knownUSD": "0",
+            "records": 0,
+            "missing": 1,
+            "nonAdditive": true
+          },
+          "key": "global.anthropic.claude-opus-5-5",
+          "name": "global.anthropic.claude-opus-5-5",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 2,
+              "output": 4,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 0,
+            "unpricedEvents": 1,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {
+              "provider-unknown": 1
+            }
+          }
+        }
+      ],
+      "byAgent": [
+        {
+          "clientCost": {
+            "knownUSD": "0",
+            "records": 0,
+            "missing": 1,
+            "nonAdditive": true
+          },
+          "key": "claude",
+          "name": "Claude",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 2,
+              "output": 4,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 0,
+            "unpricedEvents": 1,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {
+              "provider-unknown": 1
+            }
+          }
+        }
+      ],
+      "byWorkspace": [
+        {
+          "clientCost": {
+            "knownUSD": "0",
+            "records": 0,
+            "missing": 1,
+            "nonAdditive": true
+          },
+          "key": "/tmp/TestIntegrationProducerWire433541111/001",
+          "name": "001",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 2,
+              "output": 4,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 0,
+            "unpricedEvents": 1,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {
+              "provider-unknown": 1
+            }
+          }
+        }
+      ]
+    },
+    "allTime": {
+      "clientCost": {
+        "knownUSD": "0",
+        "records": 0,
+        "missing": 1,
+        "nonAdditive": true
+      },
+      "independentEvidence": {
+        "readableCounters": {
+          "cache_creation_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "cache_read_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "output_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          }
+        },
+        "summaryReadableCounters": {
+          "cache_creation_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "cache_read_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "output_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          }
+        },
+        "summaryClientCost": {
+          "knownUSD": "0",
+          "records": 0,
+          "missing": 0,
+          "nonAdditive": true
+        },
+        "nonAdditive": true,
+        "operations": 0,
+        "tokens": {
+          "input": null,
+          "output": null,
+          "cacheRead": null,
+          "cacheWrite": null
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "summaryRecords": 0,
+        "diagnosticRecords": 0,
+        "summaryObserved": {
+          "events": 0,
+          "tokens": {
+            "input": null,
+            "output": null,
+            "cacheRead": null,
+            "cacheWrite": null
+          },
+          "missing": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "writes": {}
+        }
+      },
+      "start": "1970-01-01T05:30:00+05:30",
+      "end": "2026-10-09T17:30:00+05:30",
+      "observed": {
+        "events": 1,
+        "tokens": {
+          "input": 2,
+          "output": 4,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "writes": {}
+      },
+      "pricing": {
+        "currency": "USD",
+        "listEstimate": true,
+        "knownCostUSD": "0",
+        "costUSD": null,
+        "partial": true,
+        "pricedEvents": 0,
+        "unpricedEvents": 1,
+        "excludedEvents": 0,
+        "zeroUsageEvents": 0,
+        "reasons": {
+          "provider-unknown": 1
+        }
+      },
+      "byModel": [
+        {
+          "clientCost": {
+            "knownUSD": "0",
+            "records": 0,
+            "missing": 1,
+            "nonAdditive": true
+          },
+          "key": "global.anthropic.claude-opus-5-5",
+          "name": "global.anthropic.claude-opus-5-5",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 2,
+              "output": 4,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 0,
+            "unpricedEvents": 1,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {
+              "provider-unknown": 1
+            }
+          }
+        }
+      ],
+      "byAgent": [
+        {
+          "clientCost": {
+            "knownUSD": "0",
+            "records": 0,
+            "missing": 1,
+            "nonAdditive": true
+          },
+          "key": "claude",
+          "name": "Claude",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 2,
+              "output": 4,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 0,
+            "unpricedEvents": 1,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {
+              "provider-unknown": 1
+            }
+          }
+        }
+      ],
+      "byWorkspace": [
+        {
+          "clientCost": {
+            "knownUSD": "0",
+            "records": 0,
+            "missing": 1,
+            "nonAdditive": true
+          },
+          "key": "/tmp/TestIntegrationProducerWire433541111/001",
+          "name": "001",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 2,
+              "output": 4,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 0,
+            "unpricedEvents": 1,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {
+              "provider-unknown": 1
+            }
+          }
+        }
+      ]
+    }
+  },
+  "daily": [
+    {
+      "clientCost": {
+        "knownUSD": "0",
+        "records": 0,
+        "missing": 0,
+        "nonAdditive": true
+      },
+      "independentEvidence": {
+        "readableCounters": {
+          "cache_creation_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "cache_read_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "output_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          }
+        },
+        "summaryReadableCounters": {
+          "cache_creation_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "cache_read_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "output_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          }
+        },
+        "summaryClientCost": {
+          "knownUSD": "0",
+          "records": 0,
+          "missing": 0,
+          "nonAdditive": true
+        },
+        "nonAdditive": true,
+        "operations": 0,
+        "tokens": {
+          "input": null,
+          "output": null,
+          "cacheRead": null,
+          "cacheWrite": null
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "summaryRecords": 0,
+        "diagnosticRecords": 0,
+        "summaryObserved": {
+          "events": 0,
+          "tokens": {
+            "input": null,
+            "output": null,
+            "cacheRead": null,
+            "cacheWrite": null
+          },
+          "missing": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "writes": {}
+        }
+      },
+      "start": "2026-10-01T00:00:00+05:30",
+      "end": "2026-10-02T00:00:00+05:30",
+      "date": "2026-10-01",
+      "observed": {
+        "events": 0,
+        "tokens": {
+          "input": null,
+          "output": null,
+          "cacheRead": null,
+          "cacheWrite": null
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "writes": {}
+      },
+      "pricing": {
+        "currency": "USD",
+        "listEstimate": true,
+        "knownCostUSD": "0",
+        "costUSD": "0",
+        "partial": false,
+        "pricedEvents": 0,
+        "unpricedEvents": 0,
+        "excludedEvents": 0,
+        "zeroUsageEvents": 0,
+        "reasons": {}
+      },
+      "byModel": [],
+      "byAgent": [],
+      "byWorkspace": []
+    },
+    {
+      "clientCost": {
+        "knownUSD": "0",
+        "records": 0,
+        "missing": 0,
+        "nonAdditive": true
+      },
+      "independentEvidence": {
+        "readableCounters": {
+          "cache_creation_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "cache_read_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "output_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          }
+        },
+        "summaryReadableCounters": {
+          "cache_creation_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "cache_read_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "output_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          }
+        },
+        "summaryClientCost": {
+          "knownUSD": "0",
+          "records": 0,
+          "missing": 0,
+          "nonAdditive": true
+        },
+        "nonAdditive": true,
+        "operations": 0,
+        "tokens": {
+          "input": null,
+          "output": null,
+          "cacheRead": null,
+          "cacheWrite": null
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "summaryRecords": 0,
+        "diagnosticRecords": 0,
+        "summaryObserved": {
+          "events": 0,
+          "tokens": {
+            "input": null,
+            "output": null,
+            "cacheRead": null,
+            "cacheWrite": null
+          },
+          "missing": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "writes": {}
+        }
+      },
+      "start": "2026-10-02T00:00:00+05:30",
+      "end": "2026-10-03T00:00:00+05:30",
+      "date": "2026-10-02",
+      "observed": {
+        "events": 0,
+        "tokens": {
+          "input": null,
+          "output": null,
+          "cacheRead": null,
+          "cacheWrite": null
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "writes": {}
+      },
+      "pricing": {
+        "currency": "USD",
+        "listEstimate": true,
+        "knownCostUSD": "0",
+        "costUSD": "0",
+        "partial": false,
+        "pricedEvents": 0,
+        "unpricedEvents": 0,
+        "excludedEvents": 0,
+        "zeroUsageEvents": 0,
+        "reasons": {}
+      },
+      "byModel": [],
+      "byAgent": [],
+      "byWorkspace": []
+    },
+    {
+      "clientCost": {
+        "knownUSD": "0",
+        "records": 0,
+        "missing": 0,
+        "nonAdditive": true
+      },
+      "independentEvidence": {
+        "readableCounters": {
+          "cache_creation_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "cache_read_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "output_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          }
+        },
+        "summaryReadableCounters": {
+          "cache_creation_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "cache_read_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "output_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          }
+        },
+        "summaryClientCost": {
+          "knownUSD": "0",
+          "records": 0,
+          "missing": 0,
+          "nonAdditive": true
+        },
+        "nonAdditive": true,
+        "operations": 0,
+        "tokens": {
+          "input": null,
+          "output": null,
+          "cacheRead": null,
+          "cacheWrite": null
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "summaryRecords": 0,
+        "diagnosticRecords": 0,
+        "summaryObserved": {
+          "events": 0,
+          "tokens": {
+            "input": null,
+            "output": null,
+            "cacheRead": null,
+            "cacheWrite": null
+          },
+          "missing": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "writes": {}
+        }
+      },
+      "start": "2026-10-03T00:00:00+05:30",
+      "end": "2026-10-04T00:00:00+05:30",
+      "date": "2026-10-03",
+      "observed": {
+        "events": 0,
+        "tokens": {
+          "input": null,
+          "output": null,
+          "cacheRead": null,
+          "cacheWrite": null
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "writes": {}
+      },
+      "pricing": {
+        "currency": "USD",
+        "listEstimate": true,
+        "knownCostUSD": "0",
+        "costUSD": "0",
+        "partial": false,
+        "pricedEvents": 0,
+        "unpricedEvents": 0,
+        "excludedEvents": 0,
+        "zeroUsageEvents": 0,
+        "reasons": {}
+      },
+      "byModel": [],
+      "byAgent": [],
+      "byWorkspace": []
+    },
+    {
+      "clientCost": {
+        "knownUSD": "0",
+        "records": 0,
+        "missing": 0,
+        "nonAdditive": true
+      },
+      "independentEvidence": {
+        "readableCounters": {
+          "cache_creation_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "cache_read_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "output_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          }
+        },
+        "summaryReadableCounters": {
+          "cache_creation_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "cache_read_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "output_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          }
+        },
+        "summaryClientCost": {
+          "knownUSD": "0",
+          "records": 0,
+          "missing": 0,
+          "nonAdditive": true
+        },
+        "nonAdditive": true,
+        "operations": 0,
+        "tokens": {
+          "input": null,
+          "output": null,
+          "cacheRead": null,
+          "cacheWrite": null
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "summaryRecords": 0,
+        "diagnosticRecords": 0,
+        "summaryObserved": {
+          "events": 0,
+          "tokens": {
+            "input": null,
+            "output": null,
+            "cacheRead": null,
+            "cacheWrite": null
+          },
+          "missing": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "writes": {}
+        }
+      },
+      "start": "2026-10-04T00:00:00+05:30",
+      "end": "2026-10-05T00:00:00+05:30",
+      "date": "2026-10-04",
+      "observed": {
+        "events": 0,
+        "tokens": {
+          "input": null,
+          "output": null,
+          "cacheRead": null,
+          "cacheWrite": null
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "writes": {}
+      },
+      "pricing": {
+        "currency": "USD",
+        "listEstimate": true,
+        "knownCostUSD": "0",
+        "costUSD": "0",
+        "partial": false,
+        "pricedEvents": 0,
+        "unpricedEvents": 0,
+        "excludedEvents": 0,
+        "zeroUsageEvents": 0,
+        "reasons": {}
+      },
+      "byModel": [],
+      "byAgent": [],
+      "byWorkspace": []
+    },
+    {
+      "clientCost": {
+        "knownUSD": "0",
+        "records": 0,
+        "missing": 0,
+        "nonAdditive": true
+      },
+      "independentEvidence": {
+        "readableCounters": {
+          "cache_creation_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "cache_read_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "output_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          }
+        },
+        "summaryReadableCounters": {
+          "cache_creation_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "cache_read_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "output_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          }
+        },
+        "summaryClientCost": {
+          "knownUSD": "0",
+          "records": 0,
+          "missing": 0,
+          "nonAdditive": true
+        },
+        "nonAdditive": true,
+        "operations": 0,
+        "tokens": {
+          "input": null,
+          "output": null,
+          "cacheRead": null,
+          "cacheWrite": null
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "summaryRecords": 0,
+        "diagnosticRecords": 0,
+        "summaryObserved": {
+          "events": 0,
+          "tokens": {
+            "input": null,
+            "output": null,
+            "cacheRead": null,
+            "cacheWrite": null
+          },
+          "missing": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "writes": {}
+        }
+      },
+      "start": "2026-10-05T00:00:00+05:30",
+      "end": "2026-10-06T00:00:00+05:30",
+      "date": "2026-10-05",
+      "observed": {
+        "events": 0,
+        "tokens": {
+          "input": null,
+          "output": null,
+          "cacheRead": null,
+          "cacheWrite": null
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "writes": {}
+      },
+      "pricing": {
+        "currency": "USD",
+        "listEstimate": true,
+        "knownCostUSD": "0",
+        "costUSD": "0",
+        "partial": false,
+        "pricedEvents": 0,
+        "unpricedEvents": 0,
+        "excludedEvents": 0,
+        "zeroUsageEvents": 0,
+        "reasons": {}
+      },
+      "byModel": [],
+      "byAgent": [],
+      "byWorkspace": []
+    },
+    {
+      "clientCost": {
+        "knownUSD": "0",
+        "records": 0,
+        "missing": 0,
+        "nonAdditive": true
+      },
+      "independentEvidence": {
+        "readableCounters": {
+          "cache_creation_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "cache_read_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "output_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          }
+        },
+        "summaryReadableCounters": {
+          "cache_creation_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "cache_read_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "output_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          }
+        },
+        "summaryClientCost": {
+          "knownUSD": "0",
+          "records": 0,
+          "missing": 0,
+          "nonAdditive": true
+        },
+        "nonAdditive": true,
+        "operations": 0,
+        "tokens": {
+          "input": null,
+          "output": null,
+          "cacheRead": null,
+          "cacheWrite": null
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "summaryRecords": 0,
+        "diagnosticRecords": 0,
+        "summaryObserved": {
+          "events": 0,
+          "tokens": {
+            "input": null,
+            "output": null,
+            "cacheRead": null,
+            "cacheWrite": null
+          },
+          "missing": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "writes": {}
+        }
+      },
+      "start": "2026-10-06T00:00:00+05:30",
+      "end": "2026-10-07T00:00:00+05:30",
+      "date": "2026-10-06",
+      "observed": {
+        "events": 0,
+        "tokens": {
+          "input": null,
+          "output": null,
+          "cacheRead": null,
+          "cacheWrite": null
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "writes": {}
+      },
+      "pricing": {
+        "currency": "USD",
+        "listEstimate": true,
+        "knownCostUSD": "0",
+        "costUSD": "0",
+        "partial": false,
+        "pricedEvents": 0,
+        "unpricedEvents": 0,
+        "excludedEvents": 0,
+        "zeroUsageEvents": 0,
+        "reasons": {}
+      },
+      "byModel": [],
+      "byAgent": [],
+      "byWorkspace": []
+    },
+    {
+      "clientCost": {
+        "knownUSD": "0",
+        "records": 0,
+        "missing": 0,
+        "nonAdditive": true
+      },
+      "independentEvidence": {
+        "readableCounters": {
+          "cache_creation_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "cache_read_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "output_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          }
+        },
+        "summaryReadableCounters": {
+          "cache_creation_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "cache_read_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "output_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          }
+        },
+        "summaryClientCost": {
+          "knownUSD": "0",
+          "records": 0,
+          "missing": 0,
+          "nonAdditive": true
+        },
+        "nonAdditive": true,
+        "operations": 0,
+        "tokens": {
+          "input": null,
+          "output": null,
+          "cacheRead": null,
+          "cacheWrite": null
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "summaryRecords": 0,
+        "diagnosticRecords": 0,
+        "summaryObserved": {
+          "events": 0,
+          "tokens": {
+            "input": null,
+            "output": null,
+            "cacheRead": null,
+            "cacheWrite": null
+          },
+          "missing": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "writes": {}
+        }
+      },
+      "start": "2026-10-07T00:00:00+05:30",
+      "end": "2026-10-08T00:00:00+05:30",
+      "date": "2026-10-07",
+      "observed": {
+        "events": 0,
+        "tokens": {
+          "input": null,
+          "output": null,
+          "cacheRead": null,
+          "cacheWrite": null
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "writes": {}
+      },
+      "pricing": {
+        "currency": "USD",
+        "listEstimate": true,
+        "knownCostUSD": "0",
+        "costUSD": "0",
+        "partial": false,
+        "pricedEvents": 0,
+        "unpricedEvents": 0,
+        "excludedEvents": 0,
+        "zeroUsageEvents": 0,
+        "reasons": {}
+      },
+      "byModel": [],
+      "byAgent": [],
+      "byWorkspace": []
+    },
+    {
+      "clientCost": {
+        "knownUSD": "0",
+        "records": 0,
+        "missing": 1,
+        "nonAdditive": true
+      },
+      "independentEvidence": {
+        "readableCounters": {
+          "cache_creation_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "cache_read_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "output_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          }
+        },
+        "summaryReadableCounters": {
+          "cache_creation_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "cache_read_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "output_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          }
+        },
+        "summaryClientCost": {
+          "knownUSD": "0",
+          "records": 0,
+          "missing": 0,
+          "nonAdditive": true
+        },
+        "nonAdditive": true,
+        "operations": 0,
+        "tokens": {
+          "input": null,
+          "output": null,
+          "cacheRead": null,
+          "cacheWrite": null
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "summaryRecords": 0,
+        "diagnosticRecords": 0,
+        "summaryObserved": {
+          "events": 0,
+          "tokens": {
+            "input": null,
+            "output": null,
+            "cacheRead": null,
+            "cacheWrite": null
+          },
+          "missing": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "writes": {}
+        }
+      },
+      "start": "2026-10-08T00:00:00+05:30",
+      "end": "2026-10-09T00:00:00+05:30",
+      "date": "2026-10-08",
+      "observed": {
+        "events": 1,
+        "tokens": {
+          "input": 2,
+          "output": 4,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "writes": {}
+      },
+      "pricing": {
+        "currency": "USD",
+        "listEstimate": true,
+        "knownCostUSD": "0",
+        "costUSD": null,
+        "partial": true,
+        "pricedEvents": 0,
+        "unpricedEvents": 1,
+        "excludedEvents": 0,
+        "zeroUsageEvents": 0,
+        "reasons": {
+          "provider-unknown": 1
+        }
+      },
+      "byModel": [
+        {
+          "clientCost": {
+            "knownUSD": "0",
+            "records": 0,
+            "missing": 1,
+            "nonAdditive": true
+          },
+          "key": "global.anthropic.claude-opus-5-5",
+          "name": "global.anthropic.claude-opus-5-5",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 2,
+              "output": 4,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 0,
+            "unpricedEvents": 1,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {
+              "provider-unknown": 1
+            }
+          }
+        }
+      ],
+      "byAgent": [
+        {
+          "clientCost": {
+            "knownUSD": "0",
+            "records": 0,
+            "missing": 1,
+            "nonAdditive": true
+          },
+          "key": "claude",
+          "name": "Claude",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 2,
+              "output": 4,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 0,
+            "unpricedEvents": 1,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {
+              "provider-unknown": 1
+            }
+          }
+        }
+      ],
+      "byWorkspace": [
+        {
+          "clientCost": {
+            "knownUSD": "0",
+            "records": 0,
+            "missing": 1,
+            "nonAdditive": true
+          },
+          "key": "/tmp/TestIntegrationProducerWire433541111/001",
+          "name": "001",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 2,
+              "output": 4,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 0,
+            "unpricedEvents": 1,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {
+              "provider-unknown": 1
+            }
+          }
+        }
+      ]
+    },
+    {
+      "clientCost": {
+        "knownUSD": "0",
+        "records": 0,
+        "missing": 0,
+        "nonAdditive": true
+      },
+      "independentEvidence": {
+        "readableCounters": {
+          "cache_creation_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "cache_read_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "output_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          }
+        },
+        "summaryReadableCounters": {
+          "cache_creation_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "cache_read_input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "input_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          },
+          "output_tokens": {
+            "knownSum": null,
+            "missing": 0,
+            "nonAdditive": true
+          }
+        },
+        "summaryClientCost": {
+          "knownUSD": "0",
+          "records": 0,
+          "missing": 0,
+          "nonAdditive": true
+        },
+        "nonAdditive": true,
+        "operations": 0,
+        "tokens": {
+          "input": null,
+          "output": null,
+          "cacheRead": null,
+          "cacheWrite": null
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "summaryRecords": 0,
+        "diagnosticRecords": 0,
+        "summaryObserved": {
+          "events": 0,
+          "tokens": {
+            "input": null,
+            "output": null,
+            "cacheRead": null,
+            "cacheWrite": null
+          },
+          "missing": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "writes": {}
+        }
+      },
+      "start": "2026-10-09T00:00:00+05:30",
+      "end": "2026-10-09T17:30:00+05:30",
+      "date": "2026-10-09",
+      "observed": {
+        "events": 0,
+        "tokens": {
+          "input": null,
+          "output": null,
+          "cacheRead": null,
+          "cacheWrite": null
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "writes": {}
+      },
+      "pricing": {
+        "currency": "USD",
+        "listEstimate": true,
+        "knownCostUSD": "0",
+        "costUSD": "0",
+        "partial": false,
+        "pricedEvents": 0,
+        "unpricedEvents": 0,
+        "excludedEvents": 0,
+        "zeroUsageEvents": 0,
+        "reasons": {}
+      },
+      "byModel": [],
+      "byAgent": [],
+      "byWorkspace": []
+    }
+  ]
+}

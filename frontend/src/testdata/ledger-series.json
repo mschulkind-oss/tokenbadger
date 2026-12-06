@@ -1,0 +1,207 @@
+{
+  "version": "ledger-v1",
+  "generation": 4182,
+  "generatedAt": "2026-11-16T15:04:05.123Z",
+  "listEstimate": true,
+  "range": {
+    "from": "2026-11-16T05:00:00.000Z",
+    "to": "2026-11-16T07:00:00.000Z",
+    "source": "explicit"
+  },
+  "coverage": {
+    "workspaces": ["/home/user/code/alpha", "/home/user/code/beta"],
+    "filesBehind": 2,
+    "bytesBehind": 1048576,
+    "filesError": 0,
+    "filesGone": 3,
+    "oldestUnreadModifiedAt": "2026-10-02T08:00:00.000Z",
+    "responses": {
+      "nonTerminal": 1,
+      "undated": 0,
+      "unknownCounter": 0,
+      "unpriced": 2,
+      "routeAssumed": 140,
+      "durationInferred": 0,
+      "providerUnknown": 0,
+      "subscription": 5,
+      "modelInferred": 0
+    },
+    "unpricedReasons": {
+      "model-not-in-catalog": 2
+    },
+    "statement": "Headless and other-client usage may be absent. No answer claims complete coverage."
+  },
+  "bucket": "hour",
+  "timezone": "America/New_York",
+  "groupBy": "model",
+  "layout": "objects",
+  "lastCommitAt": "2026-11-16T15:03:58.000Z",
+  "buckets": [
+    {
+      "start": "2026-11-16T05:00:00.000Z",
+      "end": "2026-11-16T06:00:00.000Z"
+    },
+    {
+      "start": "2026-11-16T06:00:00.000Z",
+      "end": "2026-11-16T07:00:00.000Z"
+    }
+  ],
+  "groups": [
+    {
+      "key": "claude-fable-5-2",
+      "keys": ["claude-fable-5-2"],
+      "values": [
+        {
+          "responses": 30,
+          "tokens": {
+            "input": 900,
+            "output": 20000,
+            "cacheRead": 4000000,
+            "cacheWrite5m": 100000,
+            "cacheWrite1h": 0,
+            "cacheWriteUnsplit": 0
+          },
+          "knownCostUSD": "3.5",
+          "costUSD": "3.5",
+          "unpriced": 0,
+          "nonTerminal": 0,
+          "unknownCounter": 0,
+          "routeAssumed": 0,
+          "durationInferred": 0,
+          "providerUnknown": 0,
+          "subscription": {
+            "responses": 5,
+            "tokens": {
+              "input": 100,
+              "output": 400,
+              "cacheRead": 20000,
+              "cacheWrite5m": 0,
+              "cacheWrite1h": 0,
+              "cacheWriteUnsplit": 0
+            },
+            "nonTerminal": 0,
+            "unknownCounter": 0,
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "priced": 0,
+            "unpriced": 0
+          }
+        },
+        {
+          "responses": 22,
+          "tokens": {
+            "input": 700,
+            "output": 15000,
+            "cacheRead": 3000000,
+            "cacheWrite5m": 80000,
+            "cacheWrite1h": 0,
+            "cacheWriteUnsplit": 0
+          },
+          "knownCostUSD": "2.6",
+          "costUSD": "2.6",
+          "unpriced": 0,
+          "nonTerminal": 0,
+          "unknownCounter": 0,
+          "routeAssumed": 0,
+          "durationInferred": 0,
+          "providerUnknown": 0,
+          "subscription": {
+            "responses": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite5m": 0,
+              "cacheWrite1h": 0,
+              "cacheWriteUnsplit": 0
+            },
+            "nonTerminal": 0,
+            "unknownCounter": 0,
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "priced": 0,
+            "unpriced": 0
+          }
+        }
+      ]
+    },
+    {
+      "key": "(unknown)",
+      "keys": ["(unknown)"],
+      "values": [
+        {
+          "responses": 2,
+          "tokens": {
+            "input": 10,
+            "output": 200,
+            "cacheRead": 0,
+            "cacheWrite5m": 0,
+            "cacheWrite1h": 0,
+            "cacheWriteUnsplit": 0
+          },
+          "knownCostUSD": "0",
+          "costUSD": null,
+          "unpriced": 2,
+          "nonTerminal": 0,
+          "unknownCounter": 0,
+          "routeAssumed": 0,
+          "durationInferred": 0,
+          "providerUnknown": 0,
+          "subscription": {
+            "responses": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite5m": 0,
+              "cacheWrite1h": 0,
+              "cacheWriteUnsplit": 0
+            },
+            "nonTerminal": 0,
+            "unknownCounter": 0,
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "priced": 0,
+            "unpriced": 0
+          }
+        },
+        {
+          "responses": 0,
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite5m": 0,
+            "cacheWrite1h": 0,
+            "cacheWriteUnsplit": 0
+          },
+          "knownCostUSD": "0",
+          "costUSD": "0",
+          "unpriced": 0,
+          "nonTerminal": 0,
+          "unknownCounter": 0,
+          "routeAssumed": 0,
+          "durationInferred": 0,
+          "providerUnknown": 0,
+          "subscription": {
+            "responses": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite5m": 0,
+              "cacheWrite1h": 0,
+              "cacheWriteUnsplit": 0
+            },
+            "nonTerminal": 0,
+            "unknownCounter": 0,
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "priced": 0,
+            "unpriced": 0
+          }
+        }
+      ]
+    }
+  ]
+}

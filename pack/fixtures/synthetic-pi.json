@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "producer": {
+    "id": "pi-041413b9-5d7a-4bf7-a850-960e563b882c",
+    "harness": "pi",
+    "sessionId": "c8462315c9a7e5a4901034b3643d119cc92c239f5b6b2ed3fb9bb45878b3f86d",
+    "workspace": "/synthetic/agent-activity-fixture",
+    "name": "Workspace"
+  },
+  "observedAt": "2026-10-09T05:00:00.000Z",
+  "sequence": 4,
+  "capabilities": {
+    "children": "partial",
+    "tasks": "partial",
+    "attention": "partial",
+    "heartbeat": true
+  },
+  "items": [
+    {
+      "id": "main",
+      "parentId": null,
+      "kind": "session",
+      "name": "Main session",
+      "state": "idle",
+      "attention": "none",
+      "updatedAt": "2026-10-09T05:00:00.000Z",
+      "model": "synthetic-model",
+      "startedAt": "2026-10-09T05:00:00.000Z"
+    },
+    {
+      "id": "item-1",
+      "parentId": "main",
+      "kind": "task",
+      "name": "Task 1",
+      "state": "running",
+      "attention": "none",
+      "updatedAt": "2026-10-09T05:00:00.000Z",
+      "startedAt": "2026-10-09T04:59:40.000Z"
+    },
+    {
+      "id": "item-2",
+      "parentId": "main",
+      "kind": "workflow",
+      "name": "Workflow 2",
+      "state": "running",
+      "attention": "none",
+      "updatedAt": "2026-10-09T05:00:00.000Z",
+      "startedAt": "2026-10-09T04:59:00.000Z"
+    },
+    {
+      "id": "item-3",
+      "parentId": "item-2",
+      "kind": "agent",
+      "name": "Agent 3",
+      "state": "running",
+      "attention": "unknown",
+      "updatedAt": "2026-10-09T05:00:00.000Z",
+      "tool": "read",
+      "startedAt": "2026-10-09T04:59:30.000Z"
+    },
+    {
+      "id": "item-4",
+      "parentId": "item-2",
+      "kind": "task",
+      "name": "Task 4",
+      "state": "queued",
+      "attention": "none",
+      "updatedAt": "2026-10-09T05:00:00.000Z"
+    }
+  ],
+  "omitted": 3
+}

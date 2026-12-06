@@ -1,0 +1,149 @@
+package extract
+
+import (
+	"bytes"
+	"strings"
+	"time"
+
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger/event"
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger/price"
+)
+
+type piUsage struct {
+	Input      *int64 `json:"input"`
+	Output     *int64 `json:"output"`
+	CacheRead  *int64 `json:"cacheRead"`
+	CacheWrite *int64 `json:"cacheWrite"`
+	// CacheWrite1h is pi's one-hour subset of CacheWrite; pi records it for Anthropic models only.
+	CacheWrite1h *int64 `json:"cacheWrite1h"`
+}
+
+type piRow struct {
+	Type          string   `json:"type"`
+	ID            string   `json:"id"`
+	Timestamp     string   `json:"timestamp"`
+	Cwd           string   `json:"cwd"`
+	ParentSession string   `json:"parentSession"`
+	Provider      string   `json:"provider"`
+	Model         string   `json:"model"`
+	ModelID       string   `json:"modelId"` // model_change rows
+	Usage         *piUsage `json:"usage"`
+	Message       *struct {
+		Role       string   `json:"role"`
+		Model      string   `json:"model"`
+		Provider   string   `json:"provider"`
+		StopReason string   `json:"stopReason"`
+		Timestamp  *int64   `json:"timestamp"`
+		Usage      *piUsage `json:"usage"`
+	} `json:"message"`
+}
+
+// PiLine extracts one complete pi session line, newline removed.
+func PiLine(ctx event.FileContext, line []byte) event.Line {
+	if !bytes.Contains(line, []byte(needleUsage)) && !bytes.Contains(line, []byte(needlePiSession)) &&
+		(ctx.Carry == nil || !bytes.Contains(line, []byte(needlePiModelChange))) {
+		return event.Line{}
+	}
+	var row piRow
+	if !decodeObject(line, &row) {
+		return event.Line{Skip: event.SkipMalformed}
+	}
+	if row.Type == piTypeModelChange {
+		// The user switched models: later summary rows run on the new model, though no response names it yet.
+		if c := ctx.Carry; c != nil && strings.TrimSpace(row.ModelID) != "" {
+			bedrock, other, _ := piProvider(row.Provider)
+			*c = event.Carried{Model: row.ModelID, Bedrock: bedrock, OtherProvider: other}
+		}
+		return event.Line{}
+	}
+	if row.Type == piTypeSession {
+		return event.Line{
+			Header: &event.Header{Session: row.ID, Cwd: row.Cwd, ParentSession: row.ParentSession},
+			Cwd:    row.Cwd,
+		}
+	}
+
+	var (
+		u        *piUsage
+		model    string
+		provider = row.Provider
+		terminal bool
+		at       time.Time
+		hasTime  bool
+	)
+	switch row.Type {
+	case piTypeMessage:
+		m := row.Message
+		if m == nil || m.Role != piRoleAssistant || m.Usage == nil {
+			return event.Line{}
+		}
+		u, model, terminal = m.Usage, m.Model, m.StopReason != ""
+		if strings.TrimSpace(provider) == "" {
+			provider = m.Provider
+		}
+		if m.Timestamp != nil {
+			at, hasTime = time.UnixMilli(*m.Timestamp).UTC(), true
+			if y := at.Year(); y < 1 || y > 9999 {
+				at, hasTime = time.Time{}, false
+			}
+		} else {
+			at, hasTime = parseTime(row.Timestamp)
+		}
+	case piTypeUsage, piTypeCompaction, piTypeBranchSummary:
+		if row.Usage == nil {
+			return event.Line{}
+		}
+		u, model, terminal = row.Usage, row.Model, true
+		at, hasTime = parseTime(row.Timestamp)
+	default:
+		return event.Line{}
+	}
+	if row.ID == "" {
+		return event.Line{Skip: event.SkipMalformed}
+	}
+	key := ctx.Session
+	if ctx.IDPrefix != "" {
+		key = ctx.IDPrefix
+	}
+	bedrock, other, _ := piProvider(provider)
+	// A Bedrock-named custom provider counts as no provider for the channel, but it is still the row's own.
+	recorded := strings.TrimSpace(provider) != ""
+	inferred := false
+	if c := ctx.Carry; c != nil {
+		if strings.TrimSpace(model) != "" {
+			*c = event.Carried{Model: model, Bedrock: bedrock, OtherProvider: other}
+		} else if c.Model != "" {
+			// Pi records no model on compaction, branch-summary and usage rows; the call ran on the session's
+			// current model, which is the nearest earlier response's in file order. A provider the row records wins.
+			model, inferred = c.Model, true
+			if !recorded {
+				bedrock, other = c.Bedrock, c.OtherProvider
+			}
+		}
+	}
+	return event.Line{Responses: []event.Response{{
+		Run:           event.RunKey{Harness: event.Pi, Session: ctx.Session},
+		ID:            key + ":" + row.ID,
+		At:            at,
+		HasTime:       hasTime,
+		Model:         model,
+		Bedrock:       bedrock,
+		OtherProvider: other,
+		Terminal:      terminal,
+		Tokens:        piTokens(u, model),
+		ModelInferred: inferred,
+	}}}
+}
+
+// piTokens splits cache writes when pi recorded the one-hour subset of a Claude response;
+// Anthropic's only cache durations are five minutes and one hour, so the rest is five-minute.
+func piTokens(u *piUsage, model string) price.Tokens {
+	t := price.Tokens{Input: u.Input, Output: u.Output, CacheRead: u.CacheRead, CacheWriteUnsplit: u.CacheWrite}
+	w, h := u.CacheWrite, u.CacheWrite1h
+	if w == nil || h == nil || *h < 0 || *h > *w || !strings.Contains(model, "claude-") {
+		return t
+	}
+	five := *w - *h
+	t.CacheWrite5m, t.CacheWrite1h, t.CacheWriteUnsplit = &five, h, nil
+	return t
+}

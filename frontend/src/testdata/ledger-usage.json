@@ -1,0 +1,2662 @@
+{
+  "cache": {
+    "phase": "ready",
+    "complete": true,
+    "stale": false,
+    "lastSuccessAt": null,
+    "updatedAt": null,
+    "filesCompleted": 3,
+    "filesPending": 0,
+    "bytesCommitted": 3723,
+    "diagnostics": []
+  },
+  "version": 1,
+  "mode": "live",
+  "status": "ready",
+  "generatedAt": "2026-11-02T15:00:30Z",
+  "timezone": "America/New_York",
+  "coverageComplete": false,
+  "coverageNote": "Observed local usage only; never complete invoice or agent coverage. History is not liveness.",
+  "pricingScope": "Bedrock list-price estimates for metered responses, including those with no recorded provider; never an invoice. Subscription responses, which the harness recorded as not going to Bedrock, are counted in tokens and reported separately; those sent to GitHub Copilot are estimated at Copilot's published rates there, never in this price.",
+  "undatedEvents": 1,
+  "diagnostics": [
+    {
+      "code": "history-undated",
+      "count": 1
+    },
+    {
+      "code": "ledger-route-assumed",
+      "count": 2
+    }
+  ],
+  "windows": {
+    "today": {
+      "start": "2026-11-02T00:00:00-05:00",
+      "end": "2026-11-02T10:01:00-05:00",
+      "observed": {
+        "events": 3,
+        "tokens": {
+          "input": 3000,
+          "output": 300,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "writes": {}
+      },
+      "pricing": {
+        "currency": "USD",
+        "listEstimate": true,
+        "knownCostUSD": "0.006",
+        "costUSD": null,
+        "partial": true,
+        "pricedEvents": 2,
+        "unpricedEvents": 1,
+        "excludedEvents": 0,
+        "zeroUsageEvents": 0,
+        "reasons": {
+          "model-not-in-catalog": 1
+        }
+      },
+      "subscription": {
+        "events": 3,
+        "tokens": {
+          "input": 3000,
+          "output": 300,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "writes": {},
+        "knownCostUSD": "0.003",
+        "costUSD": null,
+        "pricedEvents": 1,
+        "unpricedEvents": 1
+      },
+      "byModel": [
+        {
+          "key": "claude-sonnet-5-5",
+          "name": "claude-sonnet-5-5",
+          "observed": {
+            "events": 2,
+            "tokens": {
+              "input": 2000,
+              "output": 200,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.006",
+            "costUSD": "0.006",
+            "partial": false,
+            "pricedEvents": 2,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          },
+          "subscription": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "pricedEvents": 0,
+            "unpricedEvents": 0
+          }
+        },
+        {
+          "key": "gpt-6.1-sol",
+          "name": "gpt-6.1-sol",
+          "observed": {
+            "events": 0,
+            "tokens": {
+              "input": null,
+              "output": null,
+              "cacheRead": null,
+              "cacheWrite": null
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "partial": false,
+            "pricedEvents": 0,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          },
+          "subscription": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0.003",
+            "costUSD": "0.003",
+            "pricedEvents": 1,
+            "unpricedEvents": 0
+          }
+        },
+        {
+          "key": "mystery-9",
+          "name": "mystery-9",
+          "observed": {
+            "events": 0,
+            "tokens": {
+              "input": null,
+              "output": null,
+              "cacheRead": null,
+              "cacheWrite": null
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "partial": false,
+            "pricedEvents": 0,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          },
+          "subscription": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0",
+            "costUSD": null,
+            "pricedEvents": 0,
+            "unpricedEvents": 1
+          }
+        },
+        {
+          "key": "mystery-model-1",
+          "name": "mystery-model-1",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 0,
+            "unpricedEvents": 1,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {
+              "model-not-in-catalog": 1
+            }
+          },
+          "subscription": {
+            "events": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "pricedEvents": 0,
+            "unpricedEvents": 0
+          }
+        }
+      ],
+      "byAgent": [
+        {
+          "key": "claude",
+          "name": "Claude",
+          "observed": {
+            "events": 2,
+            "tokens": {
+              "input": 2000,
+              "output": 200,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.003",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 1,
+            "unpricedEvents": 1,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {
+              "model-not-in-catalog": 1
+            }
+          },
+          "subscription": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "pricedEvents": 0,
+            "unpricedEvents": 0
+          }
+        },
+        {
+          "key": "pi",
+          "name": "Pi",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.003",
+            "costUSD": "0.003",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          },
+          "subscription": {
+            "events": 2,
+            "tokens": {
+              "input": 2000,
+              "output": 200,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0.003",
+            "costUSD": null,
+            "pricedEvents": 1,
+            "unpricedEvents": 1
+          }
+        }
+      ],
+      "byWorkspace": [
+        {
+          "key": "(unknown)",
+          "name": "Other / unknown",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.003",
+            "costUSD": "0.003",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          },
+          "subscription": {
+            "events": 2,
+            "tokens": {
+              "input": 2000,
+              "output": 200,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0.003",
+            "costUSD": null,
+            "pricedEvents": 1,
+            "unpricedEvents": 1
+          }
+        },
+        {
+          "key": "/home/u/alpha",
+          "name": "alpha",
+          "observed": {
+            "events": 2,
+            "tokens": {
+              "input": 2000,
+              "output": 200,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.003",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 1,
+            "unpricedEvents": 1,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {
+              "model-not-in-catalog": 1
+            }
+          },
+          "subscription": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "pricedEvents": 0,
+            "unpricedEvents": 0
+          }
+        }
+      ]
+    },
+    "lastHour": {
+      "start": "2026-11-02T09:01:00-05:00",
+      "end": "2026-11-02T10:01:00-05:00",
+      "observed": {
+        "events": 2,
+        "tokens": {
+          "input": 2000,
+          "output": 200,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "writes": {}
+      },
+      "pricing": {
+        "currency": "USD",
+        "listEstimate": true,
+        "knownCostUSD": "0.003",
+        "costUSD": null,
+        "partial": true,
+        "pricedEvents": 1,
+        "unpricedEvents": 1,
+        "excludedEvents": 0,
+        "zeroUsageEvents": 0,
+        "reasons": {
+          "model-not-in-catalog": 1
+        }
+      },
+      "subscription": {
+        "events": 3,
+        "tokens": {
+          "input": 3000,
+          "output": 300,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "writes": {},
+        "knownCostUSD": "0.003",
+        "costUSD": null,
+        "pricedEvents": 1,
+        "unpricedEvents": 1
+      },
+      "byModel": [
+        {
+          "key": "claude-sonnet-5-5",
+          "name": "claude-sonnet-5-5",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.003",
+            "costUSD": "0.003",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          },
+          "subscription": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "pricedEvents": 0,
+            "unpricedEvents": 0
+          }
+        },
+        {
+          "key": "gpt-6.1-sol",
+          "name": "gpt-6.1-sol",
+          "observed": {
+            "events": 0,
+            "tokens": {
+              "input": null,
+              "output": null,
+              "cacheRead": null,
+              "cacheWrite": null
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "partial": false,
+            "pricedEvents": 0,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          },
+          "subscription": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0.003",
+            "costUSD": "0.003",
+            "pricedEvents": 1,
+            "unpricedEvents": 0
+          }
+        },
+        {
+          "key": "mystery-9",
+          "name": "mystery-9",
+          "observed": {
+            "events": 0,
+            "tokens": {
+              "input": null,
+              "output": null,
+              "cacheRead": null,
+              "cacheWrite": null
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "partial": false,
+            "pricedEvents": 0,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          },
+          "subscription": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0",
+            "costUSD": null,
+            "pricedEvents": 0,
+            "unpricedEvents": 1
+          }
+        },
+        {
+          "key": "mystery-model-1",
+          "name": "mystery-model-1",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 0,
+            "unpricedEvents": 1,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {
+              "model-not-in-catalog": 1
+            }
+          },
+          "subscription": {
+            "events": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "pricedEvents": 0,
+            "unpricedEvents": 0
+          }
+        }
+      ],
+      "byAgent": [
+        {
+          "key": "claude",
+          "name": "Claude",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 0,
+            "unpricedEvents": 1,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {
+              "model-not-in-catalog": 1
+            }
+          },
+          "subscription": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "pricedEvents": 0,
+            "unpricedEvents": 0
+          }
+        },
+        {
+          "key": "pi",
+          "name": "Pi",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.003",
+            "costUSD": "0.003",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          },
+          "subscription": {
+            "events": 2,
+            "tokens": {
+              "input": 2000,
+              "output": 200,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0.003",
+            "costUSD": null,
+            "pricedEvents": 1,
+            "unpricedEvents": 1
+          }
+        }
+      ],
+      "byWorkspace": [
+        {
+          "key": "(unknown)",
+          "name": "Other / unknown",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.003",
+            "costUSD": "0.003",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          },
+          "subscription": {
+            "events": 2,
+            "tokens": {
+              "input": 2000,
+              "output": 200,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0.003",
+            "costUSD": null,
+            "pricedEvents": 1,
+            "unpricedEvents": 1
+          }
+        },
+        {
+          "key": "/home/u/alpha",
+          "name": "alpha",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 0,
+            "unpricedEvents": 1,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {
+              "model-not-in-catalog": 1
+            }
+          },
+          "subscription": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "pricedEvents": 0,
+            "unpricedEvents": 0
+          }
+        }
+      ]
+    },
+    "monthToDate": {
+      "start": "2026-11-01T00:00:00-04:00",
+      "end": "2026-11-02T10:01:00-05:00",
+      "observed": {
+        "events": 4,
+        "tokens": {
+          "input": 4000,
+          "output": 400,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "writes": {}
+      },
+      "pricing": {
+        "currency": "USD",
+        "listEstimate": true,
+        "knownCostUSD": "0.009",
+        "costUSD": null,
+        "partial": true,
+        "pricedEvents": 3,
+        "unpricedEvents": 1,
+        "excludedEvents": 0,
+        "zeroUsageEvents": 0,
+        "reasons": {
+          "model-not-in-catalog": 1
+        }
+      },
+      "subscription": {
+        "events": 3,
+        "tokens": {
+          "input": 3000,
+          "output": 300,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "writes": {},
+        "knownCostUSD": "0.003",
+        "costUSD": null,
+        "pricedEvents": 1,
+        "unpricedEvents": 1
+      },
+      "byModel": [
+        {
+          "key": "claude-sonnet-5-5",
+          "name": "claude-sonnet-5-5",
+          "observed": {
+            "events": 3,
+            "tokens": {
+              "input": 3000,
+              "output": 300,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.009",
+            "costUSD": "0.009",
+            "partial": false,
+            "pricedEvents": 3,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          },
+          "subscription": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "pricedEvents": 0,
+            "unpricedEvents": 0
+          }
+        },
+        {
+          "key": "gpt-6.1-sol",
+          "name": "gpt-6.1-sol",
+          "observed": {
+            "events": 0,
+            "tokens": {
+              "input": null,
+              "output": null,
+              "cacheRead": null,
+              "cacheWrite": null
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "partial": false,
+            "pricedEvents": 0,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          },
+          "subscription": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0.003",
+            "costUSD": "0.003",
+            "pricedEvents": 1,
+            "unpricedEvents": 0
+          }
+        },
+        {
+          "key": "mystery-9",
+          "name": "mystery-9",
+          "observed": {
+            "events": 0,
+            "tokens": {
+              "input": null,
+              "output": null,
+              "cacheRead": null,
+              "cacheWrite": null
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "partial": false,
+            "pricedEvents": 0,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          },
+          "subscription": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0",
+            "costUSD": null,
+            "pricedEvents": 0,
+            "unpricedEvents": 1
+          }
+        },
+        {
+          "key": "mystery-model-1",
+          "name": "mystery-model-1",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 0,
+            "unpricedEvents": 1,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {
+              "model-not-in-catalog": 1
+            }
+          },
+          "subscription": {
+            "events": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "pricedEvents": 0,
+            "unpricedEvents": 0
+          }
+        }
+      ],
+      "byAgent": [
+        {
+          "key": "claude",
+          "name": "Claude",
+          "observed": {
+            "events": 3,
+            "tokens": {
+              "input": 3000,
+              "output": 300,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.006",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 2,
+            "unpricedEvents": 1,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {
+              "model-not-in-catalog": 1
+            }
+          },
+          "subscription": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "pricedEvents": 0,
+            "unpricedEvents": 0
+          }
+        },
+        {
+          "key": "pi",
+          "name": "Pi",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.003",
+            "costUSD": "0.003",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          },
+          "subscription": {
+            "events": 2,
+            "tokens": {
+              "input": 2000,
+              "output": 200,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0.003",
+            "costUSD": null,
+            "pricedEvents": 1,
+            "unpricedEvents": 1
+          }
+        }
+      ],
+      "byWorkspace": [
+        {
+          "key": "(unknown)",
+          "name": "Other / unknown",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.003",
+            "costUSD": "0.003",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          },
+          "subscription": {
+            "events": 2,
+            "tokens": {
+              "input": 2000,
+              "output": 200,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0.003",
+            "costUSD": null,
+            "pricedEvents": 1,
+            "unpricedEvents": 1
+          }
+        },
+        {
+          "key": "/home/u/alpha",
+          "name": "alpha",
+          "observed": {
+            "events": 3,
+            "tokens": {
+              "input": 3000,
+              "output": 300,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.006",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 2,
+            "unpricedEvents": 1,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {
+              "model-not-in-catalog": 1
+            }
+          },
+          "subscription": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "pricedEvents": 0,
+            "unpricedEvents": 0
+          }
+        }
+      ]
+    },
+    "allTime": {
+      "start": "1969-12-31T19:00:00-05:00",
+      "end": "2026-11-02T10:01:00-05:00",
+      "observed": {
+        "events": 4,
+        "tokens": {
+          "input": 4000,
+          "output": 400,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "writes": {}
+      },
+      "pricing": {
+        "currency": "USD",
+        "listEstimate": true,
+        "knownCostUSD": "0.009",
+        "costUSD": null,
+        "partial": true,
+        "pricedEvents": 3,
+        "unpricedEvents": 1,
+        "excludedEvents": 0,
+        "zeroUsageEvents": 0,
+        "reasons": {
+          "model-not-in-catalog": 1
+        }
+      },
+      "subscription": {
+        "events": 3,
+        "tokens": {
+          "input": 3000,
+          "output": 300,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "writes": {},
+        "knownCostUSD": "0.003",
+        "costUSD": null,
+        "pricedEvents": 1,
+        "unpricedEvents": 1
+      },
+      "byModel": [
+        {
+          "key": "claude-sonnet-5-5",
+          "name": "claude-sonnet-5-5",
+          "observed": {
+            "events": 3,
+            "tokens": {
+              "input": 3000,
+              "output": 300,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.009",
+            "costUSD": "0.009",
+            "partial": false,
+            "pricedEvents": 3,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          },
+          "subscription": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "pricedEvents": 0,
+            "unpricedEvents": 0
+          }
+        },
+        {
+          "key": "gpt-6.1-sol",
+          "name": "gpt-6.1-sol",
+          "observed": {
+            "events": 0,
+            "tokens": {
+              "input": null,
+              "output": null,
+              "cacheRead": null,
+              "cacheWrite": null
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "partial": false,
+            "pricedEvents": 0,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          },
+          "subscription": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0.003",
+            "costUSD": "0.003",
+            "pricedEvents": 1,
+            "unpricedEvents": 0
+          }
+        },
+        {
+          "key": "mystery-9",
+          "name": "mystery-9",
+          "observed": {
+            "events": 0,
+            "tokens": {
+              "input": null,
+              "output": null,
+              "cacheRead": null,
+              "cacheWrite": null
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "partial": false,
+            "pricedEvents": 0,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          },
+          "subscription": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0",
+            "costUSD": null,
+            "pricedEvents": 0,
+            "unpricedEvents": 1
+          }
+        },
+        {
+          "key": "mystery-model-1",
+          "name": "mystery-model-1",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 0,
+            "unpricedEvents": 1,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {
+              "model-not-in-catalog": 1
+            }
+          },
+          "subscription": {
+            "events": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "pricedEvents": 0,
+            "unpricedEvents": 0
+          }
+        }
+      ],
+      "byAgent": [
+        {
+          "key": "claude",
+          "name": "Claude",
+          "observed": {
+            "events": 3,
+            "tokens": {
+              "input": 3000,
+              "output": 300,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.006",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 2,
+            "unpricedEvents": 1,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {
+              "model-not-in-catalog": 1
+            }
+          },
+          "subscription": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "pricedEvents": 0,
+            "unpricedEvents": 0
+          }
+        },
+        {
+          "key": "pi",
+          "name": "Pi",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.003",
+            "costUSD": "0.003",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          },
+          "subscription": {
+            "events": 2,
+            "tokens": {
+              "input": 2000,
+              "output": 200,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0.003",
+            "costUSD": null,
+            "pricedEvents": 1,
+            "unpricedEvents": 1
+          }
+        }
+      ],
+      "byWorkspace": [
+        {
+          "key": "(unknown)",
+          "name": "Other / unknown",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.003",
+            "costUSD": "0.003",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          },
+          "subscription": {
+            "events": 2,
+            "tokens": {
+              "input": 2000,
+              "output": 200,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0.003",
+            "costUSD": null,
+            "pricedEvents": 1,
+            "unpricedEvents": 1
+          }
+        },
+        {
+          "key": "/home/u/alpha",
+          "name": "alpha",
+          "observed": {
+            "events": 3,
+            "tokens": {
+              "input": 3000,
+              "output": 300,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.006",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 2,
+            "unpricedEvents": 1,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {
+              "model-not-in-catalog": 1
+            }
+          },
+          "subscription": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "pricedEvents": 0,
+            "unpricedEvents": 0
+          }
+        }
+      ]
+    }
+  },
+  "daily": [
+    {
+      "start": "2026-11-01T00:00:00-04:00",
+      "end": "2026-11-02T00:00:00-05:00",
+      "date": "2026-11-01",
+      "observed": {
+        "events": 1,
+        "tokens": {
+          "input": 1000,
+          "output": 100,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "writes": {}
+      },
+      "pricing": {
+        "currency": "USD",
+        "listEstimate": true,
+        "knownCostUSD": "0.003",
+        "costUSD": "0.003",
+        "partial": false,
+        "pricedEvents": 1,
+        "unpricedEvents": 0,
+        "excludedEvents": 0,
+        "zeroUsageEvents": 0,
+        "reasons": {}
+      },
+      "subscription": {
+        "events": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "writes": {},
+        "knownCostUSD": "0",
+        "costUSD": "0",
+        "pricedEvents": 0,
+        "unpricedEvents": 0
+      },
+      "byModel": [
+        {
+          "key": "claude-sonnet-5-5",
+          "name": "claude-sonnet-5-5",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.003",
+            "costUSD": "0.003",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          },
+          "subscription": {
+            "events": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "pricedEvents": 0,
+            "unpricedEvents": 0
+          }
+        }
+      ],
+      "byAgent": [
+        {
+          "key": "claude",
+          "name": "Claude",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.003",
+            "costUSD": "0.003",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          },
+          "subscription": {
+            "events": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "pricedEvents": 0,
+            "unpricedEvents": 0
+          }
+        }
+      ],
+      "byWorkspace": [
+        {
+          "key": "/home/u/alpha",
+          "name": "alpha",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.003",
+            "costUSD": "0.003",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          },
+          "subscription": {
+            "events": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "pricedEvents": 0,
+            "unpricedEvents": 0
+          }
+        }
+      ]
+    },
+    {
+      "start": "2026-11-02T00:00:00-05:00",
+      "end": "2026-11-02T10:01:00-05:00",
+      "date": "2026-11-02",
+      "observed": {
+        "events": 3,
+        "tokens": {
+          "input": 3000,
+          "output": 300,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "writes": {}
+      },
+      "pricing": {
+        "currency": "USD",
+        "listEstimate": true,
+        "knownCostUSD": "0.006",
+        "costUSD": null,
+        "partial": true,
+        "pricedEvents": 2,
+        "unpricedEvents": 1,
+        "excludedEvents": 0,
+        "zeroUsageEvents": 0,
+        "reasons": {
+          "model-not-in-catalog": 1
+        }
+      },
+      "subscription": {
+        "events": 3,
+        "tokens": {
+          "input": 3000,
+          "output": 300,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "missing": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "writes": {},
+        "knownCostUSD": "0.003",
+        "costUSD": null,
+        "pricedEvents": 1,
+        "unpricedEvents": 1
+      },
+      "byModel": [
+        {
+          "key": "claude-sonnet-5-5",
+          "name": "claude-sonnet-5-5",
+          "observed": {
+            "events": 2,
+            "tokens": {
+              "input": 2000,
+              "output": 200,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.006",
+            "costUSD": "0.006",
+            "partial": false,
+            "pricedEvents": 2,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          },
+          "subscription": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "pricedEvents": 0,
+            "unpricedEvents": 0
+          }
+        },
+        {
+          "key": "gpt-6.1-sol",
+          "name": "gpt-6.1-sol",
+          "observed": {
+            "events": 0,
+            "tokens": {
+              "input": null,
+              "output": null,
+              "cacheRead": null,
+              "cacheWrite": null
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "partial": false,
+            "pricedEvents": 0,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          },
+          "subscription": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0.003",
+            "costUSD": "0.003",
+            "pricedEvents": 1,
+            "unpricedEvents": 0
+          }
+        },
+        {
+          "key": "mystery-9",
+          "name": "mystery-9",
+          "observed": {
+            "events": 0,
+            "tokens": {
+              "input": null,
+              "output": null,
+              "cacheRead": null,
+              "cacheWrite": null
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "partial": false,
+            "pricedEvents": 0,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          },
+          "subscription": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0",
+            "costUSD": null,
+            "pricedEvents": 0,
+            "unpricedEvents": 1
+          }
+        },
+        {
+          "key": "mystery-model-1",
+          "name": "mystery-model-1",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 0,
+            "unpricedEvents": 1,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {
+              "model-not-in-catalog": 1
+            }
+          },
+          "subscription": {
+            "events": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "pricedEvents": 0,
+            "unpricedEvents": 0
+          }
+        }
+      ],
+      "byAgent": [
+        {
+          "key": "claude",
+          "name": "Claude",
+          "observed": {
+            "events": 2,
+            "tokens": {
+              "input": 2000,
+              "output": 200,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.003",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 1,
+            "unpricedEvents": 1,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {
+              "model-not-in-catalog": 1
+            }
+          },
+          "subscription": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "pricedEvents": 0,
+            "unpricedEvents": 0
+          }
+        },
+        {
+          "key": "pi",
+          "name": "Pi",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.003",
+            "costUSD": "0.003",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          },
+          "subscription": {
+            "events": 2,
+            "tokens": {
+              "input": 2000,
+              "output": 200,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0.003",
+            "costUSD": null,
+            "pricedEvents": 1,
+            "unpricedEvents": 1
+          }
+        }
+      ],
+      "byWorkspace": [
+        {
+          "key": "(unknown)",
+          "name": "Other / unknown",
+          "observed": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.003",
+            "costUSD": "0.003",
+            "partial": false,
+            "pricedEvents": 1,
+            "unpricedEvents": 0,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {}
+          },
+          "subscription": {
+            "events": 2,
+            "tokens": {
+              "input": 2000,
+              "output": 200,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0.003",
+            "costUSD": null,
+            "pricedEvents": 1,
+            "unpricedEvents": 1
+          }
+        },
+        {
+          "key": "/home/u/alpha",
+          "name": "alpha",
+          "observed": {
+            "events": 2,
+            "tokens": {
+              "input": 2000,
+              "output": 200,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {}
+          },
+          "pricing": {
+            "currency": "USD",
+            "listEstimate": true,
+            "knownCostUSD": "0.003",
+            "costUSD": null,
+            "partial": true,
+            "pricedEvents": 1,
+            "unpricedEvents": 1,
+            "excludedEvents": 0,
+            "zeroUsageEvents": 0,
+            "reasons": {
+              "model-not-in-catalog": 1
+            }
+          },
+          "subscription": {
+            "events": 1,
+            "tokens": {
+              "input": 1000,
+              "output": 100,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "missing": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "writes": {},
+            "knownCostUSD": "0",
+            "costUSD": "0",
+            "pricedEvents": 0,
+            "unpricedEvents": 0
+          }
+        }
+      ]
+    }
+  ]
+}

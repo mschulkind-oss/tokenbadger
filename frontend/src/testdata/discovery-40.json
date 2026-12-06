@@ -1,0 +1,449 @@
+{
+  "version": 1,
+  "generatedAt": "2026-10-09T23:46:22.563623709Z",
+  "mode": "live",
+  "workspaces": [
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-00",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-00",
+      "name": "workspace-00",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-01",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-01",
+      "name": "workspace-01",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-02",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-02",
+      "name": "workspace-02",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-03",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-03",
+      "name": "workspace-03",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-04",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-04",
+      "name": "workspace-04",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-05",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-05",
+      "name": "workspace-05",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-06",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-06",
+      "name": "workspace-06",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-07",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-07",
+      "name": "workspace-07",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-08",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-08",
+      "name": "workspace-08",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-09",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-09",
+      "name": "workspace-09",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-10",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-10",
+      "name": "workspace-10",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-11",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-11",
+      "name": "workspace-11",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-12",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-12",
+      "name": "workspace-12",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-13",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-13",
+      "name": "workspace-13",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-14",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-14",
+      "name": "workspace-14",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-15",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-15",
+      "name": "workspace-15",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-16",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-16",
+      "name": "workspace-16",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-17",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-17",
+      "name": "workspace-17",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-18",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-18",
+      "name": "workspace-18",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-19",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-19",
+      "name": "workspace-19",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-20",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-20",
+      "name": "workspace-20",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-21",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-21",
+      "name": "workspace-21",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-22",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-22",
+      "name": "workspace-22",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-23",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-23",
+      "name": "workspace-23",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-24",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-24",
+      "name": "workspace-24",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-25",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-25",
+      "name": "workspace-25",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-26",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-26",
+      "name": "workspace-26",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-27",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-27",
+      "name": "workspace-27",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-28",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-28",
+      "name": "workspace-28",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-29",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-29",
+      "name": "workspace-29",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-30",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-30",
+      "name": "workspace-30",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-31",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-31",
+      "name": "workspace-31",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-32",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-32",
+      "name": "workspace-32",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-33",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-33",
+      "name": "workspace-33",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-34",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-34",
+      "name": "workspace-34",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-35",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-35",
+      "name": "workspace-35",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-36",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-36",
+      "name": "workspace-36",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-37",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-37",
+      "name": "workspace-37",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-38",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-38",
+      "name": "workspace-38",
+      "sources": []
+    },
+    {
+      "id": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-39",
+      "path": "/tmp/TestDiscoveryLifecycleAndProjection814481333/001/code/workspace-39",
+      "name": "workspace-39",
+      "sources": []
+    }
+  ],
+  "diagnostics": [
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-00"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-01"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-02"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-03"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-04"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-05"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-06"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-07"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-08"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-09"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-10"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-11"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-12"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-13"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-14"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-15"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-16"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-17"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-18"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-19"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-20"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-21"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-22"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-23"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-24"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-25"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-26"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-27"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-28"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-29"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-30"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-31"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-32"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-33"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-34"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-35"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-36"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-37"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-38"
+    },
+    {
+      "code": "source-unavailable",
+      "message": "Registered source root is missing or unsafe.",
+      "source": "workspace-39"
+    }
+  ]
+}

@@ -1,0 +1,162 @@
+{
+  "version": "ledger-v1",
+  "generation": 4182,
+  "generatedAt": "2026-11-16T15:04:05.123Z",
+  "listEstimate": true,
+  "range": {
+    "from": "2026-11-15T15:04:05.123Z",
+    "to": "2026-11-16T15:04:05.123Z",
+    "source": "default"
+  },
+  "coverage": {
+    "workspaces": ["/home/user/code/alpha"],
+    "filesBehind": 2,
+    "bytesBehind": 1048576,
+    "filesError": 0,
+    "filesGone": 3,
+    "oldestUnreadModifiedAt": "2026-10-02T08:00:00.000Z",
+    "responses": {
+      "nonTerminal": 1,
+      "undated": 0,
+      "unknownCounter": 0,
+      "unpriced": 2,
+      "routeAssumed": 140,
+      "durationInferred": 0,
+      "providerUnknown": 0,
+      "subscription": 37,
+      "modelInferred": 0
+    },
+    "unpricedReasons": {
+      "model-not-in-catalog": 2
+    },
+    "statement": "Headless and other-client usage may be absent. No answer claims complete coverage."
+  },
+  "workspace": null,
+  "truncated": false,
+  "sessions": [
+    {
+      "sessionId": "0f3c9a52-1d2e-4b7a-9c11-5e6f7a8b9c0d",
+      "harness": "claude",
+      "workspace": "/home/user/code/alpha",
+      "firstResponseAt": "2026-11-16T09:00:01.000Z",
+      "lastResponseAt": "2026-11-16T14:59:58.250Z",
+      "coordinator": {
+        "responses": 412,
+        "tokens": {
+          "input": 9120,
+          "output": 210400,
+          "cacheRead": 48200000,
+          "cacheWrite5m": 1900000,
+          "cacheWrite1h": 0,
+          "cacheWriteUnsplit": 0
+        },
+        "knownCostUSD": "38.4512",
+        "costUSD": "38.4512",
+        "unpriced": 0,
+        "nonTerminal": 1,
+        "unknownCounter": 0,
+        "routeAssumed": 0,
+        "durationInferred": 0,
+        "providerUnknown": 0,
+        "models": ["claude-fable-5-2"],
+        "subscription": {
+          "responses": 37,
+          "tokens": {
+            "input": 1200,
+            "output": 3400,
+            "cacheRead": 250000,
+            "cacheWrite5m": 8000,
+            "cacheWrite1h": 0,
+            "cacheWriteUnsplit": 0
+          },
+          "nonTerminal": 0,
+          "unknownCounter": 0,
+          "knownCostUSD": "0",
+          "costUSD": "0",
+          "priced": 0,
+          "unpriced": 0
+        }
+      },
+      "workers": {
+        "responses": 96,
+        "tokens": {
+          "input": 4300,
+          "output": 88000,
+          "cacheRead": 9100000,
+          "cacheWrite5m": 420000,
+          "cacheWrite1h": 0,
+          "cacheWriteUnsplit": 0
+        },
+        "knownCostUSD": "6.1875",
+        "costUSD": "6.1875",
+        "unpriced": 0,
+        "nonTerminal": 0,
+        "unknownCounter": 0,
+        "routeAssumed": 0,
+        "durationInferred": 0,
+        "providerUnknown": 0,
+        "models": ["claude-haiku-5-5", "claude-sonnet-5-5"],
+        "subscription": {
+          "responses": 0,
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite5m": 0,
+            "cacheWrite1h": 0,
+            "cacheWriteUnsplit": 0
+          },
+          "nonTerminal": 0,
+          "unknownCounter": 0,
+          "knownCostUSD": "0",
+          "costUSD": "0",
+          "priced": 0,
+          "unpriced": 0
+        }
+      },
+      "workerCount": 4,
+      "unlinkedWorkerCalls": {
+        "responses": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite5m": 0,
+          "cacheWrite1h": 0,
+          "cacheWriteUnsplit": 0
+        },
+        "knownCostUSD": "0",
+        "costUSD": "0",
+        "unpriced": 0,
+        "nonTerminal": 0,
+        "unknownCounter": 0,
+        "routeAssumed": 0,
+        "durationInferred": 0,
+        "providerUnknown": 0,
+        "subscription": {
+          "responses": 0,
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite5m": 0,
+            "cacheWrite1h": 0,
+            "cacheWriteUnsplit": 0
+          },
+          "nonTerminal": 0,
+          "unknownCounter": 0,
+          "knownCostUSD": "0",
+          "costUSD": "0",
+          "priced": 0,
+          "unpriced": 0
+        }
+      },
+      "flags": {
+        "older-than-catalog": 0,
+        "request-not-recorded": 0,
+        "resolved-differs-from-observed": 1,
+        "several-observed-models": 0
+      }
+    }
+  ]
+}

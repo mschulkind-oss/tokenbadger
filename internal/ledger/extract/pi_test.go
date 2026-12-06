@@ -1,0 +1,244 @@
+package extract
+
+import (
+	"testing"
+	"time"
+
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger/event"
+)
+
+var piCtx = event.FileContext{Harness: event.Pi, Session: "sess-1"}
+
+func TestPiHeader(t *testing.T) {
+	l := PiLine(piCtx, []byte(`{"type":"session","id":"sess-1","cwd":"/w","parentSession":"/home/u/.pi/sessions/2026_parent-uuid.jsonl"}`))
+	want := event.Header{Session: "sess-1", Cwd: "/w", ParentSession: "/home/u/.pi/sessions/2026_parent-uuid.jsonl"}
+	if l.Header == nil || *l.Header != want || l.Cwd != "/w" || len(l.Responses) != 0 {
+		t.Errorf("%+v", l)
+	}
+	l = PiLine(piCtx, []byte(`{"type":"session","id":"x"}`))
+	if l.Header == nil || l.Header.ParentSession != "" || l.Header.Cwd != "" {
+		t.Errorf("%+v", l)
+	}
+}
+
+func TestPiMessageRow(t *testing.T) {
+	const line = `{"type":"message","id":"r1","timestamp":"2026-11-01T10:00:00Z","message":{"role":"assistant","model":"m-1","provider":"amazon-bedrock","stopReason":"stop","timestamp":1793527200123,"content":"PLACEHOLDER","usage":{"input":1,"output":2,"cacheRead":3,"cacheWrite":4}}}`
+	l := PiLine(piCtx, []byte(line))
+	if len(l.Responses) != 1 {
+		t.Fatalf("%+v", l)
+	}
+	r := l.Responses[0]
+	if r.ID != "sess-1:r1" || r.Run != (event.RunKey{Harness: event.Pi, Session: "sess-1"}) || r.Model != "m-1" ||
+		!r.Bedrock || !r.Terminal || r.Tier != "" || r.WireModel != "" {
+		t.Errorf("%+v", r)
+	}
+	if !r.HasTime || !r.At.Equal(time.UnixMilli(1793527200123)) {
+		t.Errorf("time %v", r.At)
+	}
+	tk := r.Tokens
+	if !eqp(tk.Input, i64(1)) || !eqp(tk.Output, i64(2)) || !eqp(tk.CacheRead, i64(3)) || !eqp(tk.CacheWriteUnsplit, i64(4)) ||
+		tk.CacheWrite5m != nil || tk.CacheWrite1h != nil {
+		t.Errorf("tokens %+v", tk)
+	}
+}
+
+func TestPiMessageRowNonTerminalAndFilters(t *testing.T) {
+	l := PiLine(piCtx, []byte(`{"type":"message","id":"r","message":{"role":"assistant","usage":{"output":1}}}`))
+	if len(l.Responses) != 1 || l.Responses[0].Terminal || l.Responses[0].HasTime || l.Responses[0].Bedrock {
+		t.Errorf("%+v", l)
+	}
+	for _, s := range []string{
+		`{"type":"message","id":"r","message":{"role":"user","usage":{"output":1}}}`,
+		`{"type":"message","id":"r","message":{"role":"assistant"}}`,
+		`{"type":"tool","id":"r","usage":{"output":1}}`,
+		`{"type":"usage","id":"r"}`,
+	} {
+		if l := PiLine(piCtx, []byte(s)); len(l.Responses) != 0 || l.Skip != event.SkipNone {
+			t.Errorf("%s: %+v", s, l)
+		}
+	}
+}
+
+func TestPiNonMessageRows(t *testing.T) {
+	for _, typ := range []string{"usage", "compaction", "branch_summary"} {
+		t.Run(typ, func(t *testing.T) {
+			line := `{"type":"` + typ + `","id":"r9","timestamp":"2026-11-01T10:00:00Z","model":"m-2","usage":{"input":5,"output":6}}`
+			l := PiLine(piCtx, []byte(line))
+			if len(l.Responses) != 1 {
+				t.Fatalf("%+v", l)
+			}
+			r := l.Responses[0]
+			if r.ID != "sess-1:r9" || r.Model != "m-2" || !r.Terminal || !r.HasTime || !eqp(r.Tokens.Input, i64(5)) || r.Tokens.CacheRead != nil {
+				t.Errorf("%+v", r)
+			}
+		})
+	}
+}
+
+func TestPiMalformedAndPrefilter(t *testing.T) {
+	if l := PiLine(piCtx, []byte(`{"type":"message","message":{"role":"assistant","usage":{"output":1}}}`)); l.Skip != event.SkipMalformed || len(l.Responses) != 0 {
+		t.Errorf("no row id: %+v", l)
+	}
+	for _, s := range []string{`[{"usage":1}]`, `{"usage":`} {
+		if l := PiLine(piCtx, []byte(s)); l.Skip != event.SkipMalformed {
+			t.Errorf("%s: %+v", s, l)
+		}
+	}
+	for _, s := range []string{``, `{"type":"message","message":{"role":"user"}}`, `garbage`} {
+		if l := PiLine(piCtx, []byte(s)); l.Skip != event.SkipNone || l.Responses != nil || l.Header != nil {
+			t.Errorf("%q: %+v", s, l)
+		}
+	}
+}
+
+func TestPiCacheWrite1hSplit(t *testing.T) {
+	line := func(model, usage string) string {
+		return `{"type":"message","id":"r","message":{"role":"assistant","model":"` + model + `","provider":"amazon-bedrock","stopReason":"stop","usage":` + usage + `}}`
+	}
+	for _, tc := range []struct {
+		name, model, usage string
+		w5, w1, un         *int64
+	}{
+		{"claude split", "global.anthropic.claude-fable-5-2", `{"cacheWrite":10,"cacheWrite1h":7}`, i64(3), i64(7), nil},
+		{"claude all one-hour", "global.anthropic.claude-fable-5-2", `{"cacheWrite":10,"cacheWrite1h":10}`, i64(0), i64(10), nil},
+		{"claude zero one-hour", "global.anthropic.claude-fable-5-2", `{"cacheWrite":10,"cacheWrite1h":0}`, i64(10), i64(0), nil},
+		{"claude without the subset", "global.anthropic.claude-fable-5-2", `{"cacheWrite":10}`, nil, nil, i64(10)},
+		{"subset larger than total", "global.anthropic.claude-fable-5-2", `{"cacheWrite":10,"cacheWrite1h":11}`, nil, nil, i64(10)},
+		{"not claude", "global.openai.gpt-6.1-sol", `{"cacheWrite":10,"cacheWrite1h":0}`, nil, nil, i64(10)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := PiLine(piCtx, []byte(line(tc.model, tc.usage)))
+			if len(l.Responses) != 1 {
+				t.Fatalf("%+v", l)
+			}
+			tk := l.Responses[0].Tokens
+			if !eqp(tk.CacheWrite5m, tc.w5) || !eqp(tk.CacheWrite1h, tc.w1) || !eqp(tk.CacheWriteUnsplit, tc.un) {
+				t.Errorf("tokens %+v", tk)
+			}
+		})
+	}
+}
+
+// piSummary is a compaction, branch summary or usage row as pi writes it: usage, but no model and no provider.
+func piSummary(kind, id, usage string) []byte {
+	return []byte(`{"type":"` + kind + `","id":"` + id + `","timestamp":"2026-11-06T12:00:00.000Z","usage":` + usage + `}`)
+}
+
+func piMessage(id, model, provider string) []byte {
+	return []byte(`{"type":"message","id":"` + id + `","message":{"role":"assistant","model":"` + model + `","provider":"` + provider +
+		`","stopReason":"stop","usage":{"input":1,"output":1}}}`)
+}
+
+// A pi response with no model takes the model and provider of the nearest earlier response of its file
+// that recorded a model, and says so; one with its own model or provider keeps it.
+func TestPiCarriedModel(t *testing.T) {
+	carry := &event.Carried{}
+	ctx := piCtx
+	ctx.Carry = carry
+	type want struct {
+		model    string
+		inferred bool
+		bedrock  bool
+		other    string
+	}
+	steps := []struct {
+		name string
+		line []byte
+		want want
+	}{
+		{"no predecessor yet", piSummary("compaction", "c0", `{"input":1}`), want{"", false, false, ""}},
+		{"bedrock message", piMessage("m1", "gpt-6.1-sol", "amazon-bedrock"), want{"gpt-6.1-sol", false, true, ""}},
+		{"compaction", piSummary("compaction", "c1", `{"input":1}`), want{"gpt-6.1-sol", true, true, ""}},
+		{"branch summary", piSummary("branch_summary", "b1", `{"input":1}`), want{"gpt-6.1-sol", true, true, ""}},
+		{"a user message changes nothing", []byte(`{"type":"message","id":"u","message":{"role":"user","usage":{"input":1}}}`), want{model: "-"}},
+		{"model switch", piMessage("m2", "gpt-6-luna", "github-copilot"), want{"gpt-6-luna", false, false, "github-copilot"}},
+		{"after the switch", piSummary("usage", "u1", `{"input":1}`), want{"gpt-6-luna", true, false, "github-copilot"}},
+		{"own provider wins", []byte(`{"type":"compaction","id":"c2","provider":"amazon-bedrock","usage":{"input":1}}`),
+			want{"gpt-6-luna", true, true, ""}},
+		{"own model wins", []byte(`{"type":"compaction","id":"c3","model":"m-own","usage":{"input":1}}`), want{"m-own", false, false, ""}},
+		{"the own model is carried on", piSummary("compaction", "c4", `{"input":1}`), want{"m-own", true, false, ""}},
+		{"a blank model is no model", piMessage("m3", "  ", ""), want{"m-own", true, false, ""}},
+	}
+	for _, s := range steps {
+		l := PiLine(ctx, s.line)
+		if s.want.model == "-" { // no response
+			if len(l.Responses) != 0 {
+				t.Errorf("%s: %+v", s.name, l)
+			}
+			continue
+		}
+		if len(l.Responses) != 1 {
+			t.Fatalf("%s: %+v", s.name, l)
+		}
+		r := l.Responses[0]
+		if got := (want{r.Model, r.ModelInferred, r.Bedrock, r.OtherProvider}); got != s.want {
+			t.Errorf("%s: got %+v want %+v", s.name, got, s.want)
+		}
+	}
+	if *carry != (event.Carried{Model: "m-own"}) {
+		t.Errorf("carried %+v", *carry)
+	}
+
+	// Without a carry the reader keeps no state: a summary row stays without a model.
+	l := PiLine(piCtx, piSummary("compaction", "c", `{"input":1}`))
+	if r := l.Responses[0]; r.Model != "" || r.ModelInferred {
+		t.Errorf("no carry: %+v", r)
+	}
+}
+
+func piModelChange(provider, model string) []byte {
+	return []byte(`{"type":"model_change","id":"mc","parentId":null,"timestamp":"2026-11-06T12:00:00.000Z","provider":"` + provider +
+		`","modelId":"` + model + `"}`)
+}
+
+// A model_change row (the user switched models) sets the carried model and yields no response; a summary
+// row after it runs on the new model, not on the one the last reply used.
+func TestPiModelChangeRowCarries(t *testing.T) {
+	carry := &event.Carried{}
+	ctx := piCtx
+	ctx.Carry = carry
+	PiLine(ctx, piMessage("m1", "gpt-6-luna", "github-copilot"))
+	if l := PiLine(ctx, piModelChange("amazon-bedrock", "gpt-6.1-sol")); len(l.Responses) != 0 || l.Skip != event.SkipNone {
+		t.Fatalf("model_change yielded %+v", l)
+	}
+	if *carry != (event.Carried{Model: "gpt-6.1-sol", Bedrock: true}) {
+		t.Fatalf("carried %+v", *carry)
+	}
+	r := PiLine(ctx, piSummary("compaction", "c1", `{"input":1}`)).Responses[0]
+	if r.Model != "gpt-6.1-sol" || !r.ModelInferred || !r.Bedrock || r.OtherProvider != "" {
+		t.Errorf("after the switch %+v", r)
+	}
+	// A blank model id changes nothing; without a carry the row is ignored as before.
+	PiLine(ctx, piModelChange("github-copilot", " "))
+	if carry.Model != "gpt-6.1-sol" {
+		t.Errorf("a blank model_change replaced the carry: %+v", *carry)
+	}
+	if l := PiLine(piCtx, piModelChange("github-copilot", "gpt-6-luna")); len(l.Responses) != 0 || l.Skip != event.SkipNone {
+		t.Errorf("no carry: %+v", l)
+	}
+}
+
+// A summary row that records its own Bedrock-named custom provider keeps it: it is neither Bedrock nor
+// another provider, so it does not take a carried github-copilot and stays metered.
+func TestPiOwnBedrockNamedProviderIsNotInherited(t *testing.T) {
+	ctx := piCtx
+	ctx.Carry = &event.Carried{Model: "gpt-6-luna", OtherProvider: "github-copilot"}
+	r := PiLine(ctx, []byte(`{"type":"compaction","id":"c","provider":"bedrock-mantle","usage":{"input":1}}`)).Responses[0]
+	if r.Model != "gpt-6-luna" || !r.ModelInferred || r.Bedrock || r.OtherProvider != "" {
+		t.Errorf("%+v", r)
+	}
+}
+
+// An inherited Claude model splits the summary's cache writes as the model's own row would.
+func TestPiCarriedModelSplitsCacheWrites(t *testing.T) {
+	ctx := piCtx
+	ctx.Carry = &event.Carried{Model: "global.anthropic.claude-fable-5-2", Bedrock: true}
+	l := PiLine(ctx, piSummary("compaction", "c", `{"input":1,"cacheWrite":10,"cacheWrite1h":7}`))
+	r := l.Responses[0]
+	if r.Model != "global.anthropic.claude-fable-5-2" || !r.ModelInferred || !r.Bedrock {
+		t.Fatalf("%+v", r)
+	}
+	if tk := r.Tokens; !eqp(tk.CacheWrite5m, i64(3)) || !eqp(tk.CacheWrite1h, i64(7)) || tk.CacheWriteUnsplit != nil {
+		t.Errorf("tokens %+v", tk)
+	}
+}

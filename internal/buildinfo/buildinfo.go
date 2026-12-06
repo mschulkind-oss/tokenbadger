@@ -6,6 +6,7 @@ package buildinfo
 import (
 	"runtime/debug"
 	"strings"
+	"sync"
 )
 
 // unknown is the fallback identity for a binary that carries no build metadata
@@ -47,4 +48,78 @@ func Version() string {
 		return v
 	}
 	return unknown
+}
+
+// Info identifies a build from Go's embedded VCS metadata.
+type Info struct {
+	Revision string `json:"revision"`
+	Time     string `json:"time"`
+	Modified bool   `json:"modified"`
+	Go       string `json:"go"`
+}
+
+var (
+	readOnce    sync.Once
+	currentInfo Info
+)
+
+// Read returns the running binary's structured build info.
+func Read() Info {
+	readOnce.Do(func() {
+		bi, _ := debug.ReadBuildInfo()
+		currentInfo = infoFrom(bi)
+	})
+	return currentInfo
+}
+
+func infoFrom(bi *debug.BuildInfo) Info {
+	var i Info
+	if bi == nil {
+		return i
+	}
+	i.Go = bi.GoVersion
+	for _, s := range bi.Settings {
+		switch s.Key {
+		case "vcs.revision":
+			i.Revision = s.Value
+		case "vcs.time":
+			i.Time = s.Value
+		case "vcs.modified":
+			i.Modified = s.Value == "true"
+		}
+	}
+	return i
+}
+
+// Short returns the first twelve characters of the revision, or "unknown".
+func (i Info) Short() string {
+	switch {
+	case i.Revision == "":
+		return unknown
+	case len(i.Revision) > 12:
+		return i.Revision[:12]
+	}
+	return i.Revision
+}
+
+// String formats a one-line build summary for logs and CLI output.
+func (i Info) String() string {
+	if i.Revision == "" {
+		s := "unknown revision (built without version-control data)"
+		if i.Go != "" {
+			s += ", " + i.Go
+		}
+		return s
+	}
+	s := i.Short()
+	if i.Time != "" {
+		s += " committed " + i.Time
+	}
+	if i.Modified {
+		s += ", built from a modified checkout"
+	}
+	if i.Go != "" {
+		s += ", " + i.Go
+	}
+	return s
 }

@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "producer": {
+    "id": "claude-f214fe5f-a0bf-4d54-98b4-97628b78673c",
+    "harness": "claude",
+    "sessionId": "8fc328f520d299146af739a420b63732031df4a9227da4521e738a9ed3dbd704",
+    "workspace": "/synthetic/agent-activity-fixture",
+    "name": "Workspace"
+  },
+  "observedAt": "2026-10-09T05:00:00.000Z",
+  "sequence": 3,
+  "capabilities": {
+    "children": "partial",
+    "tasks": "unsupported",
+    "attention": "partial",
+    "heartbeat": false
+  },
+  "items": [
+    {
+      "id": "main",
+      "parentId": null,
+      "kind": "session",
+      "name": "Main session",
+      "state": "idle",
+      "attention": "none",
+      "updatedAt": "2026-10-09T05:00:00.000Z",
+      "model": "synthetic-claude-model",
+      "startedAt": "2026-10-09T05:00:00.000Z"
+    },
+    {
+      "id": "item-1",
+      "parentId": "main",
+      "kind": "agent",
+      "name": "Agent 1",
+      "state": "running",
+      "attention": "unknown",
+      "updatedAt": "2026-10-09T05:00:00.000Z"
+    },
+    {
+      "id": "item-2",
+      "parentId": "item-1",
+      "kind": "agent",
+      "name": "Agent 2",
+      "state": "failed",
+      "attention": "error",
+      "updatedAt": "2026-10-09T05:00:00.000Z"
+    }
+  ],
+  "omitted": 0
+}

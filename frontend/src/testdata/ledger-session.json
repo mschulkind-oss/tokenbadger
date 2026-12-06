@@ -1,0 +1,481 @@
+{
+  "version": "ledger-v1",
+  "generation": 4182,
+  "generatedAt": "2026-11-16T15:04:05.123Z",
+  "listEstimate": true,
+  "range": {
+    "from": "2026-11-16T11:20:00.500Z",
+    "to": null,
+    "source": "sinceModel"
+  },
+  "coverage": {
+    "workspaces": ["/home/user/code/alpha"],
+    "filesBehind": 2,
+    "bytesBehind": 1048576,
+    "filesError": 0,
+    "filesGone": 3,
+    "oldestUnreadModifiedAt": "2026-10-02T08:00:00.000Z",
+    "responses": {
+      "nonTerminal": 1,
+      "undated": 0,
+      "unknownCounter": 0,
+      "unpriced": 2,
+      "routeAssumed": 140,
+      "durationInferred": 0,
+      "providerUnknown": 0,
+      "subscription": 18,
+      "modelInferred": 0
+    },
+    "unpricedReasons": {
+      "model-not-in-catalog": 2
+    },
+    "statement": "Headless and other-client usage may be absent. No answer claims complete coverage."
+  },
+  "sessionId": "0f3c9a52-1d2e-4b7a-9c11-5e6f7a8b9c0d",
+  "harness": "claude",
+  "workspace": "/home/user/code/alpha",
+  "sinceModel": "claude-fable-5-2",
+  "segments": [
+    {
+      "model": "claude-opus-5-5",
+      "start": "2026-11-16T09:00:01.000Z",
+      "end": "2026-11-16T11:19:40.000Z",
+      "responses": 120,
+      "knownCostUSD": "11.02",
+      "costUSD": "11.02",
+      "subscriptionResponses": 0
+    },
+    {
+      "model": "claude-fable-5-2",
+      "start": "2026-11-16T11:20:00.500Z",
+      "end": "2026-11-16T14:59:58.250Z",
+      "responses": 310,
+      "knownCostUSD": "27.4312",
+      "costUSD": "27.4312",
+      "subscriptionResponses": 18
+    }
+  ],
+  "runs": [
+    {
+      "role": "coordinator",
+      "sessionId": "0f3c9a52-1d2e-4b7a-9c11-5e6f7a8b9c0d",
+      "agentId": null,
+      "parentAgentId": null,
+      "agentType": null,
+      "depth": null,
+      "linkEvidence": null,
+      "requestedAlias": null,
+      "requestedEffort": null,
+      "resolvedModel": null,
+      "observedModels": ["claude-fable-5-2", "claude-opus-5-5"],
+      "firstResponseAt": "2026-11-16T09:00:01.000Z",
+      "lastResponseAt": "2026-11-16T14:59:58.250Z",
+      "scope": "coordinator",
+      "inRange": {
+        "responses": 292,
+        "tokens": {
+          "input": 6120,
+          "output": 150400,
+          "cacheRead": 36200000,
+          "cacheWrite5m": 1400000,
+          "cacheWrite1h": 0,
+          "cacheWriteUnsplit": 0
+        },
+        "knownCostUSD": "27.4312",
+        "costUSD": "27.4312",
+        "unpriced": 0,
+        "nonTerminal": 0,
+        "unknownCounter": 0,
+        "routeAssumed": 0,
+        "durationInferred": 0,
+        "providerUnknown": 0,
+        "subscription": {
+          "responses": 18,
+          "tokens": {
+            "input": 600,
+            "output": 2100,
+            "cacheRead": 140000,
+            "cacheWrite5m": 5000,
+            "cacheWrite1h": 0,
+            "cacheWriteUnsplit": 0
+          },
+          "nonTerminal": 0,
+          "unknownCounter": 0,
+          "knownCostUSD": "0",
+          "costUSD": "0",
+          "priced": 0,
+          "unpriced": 0
+        }
+      },
+      "beforeRange": {
+        "responses": 120,
+        "tokens": {
+          "input": 3000,
+          "output": 60000,
+          "cacheRead": 12000000,
+          "cacheWrite5m": 500000,
+          "cacheWrite1h": 0,
+          "cacheWriteUnsplit": 0
+        },
+        "knownCostUSD": "11.02",
+        "costUSD": "11.02",
+        "unpriced": 0,
+        "nonTerminal": 0,
+        "unknownCounter": 0,
+        "routeAssumed": 0,
+        "durationInferred": 0,
+        "providerUnknown": 0,
+        "subscription": {
+          "responses": 0,
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite5m": 0,
+            "cacheWrite1h": 0,
+            "cacheWriteUnsplit": 0
+          },
+          "nonTerminal": 0,
+          "unknownCounter": 0,
+          "knownCostUSD": "0",
+          "costUSD": "0",
+          "priced": 0,
+          "unpriced": 0
+        }
+      },
+      "flags": ["several-observed-models"]
+    },
+    {
+      "role": "worker",
+      "sessionId": "0f3c9a52-1d2e-4b7a-9c11-5e6f7a8b9c0d",
+      "agentId": "a91f04c2",
+      "parentAgentId": null,
+      "agentType": "general-purpose",
+      "depth": 1,
+      "linkEvidence": "launch-record",
+      "requestedAlias": "sonnet",
+      "requestedEffort": null,
+      "resolvedModel": "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
+      "observedModels": ["claude-sonnet-4-5-20250929"],
+      "firstResponseAt": "2026-11-16T12:01:00.000Z",
+      "lastResponseAt": "2026-11-16T12:30:00.000Z",
+      "scope": "new",
+      "inRange": {
+        "responses": 40,
+        "tokens": {
+          "input": 2100,
+          "output": 41000,
+          "cacheRead": 5100000,
+          "cacheWrite5m": 210000,
+          "cacheWrite1h": 0,
+          "cacheWriteUnsplit": 0
+        },
+        "knownCostUSD": "3.2",
+        "costUSD": "3.2",
+        "unpriced": 0,
+        "nonTerminal": 0,
+        "unknownCounter": 0,
+        "routeAssumed": 0,
+        "durationInferred": 0,
+        "providerUnknown": 0,
+        "subscription": {
+          "responses": 0,
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite5m": 0,
+            "cacheWrite1h": 0,
+            "cacheWriteUnsplit": 0
+          },
+          "nonTerminal": 0,
+          "unknownCounter": 0,
+          "knownCostUSD": "0",
+          "costUSD": "0",
+          "priced": 0,
+          "unpriced": 0
+        }
+      },
+      "beforeRange": {
+        "responses": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite5m": 0,
+          "cacheWrite1h": 0,
+          "cacheWriteUnsplit": 0
+        },
+        "knownCostUSD": "0",
+        "costUSD": "0",
+        "unpriced": 0,
+        "nonTerminal": 0,
+        "unknownCounter": 0,
+        "routeAssumed": 0,
+        "durationInferred": 0,
+        "providerUnknown": 0,
+        "subscription": {
+          "responses": 0,
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite5m": 0,
+            "cacheWrite1h": 0,
+            "cacheWriteUnsplit": 0
+          },
+          "nonTerminal": 0,
+          "unknownCounter": 0,
+          "knownCostUSD": "0",
+          "costUSD": "0",
+          "priced": 0,
+          "unpriced": 0
+        }
+      },
+      "flags": ["older-than-catalog"]
+    }
+  ],
+  "totals": {
+    "coordinator": {
+      "responses": 292,
+      "tokens": {
+        "input": 6120,
+        "output": 150400,
+        "cacheRead": 36200000,
+        "cacheWrite5m": 1400000,
+        "cacheWrite1h": 0,
+        "cacheWriteUnsplit": 0
+      },
+      "knownCostUSD": "27.4312",
+      "costUSD": "27.4312",
+      "unpriced": 0,
+      "nonTerminal": 0,
+      "unknownCounter": 0,
+      "routeAssumed": 0,
+      "durationInferred": 0,
+      "providerUnknown": 0,
+      "subscription": {
+        "responses": 18,
+        "tokens": {
+          "input": 600,
+          "output": 2100,
+          "cacheRead": 140000,
+          "cacheWrite5m": 5000,
+          "cacheWrite1h": 0,
+          "cacheWriteUnsplit": 0
+        },
+        "nonTerminal": 0,
+        "unknownCounter": 0,
+        "knownCostUSD": "0",
+        "costUSD": "0",
+        "priced": 0,
+        "unpriced": 0
+      }
+    },
+    "newWorkers": {
+      "responses": 40,
+      "tokens": {
+        "input": 2100,
+        "output": 41000,
+        "cacheRead": 5100000,
+        "cacheWrite5m": 210000,
+        "cacheWrite1h": 0,
+        "cacheWriteUnsplit": 0
+      },
+      "knownCostUSD": "3.2",
+      "costUSD": "3.2",
+      "unpriced": 0,
+      "nonTerminal": 0,
+      "unknownCounter": 0,
+      "routeAssumed": 0,
+      "durationInferred": 0,
+      "providerUnknown": 0,
+      "subscription": {
+        "responses": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite5m": 0,
+          "cacheWrite1h": 0,
+          "cacheWriteUnsplit": 0
+        },
+        "nonTerminal": 0,
+        "unknownCounter": 0,
+        "knownCostUSD": "0",
+        "costUSD": "0",
+        "priced": 0,
+        "unpriced": 0
+      }
+    },
+    "continuingWorkers": {
+      "responses": 0,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite5m": 0,
+        "cacheWrite1h": 0,
+        "cacheWriteUnsplit": 0
+      },
+      "knownCostUSD": "0",
+      "costUSD": "0",
+      "unpriced": 0,
+      "nonTerminal": 0,
+      "unknownCounter": 0,
+      "routeAssumed": 0,
+      "durationInferred": 0,
+      "providerUnknown": 0,
+      "subscription": {
+        "responses": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite5m": 0,
+          "cacheWrite1h": 0,
+          "cacheWriteUnsplit": 0
+        },
+        "nonTerminal": 0,
+        "unknownCounter": 0,
+        "knownCostUSD": "0",
+        "costUSD": "0",
+        "priced": 0,
+        "unpriced": 0
+      }
+    },
+    "sum": {
+      "responses": 332,
+      "tokens": {
+        "input": 8220,
+        "output": 191400,
+        "cacheRead": 41300000,
+        "cacheWrite5m": 1610000,
+        "cacheWrite1h": 0,
+        "cacheWriteUnsplit": 0
+      },
+      "knownCostUSD": "30.6312",
+      "costUSD": "30.6312",
+      "unpriced": 0,
+      "nonTerminal": 0,
+      "unknownCounter": 0,
+      "routeAssumed": 0,
+      "durationInferred": 0,
+      "providerUnknown": 0,
+      "subscription": {
+        "responses": 18,
+        "tokens": {
+          "input": 600,
+          "output": 2100,
+          "cacheRead": 140000,
+          "cacheWrite5m": 5000,
+          "cacheWrite1h": 0,
+          "cacheWriteUnsplit": 0
+        },
+        "nonTerminal": 0,
+        "unknownCounter": 0,
+        "knownCostUSD": "0",
+        "costUSD": "0",
+        "priced": 0,
+        "unpriced": 0
+      }
+    }
+  },
+  "launchesWithoutUsage": [
+    {
+      "at": "2026-11-16T14:59:00.000Z",
+      "requestedAlias": "haiku",
+      "agentType": "Explore"
+    }
+  ],
+  "scenario": {
+    "label": "Scenario: the recorded in-range metered tokens priced at this model's list rates as of the range end; subscription responses are excluded. Arithmetic on recorded tokens, not a prediction of what this model would have consumed.",
+    "model": "claude-sonnet-5-5",
+    "at": "2026-11-16T14:59:58.250Z",
+    "knownCostUSD": "9.8",
+    "costUSD": "9.8",
+    "unpriced": 0,
+    "unpricedReasons": {},
+    "subscriptionExcluded": 18
+  },
+  "concurrentUnlinked": [
+    {
+      "sessionId": "7a1b2c3d-0000-4000-8000-000000000001",
+      "harness": "claude",
+      "firstResponseAt": "2026-11-16T12:00:00.000Z",
+      "lastResponseAt": "2026-11-16T13:00:00.000Z",
+      "inRange": {
+        "responses": 12,
+        "tokens": {
+          "input": 500,
+          "output": 9000,
+          "cacheRead": 800000,
+          "cacheWrite5m": 40000,
+          "cacheWrite1h": 0,
+          "cacheWriteUnsplit": 0
+        },
+        "knownCostUSD": "0.9",
+        "costUSD": "0.9",
+        "unpriced": 0,
+        "nonTerminal": 0,
+        "unknownCounter": 0,
+        "routeAssumed": 0,
+        "durationInferred": 0,
+        "providerUnknown": 0,
+        "subscription": {
+          "responses": 0,
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite5m": 0,
+            "cacheWrite1h": 0,
+            "cacheWriteUnsplit": 0
+          },
+          "nonTerminal": 0,
+          "unknownCounter": 0,
+          "knownCostUSD": "0",
+          "costUSD": "0",
+          "priced": 0,
+          "unpriced": 0
+        }
+      }
+    }
+  ],
+  "unlinkedWorkerCalls": {
+    "responses": 2,
+    "tokens": {
+      "input": 1200,
+      "output": 300,
+      "cacheRead": 0,
+      "cacheWrite5m": 0,
+      "cacheWrite1h": 0,
+      "cacheWriteUnsplit": 0
+    },
+    "knownCostUSD": "0.0042",
+    "costUSD": "0.0042",
+    "unpriced": 0,
+    "nonTerminal": 0,
+    "unknownCounter": 0,
+    "routeAssumed": 0,
+    "durationInferred": 0,
+    "providerUnknown": 0,
+    "subscription": {
+      "responses": 0,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite5m": 0,
+        "cacheWrite1h": 0,
+        "cacheWriteUnsplit": 0
+      },
+      "nonTerminal": 0,
+      "unknownCounter": 0,
+      "knownCostUSD": "0",
+      "costUSD": "0",
+      "priced": 0,
+      "unpriced": 0
+    }
+  }
+}

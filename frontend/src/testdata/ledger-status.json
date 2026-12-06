@@ -1,0 +1,75 @@
+{
+  "version": "ledger-v1",
+  "generation": 4182,
+  "generatedAt": "2026-11-16T15:04:05.123Z",
+  "listEstimate": true,
+  "range": {
+    "from": null,
+    "to": null,
+    "source": "none"
+  },
+  "coverage": {
+    "workspaces": ["/home/user/code/alpha", "/home/user/code/beta"],
+    "filesBehind": 2,
+    "bytesBehind": 1048576,
+    "filesError": 0,
+    "filesGone": 3,
+    "oldestUnreadModifiedAt": "2026-10-02T08:00:00.000Z",
+    "responses": {
+      "nonTerminal": 1,
+      "undated": 0,
+      "unknownCounter": 0,
+      "unpriced": 2,
+      "routeAssumed": 140,
+      "durationInferred": 0,
+      "providerUnknown": 0,
+      "subscription": 37,
+      "modelInferred": 0
+    },
+    "unpricedReasons": {
+      "model-not-in-catalog": 2
+    },
+    "statement": "Headless and other-client usage may be absent. No answer claims complete coverage."
+  },
+  "collector": {
+    "present": true,
+    "reason": null,
+    "phase": "reading",
+    "watch": "on",
+    "errorCode": null
+  },
+  "lastCommitAt": "2026-11-16T15:04:04.900Z",
+  "files": {
+    "behind": 2,
+    "current": 120,
+    "error": 0,
+    "gone": 3
+  },
+  "bytesBehind": 1048576,
+  "catalog": {
+    "revision": "aws-list-2026-11-16-v1",
+    "repriceRemaining": 0,
+    "mixedPrices": false
+  },
+  "skips": {
+    "synthetic": 0,
+    "apiError": 1,
+    "malformed": 0,
+    "oversize": 0,
+    "incomplete": 0,
+    "otherRecord": 3
+  },
+  "crossRunDuplicates": 0,
+  "requests": {
+    "recorded": 12,
+    "twinned": 10,
+    "background": 2,
+    "tokenMismatch": 1,
+    "channelMismatch": 0,
+    "unmatched": 3,
+    "ambiguous": 1,
+    "idConflict": 0,
+    "unlinkedWorker": 1
+  },
+  "dirsCapped": 0
+}
