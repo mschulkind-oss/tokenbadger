@@ -322,11 +322,10 @@ func TestAIUsageBarVendorScoping(t *testing.T) {
 
 func TestFindAIUsageBarBinary(t *testing.T) {
 	tmpDir := t.TempDir()
-	origHome := os.Getenv("HOME")
 	t.Setenv("HOME", tmpDir)
-	defer os.Setenv("HOME", origHome)
 
-	// Create fake ai-usagebar in ~/.local/bin
+	// Create fake ai-usagebar in ~/.local/bin and prepend/isolate PATH so
+	// system installs like /usr/bin/ai-usagebar do not shadow it.
 	localBin := filepath.Join(tmpDir, ".local", "bin")
 	if err := os.MkdirAll(localBin, 0755); err != nil {
 		t.Fatalf("failed to mkdir localBin: %v", err)
@@ -335,6 +334,7 @@ func TestFindAIUsageBarBinary(t *testing.T) {
 	if err := os.WriteFile(fakeBin, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
 		t.Fatalf("failed to write fakeBin: %v", err)
 	}
+	t.Setenv("PATH", localBin)
 
 	found := findAIUsageBarBinary()
 	if found != fakeBin {
