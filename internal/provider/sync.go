@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mschulkind-oss/tokenbadger/internal/config"
 	"github.com/mschulkind-oss/tokenbadger/internal/quota"
 )
 
@@ -903,13 +904,22 @@ func recordAdherence(stats *ProviderAdherence, gen *UpstreamGeneration, adherent
 }
 
 // SyncOpenRouter executes complete synchronization and optional reconciliation.
+func resolveProviderDurableDir(explicit string) string {
+	var cfg *config.UserConfig
+	if path, err := config.DefaultConfigPath(); err == nil {
+		if loaded, err := config.LoadUserConfig(path); err == nil {
+			cfg = loaded
+		}
+	}
+	dir, _ := config.ResolveDurableDir(explicit, cfg)
+	return dir
+}
+
 func SyncOpenRouter(ctx context.Context, opts SyncOptions) (*SyncSummary, error) {
 	if opts.Lookup == nil {
 		opts.Lookup = os.Getenv
 	}
-	if opts.DurableDir == "" {
-		opts.DurableDir = quota.DefaultDurableDir()
-	}
+	opts.DurableDir = resolveProviderDurableDir(opts.DurableDir)
 	if opts.CacheFile == "" {
 		opts.CacheFile = filepath.Join(opts.DurableDir, "quota_session_cache.json")
 	}
@@ -1200,10 +1210,7 @@ func (s *AutoSyncer) SyncAsync(ctx context.Context, force bool) bool {
 		opts := s.opts
 		opts.Reconcile = true
 
-		durableDir := opts.DurableDir
-		if durableDir == "" {
-			durableDir = quota.DefaultDurableDir()
-		}
+		durableDir := resolveProviderDurableDir(opts.DurableDir)
 		syncFile := filepath.Join(durableDir, "openrouter_sync.json")
 		if data, err := os.ReadFile(syncFile); err == nil {
 			var prev SyncSummary

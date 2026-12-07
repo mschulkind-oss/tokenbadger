@@ -179,7 +179,7 @@ func InstallWithOptions(opts InstallOptions) (*ServiceInstallResult, error) {
 	}
 
 	// 2. Also write unit file to durable directory for host access
-	durableUnit := filepath.Join(DefaultDurableDir(), ServiceFile)
+	durableUnit := filepath.Join(resolveDurableDir(), ServiceFile)
 	_ = os.WriteFile(durableUnit, []byte(unitContent), 0644)
 	if res.UnitPath == "" {
 		res.UnitPath = durableUnit
@@ -193,7 +193,7 @@ func InstallWithOptions(opts InstallOptions) (*ServiceInstallResult, error) {
 	if sysDir, err := UserSystemdDir(); err == nil {
 		_ = os.Remove(filepath.Join(sysDir, "llm-quota-watcher.service"))
 	}
-	_ = os.Remove(filepath.Join(DefaultDurableDir(), "llm-quota-watcher.service"))
+	_ = os.Remove(filepath.Join(resolveDurableDir(), "llm-quota-watcher.service"))
 
 	if hasSystemd() {
 		_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
@@ -211,7 +211,7 @@ func InstallWithOptions(opts InstallOptions) (*ServiceInstallResult, error) {
 	}
 
 	// 4. In jail: create host helper script
-	hostScriptPath := filepath.Join(DefaultDurableDir(), "install-quota-service-host.sh")
+	hostScriptPath := filepath.Join(resolveDurableDir(), "install-quota-service-host.sh")
 	scriptContent := fmt.Sprintf(`#!/usr/bin/env bash
 # Run this on your host machine to install and restart the user service:
 set -euo pipefail
@@ -303,9 +303,9 @@ func Uninstall() (string, error) {
 		}
 	}
 
-	durableUnit := filepath.Join(DefaultDurableDir(), ServiceFile)
+	durableUnit := filepath.Join(resolveDurableDir(), ServiceFile)
 	_ = os.Remove(durableUnit)
-	_ = os.Remove(filepath.Join(DefaultDurableDir(), "llm-quota-watcher.service"))
+	_ = os.Remove(filepath.Join(resolveDurableDir(), "llm-quota-watcher.service"))
 
 	if len(msgs) == 0 {
 		return "No installed service found to uninstall", nil
@@ -316,7 +316,7 @@ func Uninstall() (string, error) {
 // Status inspects the current user service state.
 func Status() (string, error) {
 	if !hasSystemd() {
-		unitPath := filepath.Join(DefaultDurableDir(), ServiceFile)
+		unitPath := filepath.Join(resolveDurableDir(), ServiceFile)
 		if _, err := os.Stat(unitPath); err == nil {
 			return fmt.Sprintf("Unit file exists at %s (container environment; check host status with: systemctl --user status %s)", unitPath, ServiceName), nil
 		}

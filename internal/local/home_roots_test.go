@@ -191,7 +191,7 @@ func TestDefaultHomesReportsMissingConfiguredRoot(t *testing.T) {
 		if h.Path == filepath.Join(existing, ".pi") {
 			foundPi = true
 		}
-		if h.Issue == "missing_default_root" && h.Label == "collector/"+missing {
+		if h.Issue == "source_failure" && h.Explicit && h.Label == "collector/"+missing {
 			foundMissing = true
 		}
 	}
@@ -205,12 +205,21 @@ func TestDefaultHomesReportsMissingConfiguredRoot(t *testing.T) {
 	r := Scan(Options{Homes: homes, NoDefaults: true})
 	surfaced := false
 	for _, w := range r.Warnings {
-		if w.Code == "missing_default_root" && w.Source == "collector/"+missing {
+		if w.Code == "source_failure" && w.Source == "collector/"+missing {
 			surfaced = true
 		}
 	}
 	if !surfaced {
 		t.Fatalf("missing configured root should surface as a warning: %+v", r.Warnings)
+	}
+	covSurfaced := false
+	for _, c := range r.Coverage {
+		if c.Root == "collector/"+missing && c.Status == "missing" {
+			covSurfaced = true
+		}
+	}
+	if !covSurfaced {
+		t.Fatalf("missing configured root should surface in coverage: %+v", r.Coverage)
 	}
 }
 

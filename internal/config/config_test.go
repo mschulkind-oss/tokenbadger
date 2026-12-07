@@ -97,6 +97,16 @@ func TestGetAndSetField(t *testing.T) {
 	if err := cfg.SetField("invalid.key", "value"); err == nil {
 		t.Fatalf("expected error for unknown key")
 	}
+
+	// Dead keys must be rejected.
+	for _, dead := range []string{"web.auto_refresh_sec", "quota.interval_sec", "openrouter.since_hours", "quota.durable_dir"} {
+		if _, err := cfg.GetField(dead); err == nil {
+			t.Fatalf("GetField(%q) should fail for removed key", dead)
+		}
+		if err := cfg.SetField(dead, "10"); err == nil {
+			t.Fatalf("SetField(%q) should fail for removed key", dead)
+		}
+	}
 }
 
 func TestSaveAndLoadUserConfig(t *testing.T) {
@@ -250,12 +260,12 @@ func TestSessionRootsDefaultWhenKeyAbsent(t *testing.T) {
 	if len(roots) == 0 {
 		t.Fatal("expected resolved default roots")
 	}
-	if want := filepath.Join(home, "code"); roots[0].Path != want {
-		t.Fatalf("default ~/code should expand to %q: %+v", want, roots[0])
+	if want := home; roots[0].Path != want {
+		t.Fatalf("default ~ should expand to %q: %+v", want, roots[0])
 	}
 	hasJail := false
 	for _, r := range roots {
-		if r.Path == "/ctx/code" {
+		if r.Path == "/ctx" || r.Path == "/workspace" {
 			hasJail = true
 		}
 	}
@@ -264,19 +274,20 @@ func TestSessionRootsDefaultWhenKeyAbsent(t *testing.T) {
 	}
 }
 
-func TestResolveCollectorRootsHostLayout(t *testing.T) {
+func TestResolveSessionRootsCollectorCompatibility(t *testing.T) {
 	home := t.TempDir()
 	codeDir := filepath.Join(home, "code")
 	if err := os.MkdirAll(codeDir, 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
 	t.Setenv("HOME", home)
+	t.Setenv(SessionRootsEnv, "")
 	t.Setenv(CollectorRootsEnv, "")
 
 	cfg := DefaultUserConfig()
 	cfg.Collector.SessionRoots = []string{"~", "~/code"}
 
-	roots := ResolveCollectorRoots(cfg)
+	roots := ResolveSessionRoots(cfg)
 	if len(roots) != 2 {
 		t.Fatalf("expected 2 roots, got %d: %+v", len(roots), roots)
 	}
@@ -288,80 +299,58 @@ func TestResolveCollectorRootsHostLayout(t *testing.T) {
 	}
 }
 
-func TestResolveCollectorRootsJailLayout(t *testing.T) {
-	t.Setenv(CollectorRootsEnv, "")
-
-	cfg := DefaultUserConfig()
-	cfg.Collector.SessionRoots = []string{"/ctx", "/workspace", "/home/agent"}
-
-	roots := ResolveCollectorRoots(cfg)
-	if len(roots) != len(cfg.Collector.SessionRoots) {
-		t.Fatalf("expected %d roots, got %d: %+v", len(cfg.Collector.SessionRoots), len(roots), roots)
-	}
-	for i, want := range cfg.Collector.SessionRoots {
-		if roots[i].Path != want {
-			t.Fatalf("jail root %d: got %q, want %q", i, roots[i].Path, want)
-		}
-	}
-}
-
-func TestResolveCollectorRootsSkipsNonexistent(t *testing.T) {
-	base := t.TempDir()
-	existing := filepath.Join(base, "ctx")
-	if err := os.MkdirAll(existing, 0o755); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	missing := filepath.Join(base, "gone")
-	t.Setenv(CollectorRootsEnv, "")
-
-	cfg := DefaultUserConfig()
-	cfg.Collector.SessionRoots = []string{existing, missing}
-
-	roots := ResolveCollectorRoots(cfg)
-	if len(roots) != 2 {
-		t.Fatalf("expected 2 resolved roots, got %d: %+v", len(roots), roots)
-	}
-	if !roots[0].Exists {
-		t.Fatalf("existing root should be reported present: %+v", roots[0])
-	}
-	if roots[1].Exists {
-		t.Fatalf("nonexistent root should be reported absent: %+v", roots[1])
-	}
-}
-
-func TestCollectorRootsDefaultWhenKeyAbsent(t *testing.T) {
+func TestResolveDurableDirPrecedence(t *testing.T) {
 	home := t.TempDir()
+	xdg := filepath.Join(t.TempDir(), "xdg")
+	ctxDir := t.TempDir()
 	t.Setenv("HOME", home)
-	t.Setenv(CollectorRootsEnv, "")
+	t.Setenv("XDG_DATA_HOME", xdg)
+	t.Setenv("TOKENBADGER_DB_DIR", "")
+	// TOKENBADGER_DATA_DIR is deleted and must be ignored.
+	t.Setenv("TOKENBADGER_DATA_DIR", "/should/be/ignored")
 
-	cfgPath := filepath.Join(t.TempDir(), "config.json")
-	if err := os.WriteFile(cfgPath, []byte(`{"web":{"port":8080}}`), 0o644); err != nil {
-		t.Fatalf("write config: %v", err)
+	cfg := DefaultUserConfig()
+	cfg.Quota.DbDir = filepath.Join(t.TempDir(), "cfg-db")
+
+	// 1. --durable-dir wins over everything.
+	t.Setenv("TOKENBADGER_DB_DIR", "/env/db")
+	path, src := resolveDurableDirWith("/flag/db", cfg, ctxDir)
+	if path != "/flag/db" || src != "--durable-dir" {
+		t.Fatalf("step 1 = (%q, %q), want (/flag/db, --durable-dir)", path, src)
 	}
 
-	cfg, err := LoadUserConfig(cfgPath)
-	if err != nil {
-		t.Fatalf("LoadUserConfig: %v", err)
-	}
-	if len(cfg.Collector.SessionRoots) != len(DefaultCollectorRoots()) {
-		t.Fatalf("absent key should yield built-in default: %+v", cfg.Collector.SessionRoots)
+	// 2. $TOKENBADGER_DB_DIR wins over quota.db_dir, /ctx/tokenbadger, and XDG.
+	path, src = resolveDurableDirWith("", cfg, ctxDir)
+	if path != "/env/db" || src != "TOKENBADGER_DB_DIR" {
+		t.Fatalf("step 2 = (%q, %q), want (/env/db, TOKENBADGER_DB_DIR)", path, src)
 	}
 
-	roots := ResolveCollectorRoots(cfg)
-	if len(roots) == 0 {
-		t.Fatal("expected resolved default roots")
+	// 3. quota.db_dir wins over /ctx/tokenbadger and XDG.
+	t.Setenv("TOKENBADGER_DB_DIR", "")
+	path, src = resolveDurableDirWith("", cfg, ctxDir)
+	if path != cfg.Quota.DbDir || src != "quota.db_dir" {
+		t.Fatalf("step 3 = (%q, %q), want (%q, quota.db_dir)", path, src, cfg.Quota.DbDir)
 	}
-	if roots[0].Path != home {
-		t.Fatalf("default ~ should expand to %q: %+v", home, roots[0])
+
+	// 4. /ctx/tokenbadger (when existing dir) wins over XDG.
+	cfg.Quota.DbDir = ""
+	path, src = resolveDurableDirWith("", cfg, ctxDir)
+	if path != ctxDir || src != "/ctx/tokenbadger" {
+		t.Fatalf("step 4 = (%q, %q), want (%q, /ctx/tokenbadger)", path, src, ctxDir)
 	}
-	hasJail := false
-	for _, r := range roots {
-		if r.Path == "/ctx" || r.Path == "/workspace" {
-			hasJail = true
-		}
+
+	// 5. XDG_DATA_HOME/tokenbadger when /ctx/tokenbadger does not exist.
+	missingCtx := filepath.Join(t.TempDir(), "missing-ctx")
+	path, src = resolveDurableDirWith("", cfg, missingCtx)
+	if want := filepath.Join(xdg, "tokenbadger"); path != want || src != "xdg" {
+		t.Fatalf("step 5 (XDG_DATA_HOME) = (%q, %q), want (%q, xdg)", path, src, want)
 	}
-	if !hasJail {
-		t.Fatalf("default roots should cover the jail layout: %+v", roots)
+
+	// 5b. ~/.local/share/tokenbadger when XDG_DATA_HOME is unset.
+	t.Setenv("XDG_DATA_HOME", "")
+	path, src = resolveDurableDirWith("", cfg, missingCtx)
+	if want := filepath.Join(home, ".local", "share", "tokenbadger"); path != want || src != "xdg" {
+		t.Fatalf("step 5 (HOME) = (%q, %q), want (%q, xdg)", path, src, want)
 	}
 }
 

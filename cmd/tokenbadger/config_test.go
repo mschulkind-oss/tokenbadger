@@ -79,4 +79,20 @@ func TestConfigCLI(t *testing.T) {
 	if code != 0 || strings.TrimSpace(out.String()) != "/custom/db" {
 		t.Fatalf("expected /custom/db for db_dir, got %q (code %d, err %s)", out.String(), code, diag.String())
 	}
+
+	// 8. tokenbadger config show and durable-dir report matched durable-dir step.
+	t.Setenv("TOKENBADGER_DB_DIR", "")
+	out.Reset()
+	diag.Reset()
+	code = runConfig([]string{"show"}, out, diag)
+	if code != 0 || !strings.Contains(out.String(), "source: quota.db_dir") {
+		t.Fatalf("expected durable-dir source in config show, got %q (code %d, err %s)", out.String(), code, diag.String())
+	}
+
+	out.Reset()
+	diag.Reset()
+	code = runConfig([]string{"durable-dir"}, out, diag)
+	if code != 0 || !strings.Contains(out.String(), "/custom/db") || !strings.Contains(out.String(), "source: quota.db_dir") {
+		t.Fatalf("expected /custom/db (source: quota.db_dir), got %q (code %d, err %s)", out.String(), code, diag.String())
+	}
 }

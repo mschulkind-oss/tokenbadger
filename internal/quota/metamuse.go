@@ -34,7 +34,7 @@ func NewDefaultMetaAuthResolver() *MetaAuthResolver {
 	return &MetaAuthResolver{
 		EnvLookup:  os.Getenv,
 		HomeDir:    os.UserHomeDir,
-		DurableDir: DefaultDurableDir(),
+		DurableDir: resolveDurableDir(),
 		ContextDir: ctxDir,
 	}
 }

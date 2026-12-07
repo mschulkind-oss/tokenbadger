@@ -32,7 +32,13 @@ func runConfig(args []string, out, diag io.Writer) int {
 			fmt.Fprintf(diag, "error formatting config: %v\n", err)
 			return 1
 		}
-		fmt.Fprintf(out, "# Configuration file: %s\n%s\n", path, string(data))
+		durableDir, durableSource := config.ResolveDurableDir("", cfg)
+		fmt.Fprintf(out, "# Configuration file: %s\n# Durable dir: %s (source: %s)\n%s\n", path, durableDir, durableSource, string(data))
+		return 0
+
+	case "durable-dir":
+		durableDir, durableSource := config.ResolveDurableDir("", cfg)
+		fmt.Fprintf(out, "%s (source: %s)\n", durableDir, durableSource)
 		return 0
 
 	case "init":

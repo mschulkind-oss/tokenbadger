@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/provider"
-	"github.com/mschulkind-oss/tokenbadger/internal/quota"
 )
 
 func runOpenRouter(args []string, out, diag io.Writer, reader provider.Reader) int {
@@ -194,10 +193,7 @@ func runOpenRouterSync(args []string, out, diag io.Writer, reader provider.Reade
 		since = t
 	}
 
-	durableDir := *durableFlag
-	if durableDir == "" {
-		durableDir = quota.DefaultDurableDir()
-	}
+	durableDir, _ := resolveCLIDurableDir(*durableFlag)
 
 	cacheFile := *cacheFileFlag
 	targetURL := reader.OpenRouterURL
@@ -341,10 +337,7 @@ func runOpenRouterTiming(args []string, out, diag io.Writer, reader provider.Rea
 		since = t
 	}
 
-	durableDir := *durableFlag
-	if durableDir == "" {
-		durableDir = quota.DefaultDurableDir()
-	}
+	durableDir, _ := resolveCLIDurableDir(*durableFlag)
 	targetURL := reader.OpenRouterURL
 	if *urlFlag != "" {
 		targetURL = *urlFlag

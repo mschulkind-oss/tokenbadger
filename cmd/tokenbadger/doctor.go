@@ -72,7 +72,7 @@ type DoctorReport struct {
 }
 
 func buildDoctorReport(fix bool) DoctorReport {
-	durableDir := quota.DefaultDurableDir()
+	durableDir, durableSource := resolveCLIDurableDir("")
 	if fix {
 		_ = os.MkdirAll(durableDir, 0700)
 	}
@@ -92,7 +92,7 @@ func buildDoctorReport(fix bool) DoctorReport {
 	results = append(results, checkHostCredentials())
 
 	// Category 3: Storage & Telemetry Logs
-	results = append(results, checkDurableStorage(durableDir, fix))
+	results = append(results, checkDurableStorage(durableDir, durableSource, fix))
 	results = append(results, checkTelemetryLogs(durableDir))
 	results = append(results, checkEdgeLogs(durableDir))
 	results = append(results, checkEdgesContinuity(durableDir))
@@ -187,10 +187,7 @@ func runDoctorQuotaContinuity(args []string, out, diag io.Writer, defaultJSON bo
 		return 1
 	}
 
-	durableDir := *durableDirFlag
-	if durableDir == "" {
-		durableDir = quota.DefaultDurableDir()
-	}
+	durableDir, _ := resolveCLIDurableDir(*durableDirFlag)
 
 	rep := buildQuotaContinuityReport(durableDir)
 	if *jsonFlag {
@@ -501,7 +498,7 @@ func checkUserConfiguration() DoctorCheckResult {
 	}
 }
 
-func checkDurableStorage(durableDir string, fix bool) DoctorCheckResult {
+func checkDurableStorage(durableDir, durableSource string, fix bool) DoctorCheckResult {
 	fi, err := os.Stat(durableDir)
 	if err != nil {
 		if fix {
@@ -510,7 +507,7 @@ func checkDurableStorage(durableDir string, fix bool) DoctorCheckResult {
 				Category: "Storage & Logs",
 				Name:     "Database & Storage",
 				Status:   StatusPass.String(),
-				Details:  fmt.Sprintf("created database directory at %s", durableDir),
+				Details:  fmt.Sprintf("created database directory at %s (source: %s)", durableDir, durableSource),
 				RawCode:  StatusPass,
 			}
 		}
@@ -518,7 +515,7 @@ func checkDurableStorage(durableDir string, fix bool) DoctorCheckResult {
 			Category: "Storage & Logs",
 			Name:     "Database & Storage",
 			Status:   StatusFail.String(),
-			Details:  fmt.Sprintf("directory %s does not exist", durableDir),
+			Details:  fmt.Sprintf("directory %s does not exist (source: %s)", durableDir, durableSource),
 			Remedy:   "Run 'just doctor --fix' or configure db_dir in ~/.config/tokenbadger/config.json",
 			RawCode:  StatusFail,
 		}
@@ -529,7 +526,7 @@ func checkDurableStorage(durableDir string, fix bool) DoctorCheckResult {
 			Category: "Storage & Logs",
 			Name:     "Database & Storage",
 			Status:   StatusFail.String(),
-			Details:  fmt.Sprintf("%s is not a directory", durableDir),
+			Details:  fmt.Sprintf("%s is not a directory (source: %s)", durableDir, durableSource),
 			Remedy:   "Remove conflicting file and create directory",
 			RawCode:  StatusFail,
 		}
@@ -544,7 +541,7 @@ func checkDurableStorage(durableDir string, fix bool) DoctorCheckResult {
 				Category: "Storage & Logs",
 				Name:     "Database & Storage",
 				Status:   StatusPass.String(),
-				Details:  fmt.Sprintf("read-only context mount active at %s (container inspection mode)", durableDir),
+				Details:  fmt.Sprintf("read-only context mount active at %s (container inspection mode, source: %s)", durableDir, durableSource),
 				RawCode:  StatusPass,
 			}
 		}
@@ -552,7 +549,7 @@ func checkDurableStorage(durableDir string, fix bool) DoctorCheckResult {
 			Category: "Storage & Logs",
 			Name:     "Database & Storage",
 			Status:   StatusFail.String(),
-			Details:  fmt.Sprintf("%s is not writable: %v", durableDir, err),
+			Details:  fmt.Sprintf("%s is not writable: %v (source: %s)", durableDir, err, durableSource),
 			Remedy:   fmt.Sprintf("Fix permissions on %s", durableDir),
 			RawCode:  StatusFail,
 		}
@@ -563,7 +560,7 @@ func checkDurableStorage(durableDir string, fix bool) DoctorCheckResult {
 		Category: "Storage & Logs",
 		Name:     "Database & Storage",
 		Status:   StatusPass.String(),
-		Details:  fmt.Sprintf("writable (mode %o) at %s", fi.Mode().Perm(), durableDir),
+		Details:  fmt.Sprintf("writable (mode %o) at %s (source: %s)", fi.Mode().Perm(), durableDir, durableSource),
 		RawCode:  StatusPass,
 	}
 }
@@ -1298,9 +1295,10 @@ func checkHostCredentials() DoctorCheckResult {
 	// Check systemd unit wiring
 	var unitContent string
 	home, _ := os.UserHomeDir()
+	durableDir, _ := resolveCLIDurableDir("")
 	unitPaths := []string{
 		filepath.Join(home, ".config", "systemd", "user", quota.ServiceFile),
-		filepath.Join(quota.DefaultDurableDir(), quota.ServiceFile),
+		filepath.Join(durableDir, quota.ServiceFile),
 	}
 	for _, p := range unitPaths {
 		if data, err := os.ReadFile(p); err == nil {

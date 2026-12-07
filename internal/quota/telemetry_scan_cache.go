@@ -309,7 +309,7 @@ var (
 // durable directory.
 func defaultTelemetryScanCache() *TelemetryScanCache {
 	defaultTelemetryCacheOnce.Do(func() {
-		defaultTelemetryCacheVal = NewTelemetryScanCache(filepath.Join(DefaultDurableDir(), telemetryCacheDirName))
+		defaultTelemetryCacheVal = NewTelemetryScanCache(filepath.Join(resolveDurableDir(), telemetryCacheDirName))
 	})
 	return defaultTelemetryCacheVal
 }

@@ -13,7 +13,6 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/config"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/provider"
-	"github.com/mschulkind-oss/tokenbadger/internal/quota"
 	"github.com/mschulkind-oss/tokenbadger/internal/tags"
 )
 
@@ -193,10 +192,7 @@ func runPerformance(args []string, out, diag io.Writer) int {
 			Since: start, CacheDir: *cache, Revalidate: *full,
 		})
 	}
-	durableDir := *durableFlag
-	if durableDir == "" {
-		durableDir = quota.DefaultDurableDir()
-	}
+	durableDir, _ := resolveCLIDurableDir(*durableFlag)
 	up := aggregate.UpstreamInputs{Era: providerEra}
 	if needProvider {
 		up.Generations = provider.ReadGenerationsLog(durableDir)

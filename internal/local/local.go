@@ -220,18 +220,25 @@ func extractActualUSD(u map[string]json.RawMessage) *string {
 	return nil
 }
 
-// DefaultHomes returns the configured collector roots expanded into concrete
+// DefaultHomes returns the configured session roots expanded into concrete
 // agent-home roots, without opening any session files. Roots come from
-// collector.session_roots / TOKENBADGER_COLLECTOR_ROOTS; a configured root
-// absent on this host is kept as a reportable missing-root warning instead of
-// being dropped silently. See config.DefaultCollectorRoots for the built-in
+// quota.session_roots / collector.session_roots / TOKENBADGER_SESSION_ROOTS; a
+// configured root absent on this host is kept as a reportable missing-root
+// warning (and surfaced in coverage when explicitly configured) instead of
+// being dropped silently. See config.DefaultSessionRoots for the built-in
 // default, which names both the host and jail layouts.
 func DefaultHomes() []Home {
-	roots := config.ResolveCollectorRoots(collectorConfig())
+	cfg := collectorConfig()
+	roots := config.ResolveSessionRoots(cfg)
+	explicit := config.SessionRootsOrigin(cfg) != config.RootsOriginDefault
 	homes := []Home{}
 	for _, r := range roots {
 		if !r.Exists {
-			homes = append(homes, Home{Issue: "missing_default_root", Label: "collector/" + r.Path})
+			issue := "missing_default_root"
+			if explicit {
+				issue = "source_failure"
+			}
+			homes = append(homes, Home{Issue: issue, Label: "collector/" + r.Path, Explicit: explicit})
 			continue
 		}
 		homes = append(homes, HomesFromRoots([]string{r.Path})...)
@@ -420,6 +427,13 @@ func Scan(o Options) Result {
 	for _, h := range homes {
 		if h.Issue != "" {
 			warn(h.Issue, h.Label)
+			if h.Explicit {
+				r.Coverage = append(r.Coverage, Coverage{
+					Agent:  "session_root",
+					Root:   h.Label,
+					Status: "missing",
+				})
+			}
 			continue
 		}
 		if o.Repo != "" && h.Repo != o.Repo && filepath.Base(h.Repo) != o.Repo {

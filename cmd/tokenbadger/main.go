@@ -16,7 +16,6 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/derive"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/provider"
-	"github.com/mschulkind-oss/tokenbadger/internal/quota"
 	"github.com/mschulkind-oss/tokenbadger/internal/report"
 	"github.com/mschulkind-oss/tokenbadger/internal/tags"
 )
@@ -32,18 +31,22 @@ func splitCSV(v string) []string {
 	return out
 }
 
-// configuredDurableDir is the CLI's durable root: config db_dir, then the
-// legacy durable_dir alias, then the built-in default.
+// configuredDurableDir is the CLI's durable root via config.ResolveDurableDir.
 func configuredDurableDir(cfg *config.UserConfig) string {
-	if cfg != nil {
-		if cfg.Quota.DbDir != "" {
-			return config.ExpandHome(cfg.Quota.DbDir)
-		}
-		if cfg.Quota.DurableDir != "" {
-			return config.ExpandHome(cfg.Quota.DurableDir)
+	dir, _ := config.ResolveDurableDir("", cfg)
+	return dir
+}
+
+// resolveCLIDurableDir loads any existing user config (without creating one)
+// and resolves the durable root and matched precedence step.
+func resolveCLIDurableDir(flagVal string) (string, string) {
+	var cfg *config.UserConfig
+	if path, err := config.DefaultConfigPath(); err == nil {
+		if loaded, err := config.LoadUserConfig(path); err == nil {
+			cfg = loaded
 		}
 	}
-	return quota.DefaultDbDir()
+	return config.ResolveDurableDir(flagVal, cfg)
 }
 
 type homes []string

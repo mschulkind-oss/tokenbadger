@@ -47,7 +47,7 @@ type SessionCache struct {
 // NewSessionCache constructs or loads a SessionCache at cacheFile.
 func NewSessionCache(cacheFile string) (*SessionCache, error) {
 	if cacheFile == "" {
-		cacheFile = filepath.Join(DefaultDurableDir(), "quota_session_cache.json")
+		cacheFile = filepath.Join(resolveDurableDir(), "quota_session_cache.json")
 	} else if fi, err := os.Stat(cacheFile); err == nil && fi.IsDir() {
 		cacheFile = filepath.Join(cacheFile, "quota_session_cache.json")
 	}

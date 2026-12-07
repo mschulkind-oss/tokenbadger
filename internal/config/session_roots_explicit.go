@@ -42,16 +42,20 @@ func (o RootsOrigin) Label() string {
 // session_roots key, so a raw key-presence test would misread a fresh install's
 // defaults as a deliberate user choice.
 func SessionRootsOrigin(cfg *UserConfig) RootsOrigin {
-	if strings.TrimSpace(os.Getenv(SessionRootsEnv)) != "" {
+	if strings.TrimSpace(os.Getenv(SessionRootsEnv)) != "" || strings.TrimSpace(os.Getenv(CollectorRootsEnv)) != "" {
 		return RootsOriginEnv
 	}
-	if cfg == nil || cfg.Quota.SessionRoots == nil {
+	if cfg == nil {
 		return RootsOriginDefault
 	}
-	if equalRootLists(cfg.Quota.SessionRoots, DefaultSessionRoots()) {
-		return RootsOriginDefault
+	defaults := DefaultSessionRoots()
+	if cfg.Quota.SessionRoots != nil && !equalRootLists(cfg.Quota.SessionRoots, defaults) {
+		return RootsOriginConfig
 	}
-	return RootsOriginConfig
+	if cfg.Collector.SessionRoots != nil && !equalRootLists(cfg.Collector.SessionRoots, defaults) {
+		return RootsOriginConfig
+	}
+	return RootsOriginDefault
 }
 
 func equalRootLists(a, b []string) bool {

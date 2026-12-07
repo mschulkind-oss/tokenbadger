@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/provider"
-	"github.com/mschulkind-oss/tokenbadger/internal/quota"
 )
 
 func runOpenRouterEndpoints(args []string, out, diag io.Writer, reader provider.Reader) int {
@@ -35,14 +34,7 @@ func runOpenRouterEndpoints(args []string, out, diag io.Writer, reader provider.
 		return 1
 	}
 
-	durableDir := *durableFlag
-	if durableDir == "" {
-		if envDir := os.Getenv("YOLO_DURABLE_DIR"); envDir != "" {
-			durableDir = envDir
-		} else {
-			durableDir = quota.DefaultDurableDir()
-		}
-	}
+	durableDir, _ := resolveCLIDurableDir(*durableFlag)
 
 	// Mode 1: Display historical transition events
 	if *eventsFlag {

@@ -20,8 +20,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-
-	"github.com/mschulkind-oss/tokenbadger/internal/quota"
 )
 
 // EraCutoff separates unpinned Era 1 routing from pinned :floor Era 2 routing.
@@ -405,10 +403,7 @@ func SyncUpstreamTiming(ctx context.Context, opts TimingSyncOptions) (*TimingSyn
 	if lookup == nil {
 		lookup = os.Getenv
 	}
-	durableDir := opts.DurableDir
-	if durableDir == "" {
-		durableDir = quota.DefaultDurableDir()
-	}
+	durableDir := resolveProviderDurableDir(opts.DurableDir)
 	baseURL := opts.OpenRouterURL
 	if baseURL == "" {
 		baseURL = "https://openrouter.ai"
@@ -555,9 +550,7 @@ func mergeTimingLog(durableDir string, fetched []UpstreamTimingRow) (int, error)
 
 // ReadTimingLog reads the durable timing log for analysis views.
 func ReadTimingLog(durableDir string) []UpstreamTimingRow {
-	if durableDir == "" {
-		durableDir = quota.DefaultDurableDir()
-	}
+	durableDir = resolveProviderDurableDir(durableDir)
 	return readTimingLog(filepath.Join(durableDir, TimingLogFile))
 }
 
@@ -623,9 +616,7 @@ func (g UpstreamGeneration) MarshalJSON() ([]byte, error) {
 // ReadGenerationsLog reads the durable generations log for analysis views.
 // A missing file yields no records.
 func ReadGenerationsLog(durableDir string) []*UpstreamGeneration {
-	if durableDir == "" {
-		durableDir = quota.DefaultDurableDir()
-	}
+	durableDir = resolveProviderDurableDir(durableDir)
 	return readExistingGenerations(filepath.Join(durableDir, "openrouter_generations.jsonl"))
 }
 

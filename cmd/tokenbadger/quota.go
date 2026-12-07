@@ -477,10 +477,16 @@ func runQuotaWatch(args []string, out, diag io.Writer, tracker *quota.Tracker) i
 	// contributed — because a missing or misconfigured root is otherwise a
 	// silent hole in every edge's token totals.
 	scanRoots := make([]string, 0, len(roots))
+	explicitRoots := config.SessionRootsOrigin(userCfg) != config.RootsOriginDefault
 	fmt.Fprintf(out, "Session scan roots (%d configured):\n", len(roots))
 	for _, r := range roots {
 		if !r.Exists {
-			fmt.Fprintf(out, "  %s: missing (skipped)\n", r.Path)
+			if explicitRoots {
+				fmt.Fprintf(diag, "error: configured session root missing: %s\n", r.Path)
+				fmt.Fprintf(out, "  %s: MISSING [configured]\n", r.Path)
+			} else {
+				fmt.Fprintf(out, "  %s: absent [default]\n", r.Path)
+			}
 			continue
 		}
 		scanRoots = append(scanRoots, r.Path)

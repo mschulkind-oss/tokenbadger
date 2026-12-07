@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -143,7 +142,7 @@ func NewRegistry(configPath string) (*Registry, error) {
 		config: &Config{
 			Plans:       DefaultPlans(),
 			IntervalSec: 30,
-			DurableDir:  DefaultDurableDir(),
+			DurableDir:  resolveDurableDir(),
 		},
 	}
 
@@ -156,94 +155,19 @@ func NewRegistry(configPath string) (*Registry, error) {
 
 // DefaultConfigPath returns the canonical path for quota configuration.
 func DefaultConfigPath() string {
-	durable := DefaultDurableDir()
+	durable := resolveDurableDir()
 	return filepath.Join(durable, "quota_config.json")
 }
 
-// DefaultDbDir returns the preferred tokenbadger database and telemetry directory.
-func DefaultDbDir() string {
-	// 1. Primary tokenbadger environment variables
-	if val := os.Getenv("TOKENBADGER_DB_DIR"); val != "" {
-		return val
-	}
-	if val := os.Getenv("TOKENBADGER_DATA_DIR"); val != "" {
-		return val
-	}
-
-	// 2. User configuration (~/.config/tokenbadger/config.json)
-	if _, cfg, err := config.EnsureUserConfig(); err == nil && cfg != nil {
-		if cfg.Quota.DbDir != "" {
-			return cfg.Quota.DbDir
-		}
-		if cfg.Quota.DurableDir != "" {
-			return cfg.Quota.DurableDir
+func resolveDurableDir() string {
+	var cfg *config.UserConfig
+	if path, err := config.DefaultConfigPath(); err == nil {
+		if loaded, err := config.LoadUserConfig(path); err == nil {
+			cfg = loaded
 		}
 	}
-
-	// 3. Read-only context mount in container (/ctx/tokenbadger)
-	if fi, err := os.Stat("/ctx/tokenbadger"); err == nil && fi.IsDir() {
-		return "/ctx/tokenbadger"
-	}
-
-	// 4. User local share directory if available (~/.local/share/tokenbadger or $XDG_DATA_HOME/tokenbadger)
-	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
-		shareDir := filepath.Join(xdg, "tokenbadger")
-		if fi, err := os.Stat(shareDir); err == nil && fi.IsDir() {
-			return shareDir
-		}
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		shareDir := filepath.Join(home, ".local", "share", "tokenbadger")
-		if fi, err := os.Stat(shareDir); err == nil && fi.IsDir() {
-			return shareDir
-		}
-	}
-
-	// 5. Check for database or durable directory in git repository root
-	if out, err := exec.Command("git", "rev-parse", "--show-toplevel").Output(); err == nil {
-		gitRoot := strings.TrimSpace(string(out))
-		if gitRoot != "" {
-			for _, sub := range []string{".tokenbadger", ".db", filepath.Join(".yolo", "durable")} {
-				candidate := filepath.Join(gitRoot, sub)
-				if fi, err := os.Stat(candidate); err == nil && fi.IsDir() {
-					return candidate
-				}
-			}
-		}
-	}
-
-	// 6. Check local directory candidates
-	candidates := []string{
-		".tokenbadger",
-		".db",
-		filepath.Join(".yolo", "durable"),
-		"/workspace/.tokenbadger",
-		filepath.Join("/workspace", ".yolo", "durable"),
-	}
-	for _, c := range candidates {
-		if fi, err := os.Stat(c); err == nil && fi.IsDir() {
-			abs, err := filepath.Abs(c)
-			if err == nil {
-				return abs
-			}
-			return c
-		}
-	}
-
-	// 7. Standard fallback to user share directory
-	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
-		return filepath.Join(xdg, "tokenbadger")
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		return filepath.Join(home, ".local", "share", "tokenbadger")
-	}
-
-	return ".tokenbadger"
-}
-
-// DefaultDurableDir is a backwards-compatible alias for DefaultDbDir.
-func DefaultDurableDir() string {
-	return DefaultDbDir()
+	dir, _ := config.ResolveDurableDir("", cfg)
+	return dir
 }
 
 func (r *Registry) load() error {

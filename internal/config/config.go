@@ -88,9 +88,8 @@ func (c *UserConfig) Validate() error {
 
 // WebConfig configures the embedded dashboard server.
 type WebConfig struct {
-	Port           int    `json:"port"`
-	Host           string `json:"host"`
-	AutoRefreshSec int    `json:"auto_refresh_sec"`
+	Port int    `json:"port"`
+	Host string `json:"host"`
 }
 
 // OpenRouterConfig configures upstream OpenRouter sync and reconciliation.
@@ -98,17 +97,14 @@ type OpenRouterConfig struct {
 	AutoSync            bool   `json:"auto_sync"`
 	SyncIntervalMinutes int    `json:"sync_interval_minutes"`
 	ReconcileOnSync     bool   `json:"reconcile_on_sync"`
-	SinceHours          int    `json:"since_hours,omitempty"`
 	APIKey              string `json:"api_key,omitempty"`
 	ManagementKey       string `json:"management_key,omitempty"`
 }
 
-// QuotaConfig configures prober intervals and database state.
+// QuotaConfig configures database state and session roots.
 type QuotaConfig struct {
-	IntervalSec  int      `json:"interval_sec"`
 	DbDir        string   `json:"db_dir,omitempty"`
-	DurableDir   string   `json:"durable_dir,omitempty"` // legacy alias for DbDir
-	SessionRoots []string `json:"session_roots"`         // workspace trees indexed by the session token cache
+	SessionRoots []string `json:"session_roots"` // workspace trees indexed by session scans
 	// EdgeAttributionPath is the derived edge_id -> tokens/models JSON artifact
 	// emitted by 'quota backfill' and read back by the edges API. When unset,
 	// both default to <db_dir>/edge_attribution.json; a relative value resolves
@@ -146,10 +142,8 @@ func ResolveEdgeAttributionPath(cfg *UserConfig, dbDir string) string {
 
 // CollectorConfig configures the roots the usage collector enumerates.
 type CollectorConfig struct {
-	// SessionRoots are the parent directories the collector discovers agent
-	// homes and repo session trees under. The name mirrors quota.session_roots
-	// for parity, but the value set is the collector's own: see
-	// DefaultCollectorRoots for why it cannot reuse the quota roots verbatim.
+	// SessionRoots mirrors quota.session_roots. Both resolve through
+	// ResolveSessionRoots and DefaultSessionRoots.
 	SessionRoots []string `json:"session_roots"`
 }
 
@@ -157,24 +151,63 @@ type CollectorConfig struct {
 func DefaultUserConfig() *UserConfig {
 	return &UserConfig{
 		Web: WebConfig{
-			Port:           DefaultPort,
-			Host:           DefaultHost,
-			AutoRefreshSec: 30,
+			Port: DefaultPort,
+			Host: DefaultHost,
 		},
 		OpenRouter: OpenRouterConfig{
 			AutoSync:            true,
 			SyncIntervalMinutes: 15,
 			ReconcileOnSync:     true,
-			SinceHours:          24,
 		},
 		Quota: QuotaConfig{
-			IntervalSec:  30,
 			SessionRoots: DefaultSessionRoots(),
 		},
 		Collector: CollectorConfig{
-			SessionRoots: DefaultCollectorRoots(),
+			SessionRoots: DefaultSessionRoots(),
 		},
 	}
+}
+
+// ResolveDurableDir returns the durable root directory and the step that
+// matched, implementing the 5-step precedence:
+//  1. --durable-dir flag
+//  2. $TOKENBADGER_DB_DIR
+//  3. quota.db_dir in user config
+//  4. /ctx/tokenbadger if it exists as a directory
+//  5. XDG data directory ($XDG_DATA_HOME/tokenbadger, else ~/.local/share/tokenbadger)
+//
+// Resolution is pure: it spawns no subprocess and reads no working directory.
+func ResolveDurableDir(flagVal string, cfg *UserConfig) (path string, source string) {
+	return resolveDurableDirWith(flagVal, cfg, "/ctx/tokenbadger")
+}
+
+func resolveDurableDirWith(flagVal string, cfg *UserConfig, ctxDir string) (path string, source string) {
+	if v := strings.TrimSpace(flagVal); v != "" {
+		return ExpandHome(v), "--durable-dir"
+	}
+	if v := strings.TrimSpace(os.Getenv("TOKENBADGER_DB_DIR")); v != "" {
+		return ExpandHome(v), "TOKENBADGER_DB_DIR"
+	}
+	if cfg != nil {
+		if v := strings.TrimSpace(cfg.Quota.DbDir); v != "" {
+			return ExpandHome(v), "quota.db_dir"
+		}
+	}
+	if ctxDir != "" {
+		if fi, err := os.Stat(ctxDir); err == nil && fi.IsDir() {
+			return ctxDir, "/ctx/tokenbadger"
+		}
+	}
+	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" {
+		return filepath.Join(ExpandHome(xdg), "tokenbadger"), "xdg"
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, ".local", "share", "tokenbadger"), "xdg"
+	}
+	if home := strings.TrimSpace(os.Getenv("HOME")); home != "" {
+		return filepath.Join(home, ".local", "share", "tokenbadger"), "xdg"
+	}
+	return filepath.Join(".local", "share", "tokenbadger"), "xdg"
 }
 
 var configMu sync.RWMutex
@@ -183,22 +216,18 @@ var configMu sync.RWMutex
 // separated set of roots (colon on Unix). Unset or empty falls back to config.
 const SessionRootsEnv = "TOKENBADGER_SESSION_ROOTS"
 
-// DefaultSessionRoots returns the built-in session-scan roots. The list covers
-// both deployment layouts: the host systemd service reads trees under $HOME,
-// while the container jail mounts the same trees under /ctx plus /workspace.
-// A leading "~" is expanded to $HOME by ResolveSessionRoots, and roots that do
-// not exist on the current host are reported and skipped rather than treated
-// as errors, so a single default is valid in both locations.
+// DefaultSessionRoots returns the built-in session-scan and collector roots.
+// The list covers both deployment layouts: the host reads trees under $HOME,
+// while the container jail mounts the same trees under /ctx plus /workspace,
+// and /home/agent is the canonical agent home. A leading "~" is expanded to
+// $HOME by ResolveSessionRoots, and roots absent on the current host are
+// kept with Exists=false so callers can report them rather than dropping them
+// silently.
 func DefaultSessionRoots() []string {
 	return []string{
-		"~/code",
-		"~/projects",
-		"~/.dotfiles",
-		"~/.pi/agent/sessions",
-		"/ctx/code",
-		"/ctx/projects",
-		"/ctx/.dotfiles",
-		"/ctx/.pi/agent/sessions",
+		"~",
+		"/home/agent",
+		"/ctx",
 		"/workspace",
 	}
 }
@@ -210,15 +239,26 @@ type SessionRoot struct {
 }
 
 // ResolveSessionRoots resolves the configured session-scan roots, in order,
-// expanding a leading "~" to $HOME. Precedence is TOKENBADGER_SESSION_ROOTS,
-// then cfg.Quota.SessionRoots, then DefaultSessionRoots. Nonexistent roots are
+// expanding a leading "~" to $HOME. Precedence is TOKENBADGER_SESSION_ROOTS
+// (or TOKENBADGER_COLLECTOR_ROOTS), then explicit quota.session_roots or
+// collector.session_roots, then DefaultSessionRoots. Nonexistent roots are
 // kept with Exists=false so callers can report instead of silently ignoring.
 func ResolveSessionRoots(cfg *UserConfig) []SessionRoot {
-	raw := DefaultSessionRoots()
-	if cfg != nil && cfg.Quota.SessionRoots != nil {
-		raw = cfg.Quota.SessionRoots
+	defaults := DefaultSessionRoots()
+	raw := defaults
+	if cfg != nil {
+		switch {
+		case cfg.Quota.SessionRoots != nil && !equalRootLists(cfg.Quota.SessionRoots, defaults):
+			raw = cfg.Quota.SessionRoots
+		case cfg.Collector.SessionRoots != nil && !equalRootLists(cfg.Collector.SessionRoots, defaults):
+			raw = cfg.Collector.SessionRoots
+		case cfg.Quota.SessionRoots != nil:
+			raw = cfg.Quota.SessionRoots
+		}
 	}
 	if env := strings.TrimSpace(os.Getenv(SessionRootsEnv)); env != "" {
+		raw = filepath.SplitList(env)
+	} else if env := strings.TrimSpace(os.Getenv(CollectorRootsEnv)); env != "" {
 		raw = filepath.SplitList(env)
 	}
 
@@ -262,59 +302,8 @@ func ExpandHome(path string) string {
 	return filepath.Join(home, path[2:])
 }
 
-// CollectorRootsEnv overrides collector.session_roots with an OS path-list
-// separated set of roots (colon on Unix). Unset or empty falls back to config.
+// CollectorRootsEnv is a legacy alias for SessionRootsEnv.
 const CollectorRootsEnv = "TOKENBADGER_COLLECTOR_ROOTS"
-
-// DefaultCollectorRoots returns the built-in usage-collector roots. The
-// collector's roots are genuinely different from the quota session index's:
-// it must also find agent-configuration homes ($HOME/.claude, /ctx/.codex, ...)
-// and workspace homes (/workspace/.yolo/home) that quota.session_roots does not
-// name, so reusing that key would silently drop them. Like DefaultSessionRoots,
-// this default names both deployment layouts - the host reads trees under $HOME,
-// the container jail mounts the same trees under /ctx plus /workspace, and
-// /home/agent is the canonical agent home - with a leading "~" expanded at
-// resolution time. Roots absent on the current host are reported and skipped, so
-// one default is valid in both locations.
-func DefaultCollectorRoots() []string {
-	return []string{
-		"~",
-		"/home/agent",
-		"/ctx",
-		"/workspace",
-	}
-}
-
-// CollectorRoot is one resolved collector root and whether it exists on disk.
-type CollectorRoot struct {
-	Path   string
-	Exists bool
-}
-
-// ResolveCollectorRoots resolves the configured collector roots, in order,
-// expanding a leading "~" to $HOME. Precedence is TOKENBADGER_COLLECTOR_ROOTS,
-// then cfg.Collector.SessionRoots, then DefaultCollectorRoots. Nonexistent roots
-// are kept with Exists=false so callers report instead of silently ignoring.
-func ResolveCollectorRoots(cfg *UserConfig) []CollectorRoot {
-	raw := DefaultCollectorRoots()
-	if cfg != nil && cfg.Collector.SessionRoots != nil {
-		raw = cfg.Collector.SessionRoots
-	}
-	if env := strings.TrimSpace(os.Getenv(CollectorRootsEnv)); env != "" {
-		raw = filepath.SplitList(env)
-	}
-
-	roots := make([]CollectorRoot, 0, len(raw))
-	for _, r := range raw {
-		p := ExpandHome(strings.TrimSpace(r))
-		if p == "" {
-			continue
-		}
-		_, err := os.Stat(p)
-		roots = append(roots, CollectorRoot{Path: p, Exists: err == nil})
-	}
-	return roots
-}
 
 // DefaultConfigPath returns the canonical path to the user configuration file.
 // Priority:
@@ -469,20 +458,14 @@ func applySanityDefaults(cfg *UserConfig) {
 	if cfg.Web.Host == "" {
 		cfg.Web.Host = DefaultHost
 	}
-	if cfg.Web.AutoRefreshSec <= 0 {
-		cfg.Web.AutoRefreshSec = 30
-	}
 	if cfg.OpenRouter.SyncIntervalMinutes <= 0 {
 		cfg.OpenRouter.SyncIntervalMinutes = 15
-	}
-	if cfg.Quota.IntervalSec <= 0 {
-		cfg.Quota.IntervalSec = 30
 	}
 	if cfg.Quota.SessionRoots == nil {
 		cfg.Quota.SessionRoots = DefaultSessionRoots()
 	}
 	if cfg.Collector.SessionRoots == nil {
-		cfg.Collector.SessionRoots = DefaultCollectorRoots()
+		cfg.Collector.SessionRoots = DefaultSessionRoots()
 	}
 }
 
@@ -493,27 +476,13 @@ func (c *UserConfig) GetField(key string) (string, error) {
 		return strconv.Itoa(c.Web.Port), nil
 	case "web.host", "host":
 		return c.Web.Host, nil
-	case "web.auto_refresh_sec":
-		return strconv.Itoa(c.Web.AutoRefreshSec), nil
 	case "openrouter.auto_sync", "openrouter_auto_sync":
 		return strconv.FormatBool(c.OpenRouter.AutoSync), nil
 	case "openrouter.sync_interval_minutes":
 		return strconv.Itoa(c.OpenRouter.SyncIntervalMinutes), nil
 	case "openrouter.reconcile_on_sync":
 		return strconv.FormatBool(c.OpenRouter.ReconcileOnSync), nil
-	case "openrouter.since_hours":
-		return strconv.Itoa(c.OpenRouter.SinceHours), nil
-	case "quota.interval_sec":
-		return strconv.Itoa(c.Quota.IntervalSec), nil
 	case "quota.db_dir", "db_dir", "data_dir", "quota.data_dir":
-		if c.Quota.DbDir != "" {
-			return c.Quota.DbDir, nil
-		}
-		return c.Quota.DurableDir, nil
-	case "quota.durable_dir":
-		if c.Quota.DurableDir != "" {
-			return c.Quota.DurableDir, nil
-		}
 		return c.Quota.DbDir, nil
 	case "quota.session_roots":
 		return strings.Join(c.Quota.SessionRoots, string(os.PathListSeparator)), nil
@@ -545,13 +514,6 @@ func (c *UserConfig) SetField(key, value string) error {
 		}
 		c.Web.Host = v
 		return nil
-	case "web.auto_refresh_sec":
-		sec, err := strconv.Atoi(v)
-		if err != nil || sec < 5 {
-			return fmt.Errorf("invalid auto_refresh_sec %q: must be at least 5 seconds", v)
-		}
-		c.Web.AutoRefreshSec = sec
-		return nil
 	case "openrouter.auto_sync", "openrouter_auto_sync":
 		b, err := strconv.ParseBool(v)
 		if err != nil {
@@ -573,25 +535,8 @@ func (c *UserConfig) SetField(key, value string) error {
 		}
 		c.OpenRouter.ReconcileOnSync = b
 		return nil
-	case "openrouter.since_hours":
-		h, err := strconv.Atoi(v)
-		if err != nil || h < 1 {
-			return fmt.Errorf("invalid since_hours %q", v)
-		}
-		c.OpenRouter.SinceHours = h
-		return nil
-	case "quota.interval_sec":
-		sec, err := strconv.Atoi(v)
-		if err != nil || sec < 1 {
-			return fmt.Errorf("invalid interval_sec %q", v)
-		}
-		c.Quota.IntervalSec = sec
-		return nil
 	case "quota.db_dir", "db_dir", "data_dir", "quota.data_dir":
 		c.Quota.DbDir = v
-		return nil
-	case "quota.durable_dir":
-		c.Quota.DurableDir = v
 		return nil
 	case "quota.session_roots":
 		c.Quota.SessionRoots = filepath.SplitList(v)

@@ -47,7 +47,7 @@ func TestSourceHomesFollowsCollectorRoots(t *testing.T) {
 		if h.Path == filepath.Join(root, ".pi") {
 			hasPi = true
 		}
-		if h.Issue == "missing_default_root" && h.Label == "collector/"+missing {
+		if h.Issue == "source_failure" && h.Explicit && h.Label == "collector/"+missing {
 			hasMissing = true
 		}
 	}
