@@ -89,3 +89,15 @@ func TestModelsConstants(t *testing.T) {
 		t.Fatalf("MinOutputTokens = %d, want the PD floor 1000", MinOutputTokens)
 	}
 }
+
+func TestS11Constants(t *testing.T) {
+	if QueueStallTTFT != 60*time.Second {
+		t.Fatalf("QueueStallTTFT = %v, want 60s", QueueStallTTFT)
+	}
+	if QueueStallTTFTMS != 60_000 {
+		t.Fatalf("QueueStallTTFTMS = %v, want 60000", QueueStallTTFTMS)
+	}
+	if DecodeCollapseRatio != 0.5 {
+		t.Fatalf("DecodeCollapseRatio = %v, want 0.5", DecodeCollapseRatio)
+	}
+}

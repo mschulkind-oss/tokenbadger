@@ -210,6 +210,11 @@ func SessionDetail(res local.Result, f Filter, key, grain string, card *pricing.
 		UnattributedLanes: unattributed,
 		WorkflowRuns:      sessionRuns(res, f, key, card, subs),
 	}
+	for _, r := range out.Requests {
+		if r.QueueStall {
+			out.QueueStalls++
+		}
+	}
 	out.matched = len(rows)
 	return out, nil
 }
@@ -230,6 +235,7 @@ type SessionPayload struct {
 	Lanes             []SessionLane `json:"lanes"`
 	UnattributedLanes []SessionLane `json:"unattributed_lanes"`
 	WorkflowRuns      []SessionRun  `json:"workflow_runs"`
+	QueueStalls       int           `json:"queue_stalls,omitempty"`
 
 	matched int
 }
@@ -257,8 +263,13 @@ type RequestRow struct {
 	Model          string   `json:"model"`
 	Provider       string   `json:"provider"`
 	Tokens         *int64   `json:"tokens"`
+	PromptTokens   *int64   `json:"prompt_tokens,omitempty"`
 	CacheRead      *int64   `json:"cache_read"`
 	CompletedMS    *float64 `json:"completed_ms"`
+	TTFTMS         *float64 `json:"ttft_ms,omitempty"`
+	DecodeMS       *float64 `json:"decode_ms,omitempty"`
+	DecodeRateTokS *float64 `json:"decode_rate_tok_s,omitempty"`
+	QueueStall     bool     `json:"queue_stall,omitempty"`
 	Grain          string   `json:"grain"`
 	TimingNAReason string   `json:"timing_na_reason,omitempty"`
 }
@@ -380,13 +391,29 @@ func requestRows(rows []local.Observation, grain string) []RequestRow {
 			continue
 		}
 		row := RequestRow{
-			Time:        o.Time.UTC().Format(time.RFC3339),
-			Model:       o.Model,
-			Provider:    o.Provider,
-			Tokens:      o.Tokens.Total.Value,
-			CacheRead:   o.Tokens.CacheRead.Value,
-			CompletedMS: requestCompletedMS(o),
-			Grain:       o.Grain,
+			Time:         o.Time.UTC().Format(time.RFC3339),
+			Model:        o.Model,
+			Provider:     o.Provider,
+			Tokens:       o.Tokens.Total.Value,
+			PromptTokens: requestPromptTokens(o.Tokens),
+			CacheRead:    o.Tokens.CacheRead.Value,
+			CompletedMS:  requestCompletedMS(o),
+			Grain:        o.Grain,
+		}
+		ttft, decode := obsTTFTAndDecode(o)
+		row.TTFTMS = ttft
+		if decode != nil {
+			row.DecodeMS = decode
+		} else if row.CompletedMS != nil && ttft != nil && *row.CompletedMS >= *ttft {
+			d := *row.CompletedMS - *ttft
+			row.DecodeMS = &d
+		}
+		if row.DecodeMS != nil && *row.DecodeMS > 0 && o.Tokens.Output.Value != nil && *o.Tokens.Output.Value > 0 {
+			rate := float64(*o.Tokens.Output.Value) / (*row.DecodeMS / 1000.0)
+			row.DecodeRateTokS = &rate
+		}
+		if row.TTFTMS != nil && *row.TTFTMS > QueueStallTTFTMS {
+			row.QueueStall = true
 		}
 		if row.CompletedMS == nil {
 			row.TimingNAReason = TimingNAGrain
@@ -416,6 +443,18 @@ func requestCompletedMS(o local.Observation) *float64 {
 	}
 	if o.Performance != nil {
 		return o.Performance.TurnMS
+	}
+	return nil
+}
+
+func requestPromptTokens(t local.Tokens) *int64 {
+	if t.Input.Value != nil && t.CacheRead.Value != nil && t.CacheWrite.Value != nil {
+		p := *t.Input.Value + *t.CacheRead.Value + *t.CacheWrite.Value
+		return &p
+	}
+	if t.Total.Value != nil && t.Output.Value != nil && *t.Total.Value >= *t.Output.Value {
+		p := *t.Total.Value - *t.Output.Value
+		return &p
 	}
 	return nil
 }

@@ -162,6 +162,7 @@ func buildModels(res local.Result, scope uistate.Scope, since, asOf time.Time, g
 	// cannot spell a different URL for the same payload.
 	reportScope := reportScopeOf(scope, resolved.Since, resolved.AsOf)
 	inputs.Speed = aggregate.ModelSpeed(res, modelsSpeedFilter(scope, resolved, grain), grain)
+	inputs.EndpointHealth = aggregate.EndpointHealth(res, modelsSpeedFilter(scope, resolved, grain), grain)
 	// The assembler's payload does not repeat the speed envelope; the caller
 	// keeps the grain the ledger cells were computed in for the envelope and
 	// the text renderer.

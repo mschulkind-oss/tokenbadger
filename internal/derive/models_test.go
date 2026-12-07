@@ -560,3 +560,38 @@ func TestModelsAssemblerOneGrain(t *testing.T) {
 }
 
 func f64(v float64) *float64 { return &v }
+
+func TestModelsEndpointHealthPassthrough(t *testing.T) {
+	card := streamlakeCard(t)
+	f := briefWindowBounds()
+	res := local.Result{Observations: []local.Observation{
+		row("2026-10-11T17:00:00Z", "alpha", "s1", marketRoute, marketModel, 1000, 100, 0),
+	}}
+	health := EndpointHealthPayload{
+		Grain: "tokstats",
+		Rows: []EndpointHealthRow{{
+			ModelFamily:     "deepseek-floor",
+			Provider:        "deepinfra",
+			Grain:           "tokstats",
+			N:               10,
+			QueueStallCount: 2,
+			TTFTP50MS:       f64(125_000),
+			BaselineTokS:    f64(120),
+			DeepContextTokS: f64(30),
+			DecodeRatio:     f64(0.25),
+			DecodeDegraded:  true,
+		}},
+	}
+	payload := Models(res, f, &card, nil, ModelsInputs{EndpointHealth: health})
+	if payload.EndpointHealth.Grain != "tokstats" || len(payload.EndpointHealth.Rows) != 1 {
+		t.Fatalf("endpoint_health = %+v", payload.EndpointHealth)
+	}
+	if !payload.EndpointHealth.Rows[0].DecodeDegraded || payload.EndpointHealth.Rows[0].QueueStallCount != 2 {
+		t.Fatalf("endpoint_health row = %+v", payload.EndpointHealth.Rows[0])
+	}
+
+	emptyPayload := Models(res, f, &card, nil, ModelsInputs{})
+	if emptyPayload.EndpointHealth.Rows == nil {
+		t.Fatal("endpoint_health.Rows should be non-nil empty slice")
+	}
+}

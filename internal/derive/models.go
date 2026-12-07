@@ -34,6 +34,7 @@ func Models(res local.Result, f Filter, card *pricing.Card, subs []pricing.Subsc
 		BucketWidth:       mix.BucketWidth,
 		Mix:               mix,
 		Ledger:            modelLedger(res, f, card, subs, in.Speed),
+		EndpointHealth:    endpointHealthOf(in.EndpointHealth),
 		Waste:             WasteRanking(res, f, card, subs, in.Sense),
 		Providers:         ProviderChoice(res, f, card, subs, ProviderChoiceInput{Generations: in.Generations, Adherence: in.Adherence, Upstream: in.Upstream, Tags: in.Tags}),
 		WindowCost:        ModelCost{Blended: roll.Blended, Actual: roll.Actual, Shadow: roll.Shadow},
@@ -60,14 +61,15 @@ func Models(res local.Result, f Filter, card *pricing.Card, subs []pricing.Subsc
 // generations log, the tag store and the shipped readiness into these typed
 // values, so this package never reads a file, a store or a report.
 type ModelsInputs struct {
-	Generations []GenerationDay        // provider.ReadGenerationsLog, mapped by the caller
-	Adherence   []ProviderAdherence    // provider.ProviderStats.Adherence, mapped by the caller
-	Upstream    bool                   // a generations log was readable
-	Speed       ModelSpeedPayload      // aggregate.ModelSpeed, passed in (PA-1)
-	Tags        []TagRef               // tags.Current, mapped by the caller (R2's type)
-	Sources     map[string]PanelSource // per-panel CLI/endpoint pairs, built by the caller
-	Readiness   ShippedReadiness       // report.CaptureReadiness, mapped by the caller
-	Sense       string                 // waste ranking sense: shadow (default) or actual
+	Generations    []GenerationDay        // provider.ReadGenerationsLog, mapped by the caller
+	Adherence      []ProviderAdherence    // provider.ProviderStats.Adherence, mapped by the caller
+	Upstream       bool                   // a generations log was readable
+	Speed          ModelSpeedPayload      // aggregate.ModelSpeed, passed in (PA-1)
+	EndpointHealth EndpointHealthPayload  // aggregate.EndpointHealth, passed in (S11)
+	Tags           []TagRef               // tags.Current, mapped by the caller (R2's type)
+	Sources        map[string]PanelSource // per-panel CLI/endpoint pairs, built by the caller
+	Readiness      ShippedReadiness       // report.CaptureReadiness, mapped by the caller
+	Sense          string                 // waste ranking sense: shadow (default) or actual
 }
 
 // PanelSource is serve.AgentLink's two strings. derive cannot import serve
@@ -83,6 +85,7 @@ type ModelsPayload struct {
 	BucketWidth       string                 `json:"bucket_width"`
 	Mix               MixPayload             `json:"mix"`
 	Ledger            []ModelRow             `json:"ledger"`
+	EndpointHealth    EndpointHealthPayload  `json:"endpoint_health"`
 	Waste             WastePayload           `json:"waste"`
 	Providers         ProviderPayload        `json:"providers"`
 	Readiness         ReadinessPayload       `json:"readiness"`
@@ -745,6 +748,66 @@ type ModelSpeedRow struct {
 	InsufficientN   bool     `json:"insufficient_n"`
 	Caveat          string   `json:"caveat,omitempty"`
 	ThinkingKnown   bool     `json:"thinking_known"`
+}
+
+// ---------------------------------------------------------------------------
+// S11: per-endpoint health & degradation breakdown (filled by aggregate.EndpointHealth)
+
+// EndpointHealthPayload is the per-endpoint health and degradation breakdown
+// within ONE named grain (never pooled): separating TTFT queue stalls
+// (> QueueStallTTFTMS) from decode bandwidth degradation under prompt
+// context depth (consuming aggregate.BuildTTFTDecomposition and
+// aggregate.BuildContextEffect).
+type EndpointHealthPayload struct {
+	Grain       string              `json:"grain"`
+	Populations []GrainPopulation   `json:"populations,omitempty"`
+	Status      string              `json:"status,omitempty"`
+	Reason      string              `json:"reason,omitempty"`
+	Caveat      string              `json:"caveat,omitempty"`
+	Rows        []EndpointHealthRow `json:"rows"`
+}
+
+// EndpointHealthRow is one model_family x provider cell's health, queue-stall,
+// and context-depth decode degradation metrics on a single named grain.
+type EndpointHealthRow struct {
+	ModelFamily          string               `json:"model_family"`
+	Provider             string               `json:"provider"`
+	Grain                string               `json:"grain"`
+	Boundary             string               `json:"boundary,omitempty"`
+	N                    int                  `json:"n"`
+	NTimed               int                  `json:"n_timed"`
+	NSuccess             int                  `json:"n_success"`
+	UptimePct            *float64             `json:"uptime_pct"`
+	QueueStallCount      int                  `json:"queue_stall_count"`
+	QueueStallPct        *float64             `json:"queue_stall_pct"`
+	TTFTP50MS            *float64             `json:"ttft_p50_ms"`
+	TTFTP90MS            *float64             `json:"ttft_p90_ms"`
+	TTFTMaxMS            *float64             `json:"ttft_max_ms"`
+	DecodeGenMSPerTokP50 *float64             `json:"decode_gen_ms_per_tok_p50"`
+	BaselineTokS         *float64             `json:"baseline_tok_s"`
+	DeepContextTokS      *float64             `json:"deep_context_tok_s"`
+	DeepContextBin       string               `json:"deep_context_bin,omitempty"`
+	DecodeRatio          *float64             `json:"decode_ratio"`
+	DecodeDegraded       bool                 `json:"decode_degraded"`
+	SpearmanRho          *float64             `json:"spearman_rho,omitempty"`
+	ContextBins          []EndpointContextBin `json:"context_bins,omitempty"`
+	InsufficientN        bool                 `json:"insufficient_n"`
+}
+
+// EndpointContextBin is one context-depth bin's median output tok/s for an
+// endpoint cell.
+type EndpointContextBin struct {
+	Bin           string   `json:"bin"`
+	N             int      `json:"n"`
+	OutputTokSP50 *float64 `json:"output_tok_s_p50"`
+	InsufficientN bool     `json:"insufficient_n"`
+}
+
+func endpointHealthOf(in EndpointHealthPayload) EndpointHealthPayload {
+	if in.Rows == nil {
+		in.Rows = []EndpointHealthRow{}
+	}
+	return in
 }
 
 // ---------------------------------------------------------------------------

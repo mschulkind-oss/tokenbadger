@@ -40,6 +40,19 @@ const (
 	// ColdHeavyTopN is PA-4: the design fixes the floor (PD MinOutputTokens)
 	// but not a count; 10 mirrors WasteTopN's page and drill budget.
 	ColdHeavyTopN = 10
+
+	// QueueStallTTFT is PA-provisional: TTFT above 60s indicates a provider
+	// queue stall / failover tail-latency trap rather than normal prefill
+	// (design §6.1, §7.2, Decision Ledger 2026-10-24).
+	QueueStallTTFT = 60 * time.Second
+
+	// QueueStallTTFTMS is QueueStallTTFT in milliseconds for ms-typed metrics.
+	QueueStallTTFTMS = float64(QueueStallTTFT / time.Millisecond)
+
+	// DecodeCollapseRatio is PA-provisional: an output tok/s ratio <= 0.5
+	// (50% or greater drop from baseline short-context p50) flags decode
+	// bandwidth degradation under context depth (design §7.2 S11).
+	DecodeCollapseRatio = 0.5
 )
 
 // GrainDefaultRule names the design's rule, not a grain: the most-populated

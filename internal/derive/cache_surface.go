@@ -20,6 +20,7 @@ func Cache(res local.Result, f Filter, card *pricing.Card, subs []pricing.Subscr
 	rows := additiveRows(res, f)
 	trend := cacheTrendOf(rows, f)
 	flapping := CacheFlapping(rows, f, in)
+	flapping.FailoverTraps = mergeSDKFailoverTraps(flapping.FailoverTraps, res.SDKObservations, f)
 	if len(in.TagSlugs) > 1 {
 		// Differently-tagged regimes are never blended (PA-6): no single
 		// window rate, one aggregate per named tag instead.
@@ -318,25 +319,26 @@ type ColdHeavyPayload struct {
 // first-seen providers and the coldest sessions. Field order is the row
 // order every rendering follows.
 type FlappingPayload struct {
-	SessionsTotal         int64            `json:"sessions_total"`
-	SessionsMultiProvider int64            `json:"sessions_multi_provider"`
-	MultiRatioPct         *float64         `json:"multi_ratio_pct"`
-	NullReason            string           `json:"null_reason,omitempty"`
-	SwitchesLowerBound    int64            `json:"switches_lower_bound"`
-	SwitchesPerSession    *float64         `json:"switches_per_session"`
-	SwitchesLabel         string           `json:"switches_label"`
-	SwitchesCaveat        string           `json:"switches_caveat,omitempty"`
-	Precision             string           `json:"precision"`
-	GenerationsAsOf       string           `json:"generations_as_of,omitempty"`
-	EmptySessionCount     int64            `json:"empty_session_count"`
-	DayPrecisionRecords   int64            `json:"day_precision_records"`
-	Omitted               string           `json:"omitted,omitempty"`
-	FirstSeen             []NewProviderRow `json:"first_seen"`
-	ColdHeavy             ColdHeavyPayload `json:"cold_heavy"`
-	PerTag                []TagFlapping    `json:"per_tag,omitempty"`
-	ImpactClaimable       bool             `json:"impact_claimable"`
-	ImpactReason          string           `json:"impact_reason"`
-	CandidatesNote        string           `json:"candidates_note"`
+	SessionsTotal         int64               `json:"sessions_total"`
+	SessionsMultiProvider int64               `json:"sessions_multi_provider"`
+	MultiRatioPct         *float64            `json:"multi_ratio_pct"`
+	NullReason            string              `json:"null_reason,omitempty"`
+	SwitchesLowerBound    int64               `json:"switches_lower_bound"`
+	SwitchesPerSession    *float64            `json:"switches_per_session"`
+	SwitchesLabel         string              `json:"switches_label"`
+	SwitchesCaveat        string              `json:"switches_caveat,omitempty"`
+	Precision             string              `json:"precision"`
+	GenerationsAsOf       string              `json:"generations_as_of,omitempty"`
+	EmptySessionCount     int64               `json:"empty_session_count"`
+	DayPrecisionRecords   int64               `json:"day_precision_records"`
+	Omitted               string              `json:"omitted,omitempty"`
+	FirstSeen             []NewProviderRow    `json:"first_seen"`
+	ColdHeavy             ColdHeavyPayload    `json:"cold_heavy"`
+	FailoverTraps         []FailoverTrapEvent `json:"failover_traps"`
+	PerTag                []TagFlapping       `json:"per_tag,omitempty"`
+	ImpactClaimable       bool                `json:"impact_claimable"`
+	ImpactReason          string              `json:"impact_reason"`
+	CandidatesNote        string              `json:"candidates_note"`
 
 	matched int
 }
@@ -352,7 +354,8 @@ func CacheFlapping(rows []local.Observation, f Filter, in CacheInputs) FlappingP
 		SwitchesLabel: SwitchesLabel, Precision: "day",
 		ImpactClaimable: false, ImpactReason: ImpactReasonNoSessionRoute,
 		CandidatesNote: CandidatesNote, FirstSeen: []NewProviderRow{},
-		matched: len(rows),
+		FailoverTraps: failoverTrapsFromRows(rows),
+		matched:       len(rows),
 	}
 	if !in.Upstream {
 		out.Omitted = CacheOmitGenerationsUnreadable
@@ -573,4 +576,185 @@ func firstKey(set map[string]struct{}) string {
 		return ""
 	}
 	return keys[0]
+}
+
+// EventFailoverTrap is the event type for S11 failover queue-stall traps
+// surfaced on Cache (distinct from provider cache invalidation / flapping).
+const EventFailoverTrap = "failover_trap"
+
+// FailoverTrapEvent surfaces a queue-stall tail-latency trap (TTFT > QueueStallTTFTMS)
+// per named grain, separating queue wait from decode time and noting
+// multi-provider failover sessions (S11).
+type FailoverTrapEvent struct {
+	Type                 string   `json:"type"`
+	Key                  string   `json:"key"`
+	Time                 string   `json:"time"`
+	SessionKey           string   `json:"session_key,omitempty"`
+	Provider             string   `json:"provider"`
+	Model                string   `json:"model"`
+	Grain                string   `json:"grain"`
+	TTFTMS               float64  `json:"ttft_ms"`
+	DecodeMS             *float64 `json:"decode_ms,omitempty"`
+	StallCount           int      `json:"stall_count"`
+	MultiProviderSession bool     `json:"multi_provider_session"`
+	Text                 string   `json:"text"`
+}
+
+type failoverTrapGroup struct {
+	grain      string
+	sessionKey string
+	provider   string
+	model      string
+	maxTTFT    float64
+	decodeMS   *float64
+	latest     time.Time
+	count      int
+	multi      bool
+}
+
+func failoverTrapsFromRows(rows []local.Observation) []FailoverTrapEvent {
+	sessionProviders := map[string]map[string]struct{}{}
+	for _, o := range rows {
+		if o.Session == "" || o.Provider == "" {
+			continue
+		}
+		k := HashedSessionKey(o.Session)
+		if sessionProviders[k] == nil {
+			sessionProviders[k] = map[string]struct{}{}
+		}
+		sessionProviders[k][o.Provider] = struct{}{}
+	}
+	groups := map[string]*failoverTrapGroup{}
+	for _, o := range rows {
+		ttft, decode := obsTTFTAndDecode(o)
+		if ttft == nil || *ttft <= QueueStallTTFTMS {
+			continue
+		}
+		sk := ""
+		multi := false
+		if o.Session != "" {
+			sk = HashedSessionKey(o.Session)
+			multi = len(sessionProviders[sk]) >= 2
+		}
+		recordFailoverTrap(groups, o.Grain, sk, o.Provider, o.Model, o.Time, *ttft, decode, multi)
+	}
+	return finalizeFailoverTraps(groups)
+}
+
+func mergeSDKFailoverTraps(existing []FailoverTrapEvent, sdkRows []local.SDKObservation, f Filter) []FailoverTrapEvent {
+	if len(sdkRows) == 0 {
+		return existing
+	}
+	runProviders := map[string]map[string]struct{}{}
+	for _, x := range sdkRows {
+		if !sdkMatchesFilter(x, f) || x.Disposition == "excluded_conflict" || x.Pairing == "conflict" {
+			continue
+		}
+		if x.RunKey == "" || x.Provider == "" {
+			continue
+		}
+		if runProviders[x.RunKey] == nil {
+			runProviders[x.RunKey] = map[string]struct{}{}
+		}
+		runProviders[x.RunKey][x.Provider] = struct{}{}
+	}
+	groups := map[string]*failoverTrapGroup{}
+	for _, x := range sdkRows {
+		if !sdkMatchesFilter(x, f) || x.Disposition == "excluded_conflict" || x.Pairing == "conflict" {
+			continue
+		}
+		if x.FirstContentMS == nil || *x.FirstContentMS <= QueueStallTTFTMS {
+			continue
+		}
+		var decode *float64
+		if x.CompletedMS != nil && *x.CompletedMS >= *x.FirstContentMS {
+			d := *x.CompletedMS - *x.FirstContentMS
+			decode = &d
+		}
+		sk := ""
+		multi := false
+		if x.RunKey != "" {
+			sk = HashedSessionKey(x.RunKey)
+			multi = len(runProviders[x.RunKey]) >= 2
+		}
+		recordFailoverTrap(groups, "sdk", sk, x.Provider, x.Model, x.Time, *x.FirstContentMS, decode, multi)
+	}
+	if len(groups) == 0 {
+		return existing
+	}
+	merged := append([]FailoverTrapEvent{}, existing...)
+	merged = append(merged, finalizeFailoverTraps(groups)...)
+	sortFailoverTraps(merged)
+	return merged
+}
+
+func recordFailoverTrap(groups map[string]*failoverTrapGroup, grain, sessionKey, provider, model string, t time.Time, ttft float64, decode *float64, multi bool) {
+	k := grain + "\x00" + sessionKey + "\x00" + provider + "\x00" + model
+	g := groups[k]
+	if g == nil {
+		g = &failoverTrapGroup{grain: grain, sessionKey: sessionKey, provider: provider, model: model, multi: multi}
+		groups[k] = g
+	}
+	g.count++
+	if multi {
+		g.multi = true
+	}
+	if t.After(g.latest) {
+		g.latest = t
+	}
+	if ttft >= g.maxTTFT {
+		g.maxTTFT = ttft
+		g.decodeMS = decode
+	}
+}
+
+func finalizeFailoverTraps(groups map[string]*failoverTrapGroup) []FailoverTrapEvent {
+	out := make([]FailoverTrapEvent, 0, len(groups))
+	for _, g := range groups {
+		prov := g.provider
+		if prov == "" {
+			prov = "unknown"
+		}
+		mod := g.model
+		if mod == "" {
+			mod = "unknown"
+		}
+		key := g.grain + "|" + g.provider + "|" + g.model
+		if g.sessionKey != "" {
+			key = g.grain + "|" + g.sessionKey + "|" + g.provider + "|" + g.model
+		}
+		prefix := "Failover queue trap"
+		if g.multi {
+			prefix = "Multi-provider failover queue trap"
+		}
+		out = append(out, FailoverTrapEvent{
+			Type:                 EventFailoverTrap,
+			Key:                  key,
+			Time:                 formatInstant(g.latest),
+			SessionKey:           g.sessionKey,
+			Provider:             g.provider,
+			Model:                g.model,
+			Grain:                g.grain,
+			TTFTMS:               g.maxTTFT,
+			DecodeMS:             g.decodeMS,
+			StallCount:           g.count,
+			MultiProviderSession: g.multi,
+			Text: fmt.Sprintf("%s on %s (%s, grain=%s): TTFT %ss (>%ss) across %d request(s).",
+				prefix, prov, mod, g.grain, trimFloat(g.maxTTFT/1000.0), trimFloat(QueueStallTTFTMS/1000.0), g.count),
+		})
+	}
+	sortFailoverTraps(out)
+	return out
+}
+
+func sortFailoverTraps(rows []FailoverTrapEvent) {
+	sort.SliceStable(rows, func(i, j int) bool {
+		if rows[i].MultiProviderSession != rows[j].MultiProviderSession {
+			return rows[i].MultiProviderSession
+		}
+		if rows[i].TTFTMS != rows[j].TTFTMS {
+			return rows[i].TTFTMS > rows[j].TTFTMS
+		}
+		return rows[i].Key < rows[j].Key
+	})
 }

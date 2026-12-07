@@ -847,3 +847,58 @@ func TestBriefNoRawSessionIDs(t *testing.T) {
 		t.Fatalf("top_sessions = %+v", b.TopSessions)
 	}
 }
+
+func TestBriefQueueStallEvents(t *testing.T) {
+	c := card(t)
+	f := briefWindowBounds()
+	stallObs := row("2026-10-11T17:00:00Z", "alpha", "s-stall", "cloudflare", marketModel, 1000, 500, 0)
+	stallObs.Grain = "tokstats"
+	stallTTFT := 125_000.0
+	e2e := int64(130_000)
+	stallObs.TokStats = &local.TokStats{FirstDeltaMS: &stallTTFT, E2EMS: &e2e}
+
+	normalObs := row("2026-10-11T17:05:00Z", "alpha", "s-ok", "gmicloud", marketModel, 1000, 500, 0)
+	normalObs.Grain = "tokstats"
+	okTTFT := 1_500.0
+	okE2E := int64(6_500)
+	normalObs.TokStats = &local.TokStats{FirstDeltaMS: &okTTFT, E2EMS: &okE2E}
+
+	sdkTTFT := 171_300.0
+	sdkCompleted := 175_000.0
+	res := local.Result{
+		Observations: []local.Observation{stallObs, normalObs},
+		SDKObservations: []local.SDKObservation{
+			{
+				Key:            "sdk-1",
+				RunKey:         "run-1",
+				Repo:           "alpha",
+				Provider:       "cloudflare",
+				Model:          marketModel,
+				Grain:          "sdk_stream_invocation",
+				Outcome:        "success",
+				Time:           briefAt("2026-10-11T17:10:00Z"),
+				FirstContentMS: &sdkTTFT,
+				CompletedMS:    &sdkCompleted,
+			},
+		},
+	}
+
+	b := Brief(res, f, &c, nil, BriefInputs{})
+	var stalls []BriefEvent
+	for _, ev := range b.Events {
+		if ev.Type == EventQueueStall {
+			stalls = append(stalls, ev)
+		}
+	}
+	if len(stalls) != 2 {
+		t.Fatalf("queue_stall events = %d (%+v), want 2 (tokstats and sdk kept separate, normal excluded)", len(stalls), stalls)
+	}
+	for _, ev := range stalls {
+		if ev.TTFTMS == nil || *ev.TTFTMS <= QueueStallTTFTMS {
+			t.Fatalf("queue_stall TTFTMS = %v, want > %v", ev.TTFTMS, QueueStallTTFTMS)
+		}
+		if ev.DecodeMS == nil || *ev.DecodeMS <= 0 {
+			t.Fatalf("queue_stall DecodeMS = %v, want > 0 (separated from TTFT)", ev.DecodeMS)
+		}
+	}
+}

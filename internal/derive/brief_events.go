@@ -14,14 +14,15 @@ import (
 var eventRank = map[string]int{
 	EventCostAnomaly:      0,
 	EventCacheDrop:        1,
-	EventNewProviderFirst: 2,
-	EventMultiProvider:    3,
-	EventTagCreated:       4,
+	EventQueueStall:       2,
+	EventNewProviderFirst: 3,
+	EventMultiProvider:    4,
+	EventTagCreated:       5,
 }
 
 // briefEvents computes the closed taxonomy from the inputs named in the
 // plan and nothing else.
-func briefEvents(b BriefPayload, rows []local.Observation, in BriefInputs, f Filter) []BriefEvent {
+func briefEvents(b BriefPayload, res local.Result, rows []local.Observation, in BriefInputs, f Filter) []BriefEvent {
 	events := []BriefEvent{}
 	windowKey := windowKeyOf(f)
 
@@ -53,6 +54,9 @@ func briefEvents(b BriefPayload, rows []local.Observation, in BriefInputs, f Fil
 			})
 		}
 	}
+
+	// queue_stall: TTFT > QueueStallTTFTMS per named grain (never pooled).
+	events = append(events, queueStallEvents(res, rows, f, in)...)
 
 	// new_provider_first_seen: generations log only, day precision.
 	events = append(events, firstSeenEvents(in, f)...)
@@ -93,6 +97,8 @@ func magnitude(e BriefEvent) float64 {
 		return *e.Multiple
 	case e.DropPoints != nil:
 		return *e.DropPoints
+	case e.TTFTMS != nil && QueueStallTTFTMS > 0:
+		return *e.TTFTMS / QueueStallTTFTMS
 	}
 	return 0
 }
@@ -292,4 +298,173 @@ func scopeLabel(f Filter, in BriefInputs) string {
 		return in.TagSlugs[0]
 	}
 	return "Window"
+}
+
+type stallGroup struct {
+	grain      string
+	provider   string
+	model      string
+	maxTTFT    float64
+	decodeMS   *float64
+	latest     time.Time
+	count      int
+	sessionKey string
+}
+
+// queueStallEvents emits one queue_stall event per (grain, provider, model)
+// that exceeds QueueStallTTFTMS, keeping each timing grain strictly separate.
+func queueStallEvents(res local.Result, rows []local.Observation, f Filter, in BriefInputs) []BriefEvent {
+	groups := map[string]*stallGroup{}
+	record := func(grain, provider, model string, t time.Time, ttft float64, decode *float64, rawSession string) {
+		if ttft <= QueueStallTTFTMS {
+			return
+		}
+		k := grain + "\x00" + provider + "\x00" + model
+		g := groups[k]
+		if g == nil {
+			g = &stallGroup{grain: grain, provider: provider, model: model}
+			groups[k] = g
+		}
+		g.count++
+		if t.After(g.latest) {
+			g.latest = t
+		}
+		if ttft >= g.maxTTFT {
+			g.maxTTFT = ttft
+			g.decodeMS = decode
+			if rawSession != "" {
+				g.sessionKey = HashedSessionKey(rawSession)
+			}
+		}
+	}
+
+	for _, o := range rows {
+		ttft, decode := obsTTFTAndDecode(o)
+		if ttft == nil {
+			continue
+		}
+		record(o.Grain, o.Provider, o.Model, o.Time, *ttft, decode, o.Session)
+	}
+	for _, x := range res.SDKObservations {
+		if !sdkMatchesFilter(x, f) || x.Disposition == "excluded_conflict" || x.Pairing == "conflict" {
+			continue
+		}
+		if x.FirstContentMS == nil || *x.FirstContentMS < 0 {
+			continue
+		}
+		var decode *float64
+		if x.CompletedMS != nil && *x.CompletedMS >= *x.FirstContentMS {
+			d := *x.CompletedMS - *x.FirstContentMS
+			decode = &d
+		}
+		record("sdk", x.Provider, x.Model, x.Time, *x.FirstContentMS, decode, x.RunKey)
+	}
+
+	if len(groups) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(groups))
+	for k := range groups {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	out := make([]BriefEvent, 0, len(keys))
+	for _, k := range keys {
+		g := groups[k]
+		ttft := g.maxTTFT
+		prov := g.provider
+		if prov == "" {
+			prov = "unknown"
+		}
+		mod := g.model
+		if mod == "" {
+			mod = "unknown"
+		}
+		out = append(out, BriefEvent{
+			Type:       EventQueueStall,
+			Key:        g.grain + "|" + g.provider + "|" + g.model,
+			Time:       formatInstant(g.latest),
+			Source:     SourceTimingObservations,
+			TTFTMS:     &ttft,
+			DecodeMS:   g.decodeMS,
+			StallCount: g.count,
+			Grain:      g.grain,
+			Provider:   g.provider,
+			Model:      g.model,
+			SessionKey: g.sessionKey,
+			Text: fmt.Sprintf("%s (%s, grain=%s) queue stall: TTFT %ss (>%ss) across %d request(s).",
+				prov, mod, g.grain, trimFloat(ttft/1000.0), trimFloat(QueueStallTTFTMS/1000.0), g.count),
+			Link: briefLink("cache", f, f.Since, f.AsOf, in.TagSlugs),
+		})
+	}
+	return out
+}
+
+func obsTTFTAndDecode(o local.Observation) (ttftMS *float64, decodeMS *float64) {
+	var completed *float64
+	switch o.Grain {
+	case "tokstats":
+		if o.TokStats == nil || o.TokStats.FirstDeltaInvalid {
+			return nil, nil
+		}
+		if o.TokStats.FirstDeltaMS != nil && *o.TokStats.FirstDeltaMS >= 0 {
+			v := *o.TokStats.FirstDeltaMS
+			ttftMS = &v
+		}
+		if o.TokStats.E2EMS != nil && *o.TokStats.E2EMS > 0 {
+			v := float64(*o.TokStats.E2EMS)
+			completed = &v
+		} else if o.TokStats.DurationMS != nil && *o.TokStats.DurationMS > 0 {
+			v := float64(*o.TokStats.DurationMS)
+			completed = &v
+		}
+	case "legacy_tokrate":
+		if o.Performance == nil {
+			return nil, nil
+		}
+		if o.Performance.TTFTMS != nil && *o.Performance.TTFTMS >= 0 {
+			v := *o.Performance.TTFTMS
+			ttftMS = &v
+		}
+		if o.Performance.TurnMS != nil && *o.Performance.TurnMS > 0 {
+			v := *o.Performance.TurnMS
+			completed = &v
+		} else if o.Performance.AnchoredBy == "turn_start" && o.Performance.TurnStartedAt != nil && o.Performance.EndedAt != nil && *o.Performance.EndedAt > *o.Performance.TurnStartedAt {
+			v := float64(*o.Performance.EndedAt - *o.Performance.TurnStartedAt)
+			completed = &v
+		}
+	default:
+		return nil, nil
+	}
+	if ttftMS != nil && completed != nil && *completed >= *ttftMS {
+		d := *completed - *ttftMS
+		decodeMS = &d
+	}
+	return ttftMS, decodeMS
+}
+
+func sdkMatchesFilter(x local.SDKObservation, f Filter) bool {
+	if !f.Since.IsZero() && x.Time.Before(f.Since) {
+		return false
+	}
+	if !f.AsOf.IsZero() && x.Time.After(f.AsOf) {
+		return false
+	}
+	if !f.TagSince.IsZero() && x.Time.Before(f.TagSince) {
+		return false
+	}
+	if !f.TagUntil.IsZero() && x.Time.After(f.TagUntil) {
+		return false
+	}
+	if len(f.Projects) > 0 && !contains(f.Projects, x.Repo) {
+		return false
+	}
+	if len(f.Models) > 0 && !contains(f.Models, x.Model) {
+		return false
+	}
+	if len(f.Providers) > 0 && !contains(f.Providers, x.Provider) {
+		return false
+	}
+	return true
 }

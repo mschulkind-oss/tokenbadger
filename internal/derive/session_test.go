@@ -355,3 +355,48 @@ func TestSessionDetailUnknownKey(t *testing.T) {
 		t.Fatalf("out-of-window key err = %v, want %v", err, ErrUnknownSession)
 	}
 }
+
+func TestSessionDetailTTFTVsDecode(t *testing.T) {
+	c := card(t)
+	stallObs := row("2026-10-10T01:00:00Z", "alpha", "sess-vitals", "cloudflare", marketModel, 10_000, 500, 0)
+	stallObs.Grain = "tokstats"
+	stallTTFT := 125_000.0
+	stallDur := int64(130_000)
+	stallObs.TokStats = &local.TokStats{FirstDeltaMS: &stallTTFT, DurationMS: &stallDur}
+
+	fastObs := row("2026-10-10T01:05:00Z", "alpha", "sess-vitals", "gmicloud", marketModel, 1_000, 500, 0)
+	fastObs.Grain = "tokstats"
+	fastTTFT := 500.0
+	fastDur := int64(5_500)
+	fastObs.TokStats = &local.TokStats{FirstDeltaMS: &fastTTFT, DurationMS: &fastDur}
+
+	// A row on a different grain ("core") is excluded when grain="tokstats".
+	otherGrain := row("2026-10-10T01:06:00Z", "alpha", "sess-vitals", "gmicloud", marketModel, 1_000, 100, 0)
+	otherGrain.Grain = "core"
+
+	res := local.Result{Observations: []local.Observation{stallObs, fastObs, otherGrain}}
+	got, err := SessionDetail(res, coordWindow(), SessionKey("sess-vitals"), "tokstats", &c, nil)
+	if err != nil {
+		t.Fatalf("SessionDetail err = %v", err)
+	}
+	if got.QueueStalls != 1 {
+		t.Fatalf("QueueStalls = %d, want 1", got.QueueStalls)
+	}
+	if len(got.Requests) != 2 {
+		t.Fatalf("requests = %d, want 2 (tokstats only, never pooled with core)", len(got.Requests))
+	}
+	req0 := got.Requests[0]
+	if !req0.QueueStall || req0.TTFTMS == nil || *req0.TTFTMS != 125_000.0 {
+		t.Fatalf("req0 = %+v, want QueueStall=true and TTFTMS=125000", req0)
+	}
+	if req0.DecodeMS == nil || *req0.DecodeMS != 5_000.0 {
+		t.Fatalf("req0.DecodeMS = %v, want 5000", req0.DecodeMS)
+	}
+	if req0.DecodeRateTokS == nil || *req0.DecodeRateTokS != 100.0 {
+		t.Fatalf("req0.DecodeRateTokS = %v, want 100.0 (500 tok / 5s)", req0.DecodeRateTokS)
+	}
+	req1 := got.Requests[1]
+	if req1.QueueStall {
+		t.Fatalf("req1.QueueStall = true, want false")
+	}
+}

@@ -97,7 +97,7 @@ func Brief(res local.Result, f Filter, card *pricing.Card, subs []pricing.Subscr
 	out.PeakConcurrency, out.SessionsWithoutInterval = peakConcurrency(rows, f)
 	out.SessionsWithoutProvider = sessionsWithoutProvider(rows)
 
-	out.Events = briefEvents(out, rows, in, f)
+	out.Events = briefEvents(out, res, rows, in, f)
 	out.EventsOmitted = eventOmissions(rows, in)
 	return out
 }
@@ -146,6 +146,7 @@ const SessionIntervalSource = "session_intervals_v1"
 const (
 	EventCostAnomaly      = "cost_anomaly"
 	EventCacheDrop        = "cache_drop"
+	EventQueueStall       = "queue_stall"
 	EventNewProviderFirst = "new_provider_first_seen"
 	EventMultiProvider    = "multi_provider_session"
 	EventTagCreated       = "tag_created"
@@ -156,6 +157,7 @@ const (
 	SourceWindowRollup         = "window_rollup"
 	SourceGenerationsLogDay    = "generations_log_day"
 	SourceObservationsProvider = "observations_provider"
+	SourceTimingObservations   = "timing_observations"
 	SourceTagStore             = "tag_store"
 )
 
@@ -281,6 +283,10 @@ type BriefEvent struct {
 	Link         string   `json:"link"`
 	Multiple     *float64 `json:"multiple,omitempty"`
 	DropPoints   *float64 `json:"drop_points,omitempty"`
+	TTFTMS       *float64 `json:"ttft_ms,omitempty"`
+	DecodeMS     *float64 `json:"decode_ms,omitempty"`
+	StallCount   int      `json:"stall_count,omitempty"`
+	Grain        string   `json:"grain,omitempty"`
 	Provider     string   `json:"provider,omitempty"`
 	Model        string   `json:"model,omitempty"`
 	SessionKey   string   `json:"session_key,omitempty"`

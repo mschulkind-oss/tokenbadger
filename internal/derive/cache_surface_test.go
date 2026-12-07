@@ -385,3 +385,48 @@ func TestCacheSavingsCountsUnknownRegimeRows(t *testing.T) {
 		t.Fatalf("excluded_models = %v, want [mystery-model]", got.ExcludedModels)
 	}
 }
+
+func TestCacheFailoverTraps(t *testing.T) {
+	diObs := row("2026-10-10T01:00:00Z", "alpha", "s-failover", "deepinfra", marketModel, 1000, 500, 0)
+	diObs.Grain = "tokstats"
+	okTTFT := 1_200.0
+	okE2E := int64(5_000)
+	diObs.TokStats = &local.TokStats{FirstDeltaMS: &okTTFT, E2EMS: &okE2E}
+
+	cfObs := row("2026-10-10T01:05:00Z", "alpha", "s-failover", "cloudflare", marketModel, 1000, 500, 0)
+	cfObs.Grain = "tokstats"
+	stallTTFT := 140_000.0
+	stallE2E := int64(145_000)
+	cfObs.TokStats = &local.TokStats{FirstDeltaMS: &stallTTFT, E2EMS: &stallE2E}
+
+	sdkTTFT := 95_000.0
+	sdkCompleted := 100_000.0
+	res := local.Result{
+		Observations: []local.Observation{diObs, cfObs},
+		SDKObservations: []local.SDKObservation{
+			{
+				Key:            "sdk-trap",
+				RunKey:         "run-trap",
+				Repo:           "alpha",
+				Provider:       "cloudflare",
+				Model:          marketModel,
+				Outcome:        "success",
+				Time:           briefAt("2026-10-10T01:10:00Z"),
+				FirstContentMS: &sdkTTFT,
+				CompletedMS:    &sdkCompleted,
+			},
+		},
+	}
+	c := streamlakeCard(t)
+	got := Cache(res, cacheWindow(), &c, nil, CacheInputs{Upstream: true})
+	if len(got.Flapping.FailoverTraps) != 2 {
+		t.Fatalf("failover_traps = %d (%+v), want 2 (tokstats + sdk, never pooled)", len(got.Flapping.FailoverTraps), got.Flapping.FailoverTraps)
+	}
+	first := got.Flapping.FailoverTraps[0]
+	if first.Type != EventFailoverTrap || !first.MultiProviderSession {
+		t.Fatalf("first trap = %+v, want failover_trap with MultiProviderSession=true", first)
+	}
+	if first.TTFTMS != 140_000.0 || first.DecodeMS == nil || *first.DecodeMS != 5_000.0 {
+		t.Fatalf("first trap timing = ttft %v decode %v, want 140000 / 5000", first.TTFTMS, first.DecodeMS)
+	}
+}
