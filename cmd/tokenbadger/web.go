@@ -20,17 +20,20 @@ import (
 
 	"github.com/mschulkind-oss/tokenbadger/cmd/tokenbadger/web"
 	"github.com/mschulkind-oss/tokenbadger/internal/config"
+	"github.com/mschulkind-oss/tokenbadger/internal/derive"
+	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/quota"
 	"github.com/mschulkind-oss/tokenbadger/internal/tags"
 )
 
 // WebServerOptions configures the read-only HTTP server dependencies.
 type WebServerOptions struct {
-	Host         string
-	Port         int
-	Registry     *quota.Registry
-	SessionCache *quota.SessionCache
-	Hub          *DeltaHub
+	Host          string
+	Port          int
+	Registry      *quota.Registry
+	SnapshotCache *exploreSnapshotCache
+	Observations  []local.Observation
+	Hub           *DeltaHub
 	// StaticDir serves dashboard assets from a disk directory instead of
 	// the embedded bundle (just dev live-reload). Empty means embedded.
 	StaticDir string
@@ -421,16 +424,22 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 		durableDir = reg.DurableDir()
 	}
 	edgesPath := filepath.Join(durableDir, "quota_edges.jsonl")
-	sessionIdx := opts.SessionCache
-	if sessionIdx == nil {
-		sessionIdx, _ = quota.NewSessionCache("")
+	snapshotCache := opts.SnapshotCache
+	if snapshotCache == nil {
+		snapshotCache = newExploreSnapshotCache(durableDir)
+		if opts.Observations != nil {
+			obs := opts.Observations
+			snapshotCache.scan = func(string) local.Result {
+				return local.Result{Observations: obs}
+			}
+		}
 	}
 
 	hub := opts.Hub
 	if hub == nil {
 		hub = NewDeltaHub(DeltaHubOptions{
 			Registry:         reg,
-			SessionCache:     sessionIdx,
+			SnapshotCache:    snapshotCache,
 			DurableDir:       durableDir,
 			WatchIntervalSec: opts.WatchIntervalSec,
 		})
@@ -516,7 +525,7 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 
 		lookup := loadEdgeAttributionLookup(edgeAttributionPath)
 		attachReconstructedAttribution(edges, lookup)
-		report := quota.CorrelateEmpirical(edges, planFilter)
+		report := derive.CorrelateEmpirical(edges, planFilter)
 		_ = json.NewEncoder(w).Encode(report)
 	})
 
@@ -549,12 +558,12 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 					return
 				}
 			}
-			edges = quota.FilterEdgesByWindow(edges, since, until)
+			edges = derive.FilterEdgesByWindow(edges, since, until)
 		}
 
 		lookup := loadEdgeAttributionLookup(edgeAttributionPath)
 		attachReconstructedAttribution(edges, lookup)
-		report := quota.RunRegressionAnalysis(edges, planFilter)
+		report := derive.RunRegressionAnalysis(edges, planFilter)
 		_ = json.NewEncoder(w).Encode(report)
 	})
 
@@ -568,7 +577,8 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 		}
 		modelFilter := r.URL.Query().Get("model")
 
-		summary := quota.AnalyzeCacheLifetimes(sessionIdx, vendorFilter, modelFilter)
+		res, _ := snapshotCache.getWithTime()
+		summary := derive.AnalyzeCacheLifetimes(res.Observations, vendorFilter, modelFilter)
 		_ = json.NewEncoder(w).Encode(summary)
 	})
 
@@ -581,7 +591,7 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 		roleFilter := query.Get("role")
 		sinceStr := query.Get("since")
 
-		q := quota.QueryFilter{
+		q := legacyQueryFilter{
 			Repo: repoFilter,
 			Role: roleFilter,
 		}
@@ -591,7 +601,8 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 			}
 		}
 
-		summary := sessionIdx.Summarize(q)
+		res, _ := snapshotCache.getWithTime()
+		summary := summarizeObservations(res.Observations, q)
 		_ = json.NewEncoder(w).Encode(summary)
 	})
 
@@ -600,7 +611,7 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 
 		query := r.URL.Query()
-		q := quota.QueryFilter{
+		q := legacyQueryFilter{
 			Repo:     query.Get("repo"),
 			Role:     query.Get("role"),
 			Provider: query.Get("provider"),
@@ -612,7 +623,8 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 			}
 		}
 
-		result := sessionIdx.Query(q)
+		res, _ := snapshotCache.getWithTime()
+		result := queryObservations(res.Observations, q)
 		_ = json.NewEncoder(w).Encode(result)
 	})
 
@@ -635,7 +647,19 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 			return !exactOnly && strings.Contains(have, repoTarget)
 		}
 
-		allFiles := sessionIdx.Files()
+		bySession := make(map[string][]local.Observation)
+		snapRes, _ := snapshotCache.getWithTime()
+		for _, o := range snapRes.Observations {
+			if !repoMatch(o.Repo) {
+				continue
+			}
+			key := o.Session
+			if key == "" {
+				key = o.Source
+			}
+			bySession[key] = append(bySession[key], o)
+		}
+
 		res := RepoDetailResponse{
 			Repo:     repoTarget,
 			ByRole:   map[string]int{"coordinator": 0, "worker": 0},
@@ -646,19 +670,8 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 		modelMap := make(map[string]*RepoModelStats)
 		var sessionItems []RepoSessionItem
 
-		for path, meta := range allFiles {
-			if meta == nil || len(meta.Turns) == 0 {
-				continue
-			}
-
-			matches := false
-			for _, t := range meta.Turns {
-				if repoMatch(t.Repo) {
-					matches = true
-					break
-				}
-			}
-			if !matches {
+		for sessKey, turns := range bySession {
+			if len(turns) == 0 {
 				continue
 			}
 
@@ -670,42 +683,43 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 			sessRoles := make(map[string]struct{})
 			var lastTurnTime time.Time
 
-			for _, t := range meta.Turns {
-				if !repoMatch(t.Repo) {
-					continue
-				}
+			for _, o := range turns {
+				in := legacyTok(o.Tokens.Input)
+				out := legacyTok(o.Tokens.Output)
+				cr := legacyTok(o.Tokens.CacheRead)
+				cost := legacyObsCost(o)
 
 				res.TotalTurns++
-				toks := t.Input + t.Output + t.CacheRead
+				toks := in + out + cr
 				res.TotalTokens += toks
-				res.CacheReadTokens += t.CacheRead
+				res.CacheReadTokens += cr
 
 				sessTurns++
 				sessTokens += toks
-				sessCost += t.Cost
+				sessCost += cost
 
-				if t.Role != "" {
-					res.ByRole[t.Role]++
-					sessRoles[t.Role] = struct{}{}
+				if o.Agent != "" {
+					res.ByRole[o.Agent]++
+					sessRoles[o.Agent] = struct{}{}
 				}
-				if t.Model != "" {
-					sessModels[t.Model] = struct{}{}
-					mKey := t.Provider + "/" + t.Model
+				if o.Model != "" {
+					sessModels[o.Model] = struct{}{}
+					mKey := o.Provider + "/" + o.Model
 					mStats, exists := modelMap[mKey]
 					if !exists {
 						mStats = &RepoModelStats{
-							Model:    t.Model,
-							Provider: t.Provider,
+							Model:    o.Model,
+							Provider: o.Provider,
 						}
 						modelMap[mKey] = mStats
 					}
 					mStats.Turns++
 					mStats.Tokens += toks
-					mStats.Cost += t.Cost
+					mStats.Cost += cost
 				}
 
-				if t.Timestamp.After(lastTurnTime) {
-					lastTurnTime = t.Timestamp
+				if o.Time.After(lastTurnTime) {
+					lastTurnTime = o.Time
 				}
 			}
 
@@ -722,11 +736,11 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 				}
 				sort.Strings(rList)
 
-				base := filepath.Base(path)
+				base := filepath.Base(sessKey)
 				id := strings.TrimSuffix(base, filepath.Ext(base))
 
 				sessionItems = append(sessionItems, RepoSessionItem{
-					Path:        path,
+					Path:        sessKey,
 					ID:          id,
 					LastTurn:    lastTurnTime.Format(time.RFC3339),
 					Turns:       sessTurns,
@@ -764,7 +778,7 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 	mux.HandleFunc("/api/v1/sessions/time-breakdown", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		query := r.URL.Query()
-		q := quota.TimeBreakdownFilter{
+		q := legacyTimeBreakdownFilter{
 			Granularity: query.Get("granularity"),
 			Repo:        query.Get("repo"),
 			Model:       query.Get("model"),
@@ -787,7 +801,8 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 			}
 		}
 
-		resp := sessionIdx.TimeBreakdown(q)
+		snapRes, _ := snapshotCache.getWithTime()
+		resp := timeBreakdownObservations(snapRes.Observations, q)
 		_ = json.NewEncoder(w).Encode(resp)
 	})
 
@@ -800,30 +815,28 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 			http.Error(w, `{"error":"missing period parameter"}`, http.StatusBadRequest)
 			return
 		}
-		q := quota.TimeBreakdownFilter{
+		q := legacyTimeBreakdownFilter{
 			Granularity: query.Get("granularity"),
 			Repo:        query.Get("repo"),
 			Model:       query.Get("model"),
 			ModelType:   query.Get("model_type"),
 			Provider:    query.Get("provider"),
 		}
-		resp := sessionIdx.TimeIncrementDetail(period, q)
+		snapRes, _ := snapshotCache.getWithTime()
+		resp := timeIncrementDetailObservations(snapRes.Observations, period, q)
 		_ = json.NewEncoder(w).Encode(resp)
 	})
 
 	// GET /api/v1/quota/sources (Historical inference sources browser)
 	mux.HandleFunc("/api/v1/quota/sources", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		resp := buildInferenceSourcesResponse(sessionIdx, reg)
+		snapRes, _ := snapshotCache.getWithTime()
+		resp := buildInferenceSourcesResponse(snapRes.Observations, reg)
 		_ = json.NewEncoder(w).Encode(resp)
 	})
 
 	// Explore drilldown on the shared aggregation core (S3):
 	// W1/W2/W3 breakdown + W4 insights. Handlers live in explore.go.
-	// One snapshot cache (and one background scan) serves both Explore
-	// and Performance: they read the same local.Result, and duplicate
-	// warmers doubled the multi-minute cold build on first view.
-	snapshotCache := newExploreSnapshotCache(reg.DurableDir())
 	tagsPath := tagsReadPath(opts.TagsPath, reg.DurableDir())
 	registerExploreRoutes(mux, snapshotCache, tagsPath)
 	registerPerformanceRoutes(mux, snapshotCache, reg.DurableDir(), tagsPath)
@@ -918,11 +931,6 @@ func runWeb(args []string, out, diag io.Writer) int {
 		fmt.Fprintf(diag, "warning: registry init: %v\n", err)
 	}
 
-	sessionIdx, err := quota.NewSessionCache("")
-	if err != nil {
-		fmt.Fprintf(diag, "warning: session cache init: %v\n", err)
-	}
-
 	durableDir := ""
 	if reg != nil {
 		durableDir = reg.DurableDir()
@@ -931,9 +939,10 @@ func runWeb(args []string, out, diag io.Writer) int {
 	hubCtx, cancelHub := context.WithCancel(context.Background())
 	defer cancelHub()
 
+	snapshotCache := newExploreSnapshotCache(durableDir)
 	hub := NewDeltaHub(DeltaHubOptions{
 		Registry:            reg,
-		SessionCache:        sessionIdx,
+		SnapshotCache:       snapshotCache,
 		DurableDir:          durableDir,
 		RollupWindow:        500 * time.Millisecond,
 		EdgeAttributionPath: edgeAttributionReadPath(userCfg, durableDir),
@@ -943,13 +952,13 @@ func runWeb(args []string, out, diag io.Writer) int {
 	_ = *noAutoSync // read-only web tier never runs provider autosync
 
 	handler := NewWebHandler(WebServerOptions{
-		Host:         *host,
-		Port:         *port,
-		Registry:     reg,
-		SessionCache: sessionIdx,
-		Hub:          hub,
-		StaticDir:    *staticDir,
-		DevMode:      *devMode,
+		Host:          *host,
+		Port:          *port,
+		Registry:      reg,
+		SnapshotCache: snapshotCache,
+		Hub:           hub,
+		StaticDir:     *staticDir,
+		DevMode:       *devMode,
 		// Config-driven (default <db_dir>/edge_attribution.json) so the
 		// read-time join matches where 'quota backfill' writes the artifact.
 		EdgeAttributionPath: edgeAttributionReadPath(userCfg, durableDir),
@@ -1335,8 +1344,8 @@ func buildEdgesResponse(edgesLogPath, planFilter, stepType string, sinceTime tim
 	return resp, nil
 }
 
-// buildInferenceSourcesResponse compiles all historical and active inference sources across sessions and AI Usage Bar.
-func buildInferenceSourcesResponse(sessionIdx *quota.SessionCache, reg *quota.Registry) InferenceSourcesResponse {
+// buildInferenceSourcesResponse compiles all historical and active inference sources across observations and AI Usage Bar.
+func buildInferenceSourcesResponse(obs []local.Observation, reg *quota.Registry) InferenceSourcesResponse {
 	aiUsageBarCfg, _ := quota.LoadAIUsageBarConfig()
 	sourceMap := make(map[string]*InferenceSourceSummary)
 
@@ -1361,8 +1370,7 @@ func buildInferenceSourcesResponse(sessionIdx *quota.SessionCache, reg *quota.Re
 		}
 	}
 
-	if sessionIdx != nil {
-		allTurns := sessionIdx.AllTurns()
+	if len(obs) > 0 {
 		type srcAccum struct {
 			turns     int
 			input     int64
@@ -1376,38 +1384,34 @@ func buildInferenceSourcesResponse(sessionIdx *quota.SessionCache, reg *quota.Re
 		}
 		accums := make(map[string]*srcAccum)
 
-		for _, st := range allTurns {
-			if st.Turn == nil {
-				continue
-			}
-			t := st.Turn
-			vKey := quota.MapPlanToAIUsageBarVendor(t.Provider, t.Provider)
+		for _, o := range obs {
+			vKey := quota.MapPlanToAIUsageBarVendor(o.Provider, o.Provider)
 			sa, ok := accums[vKey]
 			if !ok {
 				sa = &srcAccum{
 					modelsSet: make(map[string]struct{}),
 					reposSet:  make(map[string]struct{}),
-					firstSeen: t.Timestamp,
-					lastSeen:  t.Timestamp,
+					firstSeen: o.Time,
+					lastSeen:  o.Time,
 				}
 				accums[vKey] = sa
 			}
 			sa.turns++
-			sa.input += t.Input
-			sa.output += t.Output
-			sa.cache += t.CacheRead
-			sa.cost += t.Cost
-			if t.Model != "" {
-				sa.modelsSet[t.Model] = struct{}{}
+			sa.input += legacyTok(o.Tokens.Input)
+			sa.output += legacyTok(o.Tokens.Output)
+			sa.cache += legacyTok(o.Tokens.CacheRead)
+			sa.cost += legacyObsCost(o)
+			if o.Model != "" {
+				sa.modelsSet[o.Model] = struct{}{}
 			}
-			if t.Repo != "" {
-				sa.reposSet[t.Repo] = struct{}{}
+			if o.Repo != "" {
+				sa.reposSet[o.Repo] = struct{}{}
 			}
-			if t.Timestamp.Before(sa.firstSeen) {
-				sa.firstSeen = t.Timestamp
+			if o.Time.Before(sa.firstSeen) {
+				sa.firstSeen = o.Time
 			}
-			if t.Timestamp.After(sa.lastSeen) {
-				sa.lastSeen = t.Timestamp
+			if o.Time.After(sa.lastSeen) {
+				sa.lastSeen = o.Time
 			}
 		}
 

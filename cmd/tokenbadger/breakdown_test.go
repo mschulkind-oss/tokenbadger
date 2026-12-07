@@ -190,40 +190,6 @@ func TestInsightsHelpFormatAndErrors(t *testing.T) {
 	}
 }
 
-func TestSessionCacheQueryJSON(t *testing.T) {
-	var out, diag bytes.Buffer
-	if code := runSessionCache([]string{"query", "--json"}, &out, &diag); code != 0 {
-		t.Fatalf("exit %d: %s", code, diag.String())
-	}
-	var payload struct {
-		SchemaVersion int `json:"schema_version"`
-		Rows          []struct {
-			Repo string `json:"repo"`
-		} `json:"rows"`
-		TotalTurns int `json:"total_turns"`
-	}
-	if err := json.Unmarshal(out.Bytes(), &payload); err != nil {
-		t.Fatalf("query JSON invalid: %v\n%s", err, out.String())
-	}
-	if payload.SchemaVersion != 1 {
-		t.Fatalf("schema: %s", out.String())
-	}
-	out.Reset()
-	diag.Reset()
-	if code := runSessionCache([]string{"query", "--bogus"}, &out, &diag); code != 1 {
-		t.Fatalf("want exit 1 for bad query flag")
-	}
-	_ = out
-	_ = diag
-	var hlp, derr bytes.Buffer
-	if code := runSessionCache([]string{"help"}, &hlp, &derr); code != 0 || !strings.Contains(hlp.String(), "usage: tokenbadger session-cache") {
-		t.Fatalf("session-cache help: %d %q %q", code, hlp.String(), derr.String())
-	}
-	if strings.Contains(hlp.String(), "stats") {
-		t.Fatalf("stats must not be advertised: %s", hlp.String())
-	}
-}
-
 func TestTopLevelDispatchListsNewCommands(t *testing.T) {
 	var out, diag bytes.Buffer
 	if code := run([]string{}, &out, &diag, provider.Reader{}); code != 1 {

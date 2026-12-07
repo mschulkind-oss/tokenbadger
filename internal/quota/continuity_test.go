@@ -24,7 +24,7 @@ func TestFractionalPercent_PreservedFromEntryToEdge(t *testing.T) {
 	}
 
 	plan := DefaultPlans()["openai-codex"]
-	tr := newWindowTracker(nil, nil)
+	tr := newWindowTracker(nil)
 	prevTime := mustParseTime(t, "2026-10-15T12:00:00Z")
 	prev := &QuotaSnapshot{Plan: "openai-codex", Timestamp: prevTime, UsedPercent: 52.3}
 	curr := &QuotaSnapshot{Plan: "openai-codex", Timestamp: prevTime.Add(30 * time.Second), UsedPercent: 53.7}
@@ -444,7 +444,7 @@ func newHysteresisTestTracker(t *testing.T, prober Prober, dir string) *Tracker 
 		t.Fatalf("NewRegistry: %v", err)
 	}
 	reg.SetDurableDir(dir)
-	tr, err := NewTracker(reg, prober, nil)
+	tr, err := NewTracker(reg, prober)
 	if err != nil {
 		t.Fatalf("NewTracker: %v", err)
 	}

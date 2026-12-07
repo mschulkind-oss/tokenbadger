@@ -46,7 +46,7 @@ func newGapTestTracker(t *testing.T, prober Prober) *Tracker {
 	if err != nil {
 		t.Fatalf("NewRegistry: %v", err)
 	}
-	tr, err := NewTracker(reg, prober, nil)
+	tr, err := NewTracker(reg, prober)
 	if err != nil {
 		t.Fatalf("NewTracker: %v", err)
 	}

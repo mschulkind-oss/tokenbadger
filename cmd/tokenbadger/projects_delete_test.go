@@ -81,10 +81,6 @@ func TestNoRivalProjectCost(t *testing.T) {
 		t.Error("the legacy repos-table markup is still in index.html")
 	}
 
-	cacheGo := readRepoFile(t, "..", "..", "internal", "quota", "session_cache.go")
-	repoSummary := between(t, cacheGo, "type RepoSummary struct {", "}")
-	mustNotContain(t, repoSummary, "quota.RepoSummary", "ActualCostUSD", "ShadowCostUSD")
-
 	webGo := readRepoFile(t, "web.go")
 	repoDetail := between(t, webGo, "type RepoDetailResponse struct {", "}")
 	mustNotContain(t, repoDetail, "RepoDetailResponse", "ActualCostUSD")

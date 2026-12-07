@@ -67,17 +67,6 @@ func TestQuotaCLISubcommands(t *testing.T) {
 		t.Fatalf("expected service unit in output: %s", out.String())
 	}
 
-	// Test session-cache help / query empty
-	out.Reset()
-	diag.Reset()
-	code = runSessionCache([]string{"query"}, out, diag)
-	if code != 0 {
-		t.Fatalf("expected code 0 for empty query, got %d: %s", code, diag.String())
-	}
-	if !strings.Contains(out.String(), "TOTAL:") {
-		t.Fatalf("expected TOTAL in query output: %s", out.String())
-	}
-
 	// Test watch help flag parsing
 	out.Reset()
 	diag.Reset()

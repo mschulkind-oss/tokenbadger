@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/config"
+	"github.com/mschulkind-oss/tokenbadger/internal/derive"
 	"github.com/mschulkind-oss/tokenbadger/internal/quota"
 )
 
@@ -211,25 +212,19 @@ func newBackfillPathTestTrackerWithEdges(t *testing.T, dbDir string, edgeLog str
 		t.Fatalf("write edge log: %v", err)
 	}
 
-	sc, err := quota.NewSessionCache(filepath.Join(dbDir, "quota_session_cache.json"))
-	if err != nil {
-		t.Fatalf("session cache: %v", err)
+	sessRoot := t.TempDir()
+	sessFile := filepath.Join(sessRoot, "pi/agent/sessions/w/sess-1.jsonl")
+	if err := os.MkdirAll(filepath.Dir(sessFile), 0700); err != nil {
+		t.Fatalf("mkdir session: %v", err)
 	}
-	turnTS, err := time.Parse(time.RFC3339, "2026-10-15T18:30:00Z")
-	if err != nil {
-		t.Fatalf("parse turn time: %v", err)
+	sessData := `{"type":"session","id":"sess-1"}` + "\n" +
+		`{"type":"message","id":"t1","timestamp":"2026-10-15T18:30:00Z","message":{"role":"assistant","model":"gpt-6-astra","provider":"openai-codex","usage":{"input":1000,"output":300,"cacheRead":200,"cacheWrite":0}}}` + "\n"
+	if err := os.WriteFile(sessFile, []byte(sessData), 0600); err != nil {
+		t.Fatalf("write session: %v", err)
 	}
-	sc.BackfillTurn("sess-1", &quota.CachedTurn{
-		Timestamp: turnTS,
-		Provider:  "openai-codex",
-		Model:     "gpt-6-astra",
-		Input:     1000,
-		CacheRead: 200,
-		Output:    300,
-		ID:        "t1",
-	})
+	t.Setenv(config.SessionRootsEnv, sessRoot)
 
-	tracker, err := quota.NewTracker(reg, &quota.MockProber{}, sc)
+	tracker, err := quota.NewTracker(reg, &quota.MockProber{})
 	if err != nil {
 		t.Fatalf("tracker: %v", err)
 	}
@@ -253,8 +248,7 @@ func TestBackfillDefaultArtifactReadByEdgesAPI(t *testing.T) {
 	}
 
 	handler := NewWebHandler(WebServerOptions{
-		Registry:     tracker.Registry(),
-		SessionCache: tracker.SessionIndex(),
+		Registry: tracker.Registry(),
 	})
 	resp := fetchEdges(t, handler)
 	if resp.AttributionWarning != "" {
@@ -298,8 +292,7 @@ func TestBackfillToEdgesAPIEndToEndProvenancePayload(t *testing.T) {
 	}
 
 	handler := NewWebHandler(WebServerOptions{
-		Registry:     tracker.Registry(),
-		SessionCache: tracker.SessionIndex(),
+		Registry: tracker.Registry(),
 	})
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/quota/edges?limit=10", nil)
 	rec := httptest.NewRecorder()
@@ -465,7 +458,7 @@ func TestAttachReconstructedAttributionAndQuotaAnalyze(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("runQuotaAnalyze failed with code %d; stderr:\n%s", code, diag.String())
 	}
-	var rep quota.PlanRegressionReport
+	var rep derive.PlanRegressionReport
 	if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
 		t.Fatalf("unmarshal analyze report: %v\noutput:\n%s", err, out.String())
 	}

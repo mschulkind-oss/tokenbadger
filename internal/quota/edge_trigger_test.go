@@ -92,7 +92,7 @@ func TestTickRecordsPinSwitchAtConstantPercent(t *testing.T) {
 	reset := mustParseTime(t, "2026-10-17T18:00:00Z")
 
 	prober := &scriptProber{}
-	tr := newPinTickTracker(t, t.TempDir(), prober, nil)
+	tr := newPinTickTracker(t, t.TempDir(), prober)
 
 	prober.snaps = []*QuotaSnapshot{{
 		Plan: planID, Timestamp: t0, UsedPercent: 0, WindowMinutes: 300, ResetsAt: &reset,
@@ -179,7 +179,7 @@ func TestTickUnchangedPollsRecordNoEdge(t *testing.T) {
 			t.Fatal("a windowless report must report a pin switch: the trigger must not depend on it")
 		}
 		prober := &scriptProber{snaps: []*QuotaSnapshot{windowless(t0)}}
-		tr := newPinTickTracker(t, t.TempDir(), prober, nil)
+		tr := newPinTickTracker(t, t.TempDir(), prober)
 		if _, err := tr.Tick(context.Background()); err != nil {
 			t.Fatalf("tick 1: %v", err)
 		}
@@ -207,7 +207,7 @@ func TestTickUnchangedPollsRecordNoEdge(t *testing.T) {
 			}
 		}
 		prober := &scriptProber{snaps: []*QuotaSnapshot{labelled(t0)}}
-		tr := newPinTickTracker(t, t.TempDir(), prober, nil)
+		tr := newPinTickTracker(t, t.TempDir(), prober)
 		if _, err := tr.Tick(context.Background()); err != nil {
 			t.Fatalf("tick 1: %v", err)
 		}

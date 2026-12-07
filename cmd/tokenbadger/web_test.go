@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mschulkind-oss/tokenbadger/internal/derive"
+	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/provider"
 	"github.com/mschulkind-oss/tokenbadger/internal/quota"
 )
@@ -49,15 +51,14 @@ func setupTestWebHandler(t *testing.T) http.Handler {
 		},
 	}
 
-	sessionCache, _ := quota.NewSessionCache(filepath.Join(tmpDir, "session_cache.json"))
-	tracker, _ := quota.NewTracker(reg, mockProber, sessionCache)
+	tracker, _ := quota.NewTracker(reg, mockProber)
 	_, _ = tracker.Tick(context.Background())
 
 	return NewWebHandler(WebServerOptions{
 		Host:         "127.0.0.1",
 		Port:         8080,
 		Registry:     reg,
-		SessionCache: sessionCache,
+		Observations: []local.Observation{},
 	})
 }
 
@@ -251,7 +252,7 @@ func TestEdgesEndpoint(t *testing.T) {
 			"openai-codex": codexReading(30.0),
 		},
 	}
-	tracker, _ := quota.NewTracker(reg, mockProber, nil)
+	tracker, _ := quota.NewTracker(reg, mockProber)
 	tracker.Tick(context.Background())
 
 	// Step 1: 30% -> 31% (1% single step)
@@ -414,7 +415,7 @@ func TestCorrelateEndpoint(t *testing.T) {
 		t.Fatalf("GET /api/v1/quota/correlate status %d; expected 200", rec.Code)
 	}
 
-	var rep quota.EmpiricalReport
+	var rep derive.EmpiricalReport
 	if err := json.Unmarshal(rec.Body.Bytes(), &rep); err != nil {
 		t.Fatalf("invalid correlate json: %v", err)
 	}
@@ -441,7 +442,7 @@ func TestSessionsSummaryEndpoint(t *testing.T) {
 		t.Fatalf("GET /api/v1/sessions/summary status %d; expected 200", rec.Code)
 	}
 
-	var summary quota.SessionsSummary
+	var summary legacySessionsSummary
 	if err := json.Unmarshal(rec.Body.Bytes(), &summary); err != nil {
 		t.Fatalf("invalid sessions summary json: %v", err)
 	}
@@ -479,7 +480,7 @@ func TestQuotaAnalysisEndpoint(t *testing.T) {
 		t.Fatalf("GET /api/v1/quota/analysis status %d; expected 200", rec.Code)
 	}
 
-	var rep quota.PlanRegressionReport
+	var rep derive.PlanRegressionReport
 	if err := json.Unmarshal(rec.Body.Bytes(), &rep); err != nil {
 		t.Fatalf("invalid analysis json: %v", err)
 	}
@@ -506,7 +507,7 @@ func TestQuotaCacheLifetimesEndpoint(t *testing.T) {
 		t.Fatalf("GET /api/v1/quota/cache-lifetimes status %d; expected 200", rec.Code)
 	}
 
-	var summary quota.CacheLifetimeSummary
+	var summary derive.CacheLifetimeSummary
 	if err := json.Unmarshal(rec.Body.Bytes(), &summary); err != nil {
 		t.Fatalf("invalid cache lifetimes json: %v", err)
 	}
@@ -514,8 +515,8 @@ func TestQuotaCacheLifetimesEndpoint(t *testing.T) {
 	if summary.Vendor != "meta" {
 		t.Errorf("expected vendor meta, got %q", summary.Vendor)
 	}
-	if len(summary.Bins) != len(quota.DefaultCacheBins()) {
-		t.Errorf("expected %d bins, got %d", len(quota.DefaultCacheBins()), len(summary.Bins))
+	if len(summary.Bins) != len(derive.DefaultCacheBins()) {
+		t.Errorf("expected %d bins, got %d", len(derive.DefaultCacheBins()), len(summary.Bins))
 	}
 }
 
@@ -556,26 +557,29 @@ func TestSessionsRepoAndQueryEndpoints(t *testing.T) {
 }
 
 func TestTimeBreakdownEndpoints(t *testing.T) {
-	tmpDir := t.TempDir()
-	cachePath := filepath.Join(tmpDir, "session_cache.json")
-	sCache, _ := quota.NewSessionCache(cachePath)
-
 	fixedTime := time.Date(2026, 10, 13, 15, 0, 0, 0, time.UTC)
-	sCache.BackfillTurn("session-tb-1", &quota.CachedTurn{
+	cost := "0.04"
+	in := int64(1500)
+	out := int64(350)
+	cr := int64(5000)
+	obs := []local.Observation{{
 		ID:        "turn-tb-1",
-		Timestamp: fixedTime,
+		Session:   "session-tb-1",
+		Time:      fixedTime,
 		Repo:      "projects/tokenbadger",
-		Role:      "coordinator",
+		Agent:     "coordinator",
 		Provider:  "openai-codex",
 		Model:     "gpt-6.1-sol",
-		Input:     1500,
-		Output:    350,
-		CacheRead: 5000,
-		Cost:      0.04,
-	})
+		ActualUSD: &cost,
+		Tokens: local.Tokens{
+			Input:     local.Token{Value: &in},
+			Output:    local.Token{Value: &out},
+			CacheRead: local.Token{Value: &cr},
+		},
+	}}
 
 	handler := NewWebHandler(WebServerOptions{
-		SessionCache: sCache,
+		Observations: obs,
 	})
 
 	// 1. Test GET /api/v1/sessions/time-breakdown?granularity=hour
@@ -587,7 +591,7 @@ func TestTimeBreakdownEndpoints(t *testing.T) {
 		t.Fatalf("time-breakdown status %d; expected 200", rec.Code)
 	}
 
-	var tbResp quota.TimeBreakdownResponse
+	var tbResp legacyTimeBreakdownResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &tbResp); err != nil {
 		t.Fatalf("failed to decode time breakdown: %v", err)
 	}
@@ -610,7 +614,7 @@ func TestTimeBreakdownEndpoints(t *testing.T) {
 		t.Fatalf("time-increment-detail status %d; expected 200", recDetail.Code)
 	}
 
-	var detailResp quota.IncrementDetailResponse
+	var detailResp legacyIncrementDetailResponse
 	if err := json.Unmarshal(recDetail.Body.Bytes(), &detailResp); err != nil {
 		t.Fatalf("failed to decode increment detail: %v", err)
 	}
@@ -623,25 +627,28 @@ func TestTimeBreakdownEndpoints(t *testing.T) {
 }
 
 func TestInferenceSourcesEndpoint(t *testing.T) {
-	tmpDir := t.TempDir()
-	cachePath := filepath.Join(tmpDir, "session_cache.json")
-	sCache, _ := quota.NewSessionCache(cachePath)
-
-	sCache.BackfillTurn("session-src-1", &quota.CachedTurn{
+	cost := "0.02"
+	in := int64(1000)
+	out := int64(200)
+	cr := int64(3000)
+	obs := []local.Observation{{
 		ID:        "turn-src-1",
-		Timestamp: time.Now().UTC(),
+		Session:   "session-src-1",
+		Time:      time.Now().UTC(),
 		Repo:      "projects/sysadmin",
-		Role:      "worker",
+		Agent:     "worker",
 		Provider:  "anthropic",
 		Model:     "claude-3-7-sonnet",
-		Input:     1000,
-		Output:    200,
-		CacheRead: 3000,
-		Cost:      0.02,
-	})
+		ActualUSD: &cost,
+		Tokens: local.Tokens{
+			Input:     local.Token{Value: &in},
+			Output:    local.Token{Value: &out},
+			CacheRead: local.Token{Value: &cr},
+		},
+	}}
 
 	handler := NewWebHandler(WebServerOptions{
-		SessionCache: sCache,
+		Observations: obs,
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/quota/sources", nil)
@@ -677,19 +684,18 @@ func TestInferenceSourcesEndpoint(t *testing.T) {
 
 func TestRepoExactMatchParam(t *testing.T) {
 	tmpDir := t.TempDir()
-	sc, err := quota.NewSessionCache(filepath.Join(tmpDir, "session_cache.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	ts := time.Date(2026, 10, 12, 1, 0, 0, 0, time.UTC)
-	sc.BackfillTurn("sess-a", &quota.CachedTurn{ID: "a", Timestamp: ts, Repo: "myrepo", Role: "worker", Model: "m", Provider: "p", Input: 1, Output: 1})
-	sc.BackfillTurn("sess-b", &quota.CachedTurn{ID: "b", Timestamp: ts, Repo: "myrepo-extended", Role: "worker", Model: "m", Provider: "p", Input: 2, Output: 2})
+	n1, n2 := int64(1), int64(2)
+	obs := []local.Observation{
+		{ID: "a", Session: "sess-a", Time: ts, Repo: "myrepo", Agent: "worker", Model: "m", Provider: "p", Tokens: local.Tokens{Input: local.Token{Value: &n1}, Output: local.Token{Value: &n1}}},
+		{ID: "b", Session: "sess-b", Time: ts, Repo: "myrepo-extended", Agent: "worker", Model: "m", Provider: "p", Tokens: local.Tokens{Input: local.Token{Value: &n2}, Output: local.Token{Value: &n2}}},
+	}
 
 	_ = os.WriteFile(filepath.Join(tmpDir, "config.json"), []byte(`{"durable_dir": "`+tmpDir+`"}`), 0644)
 	reg, _ := quota.NewRegistry(filepath.Join(tmpDir, "config.json"))
 	handler := NewWebHandler(WebServerOptions{
 		Host: "127.0.0.1", Port: 8080, Registry: reg,
-		SessionCache: sc,
+		Observations: obs,
 	})
 
 	looseReq := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/repo?repo=myrepo", nil)

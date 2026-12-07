@@ -342,7 +342,7 @@ func TestPersistedProbeFailureSentinelSeedsNoComparisonBase(t *testing.T) {
 		t.Fatalf("NewRegistry: %v", err)
 	}
 	prober := &scriptProber{}
-	tr, err := NewTracker(reg, prober, nil)
+	tr, err := NewTracker(reg, prober)
 	if err != nil {
 		t.Fatalf("NewTracker: %v", err)
 	}
@@ -371,7 +371,7 @@ func TestPersistedRealReadingStillSeedsComparisonBase(t *testing.T) {
 		t.Fatalf("NewRegistry: %v", err)
 	}
 	prober := &scriptProber{}
-	tr, err := NewTracker(reg, prober, nil)
+	tr, err := NewTracker(reg, prober)
 	if err != nil {
 		t.Fatalf("NewTracker: %v", err)
 	}

@@ -1,4 +1,4 @@
-package quota
+package derive
 
 import (
 	"fmt"
@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
+	"github.com/mschulkind-oss/tokenbadger/internal/quota"
 )
 
 // antigravityLabelModels is the OPERATOR-SUPPLIED mapping from an ai-usagebar
@@ -102,16 +103,16 @@ type AntigravityAttribution struct {
 // long session spans a poll boundary. Each segment is attributed at most once,
 // so the totals never double-count, and a segment that matches no edge lands
 // in the explicit unattributed bucket instead of being reported as zero.
-func AttributeAntigravity(edges []*EdgeRecord, segments []local.AntigravitySegment) *AntigravityAttribution {
+func AttributeAntigravity(edges []*quota.EdgeRecord, segments []local.AntigravitySegment) *AntigravityAttribution {
 	segments = dedupeAntigravitySegments(segments)
 	rep := &AntigravityAttribution{Plan: "antigravity", Segments: len(segments)}
-	var burn []*EdgeRecord
+	var burn []*quota.EdgeRecord
 	for _, e := range edges {
-		if e == nil || NormalizePlanID(e.Plan) != "antigravity" {
+		if e == nil || quota.NormalizePlanID(e.Plan) != "antigravity" {
 			continue
 		}
 		rep.Edges++
-		if !EdgeCountsAsConsumption(e) {
+		if !quota.EdgeCountsAsConsumption(e) {
 			continue
 		}
 		burn = append(burn, e)
@@ -120,7 +121,7 @@ func AttributeAntigravity(edges []*EdgeRecord, segments []local.AntigravitySegme
 	}
 
 	// edgesOf maps a segment index to the consumption edge(s) it is attributed to.
-	edgesOf := make([][]*EdgeRecord, len(segments))
+	edgesOf := make([][]*quota.EdgeRecord, len(segments))
 	for i, seg := range segments {
 		first, last := seg.First, seg.Last
 		if first.IsZero() {
@@ -134,7 +135,7 @@ func AttributeAntigravity(edges []*EdgeRecord, segments []local.AntigravitySegme
 		}
 		for _, e := range burn {
 			if !first.Before(e.StartTime) && !last.After(e.EndTime) {
-				edgesOf[i] = []*EdgeRecord{e}
+				edgesOf[i] = []*quota.EdgeRecord{e}
 				break
 			}
 		}
@@ -143,7 +144,7 @@ func AttributeAntigravity(edges []*EdgeRecord, segments []local.AntigravitySegme
 		}
 		// Bracketed: a long segment's span covers one or more poll edges;
 		// distribute across every covered edge proportionally by DeltaPercent.
-		var bracketed []*EdgeRecord
+		var bracketed []*quota.EdgeRecord
 		for _, e := range burn {
 			if !first.After(e.StartTime) && !last.Before(e.EndTime) {
 				bracketed = append(bracketed, e)
@@ -154,7 +155,7 @@ func AttributeAntigravity(edges []*EdgeRecord, segments []local.AntigravitySegme
 			continue
 		}
 		// Partial overlap: segment crosses one boundary of a short poll edge.
-		var best *EdgeRecord
+		var best *quota.EdgeRecord
 		var bestOverlap time.Duration
 		for _, e := range burn {
 			if !first.Before(e.EndTime) || !last.After(e.StartTime) {
@@ -173,12 +174,12 @@ func AttributeAntigravity(edges []*EdgeRecord, segments []local.AntigravitySegme
 			}
 		}
 		if best != nil {
-			edgesOf[i] = []*EdgeRecord{best}
+			edgesOf[i] = []*quota.EdgeRecord{best}
 			continue
 		}
 		// Accumulation window: segment ran during the plateau between the
 		// previous same-window consumption tick and this tick (no reset between).
-		var bestTick *EdgeRecord
+		var bestTick *quota.EdgeRecord
 		for j, e := range burn {
 			if last.After(e.EndTime) {
 				continue
@@ -198,7 +199,7 @@ func AttributeAntigravity(edges []*EdgeRecord, segments []local.AntigravitySegme
 			}
 			hasReset := false
 			for _, re := range edges {
-				if re != nil && NormalizePlanID(re.Plan) == "antigravity" && !EdgeCountsAsConsumption(re) &&
+				if re != nil && quota.NormalizePlanID(re.Plan) == "antigravity" && !quota.EdgeCountsAsConsumption(re) &&
 					re.EndTime.After(prevEnd) && !re.EndTime.After(e.EndTime) && labelKey(re) == labelKey(e) {
 					hasReset = true
 					break
@@ -212,7 +213,7 @@ func AttributeAntigravity(edges []*EdgeRecord, segments []local.AntigravitySegme
 			}
 		}
 		if bestTick != nil {
-			edgesOf[i] = []*EdgeRecord{bestTick}
+			edgesOf[i] = []*quota.EdgeRecord{bestTick}
 		}
 	}
 
@@ -383,7 +384,7 @@ func AttributeAntigravity(edges []*EdgeRecord, segments []local.AntigravitySegme
 
 // labelKey names one telemetry window series: the reported label plus its
 // window length, the same identity the tracker keys per-window edges by.
-func labelKey(e *EdgeRecord) string {
+func labelKey(e *quota.EdgeRecord) string {
 	return fmt.Sprintf("%s/%d", e.HeadlineWindowLabel, e.WindowMinutes)
 }
 

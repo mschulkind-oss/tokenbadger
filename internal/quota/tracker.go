@@ -119,12 +119,36 @@ func EdgeIsCalibratedStep(e *EdgeRecord) bool {
 	return EdgeCountsAsConsumption(e) && math.Abs(e.DeltaPercent-1.0) <= 0.05
 }
 
-// edgeIsNonBurn reports whether an edge re-bases or re-measures the quota
-// window rather than reporting burn: a reset or a window switch. Live
-// recording (Tracker.createEdge) and historical backfill (BackfillEdges) share
-// it so a switch edge is tokenless on both paths.
-func edgeIsNonBurn(e *EdgeRecord) bool {
+// EdgeIsNonBurn reports whether an edge re-bases or re-measures the quota
+// window rather than reporting burn: a reset or a window switch.
+func EdgeIsNonBurn(e *EdgeRecord) bool {
 	return e != nil && (e.IsReset || e.WindowSwitch)
+}
+
+// FilterEdgesByWindow keeps edges whose end time falls in [since, until).
+// Zero since/until means unbounded on that side; EndTime falls back to StartTime.
+func FilterEdgesByWindow(edges []*EdgeRecord, since, until time.Time) []*EdgeRecord {
+	if since.IsZero() && until.IsZero() {
+		return edges
+	}
+	out := make([]*EdgeRecord, 0, len(edges))
+	for _, e := range edges {
+		if e == nil {
+			continue
+		}
+		t := e.EndTime
+		if t.IsZero() {
+			t = e.StartTime
+		}
+		if !since.IsZero() && t.Before(since) {
+			continue
+		}
+		if !until.IsZero() && !t.Before(until) {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 // UnmarshalJSON provides dual-schema compatibility for new and historical edges.
@@ -239,7 +263,6 @@ type Tracker struct {
 	mu           sync.Mutex
 	registry     *Registry
 	prober       Prober
-	sessionIndex *SessionCache
 	durableDir   string
 	state        *TrackerState
 	stateFile    string
@@ -297,7 +320,7 @@ type PeriodicTask struct {
 }
 
 // NewTracker constructs a Tracker configured for durable logging.
-func NewTracker(reg *Registry, prober Prober, sessionIdx *SessionCache) (*Tracker, error) {
+func NewTracker(reg *Registry, prober Prober) (*Tracker, error) {
 	durableDir := reg.DurableDir()
 	if err := os.MkdirAll(durableDir, 0755); err != nil {
 		return nil, fmt.Errorf("failed to create durable dir %q: %w", durableDir, err)
@@ -307,7 +330,6 @@ func NewTracker(reg *Registry, prober Prober, sessionIdx *SessionCache) (*Tracke
 	t := &Tracker{
 		registry:           reg,
 		prober:             prober,
-		sessionIndex:       sessionIdx,
 		durableDir:         durableDir,
 		stateFile:          stateFile,
 		telemetryLog:       filepath.Join(durableDir, "quota_telemetry.jsonl"),
@@ -871,6 +893,12 @@ const resetsAtDriftTolerance = 2 * time.Minute
 // window advances its reset by roughly the elapsed poll span, so only a change
 // beyond that (plus a small tolerance) is a re-base; second-scale drift is not.
 func resetsAtRebase(prevResets, currResets *time.Time, elapsed time.Duration) bool {
+	return ResetsAtRebase(prevResets, currResets, elapsed)
+}
+
+// ResetsAtRebase reports whether two resets_at timestamps differ more than
+// elapsed poll time plus drift tolerance (indicating a window re-base).
+func ResetsAtRebase(prevResets, currResets *time.Time, elapsed time.Duration) bool {
 	if prevResets == nil || currResets == nil || prevResets.Equal(*currResets) {
 		return false
 	}
@@ -897,7 +925,7 @@ func windowRestartBetween(prev, cur *EdgeRecord) bool {
 		return false
 	}
 	if prev != nil && prev.ResetsAt != nil && cur.ResetsAt != nil {
-		return resetsAtRebase(cur.ResetsAt, prev.ResetsAt, cur.EndTime.Sub(prev.EndTime))
+		return ResetsAtRebase(cur.ResetsAt, prev.ResetsAt, cur.EndTime.Sub(prev.EndTime))
 	}
 	return cur.WindowRoll
 }
@@ -990,27 +1018,6 @@ func (t *Tracker) createEdge(plan *Plan, prev, curr *QuotaSnapshot, pinSwitched 
 
 		HeadlineWindowLabel: curr.HeadlineWindowLabel,
 		HeadlineWindowRule:  curr.HeadlineWindowRule,
-	}
-
-	// Correlate with session tokens if session index is available. Reset edges
-	// stay tokenless: a re-based percent is not burn, so there is nothing to
-	// attribute (the existing reset semantics leave IsReset edges without
-	// Tokens/Models). A window switch is likewise a redefinition, so its delta
-	// is not attributable burn either; edgeIsNonBurn is the shared guard for
-	// both, and attributeEdgeWindow applies it again so the backfill path agrees.
-	if t.sessionIndex != nil {
-		// Edge-to-edge attribution: the window starts at the previous RECORDED
-		// edge for this plan, not at the previous poll, so a turn that produced
-		// a step observed only at a later poll is still attributed to this edge.
-		// When no prior edge exists for the current window (this plan's first
-		// recorded edge, or a resets_at window roll), edgeWindowStart falls back
-		// to the start of the current window — resets_at minus window_minutes
-		// when both are present, else the previous poll timestamp — so usage
-		// from the previous window is never pulled across the boundary.
-		// attributeEdgeWindow is the single attribution implementation shared
-		// with the historical backfill (BackfillEdges).
-		windowStart := t.edgeWindowStart(plan.ID, prev, curr, windowRoll)
-		edge.Tokens, edge.Models = attributeEdgeWindow(t.sessionIndex, plan, plan.ID, edgeIsNonBurn(edge), windowStart, curr.Timestamp)
 	}
 
 	return edge
@@ -1224,74 +1231,6 @@ func (t *Tracker) createWindowEdges(plan *Plan, prev, curr *QuotaSnapshot) []*Ed
 	return out
 }
 
-// attributeEdgeWindow computes the token attribution for a quota edge window
-// [start, end]: the edge-level TokenBreakdown and the per-model split, grouped
-// by model. It is the single attribution implementation shared by live
-// recording (Tracker.createEdge) and historical backfill (BackfillEdges), so
-// both apply the identical plan-matching and list-cost rules and the per-model
-// entries always sum to the edge total. A nil session index or a non-burn edge
-// (a reset or a window switch) yields (nil, nil): a re-based or re-measured
-// percent is not burn, and a window with no matching turn is nil rather than a
-// zero-valued breakdown, so callers can distinguish "no evidence" from a
-// measured zero.
-func attributeEdgeWindow(sc *SessionCache, plan *Plan, planID string, nonBurn bool, start, end time.Time) (*TokenBreakdown, map[string]EdgeModelStats) {
-	if sc == nil || nonBurn {
-		return nil, nil
-	}
-	tokens := sc.AggregateInterval(planID, start, end, plan)
-	models := aggregateModelsByInterval(sc, planID, start, end, plan)
-	if len(models) == 0 {
-		models = nil
-	}
-	return tokens, models
-}
-
-// edgeWindowStart returns the start of the token-attribution window for a live
-// edge that ends at curr.Timestamp, reading the plan's previous RECORDED edge
-// from state.LastEdgeTimes and delegating the rule to resolveEdgeWindowStart.
-func (t *Tracker) edgeWindowStart(planID string, prev, curr *QuotaSnapshot, windowRoll bool) time.Time {
-	var prevEdgeEnd time.Time
-	hasPrevEdge := false
-	if t.state != nil {
-		if last, ok := t.state.LastEdgeTimes[planID]; ok && !last.IsZero() {
-			prevEdgeEnd = last
-			hasPrevEdge = true
-		}
-	}
-	return resolveEdgeWindowStart(prevEdgeEnd, hasPrevEdge, windowRoll, curr.ResetsAt, curr.WindowMinutes, prev.Timestamp)
-}
-
-// resolveEdgeWindowStart returns the start of the token-attribution window for
-// an edge. It is the single edge-to-edge rule shared by live recording
-// (Tracker.edgeWindowStart) and historical backfill (BackfillEdges). The window
-// begins at the plan's previous RECORDED edge end (prevEdgeEnd) and a
-// resets_at re-base (windowRoll) re-bases it, so chained steps each cover the
-// burn between them rather than only the last poll, yet usage from an earlier
-// window is never pulled across the boundary. When there is no prior recorded
-// edge for the window, or the window re-based, the start falls back to
-// resetsAt minus windowMinutes when both are known, else fallback (the previous
-// poll timestamp live, or the edge's own recorded start during backfill). Reset
-// edges never reach here — their attribution is guarded off — preserving the
-// reset boundary. A prevEdgeEnd that predates the current window start (a long
-// flat stretch, or a sliding window whose reset drifted without re-basing) is
-// clamped to that window start so stale usage is never attributed.
-func resolveEdgeWindowStart(prevEdgeEnd time.Time, hasPrevEdge, windowRoll bool, resetsAt *time.Time, windowMinutes int, fallback time.Time) time.Time {
-	var derived time.Time
-	if resetsAt != nil && windowMinutes > 0 {
-		derived = resetsAt.Add(-time.Duration(windowMinutes) * time.Minute)
-	}
-	if hasPrevEdge && !windowRoll && !prevEdgeEnd.IsZero() {
-		if !derived.IsZero() && prevEdgeEnd.Before(derived) {
-			return derived
-		}
-		return prevEdgeEnd
-	}
-	if !derived.IsZero() {
-		return derived
-	}
-	return fallback
-}
-
 // MarkWindowRolls reconstructs window rollovers from an edge list: an edge
 // whose resets_at re-based relative to its same-plan neighbor. It both sets a
 // marker the record-time pass predates and clears one a record-time
@@ -1329,52 +1268,6 @@ func MarkWindowRolls(edges []*EdgeRecord) {
 		}
 		newerByPlan[planID] = e
 	}
-}
-
-// aggregateModelsByInterval groups session-cache turns matching planID within
-// [start, end] by model. Matching and list-cost rules mirror
-// SessionCache.AggregateInterval exactly so the per-model entries sum to the
-// edge-level Tokens breakdown recorded alongside them. A nil plan applies the
-// zero rate card so callers without a registry entry still get the split.
-func aggregateModelsByInterval(sc *SessionCache, planID string, start, end time.Time, plan *Plan) map[string]EdgeModelStats {
-	out := make(map[string]EdgeModelStats)
-	if sc == nil {
-		return out
-	}
-	for _, st := range sc.AllTurns() {
-		turn := st.Turn
-		if turn == nil {
-			continue
-		}
-		if turn.Timestamp.Before(start) || turn.Timestamp.After(end) {
-			continue
-		}
-
-		if !matchPlanTurn(planID, turn.Provider, turn.Model) {
-			continue
-		}
-
-		stats := out[turn.Model]
-		stats.Calls++
-		stats.UncachedInput += turn.Input
-		stats.CachedInput += turn.CacheRead
-		stats.Output += turn.Output
-		stats.Reasoning += turn.Reasoning
-		stats.TotalTokens += turn.Input + turn.CacheRead + turn.Output
-
-		rate := RateCard{}
-		if plan != nil {
-			rate = plan.DefaultRates
-			if custom, ok := plan.ModelRates[turn.Model]; ok {
-				rate = custom
-			}
-		}
-		stats.ListCost += (float64(turn.Input) * rate.InputPerMillion / 1e6) +
-			(float64(turn.CacheRead) * rate.CachedPerMillion / 1e6) +
-			(float64(turn.Output) * rate.OutputPerMillion / 1e6)
-		out[turn.Model] = stats
-	}
-	return out
 }
 
 func (t *Tracker) appendTelemetry(snap *QuotaSnapshot) error {
@@ -1576,11 +1469,6 @@ func (t *Tracker) Registry() *Registry {
 // Prober returns the tracker's prober instance.
 func (t *Tracker) Prober() Prober {
 	return t.prober
-}
-
-// SessionIndex returns the session cache index.
-func (t *Tracker) SessionIndex() *SessionCache {
-	return t.sessionIndex
 }
 
 // unmarshalTrackerState decodes a quota_state.json document and drops any

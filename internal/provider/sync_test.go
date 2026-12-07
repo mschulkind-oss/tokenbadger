@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mschulkind-oss/tokenbadger/internal/quota"
+	"github.com/mschulkind-oss/tokenbadger/internal/local"
 )
 
 func TestOpenRouterFetchKeyInfo(t *testing.T) {
@@ -390,61 +390,39 @@ func TestSyncSummaryTotalTokensPromptUnknownNotZero(t *testing.T) {
 	})
 }
 
+func strPtr(s string) *string { return &s }
+
 func TestSessionReconciliationMatchingAndBackfill(t *testing.T) {
-	tmpDir := t.TempDir()
-	cacheFile := filepath.Join(tmpDir, "quota_session_cache.json")
-
-	cache, err := quota.NewSessionCache(cacheFile)
-	if err != nil {
-		t.Fatalf("failed to create session cache: %v", err)
-	}
-
-	// Seed cache with a local turn having an exact ID match
 	sessTime := time.Date(2026, 10, 10, 15, 0, 0, 0, time.UTC)
-	turn1 := &quota.CachedTurn{
-		Timestamp: sessTime,
-		Repo:      "code/demo",
-		Role:      "coordinator",
-		Provider:  "openrouter",
-		Model:     "deepseek-v4.1-flash:floor",
-		Input:     1000,
-		Output:    100,
-		CacheRead: 800,
-		Cost:      0.0010,
-		ID:        "gen-matched-id",
+	obs := []local.Observation{
+		{
+			ID:        "gen-matched-id",
+			Session:   "sess-1",
+			Time:      sessTime,
+			Repo:      "code/demo",
+			Provider:  "openrouter",
+			Model:     "deepseek-v4.1-flash:floor",
+			ActualUSD: strPtr("0.0010"),
+		},
+		{
+			ID:        "different-local-id",
+			Session:   "sess-2",
+			Time:      sessTime.Add(10 * time.Second),
+			Repo:      "code/demo",
+			Provider:  "openrouter",
+			Model:     "deepseek/deepseek-v4.1-flash:floor",
+			ActualUSD: strPtr("0.0006"),
+		},
+		{
+			ID:        "local-time-turn",
+			Session:   "sess-3",
+			Time:      sessTime.Add(30 * time.Second),
+			Repo:      "code/demo",
+			Provider:  "openrouter",
+			Model:     "deepseek-floor",
+			ActualUSD: strPtr("0.0007"),
+		},
 	}
-	cache.BackfillTurn("sess-1", turn1)
-
-	// Seed cache with a local turn in session "sess-2" with matching session ID
-	turn2 := &quota.CachedTurn{
-		Timestamp: sessTime.Add(10 * time.Second),
-		Repo:      "code/demo",
-		Role:      "coordinator",
-		Provider:  "openrouter",
-		Model:     "deepseek/deepseek-v4.1-flash:floor",
-		Input:     500,
-		Output:    50,
-		CacheRead: 400,
-		Cost:      0.0006,
-		ID:        "different-local-id",
-	}
-	cache.BackfillTurn("sess-2", turn2)
-
-	// Seed cache with a turn matching only via timestamp window
-	turn3 := &quota.CachedTurn{
-		Timestamp: sessTime.Add(30 * time.Second),
-		Repo:      "code/demo",
-		Role:      "coordinator",
-		Provider:  "openrouter",
-		Model:     "deepseek-floor",
-		Input:     700,
-		Output:    70,
-		CacheRead: 500,
-		Cost:      0.0007,
-		ID:        "local-time-turn",
-	}
-	cache.BackfillTurn("sess-3", turn3)
-	_ = cache.Save()
 
 	gens := []*UpstreamGeneration{
 		{
@@ -490,13 +468,11 @@ func TestSessionReconciliationMatchingAndBackfill(t *testing.T) {
 			CachedTokens:     1500,
 			Cost:             0.0020,
 			CreatedAt:        sessTime.Add(2 * time.Hour),
-			// UnmarshalJSON sets this for records read from the log; a literal
-			// record must say so itself, because only trusted counts backfill.
 			CacheCountsKnown: true,
 		},
 	}
 
-	recon, err := ReconcileSessions(gens, cache)
+	recon, err := ReconcileSessions(gens, obs)
 	if err != nil {
 		t.Fatalf("ReconcileSessions failed: %v", err)
 	}
@@ -506,9 +482,6 @@ func TestSessionReconciliationMatchingAndBackfill(t *testing.T) {
 	}
 	if recon.MatchedTurns != 3 {
 		t.Errorf("expected 3 matched turns, got %d", recon.MatchedTurns)
-	}
-	if recon.BackfilledTurns != 1 {
-		t.Errorf("expected 1 backfilled turn, got %d", recon.BackfilledTurns)
 	}
 	if recon.UnmatchedUpstream != 1 {
 		t.Errorf("expected 1 unmatched upstream, got %d", recon.UnmatchedUpstream)
@@ -536,57 +509,7 @@ func TestSessionReconciliationMatchingAndBackfill(t *testing.T) {
 	}
 }
 
-func TestReconcileSkipsBackfillForUnknownCacheCounts(t *testing.T) {
-	cache, err := quota.NewSessionCache(filepath.Join(t.TempDir(), "quota_session_cache.json"))
-	if err != nil {
-		t.Fatalf("failed to create session cache: %v", err)
-	}
-
-	ts := time.Date(2026, 10, 10, 15, 0, 0, 0, time.UTC)
-	gens := []*UpstreamGeneration{
-		{
-			// The pre-marker shape: cached_tokens 0 written for an unreported
-			// metric, so the count is unknowable, not a recorded zero.
-			GenerationID: "gen-unknown-zero", Model: "deepseek/deepseek-v4.1-flash:floor",
-			Provider: "StreamLake", SessionID: "sess-unknown",
-			TokensPrompt: 1749, CachedTokens: 0, Cost: 0.001, CreatedAt: ts,
-		},
-		{
-			// A reported zero is a value: the marker makes the count trusted.
-			GenerationID: "gen-known-zero", Model: "deepseek/deepseek-v4.1-flash:floor",
-			Provider: "StreamLake", SessionID: "sess-known",
-			TokensPrompt: 100, CachedTokens: 0, Cost: 0.001, CreatedAt: ts.Add(time.Minute),
-			CacheCountsKnown: true,
-		},
-	}
-
-	recon, err := ReconcileSessions(gens, cache)
-	if err != nil {
-		t.Fatalf("ReconcileSessions failed: %v", err)
-	}
-	if recon.BackfilledTurns != 1 {
-		t.Fatalf("only the record with known counts may backfill, got %d", recon.BackfilledTurns)
-	}
-
-	backfilled := make(map[string]*quota.CachedTurn)
-	for _, st := range cache.AllTurns() {
-		backfilled[st.Turn.ID] = st.Turn
-	}
-	if _, ok := backfilled["gen-unknown-zero"]; ok {
-		t.Fatalf("an unknowable cache count must not become a zero-read turn: %+v", backfilled["gen-unknown-zero"])
-	}
-	known, ok := backfilled["gen-known-zero"]
-	if !ok {
-		t.Fatalf("a reported zero is a value and must still backfill, got %+v", backfilled)
-	}
-	if known.CacheRead != 0 {
-		t.Fatalf("a reported zero must backfill as zero, got %d", known.CacheRead)
-	}
-}
-
 func TestProviderAdherenceDetection(t *testing.T) {
-	cache, _ := quota.NewSessionCache(filepath.Join(t.TempDir(), "cache.json"))
-
 	gens := []*UpstreamGeneration{
 		{
 			GenerationID: "gen-lake",
@@ -608,7 +531,7 @@ func TestProviderAdherenceDetection(t *testing.T) {
 		},
 	}
 
-	recon, err := ReconcileSessions(gens, cache)
+	recon, err := ReconcileSessions(gens, nil)
 	if err != nil {
 		t.Fatalf("ReconcileSessions failed: %v", err)
 	}

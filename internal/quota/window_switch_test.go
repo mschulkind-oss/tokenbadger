@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"testing"
-	"time"
 )
 
 // liveWindow builds one reported window with the live ai-usagebar shape
@@ -215,40 +214,6 @@ func TestCreateEdge_SecondScaleResetsDriftIsNotWindowRoll(t *testing.T) {
 	}
 	if edge.WindowSwitch {
 		t.Error("unchanged window identity must not be marked WindowSwitch")
-	}
-}
-
-// A drift that no longer re-bases attribution must not pull a stale previous
-// edge into the token window: attribution begins at the current window start.
-func TestCreateEdge_SlidingDriftClampsAttributionToWindowStart(t *testing.T) {
-	resetsAt := mustParseTime(t, "2026-10-17T09:17:05Z") // window start 04:17:05
-	windowStart := resetsAt.Add(-300 * time.Minute)
-	staleEdge := mustParseTime(t, "2026-10-15T21:25:43Z")
-	plan := DefaultPlans()["antigravity"]
-	tr := newWindowTracker(map[string]time.Time{plan.ID: staleEdge}, []*CachedTurn{
-		{Timestamp: mustParseTime(t, "2026-10-16T12:00:00Z"), Provider: "antigravity", Model: "gemini-2.5-pro", Input: 9000, Output: 9000, ID: "stale"},
-		{Timestamp: windowStart.Add(time.Second), Provider: "antigravity", Model: "gemini-2.5-pro", Input: 400, Output: 50, ID: "fresh"},
-	})
-	driftA := mustParseTime(t, "2026-10-17T09:16:46Z")
-	prev := &QuotaSnapshot{
-		Plan: "antigravity", Timestamp: mustParseTime(t, "2026-10-17T04:17:20Z"),
-		UsedPercent: 0, WindowMinutes: 300, ResetsAt: &driftA,
-		HeadlineWindowLabel: "Claude & GPT OSS",
-	}
-	curr := &QuotaSnapshot{
-		Plan: "antigravity", Timestamp: mustParseTime(t, "2026-10-17T04:17:51Z"),
-		UsedPercent: 12, WindowMinutes: 300, ResetsAt: &resetsAt,
-		HeadlineWindowLabel: "Claude & GPT OSS",
-	}
-	edge := tr.createEdge(plan, prev, curr, false)
-	if edge.WindowRoll {
-		t.Fatal("drift must not re-base attribution")
-	}
-	if edge.Tokens == nil {
-		t.Fatal("expected the fresh-window turn to be attributed")
-	}
-	if edge.Tokens.Calls != 1 || edge.Tokens.Total != 450 {
-		t.Errorf("stale previous-window usage leaked into the drift edge: %+v", edge.Tokens)
 	}
 }
 

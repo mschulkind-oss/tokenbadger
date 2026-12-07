@@ -173,7 +173,7 @@ func runOpenRouterSync(args []string, out, diag io.Writer, reader provider.Reade
 	reconcileFlag := fs.Bool("reconcile", false, "reconcile upstream records with session cache")
 	jsonFlag := fs.Bool("json", false, "output JSON format")
 	durableFlag := fs.String("durable-dir", "", "path to durable directory")
-	cacheFileFlag := fs.String("cache-file", "", "path to session cache file")
+	_ = fs.String("cache-file", "", "deprecated (ignored; reconciliation uses local.Scan observations)")
 	urlFlag := fs.String("openrouter-url", "", "custom OpenRouter base URL")
 
 	if err := fs.Parse(args); err != nil {
@@ -195,7 +195,6 @@ func runOpenRouterSync(args []string, out, diag io.Writer, reader provider.Reade
 
 	durableDir, _ := resolveCLIDurableDir(*durableFlag)
 
-	cacheFile := *cacheFileFlag
 	targetURL := reader.OpenRouterURL
 	if *urlFlag != "" {
 		targetURL = *urlFlag
@@ -210,7 +209,7 @@ func runOpenRouterSync(args []string, out, diag io.Writer, reader provider.Reade
 		Since:         since,
 		Reconcile:     *reconcileFlag,
 		DurableDir:    durableDir,
-		CacheFile:     cacheFile,
+		Observations:  reader.Observations,
 		OpenRouterURL: targetURL,
 		Lookup:        reader.Lookup,
 		Client:        client,

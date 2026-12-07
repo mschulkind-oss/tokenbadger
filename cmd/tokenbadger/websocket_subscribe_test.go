@@ -116,8 +116,8 @@ func TestQuotaDeltaUnfilteredSubscriptionDeliversUnchangedPercentFlip(t *testing
 func TestSubscribeSessionsFilteringAndByRoleOmission(t *testing.T) {
 	global := &DeltaBundle{Sessions: &SessionsDelta{
 		TotalSessions: 9, TotalTurns: 60, TotalTokens: 6000,
-		ByRole:       map[string]quota.RoleSummary{"coordinator": {Turns: 5}, "worker": {Turns: 25}},
-		UpdatedRepos: []quota.RepoSummary{{Repo: "alpha", TotalTokens: 1}, {Repo: "beta", TotalTokens: 2}},
+		ByRole:       map[string]legacyRoleSummary{"coordinator": {Turns: 5}, "worker": {Turns: 25}},
+		UpdatedRepos: []legacyRepoSummary{{Repo: "alpha", TotalTokens: 1}, {Repo: "beta", TotalTokens: 2}},
 	}}
 	sub, err := parseSubscribe([]byte(`{"type":"subscribe","sections":{"sessions":{"repos":["alpha"],"include_by_role":false}}}`))
 	if err != nil {
@@ -290,7 +290,7 @@ func TestLegacyClientGetsFullSnapshotAndDeltas(t *testing.T) {
 	snap := &FullSnapshot{
 		Quota:       &CurrentQuotaResponse{Plans: s4FixturePlans()},
 		Edges:       &EdgesResponse{TotalEdges: 1, Edges: s4FixtureEdges(1)},
-		Sessions:    &quota.SessionsSummary{ByRole: map[string]quota.RoleSummary{"worker": {Turns: 1}}},
+		Sessions:    &legacySessionsSummary{ByRole: map[string]legacyRoleSummary{"worker": {Turns: 1}}},
 		Diagnostics: &DoctorReport{},
 	}
 	proj := projectFullSnapshot(snap, nil)
@@ -298,7 +298,7 @@ func TestLegacyClientGetsFullSnapshotAndDeltas(t *testing.T) {
 		t.Fatalf("legacy snapshot must stay full: %+v", proj)
 	}
 	global := &DeltaBundle{Quota: s4FixturePlans(),
-		Sessions: &SessionsDelta{ByRole: map[string]quota.RoleSummary{"worker": {Turns: 1}}}}
+		Sessions: &SessionsDelta{ByRole: map[string]legacyRoleSummary{"worker": {Turns: 1}}}}
 	dProj := projectDeltaBundle(global, nil)
 	if len(dProj.Quota) != 2 || len(dProj.Sessions.ByRole) != 1 {
 		t.Fatalf("legacy delta must stay full: %+v", dProj)
@@ -312,7 +312,7 @@ func baselineFixtureBundle() (*FullSnapshot, *DeltaBundle) {
 	ts := time.Now().UTC().Format(time.RFC3339)
 	plans := s4FixturePlans()
 	edges := s4FixtureEdges(50)
-	repos := []quota.RepoSummary{
+	repos := []legacyRepoSummary{
 		{Repo: "alpha", TotalTokens: 1000, Sessions: 3},
 		{Repo: "beta", TotalTokens: 2000, Sessions: 3},
 		{Repo: "gamma", TotalTokens: 3000, Sessions: 3},
@@ -320,13 +320,13 @@ func baselineFixtureBundle() (*FullSnapshot, *DeltaBundle) {
 	snap := &FullSnapshot{
 		Quota:       &CurrentQuotaResponse{Timestamp: ts, Plans: plans},
 		Edges:       &EdgesResponse{TotalEdges: 50, FilteredCount: 50, Edges: edges},
-		Sessions:    &quota.SessionsSummary{ByRole: map[string]quota.RoleSummary{"coordinator": {Turns: 5}, "worker": {Turns: 25}}, ByRepository: repos},
+		Sessions:    &legacySessionsSummary{ByRole: map[string]legacyRoleSummary{"coordinator": {Turns: 5}, "worker": {Turns: 25}}, ByRepository: repos},
 		Diagnostics: &DoctorReport{},
 	}
 	delta := &DeltaBundle{
 		Edges:    &EdgesDelta{NewEdges: edges[:10], TotalEdges: 50, Active1PctSteps: 10},
 		Quota:    plans,
-		Sessions: &SessionsDelta{TotalSessions: 9, TotalTurns: 60, TotalTokens: 6000, ByRole: map[string]quota.RoleSummary{"coordinator": {Turns: 5}, "worker": {Turns: 25}}, UpdatedRepos: repos},
+		Sessions: &SessionsDelta{TotalSessions: 9, TotalTurns: 60, TotalTokens: 6000, ByRole: map[string]legacyRoleSummary{"coordinator": {Turns: 5}, "worker": {Turns: 25}}, UpdatedRepos: repos},
 	}
 	return snap, delta
 }
@@ -368,11 +368,10 @@ func TestEdgeCursorTruncationReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	reg.SetDurableDir(tmpDir)
-	sessionIdx, _ := quota.NewSessionCache(filepath.Join(tmpDir, "quota_session_cache.json"))
 
 	hub := NewDeltaHub(DeltaHubOptions{
-		Registry:     reg,
-		SessionCache: sessionIdx, DurableDir: tmpDir,
+		Registry:   reg,
+		DurableDir: tmpDir,
 	})
 	hub.InitBaseline(context.Background())
 

@@ -26,20 +26,12 @@ func writeDoctorConfig(t *testing.T, dir string, roots []string) string {
 	return path
 }
 
-// writeDoctorSessionCache seeds a session cache so the indexed-file count per
-// root is deterministic.
-func writeDoctorSessionCache(t *testing.T, dbDir string, indexed ...string) {
+// writeDoctorSessionFile seeds a session file inside root so the file count
+// per root is deterministic.
+func writeDoctorSessionFile(t *testing.T, root, name string) {
 	t.Helper()
-	files := map[string]any{}
-	for _, p := range indexed {
-		files[p] = map[string]any{}
-	}
-	body, err := json.Marshal(map[string]any{"files": files})
-	if err != nil {
-		t.Fatalf("marshal cache: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dbDir, "quota_session_cache.json"), body, 0o644); err != nil {
-		t.Fatalf("write cache: %v", err)
+	if err := os.WriteFile(filepath.Join(root, name), []byte("{}\n"), 0o644); err != nil {
+		t.Fatalf("write session file: %v", err)
 	}
 }
 
@@ -56,7 +48,7 @@ func TestDoctorSessionRootsSurfacesMissingRoot(t *testing.T) {
 	if err := os.MkdirAll(dbDir, 0o755); err != nil {
 		t.Fatalf("mkdir db: %v", err)
 	}
-	writeDoctorSessionCache(t, dbDir, filepath.Join(root, "session.jsonl"))
+	writeDoctorSessionFile(t, root, "session.jsonl")
 	t.Setenv("TOKENBADGER_CONFIG", writeDoctorConfig(t, tmp, []string{root, missing}))
 	t.Setenv("TOKENBADGER_DB_DIR", dbDir)
 	t.Setenv(config.SessionRootsEnv, "")
@@ -138,7 +130,7 @@ func TestDoctorSessionRootsPassesWhenContributionPresent(t *testing.T) {
 	if err := os.MkdirAll(dbDir, 0o755); err != nil {
 		t.Fatalf("mkdir db: %v", err)
 	}
-	writeDoctorSessionCache(t, dbDir, filepath.Join(root, "session.jsonl"))
+	writeDoctorSessionFile(t, root, "session.jsonl")
 	t.Setenv("TOKENBADGER_CONFIG", writeDoctorConfig(t, tmp, []string{root}))
 	t.Setenv("TOKENBADGER_DB_DIR", dbDir)
 	t.Setenv(config.SessionRootsEnv, "")

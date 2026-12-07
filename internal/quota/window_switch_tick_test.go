@@ -26,14 +26,14 @@ import (
 // Tracker can be constructed over the same dir to prove the pin is persisted
 // (state, not process memory). Mirrors debugTestTracker with a caller-owned
 // dir.
-func newPinTickTracker(t *testing.T, dir string, prober Prober, sc *SessionCache) *Tracker {
+func newPinTickTracker(t *testing.T, dir string, prober Prober) *Tracker {
 	t.Helper()
 	reg, err := NewRegistry(filepath.Join(dir, "config.json"))
 	if err != nil {
 		t.Fatalf("NewRegistry: %v", err)
 	}
 	reg.SetDurableDir(dir)
-	tr, err := NewTracker(reg, prober, sc)
+	tr, err := NewTracker(reg, prober)
 	if err != nil {
 		t.Fatalf("NewTracker: %v", err)
 	}
@@ -72,17 +72,9 @@ func TestTickPinsHeadlineWindowSuppressesSwitchAndSurvivesRestart(t *testing.T) 
 	resetB := mustParseTime(t, "2026-10-17T18:00:19Z") // 19s sliding drift, not a roll
 	resetC := mustParseTime(t, "2026-10-17T18:10:00Z")
 
-	// T2 sits in the switch edge's attribution window and must be suppressed;
-	// T3 sits in the control rise's window and must be attributed.
-	sc := &SessionCache{files: map[string]*FileMetadata{}}
-	sc.files["s.jsonl"] = &FileMetadata{Path: "s.jsonl", Turns: []*CachedTurn{
-		{Timestamp: mustParseTime(t, "2026-10-17T13:00:25Z"), Provider: planID, Model: "gemini-2.5-pro", Input: 1000, Output: 200, ID: "switch-window"},
-		{Timestamp: mustParseTime(t, "2026-10-17T13:00:45Z"), Provider: planID, Model: "gemini-2.5-pro", Input: 400, Output: 50, ID: "rise-window"},
-	}}
-
 	prober := &scriptProber{}
 	dir := t.TempDir()
-	tr := newPinTickTracker(t, dir, prober, sc)
+	tr := newPinTickTracker(t, dir, prober)
 
 	// Poll 1: seed the pinned window (Gemini, 300 min).
 	prober.snaps = []*QuotaSnapshot{{
@@ -140,9 +132,6 @@ func TestTickPinsHeadlineWindowSuppressesSwitchAndSurvivesRestart(t *testing.T) 
 	if rise.WindowSwitch || rise.IsReset {
 		t.Errorf("a same-identity rise must stay burn, got switch=%v reset=%v", rise.WindowSwitch, rise.IsReset)
 	}
-	if rise.Tokens == nil || rise.Tokens.Calls != 1 {
-		t.Fatalf("a same-identity rise must attribute its in-window turn, got %+v", rise.Tokens)
-	}
 
 	// Restart: a SECOND Tracker over the same durable dir must still pin the
 	// persisted headline window. Poll 4 reorders the two same-length pools so a
@@ -156,7 +145,7 @@ func TestTickPinsHeadlineWindowSuppressesSwitchAndSurvivesRestart(t *testing.T) 
 			liveWindow(t, "Gemini", 300, 40, resetB.Format(time.RFC3339)),
 		},
 	}}}
-	tr2 := newPinTickTracker(t, dir, prober2, sc)
+	tr2 := newPinTickTracker(t, dir, prober2)
 	if _, err := tr2.Tick(context.Background()); err != nil {
 		t.Fatalf("tick 4: %v", err)
 	}

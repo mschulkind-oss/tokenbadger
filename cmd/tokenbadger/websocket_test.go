@@ -250,11 +250,9 @@ func TestDeltaHubEdgeDetectionAndRollup(t *testing.T) {
 		t.Fatalf("NewRegistry error: %v", err)
 	}
 	reg.SetDurableDir(tmpDir)
-	sessionIdx, _ := quota.NewSessionCache(filepath.Join(tmpDir, "quota_session_cache.json"))
 
 	hub := NewDeltaHub(DeltaHubOptions{
 		Registry:     reg,
-		SessionCache: sessionIdx,
 		DurableDir:   tmpDir,
 		RollupWindow: 100 * time.Millisecond,
 	})
@@ -416,11 +414,9 @@ func TestDeltaHubQuotaConsumedRecomputesRecordedRollAsBurn(t *testing.T) {
 		t.Fatalf("NewRegistry error: %v", err)
 	}
 	reg.SetDurableDir(tmpDir)
-	sessionIdx, _ := quota.NewSessionCache(filepath.Join(tmpDir, "quota_session_cache.json"))
 	hub := NewDeltaHub(DeltaHubOptions{
-		Registry:     reg,
-		SessionCache: sessionIdx,
-		DurableDir:   tmpDir,
+		Registry:   reg,
+		DurableDir: tmpDir,
 	})
 	hub.InitBaseline(context.Background())
 

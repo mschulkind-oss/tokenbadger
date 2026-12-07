@@ -132,7 +132,7 @@ func TestMetamuseEdgeTransitionDetection(t *testing.T) {
 	}
 
 	reg.SetDurableDir(tmpDir)
-	tracker, err := NewTracker(reg, mockProber, nil)
+	tracker, err := NewTracker(reg, mockProber)
 	if err != nil {
 		t.Fatalf("failed to create tracker: %v", err)
 	}

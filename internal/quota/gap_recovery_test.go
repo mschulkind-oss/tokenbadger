@@ -12,7 +12,7 @@ func TestCreateEdge_StalePrevMarksGapRecovery(t *testing.T) {
 	prevTime := mustParseTime(t, "2026-10-15T00:00:00Z")
 	currTime := prevTime.Add(13 * time.Hour) // 13h collection hole
 	plan := DefaultPlans()["openai-codex"]
-	tr := newWindowTracker(nil, nil)
+	tr := newWindowTracker(nil)
 
 	edge := tr.createEdge(plan, codexSnap(prevTime, 0), codexSnap(currTime, 90), false)
 
@@ -35,7 +35,7 @@ func TestCreateEdge_FreshPrevLeavesGapRecoveryUnset(t *testing.T) {
 	prevTime := mustParseTime(t, "2026-10-15T12:00:00Z")
 	currTime := prevTime.Add(30 * time.Second)
 	plan := DefaultPlans()["openai-codex"]
-	tr := newWindowTracker(nil, nil)
+	tr := newWindowTracker(nil)
 
 	edge := tr.createEdge(plan, codexSnap(prevTime, 3), codexSnap(currTime, 9), false)
 

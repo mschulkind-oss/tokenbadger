@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/config"
+	"github.com/mschulkind-oss/tokenbadger/internal/derive"
 	"github.com/mschulkind-oss/tokenbadger/internal/quota"
 )
 
@@ -139,7 +140,7 @@ func attachReconstructedAttribution(edges []*quota.EdgeRecord, lookup edgeAttrib
 			continue
 		}
 		if (e.Tokens == nil || e.Tokens.Total <= 0) && len(e.Models) == 0 {
-			key := quota.EdgeBackfillKey(e)
+			key := derive.EdgeBackfillKey(e)
 			if entry, ok := lookup.entries[key]; ok && entry.Tokens != nil && entry.Tokens.Total > 0 {
 				e.Tokens = entry.Tokens
 				e.Models = entry.Models
@@ -159,7 +160,7 @@ func applyReconstructed(item *EdgeResponseItem, e *quota.EdgeRecord, attr edgeAt
 	if len(attr.entries) == 0 {
 		return
 	}
-	entry, ok := attr.entries[quota.EdgeBackfillKey(e)]
+	entry, ok := attr.entries[derive.EdgeBackfillKey(e)]
 	if !ok || entry.Tokens == nil || entry.Tokens.Total <= 0 {
 		return
 	}

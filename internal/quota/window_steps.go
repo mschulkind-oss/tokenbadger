@@ -184,19 +184,3 @@ func WindowStepsToEdges(plan, label string, minutes int, steps []WindowStep) []*
 	}
 	return out
 }
-
-// RunRegressionAnalysisOnWindow runs the standard regression on one window's
-// derived steps (selected by plan, label, minutes), so the same analysis runs
-// on Session-300 steps versus Weekly-10080 steps over the same interval and
-// the results compare directly. The edge-based RunRegressionAnalysis is
-// unchanged for current callers.
-func RunRegressionAnalysisOnWindow(plan, label string, minutes int, steps []WindowStep) *PlanRegressionReport {
-	return RunRegressionAnalysis(WindowStepsToEdges(plan, label, minutes, steps), plan)
-}
-
-// CorrelateEmpiricalOnWindow runs the standard empirical correlation on one
-// window's derived steps. The edge-based CorrelateEmpirical is unchanged for
-// current callers.
-func CorrelateEmpiricalOnWindow(plan, label string, minutes int, steps []WindowStep) *EmpiricalReport {
-	return CorrelateEmpirical(WindowStepsToEdges(plan, label, minutes, steps), plan)
-}

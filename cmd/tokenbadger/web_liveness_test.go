@@ -440,8 +440,7 @@ func TestQuotaLivenessHandler(t *testing.T) {
 	writeTrackerState(t, dir, map[string]*quota.QuotaSnapshot{
 		"openai-codex": {Plan: "openai-codex", Timestamp: time.Now().UTC(), UsedPercent: 18.5, WindowMinutes: 300, Source: "mock"},
 	})
-	sessionCache, _ := quota.NewSessionCache(filepath.Join(t.TempDir(), "session_cache.json"))
-	handler := NewWebHandler(WebServerOptions{Registry: reg, SessionCache: sessionCache})
+	handler := NewWebHandler(WebServerOptions{Registry: reg})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/quota/current", nil)
 	rec := httptest.NewRecorder()
@@ -784,7 +783,7 @@ func TestRunQuotaWatchRefusesMissingConfigAndHeldLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr1, err := quota.NewTracker(reg1, nil, nil)
+	tr1, err := quota.NewTracker(reg1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -803,7 +802,7 @@ func TestRunQuotaWatchRefusesMissingConfigAndHeldLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr2, err := quota.NewTracker(reg2, nil, nil)
+	tr2, err := quota.NewTracker(reg2, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

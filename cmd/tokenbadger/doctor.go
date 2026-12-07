@@ -99,7 +99,6 @@ func buildDoctorReport(fix bool) DoctorReport {
 	results = append(results, checkQuotaState(durableDir))
 	results = append(results, checkQuotaGaps(durableDir))
 	results = append(results, checkQuotaContinuitySentinels(durableDir))
-	results = append(results, checkSessionProcessingCache(durableDir))
 	results = append(results, checkSessionRoots(durableDir))
 	results = append(results, checkPlanRegistry(durableDir))
 
@@ -767,38 +766,6 @@ func checkQuotaContinuitySentinels(durableDir string) DoctorCheckResult {
 	}
 }
 
-func checkSessionProcessingCache(durableDir string) DoctorCheckResult {
-	cache, err := quota.NewSessionCache(durableDir)
-	if err != nil {
-		return DoctorCheckResult{
-			Category: "Storage & Logs",
-			Name:     "Session Processing Cache",
-			Status:   StatusWarn.String(),
-			Details:  fmt.Sprintf("unable to load session cache: %v", err),
-			Remedy:   "Run 'just session-cache-scan'",
-			RawCode:  StatusWarn,
-		}
-	}
-	filesCount := cache.IndexedFilesCount()
-	if filesCount == 0 {
-		return DoctorCheckResult{
-			Category: "Storage & Logs",
-			Name:     "Session Processing Cache",
-			Status:   StatusWarn.String(),
-			Details:  "cache initialized but holds 0 indexed files",
-			Remedy:   "Run 'just session-cache-scan' to index sessions across workspaces",
-			RawCode:  StatusWarn,
-		}
-	}
-	return DoctorCheckResult{
-		Category: "Storage & Logs",
-		Name:     "Session Processing Cache",
-		Status:   StatusPass.String(),
-		Details:  fmt.Sprintf("%d files indexed across repository and agent sessions", filesCount),
-		RawCode:  StatusPass,
-	}
-}
-
 // checkSessionRoots reports every configured session-scan root, whether it
 // exists, how many indexed files it currently contributes, and whether it came
 // from the user's configuration or a built-in default. An explicitly configured
@@ -833,11 +800,6 @@ func checkSessionRoots(durableDir string) DoctorCheckResult {
 		}
 	}
 
-	indexed := map[string]*quota.FileMetadata{}
-	if cache, cacheErr := quota.NewSessionCache(durableDir); cacheErr == nil && cache != nil {
-		indexed = cache.Files()
-	}
-
 	origin := config.SessionRootsOrigin(cfg)
 	tag := origin.Label()
 	explicit := origin != config.RootsOriginDefault
@@ -857,7 +819,7 @@ func checkSessionRoots(durableDir string) DoctorCheckResult {
 			parts = append(parts, fmt.Sprintf("%s: MISSING [%s]", r.Path, tag))
 			continue
 		}
-		files := countFilesUnder(indexed, r.Path)
+		files := countRootFiles(r.Path)
 		if files > 0 {
 			contributing++
 		} else if explicit {
@@ -915,17 +877,26 @@ func checkSessionRoots(durableDir string) DoctorCheckResult {
 	}
 }
 
-// countFilesUnder counts indexed files whose path sits at or below root, using a
-// path-separator boundary so /ctx/code2 never matches /ctx/code.
-func countFilesUnder(files map[string]*quota.FileMetadata, root string) int {
-	root = filepath.Clean(root)
-	prefix := root + string(os.PathSeparator)
+// countRootFiles counts non-directory files under root (bounded for speed).
+func countRootFiles(root string) int {
 	count := 0
-	for path := range files {
-		if path == root || strings.HasPrefix(path, prefix) {
-			count++
+	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
 		}
-	}
+		if d.IsDir() {
+			name := d.Name()
+			if name == ".git" || name == "node_modules" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		count++
+		if count >= 500 {
+			return filepath.SkipAll
+		}
+		return nil
+	})
 	return count
 }
 

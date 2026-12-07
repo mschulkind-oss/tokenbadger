@@ -26,7 +26,7 @@ func debugTestTracker(t *testing.T, prober Prober) (*Tracker, string) {
 		t.Fatalf("NewRegistry: %v", err)
 	}
 	reg.SetDurableDir(tmpDir)
-	tr, err := NewTracker(reg, prober, nil)
+	tr, err := NewTracker(reg, prober)
 	if err != nil {
 		t.Fatalf("NewTracker: %v", err)
 	}

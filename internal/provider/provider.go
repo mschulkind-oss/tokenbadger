@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/mschulkind-oss/tokenbadger/internal/local"
 )
 
 // HTTPClient permits isolated tests without contacting provider services.
@@ -28,6 +30,8 @@ type Reader struct {
 	KiloURL, OpenRouterURL, DeepSeekURL string
 	// Lookup defaults to os.Getenv and never reads credential files.
 	Lookup func(string) string
+	// Observations optionally supplies pre-scanned local observations for reconciliation tests.
+	Observations []local.Observation
 }
 
 type Warning struct {

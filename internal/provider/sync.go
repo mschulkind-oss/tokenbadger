@@ -19,7 +19,7 @@ import (
 	"time"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/config"
-	"github.com/mschulkind-oss/tokenbadger/internal/quota"
+	"github.com/mschulkind-oss/tokenbadger/internal/local"
 )
 
 // KeyInfo summarizes account key details from GET /api/v1/key.
@@ -170,7 +170,7 @@ type SyncOptions struct {
 	Since         time.Time
 	Reconcile     bool
 	DurableDir    string
-	CacheFile     string
+	Observations  []local.Observation
 	OpenRouterURL string
 	APIKey        string
 	ManagementKey string
@@ -654,15 +654,20 @@ func ModelMatches(localModel, upstreamModel string) bool {
 	return false
 }
 
-// ReconcileSessions reconciles upstream generation records with local session traces.
-func ReconcileSessions(gens []*UpstreamGeneration, cache *quota.SessionCache) (*ReconciliationResult, error) {
-	if cache == nil {
-		return nil, errors.New("nil session cache")
+func obsLocalCost(o local.Observation) float64 {
+	if o.ActualUSD == nil {
+		return 0
 	}
+	v, err := strconv.ParseFloat(strings.TrimSpace(*o.ActualUSD), 64)
+	if err != nil {
+		return 0
+	}
+	return v
+}
 
-	allTurns := cache.AllTurns()
-
-	matchedLocal := make(map[*quota.CachedTurn]bool)
+// ReconcileSessions reconciles upstream generation records with local.Scan observations.
+func ReconcileSessions(gens []*UpstreamGeneration, obs []local.Observation) (*ReconciliationResult, error) {
+	matchedLocal := make([]bool, len(obs))
 	matchedGens := make(map[string]bool)
 
 	res := &ReconciliationResult{
@@ -675,15 +680,16 @@ func ReconcileSessions(gens []*UpstreamGeneration, cache *quota.SessionCache) (*
 		if gen.GenerationID == "" {
 			continue
 		}
-		for _, st := range allTurns {
-			if matchedLocal[st.Turn] {
+		for idx, o := range obs {
+			if matchedLocal[idx] {
 				continue
 			}
-			if st.Turn.ID != "" && st.Turn.ID == gen.GenerationID {
-				matchedLocal[st.Turn] = true
+			if o.ID != "" && o.ID == gen.GenerationID {
+				matchedLocal[idx] = true
 				matchedGens[gen.GenerationID] = true
 				res.MatchedTurns++
-				res.TotalLocalEstimatedCost += st.Turn.Cost
+				localCost := obsLocalCost(o)
+				res.TotalLocalEstimatedCost += localCost
 				res.TotalUpstreamBilledCost += gen.Cost
 
 				adherent := isProviderAdherent(gen)
@@ -695,9 +701,9 @@ func ReconcileSessions(gens []*UpstreamGeneration, cache *quota.SessionCache) (*
 					Model:        gen.Model,
 					Provider:     gen.Provider,
 					MatchMethod:  "generation_id",
-					LocalCost:    st.Turn.Cost,
+					LocalCost:    localCost,
 					UpstreamCost: gen.Cost,
-					CostVariance: st.Turn.Cost - gen.Cost,
+					CostVariance: localCost - gen.Cost,
 					Timestamp:    gen.CreatedAt,
 					Adherent:     adherent,
 				})
@@ -706,39 +712,44 @@ func ReconcileSessions(gens []*UpstreamGeneration, cache *quota.SessionCache) (*
 		}
 	}
 
-	// Step 2: Match by Session ID (closest turn timestamp within matching session)
+	// Step 2: Match by Session ID (closest observation timestamp within matching session)
 	for _, gen := range gens {
 		if matchedGens[gen.GenerationID] || gen.SessionID == "" {
 			continue
 		}
 
-		var bestTurn *quota.CachedTurn
+		bestIdx := -1
 		var bestDelta time.Duration = time.Duration(math.MaxInt64)
 
-		for _, st := range allTurns {
-			if matchedLocal[st.Turn] {
+		for idx, o := range obs {
+			if matchedLocal[idx] {
 				continue
 			}
-			sessID := ExtractSessionID(st.File.Path)
-			if sessID == gen.SessionID || strings.Contains(st.File.Path, gen.SessionID) {
-				if ModelMatches(st.Turn.Model, gen.Model) {
-					delta := st.Turn.Timestamp.Sub(gen.CreatedAt)
+			sessID := o.Session
+			if sessID == "" {
+				sessID = ExtractSessionID(o.Source)
+			}
+			if sessID == gen.SessionID || strings.Contains(o.Source, gen.SessionID) {
+				if ModelMatches(o.Model, gen.Model) {
+					delta := o.Time.Sub(gen.CreatedAt)
 					if delta < 0 {
 						delta = -delta
 					}
 					if delta < bestDelta {
 						bestDelta = delta
-						bestTurn = st.Turn
+						bestIdx = idx
 					}
 				}
 			}
 		}
 
-		if bestTurn != nil {
-			matchedLocal[bestTurn] = true
+		if bestIdx >= 0 {
+			bestObs := obs[bestIdx]
+			matchedLocal[bestIdx] = true
 			matchedGens[gen.GenerationID] = true
 			res.MatchedTurns++
-			res.TotalLocalEstimatedCost += bestTurn.Cost
+			localCost := obsLocalCost(bestObs)
+			res.TotalLocalEstimatedCost += localCost
 			res.TotalUpstreamBilledCost += gen.Cost
 
 			adherent := isProviderAdherent(gen)
@@ -750,9 +761,9 @@ func ReconcileSessions(gens []*UpstreamGeneration, cache *quota.SessionCache) (*
 				Model:        gen.Model,
 				Provider:     gen.Provider,
 				MatchMethod:  "session_id",
-				LocalCost:    bestTurn.Cost,
+				LocalCost:    localCost,
 				UpstreamCost: gen.Cost,
-				CostVariance: bestTurn.Cost - gen.Cost,
+				CostVariance: localCost - gen.Cost,
 				Timestamp:    gen.CreatedAt,
 				Adherent:     adherent,
 			})
@@ -766,30 +777,32 @@ func ReconcileSessions(gens []*UpstreamGeneration, cache *quota.SessionCache) (*
 			continue
 		}
 
-		var bestTurn *quota.CachedTurn
+		bestIdx := -1
 		var bestDelta time.Duration = time.Duration(math.MaxInt64)
 
-		for _, st := range allTurns {
-			if matchedLocal[st.Turn] {
+		for idx, o := range obs {
+			if matchedLocal[idx] {
 				continue
 			}
-			if ModelMatches(st.Turn.Model, gen.Model) {
-				delta := st.Turn.Timestamp.Sub(gen.CreatedAt)
+			if ModelMatches(o.Model, gen.Model) {
+				delta := o.Time.Sub(gen.CreatedAt)
 				if delta < 0 {
 					delta = -delta
 				}
 				if delta <= window && delta < bestDelta {
 					bestDelta = delta
-					bestTurn = st.Turn
+					bestIdx = idx
 				}
 			}
 		}
 
-		if bestTurn != nil {
-			matchedLocal[bestTurn] = true
+		if bestIdx >= 0 {
+			bestObs := obs[bestIdx]
+			matchedLocal[bestIdx] = true
 			matchedGens[gen.GenerationID] = true
 			res.MatchedTurns++
-			res.TotalLocalEstimatedCost += bestTurn.Cost
+			localCost := obsLocalCost(bestObs)
+			res.TotalLocalEstimatedCost += localCost
 			res.TotalUpstreamBilledCost += gen.Cost
 
 			adherent := isProviderAdherent(gen)
@@ -801,16 +814,16 @@ func ReconcileSessions(gens []*UpstreamGeneration, cache *quota.SessionCache) (*
 				Model:        gen.Model,
 				Provider:     gen.Provider,
 				MatchMethod:  "timestamp_window",
-				LocalCost:    bestTurn.Cost,
+				LocalCost:    localCost,
 				UpstreamCost: gen.Cost,
-				CostVariance: bestTurn.Cost - gen.Cost,
+				CostVariance: localCost - gen.Cost,
 				Timestamp:    gen.CreatedAt,
 				Adherent:     adherent,
 			})
 		}
 	}
 
-	// Step 4: Backfill Unmatched Generations
+	// Step 4: Record Unmatched Generations (no local session cache mutation)
 	for _, gen := range gens {
 		if matchedGens[gen.GenerationID] {
 			continue
@@ -818,32 +831,6 @@ func ReconcileSessions(gens []*UpstreamGeneration, cache *quota.SessionCache) (*
 
 		res.UnmatchedUpstream++
 		res.TotalUpstreamBilledCost += gen.Cost
-
-		// Backfill into SessionCache only when the record's cache counts are
-		// known: CachedTurn has no "cache read unknown" state, so writing
-		// CacheRead for an unknowable record would enter the local session
-		// hit rate as a genuine miss. The record stays unmatched and is
-		// reported, but it never masquerades as a zero-read turn.
-		method := "unmatched"
-		if gen.CacheCountsKnown {
-			backfilledTurn := &quota.CachedTurn{
-				Timestamp: gen.CreatedAt,
-				Repo:      "upstream/openrouter",
-				Role:      "coordinator",
-				Provider:  gen.Provider,
-				Model:     gen.Model,
-				Input:     gen.TokensPrompt,
-				Output:    gen.TokensCompletion,
-				CacheRead: gen.CachedTokens,
-				Cost:      gen.Cost,
-				ID:        gen.GenerationID,
-			}
-
-			if cache.BackfillTurn(gen.SessionID, backfilledTurn) {
-				res.BackfilledTurns++
-				method = "backfilled"
-			}
-		}
 
 		adherent := isProviderAdherent(gen)
 		recordAdherence(&res.AdherenceStats, gen, adherent)
@@ -853,7 +840,7 @@ func ReconcileSessions(gens []*UpstreamGeneration, cache *quota.SessionCache) (*
 			SessionID:    gen.SessionID,
 			Model:        gen.Model,
 			Provider:     gen.Provider,
-			MatchMethod:  method,
+			MatchMethod:  "unmatched",
 			LocalCost:    0.0,
 			UpstreamCost: gen.Cost,
 			CostVariance: -gen.Cost,
@@ -875,7 +862,6 @@ func ReconcileSessions(gens []*UpstreamGeneration, cache *quota.SessionCache) (*
 		res.AdherenceStats.AdherenceRate = nil
 	}
 
-	_ = cache.Save()
 	return res, nil
 }
 
@@ -920,9 +906,6 @@ func SyncOpenRouter(ctx context.Context, opts SyncOptions) (*SyncSummary, error)
 		opts.Lookup = os.Getenv
 	}
 	opts.DurableDir = resolveProviderDurableDir(opts.DurableDir)
-	if opts.CacheFile == "" {
-		opts.CacheFile = filepath.Join(opts.DurableDir, "quota_session_cache.json")
-	}
 	if opts.OpenRouterURL == "" {
 		opts.OpenRouterURL = "https://openrouter.ai"
 	}
@@ -1041,12 +1024,13 @@ func SyncOpenRouter(ctx context.Context, opts SyncOptions) (*SyncSummary, error)
 
 	// 4. Session Reconciliation if requested
 	if opts.Reconcile {
-		sessionCache, err := quota.NewSessionCache(opts.CacheFile)
+		obs := opts.Observations
+		if obs == nil {
+			obs = local.Scan(local.Options{Since: opts.Since}).Observations
+		}
+		recon, err := ReconcileSessions(mergedGens, obs)
 		if err == nil {
-			recon, err := ReconcileSessions(mergedGens, sessionCache)
-			if err == nil {
-				summary.Reconciliation = recon
-			}
+			summary.Reconciliation = recon
 		}
 	}
 

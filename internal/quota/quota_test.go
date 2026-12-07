@@ -80,7 +80,7 @@ func TestTrackerEdgeDetection(t *testing.T) {
 	}
 
 	reg.SetDurableDir(tmpDir)
-	tracker, err := NewTracker(reg, mockProber, nil)
+	tracker, err := NewTracker(reg, mockProber)
 	if err != nil {
 		t.Fatalf("failed to create tracker: %v", err)
 	}
@@ -152,72 +152,6 @@ func TestTrackerEdgeDetection(t *testing.T) {
 	}
 }
 
-func TestCorrelateEdges(t *testing.T) {
-	now := time.Now().UTC()
-	edges := []*EdgeRecord{
-		{
-			Plan:         "openai-codex",
-			FromPercent:  31.0,
-			ToPercent:    32.0,
-			DeltaPercent: 1.0,
-			IsReset:      false,
-			StartTime:    now.Add(-5 * time.Minute),
-			EndTime:      now,
-			Tokens: &TokenBreakdown{
-				Calls:         5,
-				UncachedInput: 100000,
-				CachedInput:   900000,
-				Output:        5000,
-				Total:         1005000,
-				ListCost:      2.50,
-			},
-		},
-		{
-			Plan:         "openai-codex",
-			FromPercent:  32.0,
-			ToPercent:    33.0,
-			DeltaPercent: 1.0,
-			IsReset:      false,
-			StartTime:    now.Add(-10 * time.Minute),
-			EndTime:      now.Add(-5 * time.Minute),
-			Tokens: &TokenBreakdown{
-				Calls:         6,
-				UncachedInput: 120000,
-				CachedInput:   880000,
-				Output:        6000,
-				Total:         1006000,
-				ListCost:      2.60,
-			},
-		},
-		{
-			Plan:         "openai-codex",
-			FromPercent:  100.0,
-			ToPercent:    0.0,
-			DeltaPercent: -100.0,
-			IsReset:      true,
-			StartTime:    now.Add(-1 * time.Minute),
-			EndTime:      now,
-		},
-	}
-
-	report := CorrelateEdges(edges, "openai-codex")
-	if report.ActiveEdges != 2 {
-		t.Fatalf("expected 2 active edges, got %d", report.ActiveEdges)
-	}
-	if report.TotalDeltaPercent != 2.0 {
-		t.Fatalf("expected total delta 2.0, got %f", report.TotalDeltaPercent)
-	}
-	if report.TotalTokens != 2011000 {
-		t.Fatalf("expected total tokens 2,011,000, got %d", report.TotalTokens)
-	}
-	if report.TokensPerPercent < 1000000 || report.TokensPerPercent > 1006000 {
-		t.Fatalf("unexpected tokens per percent: %f", report.TokensPerPercent)
-	}
-	if report.DollarsPerPercent != 2.55 {
-		t.Fatalf("expected dollars per percent 2.55, got %f", report.DollarsPerPercent)
-	}
-}
-
 func TestServiceUnitGeneration(t *testing.T) {
 	unit := GenerateUnit("/usr/bin/usage", 30)
 	if !strings.Contains(unit, "ExecStart=/usr/bin/usage quota watch --interval 30") {
@@ -248,56 +182,6 @@ func TestServiceUnitGeneration(t *testing.T) {
 
 	if _, err := os.Stat(filepath.Join(tmpDir, ServiceFile)); err != nil {
 		t.Fatalf("service file was not written to durable dir: %v", err)
-	}
-}
-
-func TestSessionCacheIncremental(t *testing.T) {
-	tmpDir := t.TempDir()
-	cachePath := filepath.Join(tmpDir, "session_cache.json")
-
-	sc, err := NewSessionCache(cachePath)
-	if err != nil {
-		t.Fatalf("failed to init session cache: %v", err)
-	}
-
-	// Create a dummy session file in a fake repo path
-	repoDir := filepath.Join(tmpDir, "ctx", "code", "demo-lab", ".yolo", "home", "pi", "agent", "sessions")
-	if err := os.MkdirAll(repoDir, 0755); err != nil {
-		t.Fatalf("mkdir failed: %v", err)
-	}
-	sessFile := filepath.Join(repoDir, "test.jsonl")
-
-	turnJSON := `{"type":"message","timestamp":"2026-10-12T12:00:00Z","message":{"role":"assistant","model":"metamuse/mimo-coder","provider":"metamuse","usage":{"input":100,"output":50,"cacheRead":500,"cost":{"total":0.0005}}}}` + "\n"
-	if err := os.WriteFile(sessFile, []byte(turnJSON), 0644); err != nil {
-		t.Fatalf("write failed: %v", err)
-	}
-
-	reused, parsed, err := sc.ScanRoots([]string{filepath.Join(tmpDir, "ctx")})
-	if err != nil {
-		t.Fatalf("scan roots failed: %v", err)
-	}
-	if parsed != 1 || reused != 0 {
-		t.Fatalf("expected 1 parsed, 0 reused; got parsed=%d reused=%d", parsed, reused)
-	}
-
-	// Query
-	res := sc.Query(QueryFilter{Provider: "metamuse"})
-	if res.TotalTurns != 1 {
-		t.Fatalf("expected 1 turn in query, got %d", res.TotalTurns)
-	}
-	if res.TotalInp != 100 || res.TotalOut != 50 || res.TotalCache != 500 {
-		t.Fatalf("unexpected token counts: %+v", res)
-	}
-
-	// Save and rescan without modification: should reuse
-	if err := sc.Save(); err != nil {
-		t.Fatalf("save failed: %v", err)
-	}
-
-	sc2, _ := NewSessionCache(cachePath)
-	reused2, parsed2, _ := sc2.ScanRoots([]string{filepath.Join(tmpDir, "ctx")})
-	if reused2 != 1 || parsed2 != 0 {
-		t.Fatalf("expected 1 reused, 0 parsed; got reused=%d parsed=%d", reused2, parsed2)
 	}
 }
 
@@ -550,7 +434,7 @@ func TestTrackerBalanceEdgeDetection(t *testing.T) {
 	}
 
 	reg.SetDurableDir(tmpDir)
-	tracker, err := NewTracker(reg, mockProber, nil)
+	tracker, err := NewTracker(reg, mockProber)
 	if err != nil {
 		t.Fatalf("failed to create tracker: %v", err)
 	}

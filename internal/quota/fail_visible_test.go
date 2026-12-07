@@ -24,7 +24,7 @@ func TestNewTracker_CorruptStateFailsVisibly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := NewTracker(reg, nil, nil); err == nil || !strings.Contains(err.Error(), "quota_state.json") {
+	if _, err := NewTracker(reg, nil); err == nil || !strings.Contains(err.Error(), "quota_state.json") {
 		t.Fatalf("expected error naming quota_state.json, got: %v", err)
 	}
 }
@@ -62,7 +62,7 @@ func TestTracker_FailedGapWriteSurfacesInTickSummary(t *testing.T) {
 	}
 
 	prober := &MockProber{Snapshots: map[string]*QuotaSnapshot{}}
-	tr, err := NewTracker(reg, prober, nil)
+	tr, err := NewTracker(reg, prober)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +130,7 @@ func TestTracker_UnknownProbeVendorRecordsTelemetryWithoutSynthesizingPlan(t *te
 			},
 		},
 	}
-	tr, err := NewTracker(reg, prober, nil)
+	tr, err := NewTracker(reg, prober)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func TestTracker_NoQuotaEdgesLogTxtCreated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr, err := NewTracker(reg, nil, nil)
+	tr, err := NewTracker(reg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

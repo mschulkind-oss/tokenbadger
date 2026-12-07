@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/provider"
-	"github.com/mschulkind-oss/tokenbadger/internal/quota"
 )
 
 func mockOpenRouterServer(t *testing.T) *httptest.Server {
@@ -183,37 +183,29 @@ func TestOpenRouterCLISyncWithReconcile(t *testing.T) {
 	defer ts.Close()
 
 	tmpDir := t.TempDir()
-	cachePath := filepath.Join(tmpDir, "quota_session_cache.json")
-	cache, err := quota.NewSessionCache(cachePath)
-	if err != nil {
-		t.Fatalf("cache init failed: %v", err)
-	}
-
-	// Pre-seed local turn matching gen-test-cli-1
-	turn := &quota.CachedTurn{
-		Timestamp: time.Date(2026, 10, 10, 14, 0, 0, 0, time.UTC),
-		Repo:      "code/demo",
-		Role:      "coordinator",
-		Provider:  "openrouter",
-		Model:     "deepseek-floor",
-		Cost:      0.0011,
-		ID:        "gen-test-cli-1",
-	}
-	cache.BackfillTurn("sess-cli-abc", turn)
-	_ = cache.Save()
-
+	costStr := "0.0011"
 	var out, diag bytes.Buffer
 	reader := provider.Reader{
 		OpenRouterURL: ts.URL,
 		Client:        ts.Client(),
 		Lookup:        func(k string) string { return "dummy-key" },
+		Observations: []local.Observation{
+			{
+				ID:        "gen-test-cli-1",
+				Session:   "sess-cli-abc",
+				Time:      time.Date(2026, 10, 10, 14, 0, 0, 0, time.UTC),
+				Repo:      "code/demo",
+				Provider:  "openrouter",
+				Model:     "deepseek-floor",
+				ActualUSD: &costStr,
+			},
+		},
 	}
 
 	args := []string{
 		"openrouter", "sync",
 		"--since", "2026-10-08T00:00:00Z",
 		"--durable-dir", tmpDir,
-		"--cache-file", cachePath,
 		"--reconcile",
 	}
 

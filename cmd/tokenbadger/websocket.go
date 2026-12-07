@@ -297,8 +297,8 @@ type SessionsDelta struct {
 	DeltaTurns    int                          `json:"delta_turns"`
 	DeltaTokens   int64                        `json:"delta_tokens"`
 	DeltaCostUSD  float64                      `json:"delta_cost_usd"`
-	ByRole        map[string]quota.RoleSummary `json:"by_role,omitempty"`
-	UpdatedRepos  []quota.RepoSummary          `json:"updated_repos,omitempty"`
+	ByRole        map[string]legacyRoleSummary `json:"by_role,omitempty"`
+	UpdatedRepos  []legacyRepoSummary          `json:"updated_repos,omitempty"`
 }
 
 // FullSnapshot represents the complete system state sent upon initial connection.
@@ -307,7 +307,7 @@ type SessionsDelta struct {
 type FullSnapshot struct {
 	Quota       *CurrentQuotaResponse  `json:"quota,omitempty"`
 	Edges       *EdgesResponse         `json:"edges,omitempty"`
-	Sessions    *quota.SessionsSummary `json:"sessions,omitempty"`
+	Sessions    *legacySessionsSummary `json:"sessions,omitempty"`
 	Diagnostics *DoctorReport          `json:"diagnostics,omitempty"`
 }
 
@@ -541,7 +541,7 @@ func projectDeltaBundle(g *DeltaBundle, sub *clientSubscription) *DeltaBundle {
 	}
 	if g.Sessions != nil && sub.sessionsSet {
 		s := g.Sessions
-		var repos []quota.RepoSummary
+		var repos []legacyRepoSummary
 		if sub.sessionRepos == nil {
 			repos = s.UpdatedRepos
 		} else {
@@ -681,9 +681,9 @@ func forceSectionSub(sub *clientSubscription, section string) *clientSubscriptio
 
 // DeltaHubOptions configures the delta streaming engine.
 type DeltaHubOptions struct {
-	Registry     *quota.Registry
-	SessionCache *quota.SessionCache
-	DurableDir   string
+	Registry      *quota.Registry
+	SnapshotCache *exploreSnapshotCache
+	DurableDir    string
 	// EdgeAttributionPath is the derived edge attribution artifact read for
 	// reconstructed provenance in section snapshots. Empty falls back to
 	// <DurableDir>/edge_attribution.json.
@@ -835,17 +835,14 @@ type DeltaHub struct {
 	devBoot               time.Time
 	devConnectReloadArmed bool
 
-	mu                 sync.Mutex
-	lastEdgesSize      int64
-	lastEdgeCount      int
-	lastEdgesFile      os.FileInfo // identity cursor: rotation is a new file, not a size delta
-	allEdgesCache      []*quota.EdgeRecord
-	lastSessionMtime   int64
-	lastSessionSize    int64
-	lastSessionSummary *quota.SessionsSummary
-	lastQuotaPlans     map[string]float64
-	lastQuotaKnown     map[string]bool
-	lastQuotaLiveness  map[string]string
+	mu                sync.Mutex
+	lastEdgesSize     int64
+	lastEdgeCount     int
+	lastEdgesFile     os.FileInfo // identity cursor: rotation is a new file, not a size delta
+	allEdgesCache     []*quota.EdgeRecord
+	lastQuotaPlans    map[string]float64
+	lastQuotaKnown    map[string]bool
+	lastQuotaLiveness map[string]string
 }
 
 // NewDeltaHub instantiates a delta calculation hub.
@@ -884,18 +881,6 @@ func (h *DeltaHub) InitBaseline(ctx context.Context) {
 			h.allEdgesCache = edges
 		}
 		h.mu.Unlock()
-	}
-
-	// Initialize session cache baseline
-	if h.opts.SessionCache != nil {
-		cachePath := h.opts.SessionCache.CacheFilePath()
-		if fi, err := os.Stat(cachePath); err == nil {
-			h.mu.Lock()
-			h.lastSessionMtime = fi.ModTime().UnixNano()
-			h.lastSessionSize = fi.Size()
-			h.lastSessionSummary = h.opts.SessionCache.Summarize(quota.QueryFilter{})
-			h.mu.Unlock()
-		}
 	}
 
 	// Initialize quota plans baseline
@@ -1130,75 +1115,10 @@ func (h *DeltaHub) checkEdgeDeltas() *EdgesDelta {
 	}
 }
 
-// checkSessionDeltas compares session cache counters and rolls up changes.
+// checkSessionDeltas is a no-op now that quota_session_cache.json is retired;
+// live explore/session updates are broadcast via BroadcastExploreUpdated.
 func (h *DeltaHub) checkSessionDeltas() *SessionsDelta {
-	if h.opts.SessionCache == nil {
-		return nil
-	}
-	cachePath := h.opts.SessionCache.CacheFilePath()
-	fi, err := os.Stat(cachePath)
-	if err != nil {
-		return nil
-	}
-
-	mtime := fi.ModTime().UnixNano()
-	size := fi.Size()
-
-	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	if mtime == h.lastSessionMtime && size == h.lastSessionSize {
-		return nil
-	}
-
-	_ = h.opts.SessionCache.Reload()
-	currentSummary := h.opts.SessionCache.Summarize(quota.QueryFilter{})
-	if currentSummary == nil {
-		return nil
-	}
-
-	var deltaTurns int
-	var deltaTokens int64
-	var deltaCost float64
-	var updatedRepos []quota.RepoSummary
-
-	if h.lastSessionSummary != nil {
-		deltaTurns = currentSummary.SummaryWindow.TotalTurns - h.lastSessionSummary.SummaryWindow.TotalTurns
-		deltaTokens = currentSummary.SummaryWindow.TotalTokens - h.lastSessionSummary.SummaryWindow.TotalTokens
-		deltaCost = currentSummary.SummaryWindow.ActualCostUSD - h.lastSessionSummary.SummaryWindow.ActualCostUSD
-
-		oldRepoTokens := make(map[string]int64)
-		for _, r := range h.lastSessionSummary.ByRepository {
-			oldRepoTokens[r.Repo] = r.TotalTokens
-		}
-		for _, r := range currentSummary.ByRepository {
-			if oldTok, ok := oldRepoTokens[r.Repo]; !ok || oldTok != r.TotalTokens {
-				updatedRepos = append(updatedRepos, r)
-			}
-		}
-	} else {
-		deltaTurns = currentSummary.SummaryWindow.TotalTurns
-		deltaTokens = currentSummary.SummaryWindow.TotalTokens
-		deltaCost = currentSummary.SummaryWindow.ActualCostUSD
-		updatedRepos = currentSummary.ByRepository
-	}
-
-	h.lastSessionSummary = currentSummary
-	h.lastSessionMtime = mtime
-	h.lastSessionSize = size
-
-	return &SessionsDelta{
-		TotalSessions: currentSummary.SummaryWindow.TotalSessions,
-		TotalTurns:    currentSummary.SummaryWindow.TotalTurns,
-		TotalTokens:   currentSummary.SummaryWindow.TotalTokens,
-		ActualCostUSD: currentSummary.SummaryWindow.ActualCostUSD,
-		ShadowCostUSD: currentSummary.SummaryWindow.ShadowListCostUSD,
-		DeltaTurns:    deltaTurns,
-		DeltaTokens:   deltaTokens,
-		DeltaCostUSD:  deltaCost,
-		ByRole:        currentSummary.ByRole,
-		UpdatedRepos:  updatedRepos,
-	}
+	return nil
 }
 
 // checkQuotaDeltas detects changes across active quota plan gauges.
@@ -1243,9 +1163,10 @@ func (h *DeltaHub) buildSnapshot(ctx context.Context) *FullSnapshot {
 	quotaResp := buildCurrentQuotaResponseWithInterval(h.opts.Registry, h.opts.WatchIntervalSec)
 	edgesFile := filepath.Join(h.opts.DurableDir, "quota_edges.jsonl")
 	edgesResp, _ := buildEdgesResponse(edgesFile, "", "", time.Time{}, 50, loadEdgeAttributionLookup(h.opts.EdgeAttributionPath))
-	var sessionsSummary *quota.SessionsSummary
-	if h.opts.SessionCache != nil {
-		sessionsSummary = h.opts.SessionCache.Summarize(quota.QueryFilter{})
+	var sessionsSummary *legacySessionsSummary
+	if h.opts.SnapshotCache != nil {
+		res, _ := h.opts.SnapshotCache.getWithTime()
+		sessionsSummary = summarizeObservations(res.Observations, legacyQueryFilter{})
 	}
 	diagnostics := buildDoctorReport(false)
 	return &FullSnapshot{
@@ -1341,9 +1262,10 @@ func (h *DeltaHub) buildSectionSnapshot(ctx context.Context, section string, sub
 		eResp.FilteredCount = len(items)
 		return &FullSnapshot{Edges: &eResp}
 	case "sessions":
-		var summary *quota.SessionsSummary
-		if h.opts.SessionCache != nil {
-			summary = h.opts.SessionCache.Summarize(quota.QueryFilter{})
+		var summary *legacySessionsSummary
+		if h.opts.SnapshotCache != nil {
+			res, _ := h.opts.SnapshotCache.getWithTime()
+			summary = summarizeObservations(res.Observations, legacyQueryFilter{})
 		}
 		snap := &FullSnapshot{Sessions: summary}
 		return projectSectionSnapshot(snap, section, allSub(sub))

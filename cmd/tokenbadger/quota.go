@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sort"
 	"strings"
 	"syscall"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/mschulkind-oss/tokenbadger/internal/buildinfo"
 	"github.com/mschulkind-oss/tokenbadger/internal/config"
+	"github.com/mschulkind-oss/tokenbadger/internal/derive"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/provider"
 	"github.com/mschulkind-oss/tokenbadger/internal/quota"
@@ -38,9 +40,8 @@ func runQuota(args []string, out, diag io.Writer) int {
 	}
 
 	prober := quota.NewDefaultProber(reg.WindowMinutes)
-	sessionIdx, _ := quota.NewSessionCache("")
 
-	tracker, err := quota.NewTracker(reg, prober, sessionIdx)
+	tracker, err := quota.NewTracker(reg, prober)
 	if err != nil {
 		fmt.Fprintf(diag, "error initializing tracker: %v\n", err)
 		return 1
@@ -90,7 +91,7 @@ func runQuota(args []string, out, diag io.Writer) int {
 	case "analyze", "regression":
 		return runQuotaAnalyze(subArgs, out, diag, tracker)
 	case "cache-lifetime", "cache-lifetimes", "cache":
-		return runQuotaCacheLifetime(subArgs, out, diag, sessionIdx)
+		return runQuotaCacheLifetime(subArgs, out, diag)
 	case "plans":
 		return runQuotaPlans(subArgs, out, diag, reg)
 	case "service":
@@ -436,7 +437,6 @@ func runQuotaWatch(args []string, out, diag io.Writer, tracker *quota.Tracker) i
 			Port:             *port,
 			WatchIntervalSec: *interval,
 			Registry:         tracker.Registry(),
-			SessionCache:     tracker.SessionIndex(),
 		})
 		webServer = &http.Server{
 			Addr:    webAddr,
@@ -470,65 +470,6 @@ func runQuotaWatch(args []string, out, diag io.Writer, tracker *quota.Tracker) i
 	ticker := time.NewTicker(time.Duration(*interval) * time.Second)
 	defer ticker.Stop()
 
-	sessionIdx := tracker.SessionIndex()
-	roots := config.ResolveSessionRoots(userCfg)
-	scanRoot := func(root string) (reused, parsed int, err error) {
-		if sessionIdx == nil {
-			return 0, 0, nil
-		}
-		// ScanRoots is incremental (unchanged files are reused by
-		// mtime/size), so rescanning before every tick keeps the index
-		// warm enough that edge windows never miss freshly written turns.
-		return sessionIdx.ScanRoots([]string{root})
-	}
-
-	// Warm the session token index before the first tick so the first
-	// recorded edges already carry per-edge token totals. Report every
-	// resolved root once at startup — its existence and the files it
-	// contributed — because a missing or misconfigured root is otherwise a
-	// silent hole in every edge's token totals.
-	scanRoots := make([]string, 0, len(roots))
-	explicitRoots := config.SessionRootsOrigin(userCfg) != config.RootsOriginDefault
-	fmt.Fprintf(out, "Session scan roots (%d configured):\n", len(roots))
-	for _, r := range roots {
-		if !r.Exists {
-			if explicitRoots {
-				fmt.Fprintf(diag, "error: configured session root missing: %s\n", r.Path)
-				fmt.Fprintf(out, "  %s: MISSING [configured]\n", r.Path)
-			} else {
-				fmt.Fprintf(out, "  %s: absent [default]\n", r.Path)
-			}
-			continue
-		}
-		scanRoots = append(scanRoots, r.Path)
-		reused, parsed, err := scanRoot(r.Path)
-		if err != nil {
-			fmt.Fprintf(diag, "session scan failed for %s: %v\n", r.Path, err)
-			fmt.Fprintf(out, "  %s: exists, scan error (see diagnostics)\n", r.Path)
-			continue
-		}
-		fmt.Fprintf(out, "  %s: exists, %d files reused, %d parsed\n", r.Path, reused, parsed)
-	}
-	if sessionIdx != nil {
-		if err := sessionIdx.Save(); err != nil {
-			fmt.Fprintf(diag, "session cache save failed: %v\n", err)
-		}
-	}
-
-	refreshSessions := func() {
-		if sessionIdx == nil {
-			return
-		}
-		for _, root := range scanRoots {
-			if _, _, err := scanRoot(root); err != nil {
-				fmt.Fprintf(diag, "session scan failed for %s: %v\n", root, err)
-			}
-		}
-		if err := sessionIdx.Save(); err != nil {
-			fmt.Fprintf(diag, "session cache save failed: %v\n", err)
-		}
-	}
-
 	// Initial tick
 	if edges, err := tracker.Tick(context.Background()); err == nil {
 		for _, e := range edges {
@@ -552,7 +493,6 @@ func runQuotaWatch(args []string, out, diag io.Writer, tracker *quota.Tracker) i
 			}
 			return 0
 		case <-ticker.C:
-			refreshSessions()
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			edges, err := tracker.Tick(ctx)
 			cancel()
@@ -725,12 +665,12 @@ func runQuotaCorrelate(args []string, out, diag io.Writer, tracker *quota.Tracke
 	// unattributed bucket) rather than zero.
 	if quota.NormalizePlanID(*plan) == "antigravity" {
 		segs := scanAntigravitySegments(diag)
-		quota.RenderAntigravityAttribution(out, quota.AttributeAntigravity(edges, segs))
+		derive.RenderAntigravityAttribution(out, derive.AttributeAntigravity(edges, segs))
 		return 0
 	}
 
-	report := quota.CorrelateEdges(edges, *plan)
-	quota.RenderCalibration(out, report)
+	report := derive.CorrelateEdges(edges, *plan)
+	derive.RenderCalibration(out, report)
 	return 0
 }
 
@@ -756,6 +696,9 @@ type backfillArtifactEntry struct {
 	WindowEnd   time.Time                       `json:"window_end"`
 	Tokens      *quota.TokenBreakdown           `json:"tokens,omitempty"`
 	Models      map[string]quota.EdgeModelStats `json:"models,omitempty"`
+	Provenance  string                          `json:"provenance,omitempty"`
+	Basis       string                          `json:"basis,omitempty"`
+	GapSecs     float64                         `json:"gap_secs,omitempty"`
 }
 
 // backfillArtifact is the non-destructive derived view emitted by
@@ -779,28 +722,21 @@ func runQuotaBackfill(args []string, out, diag io.Writer, tracker *quota.Tracker
 		return 1
 	}
 
-	sessionIdx := tracker.SessionIndex()
-	if sessionIdx == nil {
-		fmt.Fprintln(diag, "session index unavailable; cannot attribute tokens")
-		return 1
-	}
-
-	// Scan the config-driven session roots so the backfill sees the same
-	// transcripts live recording does, in-jail or on the host.
 	_, userCfg, _ := config.EnsureUserConfig()
 	roots := config.ResolveSessionRoots(userCfg)
 	existing := config.ExistingSessionRoots(roots)
 	fmt.Fprintf(out, "Scanning %d of %d configured session root(s)...\n", len(existing), len(roots))
 	t0 := time.Now()
+	var scanHomes []local.Home
 	for _, root := range existing {
-		if _, _, err := sessionIdx.ScanRoots([]string{root}); err != nil {
-			fmt.Fprintf(diag, "scan failed for %s: %v\n", root, err)
-		}
+		scanHomes = append(scanHomes, local.Home{Path: root, Label: filepath.Base(root), Explicit: true})
 	}
-	if err := sessionIdx.Save(); err != nil {
-		fmt.Fprintf(diag, "session cache save failed: %v\n", err)
+	scanOpts := local.Options{Homes: scanHomes, NoDefaults: len(scanHomes) > 0}
+	if len(scanHomes) == 0 {
+		scanOpts = local.Options{}
 	}
-	fmt.Fprintf(out, "Session index ready in %v (%d files indexed).\n", time.Since(t0), sessionIdx.IndexedFilesCount())
+	scanRes := local.Scan(scanOpts)
+	fmt.Fprintf(out, "Local scan ready in %v (%d observations).\n", time.Since(t0), len(scanRes.Observations))
 
 	edges, err := tracker.ReadEdges(0, *plan)
 	if err != nil {
@@ -812,11 +748,11 @@ func runQuotaBackfill(args []string, out, diag io.Writer, tracker *quota.Tracker
 		return 0
 	}
 
-	results := quota.BackfillEdges(edges, sessionIdx, tracker.Registry())
+	results := derive.AttributeEdges(edges, scanRes.Observations, tracker.Registry())
 
 	origByKey := make(map[string]*quota.EdgeRecord, len(edges))
 	for _, e := range edges {
-		origByKey[quota.EdgeBackfillKey(e)] = e
+		origByKey[derive.EdgeBackfillKey(e)] = e
 	}
 
 	type planStat struct{ total, resets, gained, measured, empty int }
@@ -897,6 +833,9 @@ func runQuotaBackfill(args []string, out, diag io.Writer, tracker *quota.Tracker
 			WindowEnd:   r.WindowEnd,
 			Tokens:      r.Tokens,
 			Models:      r.Models,
+			Provenance:  r.Provenance,
+			Basis:       r.Basis,
+			GapSecs:     r.GapSecs,
 		}
 	}
 
@@ -968,13 +907,13 @@ func runQuotaAnalyze(args []string, out, diag io.Writer, tracker *quota.Tracker)
 
 	if quota.NormalizePlanID(*plan) == "antigravity" {
 		segs := scanAntigravitySegments(diag)
-		rep := quota.AttributeAntigravity(edges, segs)
+		rep := derive.AttributeAntigravity(edges, segs)
 		if *jsonFlag {
 			b, _ := json.MarshalIndent(rep, "", "  ")
 			fmt.Fprintln(out, string(b))
 			return 0
 		}
-		quota.RenderAntigravityAttribution(out, rep)
+		derive.RenderAntigravityAttribution(out, rep)
 		return 0
 	}
 
@@ -982,7 +921,7 @@ func runQuotaAnalyze(args []string, out, diag io.Writer, tracker *quota.Tracker)
 	lookup := loadEdgeAttributionLookup(attrPath)
 	attachReconstructedAttribution(edges, lookup)
 
-	report := quota.RunRegressionAnalysis(edges, *plan)
+	report := derive.RunRegressionAnalysis(edges, *plan)
 	if *jsonFlag {
 		b, _ := json.MarshalIndent(report, "", "  ")
 		fmt.Fprintln(out, string(b))
@@ -999,11 +938,11 @@ func runQuotaAnalyze(args []string, out, diag io.Writer, tracker *quota.Tracker)
 	}
 	fmt.Fprintln(out, "\nMODEL BURN RATES (% per 1M tokens) & 95% CONFIDENCE INTERVALS:")
 	fmt.Fprintf(out, "%-32s | %-16s | %-21s | %s\n", "FEATURE / MODEL", "BURN RATE (%/1M)", "95% ERROR BAR (CI)", "TOKENS / 1% QUOTA")
-	fmt.Fprintln(out, "---------------------------------+------------------+-----------------------+---------------------------------")
+	fmt.Fprintf(out, "---------------------------------+------------------+-----------------------+---------------------------------\n")
 	for name, b := range report.BurnRates {
 		rateStr := fmt.Sprintf("%.4f ± %.4f", b.BurnRatePctPerMillion, b.StdError)
 		ciStr := fmt.Sprintf("[%.4f – %.4f]", b.CILower, b.CIUpper)
-		tokStr := fmt.Sprintf("%s ± %s", quota.FormatBigNumber(b.TokensPerOnePercent), quota.FormatBigNumber(b.TokensPerOnePercentErr))
+		tokStr := fmt.Sprintf("%s ± %s", derive.FormatBigNumber(b.TokensPerOnePercent), derive.FormatBigNumber(b.TokensPerOnePercentErr))
 		fmt.Fprintf(out, "%-32s | %-16s | %-21s | %s\n", name, rateStr, ciStr, tokStr)
 	}
 
@@ -1023,7 +962,7 @@ func runQuotaAnalyze(args []string, out, diag io.Writer, tracker *quota.Tracker)
 	return 0
 }
 
-func runQuotaCacheLifetime(args []string, out, diag io.Writer, sessionIdx *quota.SessionCache) int {
+func runQuotaCacheLifetime(args []string, out, diag io.Writer) int {
 	fs := flag.NewFlagSet("quota cache-lifetime", flag.ContinueOnError)
 	vendor := fs.String("vendor", "meta", "filter to vendor (meta|openai-codex|openrouter|all)")
 	model := fs.String("model", "", "filter to model ID")
@@ -1032,7 +971,8 @@ func runQuotaCacheLifetime(args []string, out, diag io.Writer, sessionIdx *quota
 		return 1
 	}
 
-	summary := quota.AnalyzeCacheLifetimes(sessionIdx, *vendor, *model)
+	obs := local.Scan(local.Options{}).Observations
+	summary := derive.AnalyzeCacheLifetimes(obs, *vendor, *model)
 	if *jsonFlag {
 		b, _ := json.MarshalIndent(summary, "", "  ")
 		fmt.Fprintln(out, string(b))
@@ -1203,164 +1143,6 @@ func runQuotaService(args []string, out, diag io.Writer) int {
 		return 0
 	default:
 		fmt.Fprintf(diag, "unknown service action %q; use install, uninstall, restart, start, stop, status, or cat\n", cmd)
-		return 1
-	}
-}
-
-func printSessionCacheHelp(w io.Writer) {
-	fmt.Fprintln(w, "usage: tokenbadger session-cache [scan|query]")
-	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Subcommands:")
-	fmt.Fprintln(w, "  scan                        Incrementally index session files across workspace roots")
-	fmt.Fprintln(w, "  query [--repo X] [--role R] [--provider X] [--model X] [--since RFC3339] [--json]")
-	fmt.Fprintln(w, "                            Ad hoc session analysis across cached turns (raw listing;")
-	fmt.Fprintln(w, "                            the canonical filtered detail is `breakdown --repo X`)")
-	fmt.Fprintln(w, "  help                        Show this help")
-}
-
-func printSessionCacheQueryHelp(w io.Writer) {
-	fmt.Fprintln(w, "usage: tokenbadger session-cache query [--repo X] [--role coordinator|worker] [--provider X] [--model X] [--since RFC3339] [--json]")
-	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Raw per-key listing of cached session turns (text default, --json for JSON).")
-	fmt.Fprintln(w, "For period buckets and dimension splits use `tokenbadger breakdown`.")
-}
-
-type sessionQueryJSONRow struct {
-	Repo      string  `json:"repo"`
-	Role      string  `json:"role"`
-	Provider  string  `json:"provider"`
-	Model     string  `json:"model"`
-	Turns     int     `json:"turns"`
-	Cost      float64 `json:"cost"`
-	InputTok  int64   `json:"input_tok"`
-	OutputTok int64   `json:"output_tok"`
-	CacheTok  int64   `json:"cache_tok"`
-}
-
-func sessionQueryJSON(res *quota.QueryResult) any {
-	rows := []sessionQueryJSONRow{}
-	for _, r := range res.Rows {
-		rows = append(rows, sessionQueryJSONRow{
-			Repo: r.Repo, Role: r.Role, Provider: r.Provider, Model: r.Model,
-			Turns: r.Turns, Cost: r.Cost,
-			InputTok: r.InputTok, OutputTok: r.OutputTok, CacheTok: r.CacheTok,
-		})
-	}
-	return struct {
-		SchemaVersion int                   `json:"schema_version"`
-		Rows          []sessionQueryJSONRow `json:"rows"`
-		TotalTurns    int                   `json:"total_turns"`
-		TotalCost     float64               `json:"total_cost"`
-		TotalInput    int64                 `json:"total_input"`
-		TotalOutput   int64                 `json:"total_output"`
-		TotalCache    int64                 `json:"total_cache"`
-	}{SchemaVersion: 1, Rows: rows, TotalTurns: res.TotalTurns, TotalCost: res.TotalCost, TotalInput: res.TotalInp, TotalOutput: res.TotalOut, TotalCache: res.TotalCache}
-}
-
-func runSessionCache(args []string, out, diag io.Writer) int {
-	if len(args) == 0 {
-		printSessionCacheHelp(diag)
-		return 1
-	}
-
-	sub := args[0]
-	cache, err := quota.NewSessionCache("")
-	if err != nil {
-		fmt.Fprintf(diag, "error opening session cache: %v\n", err)
-		return 1
-	}
-
-	switch sub {
-	case "help", "--help", "-h":
-		printSessionCacheHelp(out)
-		return 0
-	case "scan":
-		_, userCfg, _ := config.EnsureUserConfig()
-		roots := config.ResolveSessionRoots(userCfg)
-		fmt.Fprintln(out, "Scanning configured session roots...")
-		for _, r := range roots {
-			if r.Exists {
-				fmt.Fprintf(out, "  scan %s\n", r.Path)
-			} else {
-				fmt.Fprintf(out, "  skip %s (does not exist)\n", r.Path)
-			}
-		}
-		t0 := time.Now()
-		totalReused, totalParsed := 0, 0
-		for _, root := range config.ExistingSessionRoots(roots) {
-			reused, parsed, err := cache.ScanRoots([]string{root})
-			if err != nil {
-				fmt.Fprintf(diag, "scan failed for %s: %v\n", root, err)
-				return 1
-			}
-			totalReused += reused
-			totalParsed += parsed
-		}
-		_ = cache.Save()
-		fmt.Fprintf(out, "Scan completed in %v: %d files reused from cache, %d files parsed.\n", time.Since(t0), totalReused, totalParsed)
-		return 0
-
-	case "query":
-		fs := flag.NewFlagSet("session-cache query", flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
-		repo := fs.String("repo", "", "filter repo")
-		role := fs.String("role", "", "filter role (coordinator|worker)")
-		provider := fs.String("provider", "", "filter provider")
-		model := fs.String("model", "", "filter model")
-		sinceStr := fs.String("since", "", "inclusive lower bound RFC3339")
-		jsonOut := fs.Bool("json", false, "output JSON instead of text")
-		queryHelp := fs.Bool("help", false, "show query help")
-		if fs.Parse(args[1:]) != nil {
-			printSessionCacheQueryHelp(diag)
-			return 1
-		}
-		if *queryHelp {
-			printSessionCacheQueryHelp(out)
-			return 0
-		}
-		if fs.NArg() != 0 {
-			fmt.Fprintf(diag, "unexpected argument %q\n", fs.Arg(0))
-			printSessionCacheQueryHelp(diag)
-			return 1
-		}
-
-		q := quota.QueryFilter{
-			Repo:     *repo,
-			Role:     *role,
-			Provider: *provider,
-			Model:    *model,
-		}
-		if *sinceStr != "" {
-			if t, err := time.Parse(time.RFC3339, *sinceStr); err == nil {
-				q.Since = t
-			}
-		}
-
-		res := cache.Query(q)
-		if *jsonOut {
-			e := json.NewEncoder(out)
-			e.SetIndent("", "  ")
-			if err := e.Encode(sessionQueryJSON(res)); err != nil {
-				fmt.Fprintln(diag, "output failed")
-				return 1
-			}
-			return 0
-		}
-		fmt.Fprintf(out, "%-22s | %-11s | %-12s | %-32s | %5s | %9s | %10s | %10s\n",
-			"REPO", "ROLE", "PROVIDER", "MODEL", "TURNS", "COST ($)", "INPUT TOK", "OUTPUT TOK")
-		fmt.Fprintln(out, "-----------------------+-------------+--------------+----------------------------------+-------+-----------+------------+------------")
-		for _, r := range res.Rows {
-			fmt.Fprintf(out, "%-22s | %-11s | %-12s | %-32s | %5d | $%8.4f | %10d | %10d\n",
-				r.Repo, r.Role, r.Provider, r.Model, r.Turns, r.Cost, r.InputTok, r.OutputTok)
-		}
-		fmt.Fprintln(out, "-----------------------+-------------+--------------+----------------------------------+-------+-----------+------------+------------")
-		fmt.Fprintf(out, "TOTAL: %d turns | $%8.4f | in:%d out:%d cache:%d\n",
-			res.TotalTurns, res.TotalCost, res.TotalInp, res.TotalOut, res.TotalCache)
-		return 0
-
-	default:
-		fmt.Fprintf(diag, "unknown session-cache subcommand: %q\n", sub)
-		printSessionCacheHelp(diag)
 		return 1
 	}
 }

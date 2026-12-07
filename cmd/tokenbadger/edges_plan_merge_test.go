@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mschulkind-oss/tokenbadger/internal/derive"
 	"github.com/mschulkind-oss/tokenbadger/internal/quota"
 )
 
@@ -48,7 +49,7 @@ func writeSplitIdentityFixture(t *testing.T) *quota.Tracker {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tracker, err := quota.NewTracker(reg, nil, nil)
+	tracker, err := quota.NewTracker(reg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +127,7 @@ func TestReportMergesSplitPlanIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rep := quota.RunRegressionAnalysis(edges, "muse-code")
+	rep := derive.RunRegressionAnalysis(edges, "muse-code")
 	if rep == nil {
 		t.Fatal("nil regression report")
 	}

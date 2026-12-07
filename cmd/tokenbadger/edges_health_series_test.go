@@ -40,7 +40,7 @@ func writeEdgesHealthFixture(t *testing.T) *quota.Tracker {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tracker, err := quota.NewTracker(reg, nil, nil)
+	tracker, err := quota.NewTracker(reg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestEdgesResponsePlanHealthReflectsFreshDiskState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tracker, err := quota.NewTracker(reg, nil, nil)
+	tracker, err := quota.NewTracker(reg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

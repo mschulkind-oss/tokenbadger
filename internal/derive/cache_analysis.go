@@ -1,10 +1,12 @@
-package quota
+package derive
 
 import (
 	"fmt"
 	"math"
 	"sort"
 	"strings"
+
+	"github.com/mschulkind-oss/tokenbadger/internal/local"
 )
 
 // CacheDecayBin records empirical cache retention within an elapsed time interval.
@@ -70,42 +72,55 @@ type turnPair struct {
 	provider  string
 }
 
-// AnalyzeCacheLifetimes performs empirical cache lifetime and decay regression over cached turns.
-func AnalyzeCacheLifetimes(sessionCache *SessionCache, vendorFilter, modelFilter string) *CacheLifetimeSummary {
-	if sessionCache == nil {
-		return emptyCacheSummary(vendorFilter, modelFilter)
+// AnalyzeCacheLifetimes performs empirical cache lifetime and decay regression over collected observations.
+func AnalyzeCacheLifetimes(obs []local.Observation, vendorFilter, modelFilter string) *CacheLifetimeSummary {
+	if len(obs) == 0 {
+		return buildCacheSummary(nil, vendorFilter, modelFilter)
 	}
 
-	files := sessionCache.Files()
-	var pairs []turnPair
+	bySession := make(map[string][]local.Observation)
+	for _, o := range obs {
+		if !obsIsAttributable(o) {
+			continue
+		}
+		key := o.Session
+		if key == "" {
+			key = o.Source
+		}
+		if key == "" {
+			key = "_default"
+		}
+		bySession[key] = append(bySession[key], o)
+	}
 
-	for _, fm := range files {
-		if fm == nil || len(fm.Turns) < 2 {
+	var pairs []turnPair
+	for _, group := range bySession {
+		if len(group) < 2 {
 			continue
 		}
 
-		// Sort turns chronologically
-		sortedTurns := make([]*CachedTurn, len(fm.Turns))
-		copy(sortedTurns, fm.Turns)
-		sort.Slice(sortedTurns, func(i, j int) bool {
-			return sortedTurns[i].Timestamp.Before(sortedTurns[j].Timestamp)
+		sorted := make([]local.Observation, len(group))
+		copy(sorted, group)
+		sort.Slice(sorted, func(i, j int) bool {
+			return sorted[i].Time.Before(sorted[j].Time)
 		})
 
-		for i := 1; i < len(sortedTurns); i++ {
-			prev := sortedTurns[i-1]
-			curr := sortedTurns[i]
+		for i := 1; i < len(sorted); i++ {
+			prev := sorted[i-1]
+			curr := sorted[i]
 
-			if prev.Timestamp.IsZero() || curr.Timestamp.IsZero() {
+			if prev.Time.IsZero() || curr.Time.IsZero() {
 				continue
 			}
 
-			deltaSec := curr.Timestamp.Sub(prev.Timestamp).Seconds()
+			deltaSec := curr.Time.Sub(prev.Time).Seconds()
 			if deltaSec < 0 || deltaSec > 86400 { // within 24 hours
 				continue
 			}
 
-			// Check minimum cacheable prompt threshold (>= 1,024 tokens)
-			totalPrompt := curr.Input + curr.CacheRead
+			currIn := obsTokenVal(curr.Tokens.Input)
+			currCR := obsTokenVal(curr.Tokens.CacheRead)
+			totalPrompt := currIn + currCR
 			if totalPrompt < 1024 {
 				continue
 			}
@@ -118,12 +133,12 @@ func AnalyzeCacheLifetimes(sessionCache *SessionCache, vendorFilter, modelFilter
 				continue
 			}
 
-			hit := curr.CacheRead > 0
+			hit := currCR > 0
 			pairs = append(pairs, turnPair{
 				deltaSec:  deltaSec,
 				hit:       hit,
-				cacheRead: curr.CacheRead,
-				input:     curr.Input,
+				cacheRead: currCR,
+				input:     currIn,
 				model:     curr.Model,
 				provider:  p,
 			})
@@ -370,15 +385,4 @@ func matchesVendor(p, filter string) bool {
 	pNorm := normalizeVendor(p)
 	fNorm := normalizeVendor(filter)
 	return pNorm == fNorm || strings.Contains(pNorm, fNorm) || strings.Contains(fNorm, pNorm)
-}
-
-func emptyCacheSummary(vendor, model string) *CacheLifetimeSummary {
-	return &CacheLifetimeSummary{
-		Vendor:            vendor,
-		Model:             model,
-		ClaimedTTLMins:    5.0,
-		ComparisonVerdict: "No cached session turns available for analysis",
-		Bins:              []CacheDecayBin{},
-		ModelBreakdowns:   make(map[string]*CacheLifetimeSummary),
-	}
 }

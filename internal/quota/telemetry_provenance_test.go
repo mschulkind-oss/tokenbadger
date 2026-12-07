@@ -78,7 +78,7 @@ func TestTelemetryRowCarriesProvenance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewRegistry: %v", err)
 	}
-	tr, err := NewTracker(reg, NewDefaultProber(nil), nil)
+	tr, err := NewTracker(reg, NewDefaultProber(nil))
 	if err != nil {
 		t.Fatalf("NewTracker: %v", err)
 	}
@@ -123,7 +123,7 @@ func TestStateRecordsBuildVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewRegistry: %v", err)
 	}
-	tr, err := NewTracker(reg, NewDefaultProber(nil), nil)
+	tr, err := NewTracker(reg, NewDefaultProber(nil))
 	if err != nil {
 		t.Fatalf("NewTracker: %v", err)
 	}

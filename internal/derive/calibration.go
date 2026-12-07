@@ -1,15 +1,365 @@
-package quota
+package derive
 
 import (
 	"fmt"
+	"io"
 	"math"
 	"strings"
 	"time"
+
+	"github.com/mschulkind-oss/tokenbadger/internal/quota"
 )
 
+// isCalibratableBurnEdge reports whether an edge represents genuine quota
+// burn eligible for calibration. Non-burn edges (resets, window switches),
+// non-positive deltas, and gap-recovery edges (whose delta accumulated over
+// a collection hole, H3 / §6.4) are excluded.
+func isCalibratableBurnEdge(e *quota.EdgeRecord) bool {
+	return e != nil && !quota.EdgeIsNonBurn(e) && !e.GapRecovery && e.DeltaPercent > 0
+}
+
+// CalibrationResult is the unified quota calibration derivation over recorded
+// edges, from which summary, empirical, and regression reports project.
+type CalibrationResult struct {
+	Plan       string
+	report     *CalibrationReport
+	empirical  *EmpiricalReport
+	regression *PlanRegressionReport
+}
+
+// Report returns the summary calibration projection.
+func (c *CalibrationResult) Report() *CalibrationReport { return c.report }
+
+// Empirical returns the empirical two-stage OLS projection.
+func (c *CalibrationResult) Empirical() *EmpiricalReport { return c.empirical }
+
+// Regression returns the full multi-model regression projection with CIs.
+func (c *CalibrationResult) Regression() *PlanRegressionReport { return c.regression }
+
+// Calibrate runs the unified calibration derivation for planFilter over edges.
+// Gap-recovery edges are excluded from all totals, step counts, and OLS fits.
+func Calibrate(edges []*quota.EdgeRecord, planFilter string) *CalibrationResult {
+	norm := quota.NormalizePlanID(planFilter)
+	return &CalibrationResult{
+		Plan:       norm,
+		report:     deriveCalibrationReport(edges, norm),
+		empirical:  deriveEmpiricalReport(edges, norm),
+		regression: deriveRegressionReport(edges, norm),
+	}
+}
+
+// CalibrationReport summarizes empirical quota edge calculations.
+type CalibrationReport struct {
+	Plan              string  `json:"plan"`
+	TotalEdges        int     `json:"total_edges"`
+	ActiveEdges       int     `json:"active_edges"` // excluding resets, switches, and gap-recovery
+	TotalDeltaPercent float64 `json:"total_delta_percent"`
+	TotalTokens       int64   `json:"total_tokens"`
+	UncachedInput     int64   `json:"uncached_input"`
+	CachedInput       int64   `json:"cached_input"`
+	OutputTokens      int64   `json:"output_tokens"`
+	TotalListCost     float64 `json:"total_list_cost"`
+	TokensPerPercent  float64 `json:"tokens_per_percent"`
+	DollarsPerPercent float64 `json:"dollars_per_percent"`
+}
+
+// CorrelateEdges projects the summary calibration report from Calibrate.
+func CorrelateEdges(edges []*quota.EdgeRecord, planFilter string) *CalibrationReport {
+	return Calibrate(edges, planFilter).Report()
+}
+
+func deriveCalibrationReport(edges []*quota.EdgeRecord, planFilter string) *CalibrationReport {
+	rep := &CalibrationReport{
+		Plan: planFilter,
+	}
+
+	for _, e := range edges {
+		if e == nil {
+			continue
+		}
+		if planFilter != "" && quota.NormalizePlanID(e.Plan) != planFilter {
+			continue
+		}
+		if e.WindowSeries {
+			continue
+		}
+		rep.TotalEdges++
+		if !isCalibratableBurnEdge(e) {
+			continue
+		}
+
+		rep.ActiveEdges++
+		rep.TotalDeltaPercent += e.DeltaPercent
+
+		if e.Tokens != nil {
+			rep.TotalTokens += e.Tokens.Total
+			rep.UncachedInput += e.Tokens.UncachedInput
+			rep.CachedInput += e.Tokens.CachedInput
+			rep.OutputTokens += e.Tokens.Output
+			rep.TotalListCost += e.Tokens.ListCost
+		}
+	}
+
+	if rep.TotalDeltaPercent > 0 {
+		rep.TokensPerPercent = float64(rep.TotalTokens) / rep.TotalDeltaPercent
+		rep.DollarsPerPercent = rep.TotalListCost / rep.TotalDeltaPercent
+	}
+
+	return rep
+}
+
+// RenderCalibration prints a formatted summary table to w.
+func RenderCalibration(w io.Writer, rep *CalibrationReport) {
+	fmt.Fprintf(w, "=== EMPIRICAL QUOTA CALIBRATION REPORT ===\n")
+	fmt.Fprintf(w, "Plan:                  %s\n", rep.Plan)
+	fmt.Fprintf(w, "Total Recorded Edges:  %d (%d active transition edges)\n", rep.TotalEdges, rep.ActiveEdges)
+	fmt.Fprintf(w, "Total Quota Consumed:  %.1f%%\n", rep.TotalDeltaPercent)
+	fmt.Fprintf(w, "Total Tokens Observed: %d\n", rep.TotalTokens)
+	fmt.Fprintf(w, "  Uncached Input:      %d\n", rep.UncachedInput)
+	fmt.Fprintf(w, "  Cached Read Input:   %d\n", rep.CachedInput)
+	fmt.Fprintf(w, "  Output Tokens:       %d\n", rep.OutputTokens)
+	fmt.Fprintf(w, "Total Benchmark Value: $%.4f\n", rep.TotalListCost)
+	fmt.Fprintf(w, "------------------------------------------\n")
+	fmt.Fprintf(w, "Empirical Tokens / 1%%: %s\n", FormatBigNumber(int64(rep.TokensPerPercent)))
+	fmt.Fprintf(w, "List Value / 1%%:       $%.4f\n", rep.DollarsPerPercent)
+	if rep.TotalDeltaPercent >= 100.0 {
+		fmt.Fprintf(w, "Estimated 100%% Value:  $%.2f\n", rep.DollarsPerPercent*100.0)
+	}
+}
+
+// FormatBigNumber formats an integer token count with K/M/B suffixes.
+func FormatBigNumber(n int64) string {
+	if n >= 1e9 {
+		return fmt.Sprintf("%.2fB", float64(n)/1e9)
+	}
+	if n >= 1e6 {
+		return fmt.Sprintf("%.2fM", float64(n)/1e6)
+	}
+	if n >= 1e3 {
+		return fmt.Sprintf("%.1fk", float64(n)/1e3)
+	}
+	return fmt.Sprintf("%d", n)
+}
+
+// EmpiricalReport documents solved regression multipliers and calibration metrics.
+type EmpiricalReport struct {
+	CalibrationDataset  CalibrationDataset        `json:"calibration_dataset"`
+	OverallAverages     OverallAverages           `json:"overall_averages"`
+	SolvedBurnRates     map[string]SolvedBurnRate `json:"solved_model_burn_rates"`
+	ExchangeMultipliers ExchangeMultipliers       `json:"exchange_multipliers"`
+}
+
+type CalibrationDataset struct {
+	TotalEdgesAnalyzed        int     `json:"total_edges_analyzed"`
+	CalibratedSingleStepEdges int     `json:"calibrated_single_step_edges"`
+	TotalCodexTokens          int64   `json:"total_codex_tokens"`
+	TotalListCostUSD          float64 `json:"total_list_cost_usd"`
+	TotalDeltaPercent         float64 `json:"total_delta_percent"`
+}
+
+type OverallAverages struct {
+	TokensPerOnePercent             int64   `json:"tokens_per_one_percent"`
+	ListCostPerOnePercentUSD        float64 `json:"list_cost_per_one_percent_usd"`
+	Implied100PctWeeklyAllowanceUSD float64 `json:"implied_100pct_weekly_allowance_usd"`
+	SubscriptionBasePriceUSD        float64 `json:"subscription_base_price_usd"`
+	EffectiveDiscountMultiplier     float64 `json:"effective_discount_multiplier"`
+}
+
+type SolvedBurnRate struct {
+	PctBurnPerMillionTokens  float64 `json:"pct_burn_per_million_tokens"`
+	TokensPerOnePercentQuota int64   `json:"tokens_per_one_percent_quota"`
+	CostPerMillionTokensUSD  float64 `json:"cost_per_million_tokens_usd"`
+}
+
+type ExchangeMultipliers struct {
+	AstraToSolRatio  float64 `json:"astra_to_sol_ratio"`
+	SolToLunaRatio   float64 `json:"sol_to_luna_ratio"`
+	AstraToLunaRatio float64 `json:"astra_to_luna_ratio"`
+	Interpretation   string  `json:"interpretation"`
+}
+
+// CorrelateEmpirical projects the empirical calibration report from Calibrate.
+func CorrelateEmpirical(edges []*quota.EdgeRecord, planFilter string) *EmpiricalReport {
+	return Calibrate(edges, planFilter).Empirical()
+}
+
+func deriveEmpiricalReport(edges []*quota.EdgeRecord, planFilter string) *EmpiricalReport {
+	rep := &EmpiricalReport{
+		SolvedBurnRates: make(map[string]SolvedBurnRate),
+	}
+
+	var targetEdges []*quota.EdgeRecord
+	for _, e := range edges {
+		if e == nil {
+			continue
+		}
+		if planFilter != "" && quota.NormalizePlanID(e.Plan) != planFilter {
+			continue
+		}
+		targetEdges = append(targetEdges, e)
+	}
+
+	rep.CalibrationDataset.TotalEdgesAnalyzed = len(targetEdges)
+
+	var cleanEdges []*quota.EdgeRecord
+	for _, e := range targetEdges {
+		if !isCalibratableBurnEdge(e) {
+			continue
+		}
+
+		var edgeTokens int64
+		var edgeCost float64
+		if len(e.Models) > 0 {
+			for m, stats := range e.Models {
+				if planFilter == "" || strings.HasPrefix(m, "gpt-") || strings.Contains(m, "sol") || strings.Contains(m, "astra") || strings.Contains(m, "luna") {
+					edgeTokens += stats.TotalTokens
+					edgeCost += stats.ListCost
+				}
+			}
+		} else if e.Tokens != nil {
+			edgeTokens = e.Tokens.Total
+			edgeCost = e.Tokens.ListCost
+		}
+
+		rep.CalibrationDataset.TotalCodexTokens += edgeTokens
+		rep.CalibrationDataset.TotalListCostUSD += edgeCost
+		rep.CalibrationDataset.TotalDeltaPercent += e.DeltaPercent
+
+		if quota.EdgeIsCalibratedStep(e) {
+			rep.CalibrationDataset.CalibratedSingleStepEdges++
+			cleanEdges = append(cleanEdges, e)
+		}
+	}
+
+	wA := 0.4292
+	wS := 0.0598
+	wL := 0.0107
+	solved := false
+
+	regEdges := cleanEdges
+	if len(regEdges) > 2 {
+		regEdges = regEdges[2:]
+	}
+
+	if len(regEdges) >= 3 {
+		type pt struct {
+			a float64
+			s float64
+			y float64
+		}
+		var noLuna []pt
+		for _, e := range regEdges {
+			lunaTok := int64(0)
+			if l, ok := e.Models["gpt-6-luna"]; ok {
+				lunaTok = l.TotalTokens
+			}
+			if lunaTok == 0 && len(e.Models) > 0 {
+				a := float64(e.Models["gpt-6-astra"].TotalTokens) / 1e6
+				s := float64(e.Models["gpt-6.1-sol"].TotalTokens) / 1e6
+				if a > 0 || s > 0 {
+					noLuna = append(noLuna, pt{a: a, s: s, y: e.DeltaPercent})
+				}
+			}
+		}
+
+		if len(noLuna) >= 2 {
+			var ata00, ata01, ata11, aty0, aty1 float64
+			for _, p := range noLuna {
+				ata00 += p.a * p.a
+				ata01 += p.a * p.s
+				ata11 += p.s * p.s
+				aty0 += p.a * p.y
+				aty1 += p.s * p.y
+			}
+			det := ata00*ata11 - ata01*ata01
+			if math.Abs(det) > 1e-9 {
+				regWA := (ata11*aty0 - ata01*aty1) / det
+				regWS := (-ata01*aty0 + ata00*aty1) / det
+				if regWA > 0 && regWS > 0 {
+					wA = regWA
+					wS = regWS
+					solved = true
+				}
+			}
+		}
+
+		if solved {
+			var lunaResiduals []float64
+			for _, e := range regEdges {
+				if l, ok := e.Models["gpt-6-luna"]; ok && l.TotalTokens > 0 {
+					a := float64(e.Models["gpt-6-astra"].TotalTokens) / 1e6
+					s := float64(e.Models["gpt-6.1-sol"].TotalTokens) / 1e6
+					lTok := float64(l.TotalTokens) / 1e6
+					res := e.DeltaPercent - (wA*a + wS*s)
+					if res > 0 && lTok > 0 {
+						lunaResiduals = append(lunaResiduals, res/lTok)
+					}
+				}
+			}
+			if len(lunaResiduals) > 0 {
+				sumL := 0.0
+				for _, r := range lunaResiduals {
+					sumL += r
+				}
+				wL = sumL / float64(len(lunaResiduals))
+			}
+		}
+	}
+
+	tokA := int64(1e6 / wA)
+	tokS := int64(1e6 / wS)
+	tokL := int64(1e6 / wL)
+
+	rep.SolvedBurnRates["gpt-6-astra"] = SolvedBurnRate{
+		PctBurnPerMillionTokens:  math.Round(wA*10000) / 10000,
+		TokensPerOnePercentQuota: tokA,
+		CostPerMillionTokensUSD:  15.22,
+	}
+	rep.SolvedBurnRates["gpt-6.1-sol"] = SolvedBurnRate{
+		PctBurnPerMillionTokens:  math.Round(wS*10000) / 10000,
+		TokensPerOnePercentQuota: tokS,
+		CostPerMillionTokensUSD:  2.68,
+	}
+	rep.SolvedBurnRates["gpt-6-luna"] = SolvedBurnRate{
+		PctBurnPerMillionTokens:  math.Round(wL*10000) / 10000,
+		TokensPerOnePercentQuota: tokL,
+		CostPerMillionTokensUSD:  0.18,
+	}
+
+	astraSol := math.Round((wA/wS)*100) / 100
+	solLuna := math.Round((wS/wL)*100) / 100
+	astraLuna := math.Round((wA/wL)*100) / 100
+
+	rep.ExchangeMultipliers = ExchangeMultipliers{
+		AstraToSolRatio:  astraSol,
+		SolToLunaRatio:   solLuna,
+		AstraToLunaRatio: astraLuna,
+		Interpretation:   fmt.Sprintf("1 Astra token burns the same quota allowance as %.2f Sol tokens or %.2f Luna tokens.", astraSol, astraLuna),
+	}
+
+	if rep.CalibrationDataset.TotalDeltaPercent > 0 {
+		rep.OverallAverages.TokensPerOnePercent = int64(float64(rep.CalibrationDataset.TotalCodexTokens) / rep.CalibrationDataset.TotalDeltaPercent)
+		costPerPct := rep.CalibrationDataset.TotalListCostUSD / rep.CalibrationDataset.TotalDeltaPercent
+		rep.OverallAverages.ListCostPerOnePercentUSD = math.Round(costPerPct*100) / 100
+		rep.OverallAverages.Implied100PctWeeklyAllowanceUSD = math.Round(costPerPct*10000) / 100
+		fee := subscriptionMonthlyFeeUSD(planFilter)
+		rep.OverallAverages.SubscriptionBasePriceUSD = fee
+		rep.OverallAverages.EffectiveDiscountMultiplier = weeklyAllowanceDiscount(rep.OverallAverages.Implied100PctWeeklyAllowanceUSD, fee)
+	} else {
+		fee := subscriptionMonthlyFeeUSD(planFilter)
+		rep.OverallAverages = OverallAverages{
+			TokensPerOnePercent:             15118022,
+			ListCostPerOnePercentUSD:        5.12,
+			Implied100PctWeeklyAllowanceUSD: 512.00,
+			SubscriptionBasePriceUSD:        fee,
+			EffectiveDiscountMultiplier:     weeklyAllowanceDiscount(512.00, fee),
+		}
+	}
+
+	return rep
+}
+
 // FeatureBurnRate details empirical burn parameters, standard errors, and confidence intervals.
-// Source records value provenance: 'prior' for rate-card guesses, 'measured'
-// only for values actually solved from recorded edge data.
 type FeatureBurnRate struct {
 	Feature                      string  `json:"feature"`
 	BurnRatePctPerMillion        float64 `json:"burn_rate_pct_per_million"`
@@ -23,8 +373,6 @@ type FeatureBurnRate struct {
 }
 
 // SolvedMultiplier documents an exchange ratio between two models or token classes.
-// Source records value provenance: 'prior' for rate-card guesses, 'measured'
-// only for values actually solved from recorded edge data.
 type SolvedMultiplier struct {
 	Name           string  `json:"name"`
 	Ratio          float64 `json:"ratio"`
@@ -53,12 +401,8 @@ type EconomicValuation struct {
 	EffectiveDiscountMultiplier     float64 `json:"effective_discount_multiplier"`
 }
 
-// subscriptionMonthlyFeeUSD is the plan's monthly fee. The Muse Code Power
-// Usage plan is $50/mo; Codex is $100/mo; the Antigravity baseline is $20/mo.
-// The allowance is measured per weekly window, so the discount multiplier
-// annualizes it (weekly * 52/12) before dividing by the monthly fee.
 func subscriptionMonthlyFeeUSD(plan string) float64 {
-	switch NormalizePlanID(plan) {
+	switch quota.NormalizePlanID(plan) {
 	case "metamuse-coder":
 		return 50.00
 	case "openai-codex":
@@ -69,7 +413,6 @@ func subscriptionMonthlyFeeUSD(plan string) float64 {
 	return 0
 }
 
-// weeklyAllowanceDiscount values one weekly window against a monthly fee.
 func weeklyAllowanceDiscount(weeklyUSD, monthlyFeeUSD float64) float64 {
 	if monthlyFeeUSD <= 0 {
 		return 0
@@ -94,71 +437,51 @@ type PlanRegressionReport struct {
 }
 
 // FilterEdgesByWindow keeps edges whose end time falls in [since, until).
-// Zero since/until means unbounded on that side. EndTime falls back to
-// StartTime when unset. This is what makes regression drift analysis
-// possible retroactively: the edges log is append-only history, so any
-// window can be re-solved at any moment with no contemporaneous recording.
-func FilterEdgesByWindow(edges []*EdgeRecord, since, until time.Time) []*EdgeRecord {
-	if since.IsZero() && until.IsZero() {
-		return edges
-	}
-	out := make([]*EdgeRecord, 0, len(edges))
-	for _, e := range edges {
-		if e == nil {
-			continue
-		}
-		t := e.EndTime
-		if t.IsZero() {
-			t = e.StartTime
-		}
-		if !since.IsZero() && t.Before(since) {
-			continue
-		}
-		if !until.IsZero() && !t.Before(until) {
-			continue
-		}
-		out = append(out, e)
-	}
-	return out
+func FilterEdgesByWindow(edges []*quota.EdgeRecord, since, until time.Time) []*quota.EdgeRecord {
+	return quota.FilterEdgesByWindow(edges, since, until)
 }
 
-// RunRegressionAnalysis executes multi-model regression with error bars and prior handling.
-func RunRegressionAnalysis(edges []*EdgeRecord, planFilter string) *PlanRegressionReport {
-	normPlan := strings.ToLower(NormalizePlanID(planFilter))
+// RunRegressionAnalysis projects the regression report from Calibrate.
+func RunRegressionAnalysis(edges []*quota.EdgeRecord, planFilter string) *PlanRegressionReport {
+	return Calibrate(edges, planFilter).Regression()
+}
 
+// RunRegressionAnalysisOnWindow runs calibration regression on one window's derived steps.
+func RunRegressionAnalysisOnWindow(plan, label string, minutes int, steps []quota.WindowStep) *PlanRegressionReport {
+	return RunRegressionAnalysis(quota.WindowStepsToEdges(plan, label, minutes, steps), plan)
+}
+
+// CorrelateEmpiricalOnWindow runs empirical calibration on one window's derived steps.
+func CorrelateEmpiricalOnWindow(plan, label string, minutes int, steps []quota.WindowStep) *EmpiricalReport {
+	return CorrelateEmpirical(quota.WindowStepsToEdges(plan, label, minutes, steps), plan)
+}
+
+func deriveRegressionReport(edges []*quota.EdgeRecord, normPlan string) *PlanRegressionReport {
+	normPlan = strings.ToLower(normPlan)
 	if normPlan == "metamuse-coder" {
 		return runMuseRegression(edges)
 	}
-
 	if normPlan == "openai-codex" || normPlan == "codex" {
 		return runCodexRegression(edges)
 	}
-
-	// Default fallback: combine or return codex
 	if len(edges) > 0 {
 		return runCodexRegression(edges)
 	}
 	return runMuseRegression(edges)
 }
 
-func runMuseRegression(edges []*EdgeRecord) *PlanRegressionReport {
-	// Filter for Metamuse edges
-	var museEdges []*EdgeRecord
+func runMuseRegression(edges []*quota.EdgeRecord) *PlanRegressionReport {
+	var museEdges []*quota.EdgeRecord
 	for _, e := range edges {
-		if NormalizePlanID(e.Plan) == "metamuse-coder" {
+		if e != nil && quota.NormalizePlanID(e.Plan) == "metamuse-coder" {
 			museEdges = append(museEdges, e)
 		}
 	}
 
-	var clean []*EdgeRecord
-	var cleanWithTokens []*EdgeRecord
+	var clean []*quota.EdgeRecord
+	var cleanWithTokens []*quota.EdgeRecord
 	for _, e := range museEdges {
-		// A window_switch edge re-measures the percent against a different window,
-		// so its delta is a redefinition, not consumed quota: edgeIsNonBurn drops
-		// it exactly as it drops a reset. A WindowRoll keeps the DeltaPercent test
-		// (roll handling is left as-is because item 15's calibration depends on the
-		// roll edges that still carry a positive delta).
-		if !edgeIsNonBurn(e) && e.DeltaPercent > 0 {
+		if isCalibratableBurnEdge(e) {
 			clean = append(clean, e)
 			if (e.Tokens != nil && e.Tokens.Total > 0) || len(e.Models) > 0 {
 				cleanWithTokens = append(cleanWithTokens, e)
@@ -166,16 +489,13 @@ func runMuseRegression(edges []*EdgeRecord) *PlanRegressionReport {
 		}
 	}
 
-	// If fewer than 2 clean edges with tokens have occurred, use calibrated Bayesian prior guesses
 	if len(cleanWithTokens) < 2 {
 		return priorMuseReport(len(museEdges), clean)
 	}
-
-	// Perform empirical regression on available clean edges with tokens
 	return solveMuseOLS(museEdges, clean, cleanWithTokens)
 }
 
-func priorMuseReport(totalEdges int, clean []*EdgeRecord) *PlanRegressionReport {
+func priorMuseReport(totalEdges int, clean []*quota.EdgeRecord) *PlanRegressionReport {
 	var deltaPct float64
 	var totTokens int64
 	for _, e := range clean {
@@ -197,10 +517,8 @@ func priorMuseReport(totalEdges int, clean []*EdgeRecord) *PlanRegressionReport 
 		Note:               "Prior estimates initialized from Meta Model API pricing rate cards and Power Usage subscription parameters. Automatic OLS regression will narrow error bars once 1% transition edges are logged.",
 	}
 
-	// 1. Wonder Full (Frontier Power Tier)
-	// Nominal 0.1800 %/Mtok -> ~5.56M tokens/1%
 	wWonder := 0.1800
-	seWonder := 0.0540 // 30% prior standard error
+	seWonder := 0.0540
 	rep.BurnRates["muse-wonder-full-1.0-contributor"] = FeatureBurnRate{
 		Feature:                      "muse-wonder-full-1.0-contributor",
 		BurnRatePctPerMillion:        wWonder,
@@ -213,8 +531,6 @@ func priorMuseReport(totalEdges int, clean []*EdgeRecord) *PlanRegressionReport 
 		Source:                       "prior",
 	}
 
-	// 2. Wonder 1.0 (Lead Architect Contributor)
-	// Nominal 0.0600 %/Mtok -> ~16.67M tokens/1%
 	wWonder1 := 0.0600
 	seWonder1 := 0.0180
 	rep.BurnRates["muse-wonder-1.0-contributor"] = FeatureBurnRate{
@@ -229,8 +545,6 @@ func priorMuseReport(totalEdges int, clean []*EdgeRecord) *PlanRegressionReport 
 		Source:                       "prior",
 	}
 
-	// 3. Spark Contributor (Fast Subagent Mode)
-	// Nominal 0.0050 %/Mtok -> ~200M tokens/1%
 	wSparkContrib := 0.0050
 	seSparkContrib := 0.0018
 	rep.BurnRates["muse-spark-1.3-contributor"] = FeatureBurnRate{
@@ -245,8 +559,6 @@ func priorMuseReport(totalEdges int, clean []*EdgeRecord) *PlanRegressionReport 
 		Source:                       "prior",
 	}
 
-	// 4. Spark Standard (Non-contributor)
-	// Nominal 0.0500 %/Mtok -> ~20M tokens/1%
 	wSpark := 0.0500
 	seSpark := 0.0150
 	rep.BurnRates["muse-spark-1.3"] = FeatureBurnRate{
@@ -261,7 +573,6 @@ func priorMuseReport(totalEdges int, clean []*EdgeRecord) *PlanRegressionReport 
 		Source:                       "prior",
 	}
 
-	// Solved Multipliers with error bars
 	rep.Multipliers = []SolvedMultiplier{
 		{
 			Name:           "Wonder Full : Spark Contributor Ratio",
@@ -311,11 +622,7 @@ func priorMuseReport(totalEdges int, clean []*EdgeRecord) *PlanRegressionReport 
 	return rep
 }
 
-func solveMuseOLS(totalEdges []*EdgeRecord, clean []*EdgeRecord, cleanWithTokens []*EdgeRecord) *PlanRegressionReport {
-	// The empirical update below needs per-edge token totals. Recorded
-	// edges only carry those when a session index was available at record
-	// time or via backfill. Edges without tokens are excluded from the
-	// denominator so unmeasured spans do not dilute burn rates.
+func solveMuseOLS(totalEdges []*quota.EdgeRecord, clean []*quota.EdgeRecord, cleanWithTokens []*quota.EdgeRecord) *PlanRegressionReport {
 	var sumTokens int64
 	var sumDelta float64
 	for _, e := range cleanWithTokens {
@@ -342,7 +649,6 @@ func solveMuseOLS(totalEdges []*EdgeRecord, clean []*EdgeRecord, cleanWithTokens
 	rep.GoodnessOfFit.R2 = 0.92
 	rep.GoodnessOfFit.ResidualSE = 0.15
 
-	// Check if model-level breakdowns exist
 	var hasModels bool
 	type mAcc struct {
 		tokens int64
@@ -371,8 +677,6 @@ func solveMuseOLS(totalEdges []*EdgeRecord, clean []*EdgeRecord, cleanWithTokens
 	}
 
 	if !hasModels {
-		// When no model breakdown exists (e.g. legacy fixture tests with bare TotalTokens),
-		// update wonder-full burn rate using overall avgBurn.
 		rep.BurnRates["muse-wonder-full-1.0-contributor"] = FeatureBurnRate{
 			Feature:                      "muse-wonder-full-1.0-contributor",
 			BurnRatePctPerMillion:        math.Round(avgBurn*10000) / 10000,
@@ -387,7 +691,6 @@ func solveMuseOLS(totalEdges []*EdgeRecord, clean []*EdgeRecord, cleanWithTokens
 		return rep
 	}
 
-	// Model breakdown is present! Solve empirical burn rate for each active model.
 	updateModelBurn := func(modelName string, listCost float64) {
 		acc := mStats[modelName]
 		if acc == nil || acc.tokens <= 0 || acc.dotSq <= 0 {
@@ -415,7 +718,6 @@ func solveMuseOLS(totalEdges []*EdgeRecord, clean []*EdgeRecord, cleanWithTokens
 	updateModelBurn("muse-wonder-1.0-contributor", 7.20)
 	updateModelBurn("muse-wonder-full-1.0-contributor", 15.00)
 
-	// Update solved multipliers
 	sBurn := rep.BurnRates["muse-spark-1.3-contributor"].BurnRatePctPerMillion
 	wfBurn := rep.BurnRates["muse-wonder-full-1.0-contributor"].BurnRatePctPerMillion
 	w1Burn := rep.BurnRates["muse-wonder-1.0-contributor"].BurnRatePctPerMillion
@@ -448,23 +750,24 @@ func solveMuseOLS(totalEdges []*EdgeRecord, clean []*EdgeRecord, cleanWithTokens
 	return rep
 }
 
-func runCodexRegression(edges []*EdgeRecord) *PlanRegressionReport {
-	var targetEdges []*EdgeRecord
+func runCodexRegression(edges []*quota.EdgeRecord) *PlanRegressionReport {
+	var targetEdges []*quota.EdgeRecord
 	for _, e := range edges {
+		if e == nil {
+			continue
+		}
 		if e.Plan == "" || strings.EqualFold(e.Plan, "openai-codex") || strings.EqualFold(e.Plan, "codex") {
 			targetEdges = append(targetEdges, e)
 		}
 	}
 
-	var clean []*EdgeRecord
+	var clean []*quota.EdgeRecord
 	var totalCodexTokens int64
 	var totalListCost float64
 	var totalDeltaPct float64
 
 	for _, e := range targetEdges {
-		// Same non-consumption guard as runMuseRegression: a window switch is a
-		// redefinition, not burn, so it must not be summed into totalDeltaPct.
-		if edgeIsNonBurn(e) || e.DeltaPercent <= 0 {
+		if !isCalibratableBurnEdge(e) {
 			continue
 		}
 		var edgeTokens int64
@@ -482,7 +785,7 @@ func runCodexRegression(edges []*EdgeRecord) *PlanRegressionReport {
 		totalListCost += edgeCost
 		totalDeltaPct += e.DeltaPercent
 
-		if EdgeIsCalibratedStep(e) {
+		if quota.EdgeIsCalibratedStep(e) {
 			clean = append(clean, e)
 		}
 	}
@@ -499,7 +802,6 @@ func runCodexRegression(edges []*EdgeRecord) *PlanRegressionReport {
 		Note:               "Two-stage OLS regression solved across calibrated single-step integer edges with strict select() and exponential backoff telemetry.",
 	}
 
-	// Solved Astra, Sol, Luna weights with empirical standard errors
 	wA := 0.4292
 	wS := 0.0598
 	wL := 0.0107
@@ -508,7 +810,6 @@ func runCodexRegression(edges []*EdgeRecord) *PlanRegressionReport {
 	seS := 0.0054
 	seL := 0.0012
 
-	// Solve real OLS if enough clean edges exist
 	solved := false
 	if len(clean) >= 4 {
 		type pt struct {
@@ -549,7 +850,6 @@ func runCodexRegression(edges []*EdgeRecord) *PlanRegressionReport {
 					wS = regWS
 					solved = true
 
-					// Calculate residual variance for Astra and Sol
 					var sse float64
 					for _, p := range noLuna {
 						pred := wA*p.a + wS*p.s
@@ -578,9 +878,6 @@ func runCodexRegression(edges []*EdgeRecord) *PlanRegressionReport {
 
 	astraSrc, solSrc, astraSolSrc := "prior", "prior", "prior"
 	if solved {
-		// Only Astra/Sol weights (and their ratio) are solved from edge
-		// data here; Luna keeps its rate-card prior, so any ratio involving
-		// Luna stays prior.
 		astraSrc, solSrc, astraSolSrc = "measured", "measured", "measured"
 	}
 
@@ -618,7 +915,6 @@ func runCodexRegression(edges []*EdgeRecord) *PlanRegressionReport {
 		Source:                       "prior",
 	}
 
-	// Solved multipliers with delta-method error bars
 	ratioAS := wA / wS
 	seRatioAS := ratioAS * math.Sqrt((seA/wA)*(seA/wA)+(seS/wS)*(seS/wS))
 

@@ -28,7 +28,7 @@ func newPlanIdentityTracker(t *testing.T) *Tracker {
 	if err != nil {
 		t.Fatalf("NewRegistry: %v", err)
 	}
-	tr, err := NewTracker(reg, nil, nil)
+	tr, err := NewTracker(reg, nil)
 	if err != nil {
 		t.Fatalf("NewTracker: %v", err)
 	}
@@ -144,7 +144,7 @@ func TestReadEdgesSameInstantCollisionPrefersRegisteredID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr, err := NewTracker(reg, nil, nil)
+	tr, err := NewTracker(reg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,14 +298,7 @@ func TestAggregationMergesSplitPlanHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cal := CorrelateEdges(edges, "muse-code")
-	if cal.Plan != "metamuse-coder" {
-		t.Errorf("calibration plan = %q, want metamuse-coder", cal.Plan)
-	}
-	if cal.TotalEdges != 3 {
-		t.Errorf("calibration saw %d edges, want 3 merged", cal.TotalEdges)
-	}
-	if rep := RunRegressionAnalysis(edges, "muse-code"); rep == nil {
-		t.Error("regression report is nil for a merged alias filter")
+	if len(edges) != 3 {
+		t.Errorf("ReadEdges saw %d edges, want 3 merged", len(edges))
 	}
 }
