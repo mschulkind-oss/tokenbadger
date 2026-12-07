@@ -9,6 +9,8 @@ package quota
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,32 +59,23 @@ func readDebugRecords(t *testing.T, tr *Tracker) []map[string]any {
 	return out
 }
 
-// stubAIUsageBar installs a fake ai-usagebar on PATH emitting payload for
-// `usage --json` and returns nothing; callers build payload first.
-func stubAIUsageBar(t *testing.T, payload string) {
-	t.Helper()
-	binDir := filepath.Join(t.TempDir(), "bin")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		t.Fatalf("mkdir bin: %v", err)
-	}
-	stub := "#!/bin/sh\nprintf '%s' '" + payload + "'\n"
-	if err := os.WriteFile(filepath.Join(binDir, "ai-usagebar"), []byte(stub), 0o755); err != nil {
-		t.Fatalf("write stub: %v", err)
-	}
-	t.Setenv("PATH", binDir)
-}
-
 // A bulk payload larger than the 4096B telemetry cap must survive intact in
 // the debug log: the tail sentinel planted past the cap proves no truncation.
 func TestProbeDebugPreservesFullPayloadUntruncated(t *testing.T) {
 	sentinel := "TAIL-SENTINEL-ABC123-XYZ"
 	padding := strings.Repeat("p", maxRawPayloadBytes+4096) + sentinel
-	payload := `{"version":1,"entries":[{"id":"openai","name":"openai","plan":"Pro","notes":"` +
-		padding + `","metrics":[{"label":"Session","percent":2,"value":"2%","detail":"Resets in 4h","window_secs":18000}]}]}`
+	payload := `{"plan_type":"pro","notes":"` + padding + `","rate_limit":{"primary_window":{"used_percent":2,"limit_window_seconds":18000,"reset_after_seconds":14400}}}`
 	if len(payload) <= maxRawPayloadBytes {
 		t.Fatalf("test setup: payload %d bytes does not exceed cap %d", len(payload), maxRawPayloadBytes)
 	}
-	stubAIUsageBar(t, payload)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(payload))
+	}))
+	defer srv.Close()
+
+	t.Setenv("OPENAI_CODEX_ACCESS_TOKEN", "test-codex-token")
+	t.Setenv("OPENAI_CODEX_USAGE_URL", srv.URL)
 
 	tr, _ := debugTestTracker(t, NewDefaultProber(nil))
 	if _, err := tr.Tick(context.Background()); err != nil {
@@ -217,9 +210,15 @@ func TestProbeDebugWriteFailureDoesNotBreakTick(t *testing.T) {
 // anywhere in the debug log file.
 func TestProbeDebugPlantedTokenNeverInLog(t *testing.T) {
 	fake := "PLANTED-LIVE-TOKEN-ZETA-999-" + "s3cr3t"
-	payload := `{"version":1,"entries":[{"id":"openai","name":"openai","plan":"Pro","access_token":"` +
-		fake + `","metrics":[{"label":"Session","percent":2,"value":"2%","window_secs":18000}]}]}`
-	stubAIUsageBar(t, payload)
+	payload := `{"plan_type":"pro","access_token":"` + fake + `","rate_limit":{"primary_window":{"used_percent":2,"limit_window_seconds":18000,"reset_after_seconds":14400}}}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(payload))
+	}))
+	defer srv.Close()
+
+	t.Setenv("OPENAI_CODEX_ACCESS_TOKEN", "test-codex-token")
+	t.Setenv("OPENAI_CODEX_USAGE_URL", srv.URL)
 
 	tr, _ := debugTestTracker(t, NewDefaultProber(nil))
 	if _, err := tr.Tick(context.Background()); err != nil {

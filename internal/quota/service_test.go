@@ -28,11 +28,11 @@ func TestGenerateUnit(t *testing.T) {
 	if !strings.Contains(unit, "EnvironmentFile=-%h/.config/tokenbadger/env") {
 		t.Errorf("expected tokenbadger EnvironmentFile directive in unit:\n%s", unit)
 	}
-	if !strings.Contains(unit, "ExecStart=%h/.local/bin/tokenbadger quota watch --interval 30") {
-		t.Errorf("expected direct ExecStart line in unit:\n%s", unit)
+	if !strings.Contains(unit, "yolo host --credentials-only --with-credentials all -- %h/.local/bin/tokenbadger quota watch --interval 30") {
+		t.Errorf("expected yolo host credentials-only ExecStart line in unit:\n%s", unit)
 	}
-	if strings.Contains(unit, "yolo host") {
-		t.Errorf("default unit should not contain yolo host wrapper:\n%s", unit)
+	if !strings.Contains(unit, "else exec %h/.local/bin/tokenbadger quota watch --interval 30; fi") {
+		t.Errorf("expected direct fallback ExecStart in unit:\n%s", unit)
 	}
 }
 

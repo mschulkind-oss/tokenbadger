@@ -309,6 +309,54 @@ func (n *NativeProber) ProbeAll(ctx context.Context) ([]*QuotaSnapshot, error) {
 	return nil, &UnavailableError{Reason: "all enabled plans returned empty"}
 }
 
+// ProbeAllWithDebug implements DebugAllProber for NativeProber so the verbose
+// debug log retains the full untruncated (redacted) provider payloads.
+func (n *NativeProber) ProbeAllWithDebug(ctx context.Context) ([]*QuotaSnapshot, *BulkProbeDebug, error) {
+	start := time.Now()
+	snaps, err := n.ProbeAll(ctx)
+	dur := time.Since(start).Seconds()
+
+	payloads := make(map[string]json.RawMessage, len(snaps))
+	found := make([]string, 0, len(snaps))
+	for _, s := range snaps {
+		if s == nil {
+			continue
+		}
+		found = append(found, s.Plan)
+		full := s.rawPayloadFull
+		if full == "" {
+			full = s.RawPayload
+		}
+		if full == "" {
+			continue
+		}
+		if json.Valid([]byte(full)) {
+			payloads[s.Plan] = json.RawMessage(full)
+		} else if b, merr := json.Marshal(full); merr == nil {
+			payloads[s.Plan] = b
+		}
+	}
+	var raw string
+	if len(payloads) > 0 {
+		if b, merr := json.Marshal(payloads); merr == nil {
+			raw = string(b)
+		}
+	}
+	dbg := &BulkProbeDebug{
+		Command:      "native",
+		RawPayload:   raw,
+		DurationSecs: dur,
+		Success:      err == nil && len(snaps) > 0,
+		StdoutBytes:  len(raw),
+		PlansFound:   found,
+	}
+	if err != nil {
+		dbg.Error = err.Error()
+		dbg.ExitCode = 1
+	}
+	return snaps, dbg, err
+}
+
 func (n *NativeProber) enabledPlans() []*Plan {
 	if n.registry != nil {
 		return n.registry.EnabledPlans()
@@ -512,10 +560,11 @@ func parseAnthropicWindows(planID string, now time.Time, actWindows []activity.W
 		return nil, errors.New("anthropic usage response contained no percent readings")
 	}
 	return &QuotaSnapshot{
-		Plan:       planID,
-		Timestamp:  now,
-		Windows:    windows,
-		RawPayload: truncateRawPayload(string(rawBody)),
+		Plan:           planID,
+		Timestamp:      now,
+		Windows:        windows,
+		RawPayload:     truncateRawPayload(string(rawBody)),
+		rawPayloadFull: string(rawBody),
 	}, nil
 }
 
@@ -672,8 +721,10 @@ func parseOpenRouter(planID string, now time.Time, creditsBody, keyBody []byte) 
 	switch {
 	case len(creditsBody) > 0:
 		snap.RawPayload = truncateRawPayload(string(creditsBody))
+		snap.rawPayloadFull = string(creditsBody)
 	case len(keyBody) > 0:
 		snap.RawPayload = truncateRawPayload(string(keyBody))
+		snap.rawPayloadFull = string(keyBody)
 	}
 	return snap, nil
 }
@@ -746,12 +797,13 @@ func parseDeepSeekQuota(planID string, now time.Time, body []byte) (*QuotaSnapsh
 	}
 
 	return &QuotaSnapshot{
-		Plan:       planID,
-		Timestamp:  now,
-		BalanceUSD: &bal,
-		Currency:   cur,
-		Windows:    []QuotaWindow{{Label: "Balance", NoPercent: true}},
-		RawPayload: truncateRawPayload(string(body)),
+		Plan:           planID,
+		Timestamp:      now,
+		BalanceUSD:     &bal,
+		Currency:       cur,
+		Windows:        []QuotaWindow{{Label: "Balance", NoPercent: true}},
+		RawPayload:     truncateRawPayload(string(body)),
+		rawPayloadFull: string(body),
 	}, nil
 }
 
@@ -807,9 +859,10 @@ func parseMetamuse(planID string, now time.Time, body []byte) (*QuotaSnapshot, e
 	}
 
 	snap := &QuotaSnapshot{
-		Plan:       planID,
-		Timestamp:  now,
-		RawPayload: truncateRawPayload(string(body)),
+		Plan:           planID,
+		Timestamp:      now,
+		RawPayload:     truncateRawPayload(string(body)),
+		rawPayloadFull: string(body),
 	}
 
 	if pt := stringFromMap(raw, "plan_type", "plan", "tier"); pt != "" {
@@ -1120,13 +1173,14 @@ func parseOpenAICodex(planID string, now time.Time, body []byte) (*QuotaSnapshot
 	}
 
 	return &QuotaSnapshot{
-		Plan:       planID,
-		Timestamp:  now,
-		PlanType:   resp.PlanType,
-		Windows:    windows,
-		BalanceUSD: balPtr,
-		Currency:   currency,
-		RawPayload: truncateRawPayload(string(body)),
+		Plan:           planID,
+		Timestamp:      now,
+		PlanType:       resp.PlanType,
+		Windows:        windows,
+		BalanceUSD:     balPtr,
+		Currency:       currency,
+		RawPayload:     truncateRawPayload(string(body)),
+		rawPayloadFull: string(body),
 	}, nil
 }
 

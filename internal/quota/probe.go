@@ -93,10 +93,11 @@ type QuotaSnapshot struct {
 	// RawPayload retains the probe response that produced this snapshot, capped
 	// at maxRawPayloadBytes so a wrong number can be explained from the
 	// telemetry row alone. BuildVersion names the binary that took the reading.
-	RawText      string `json:"raw_text,omitempty"`
-	RawTooltip   string `json:"raw_tooltip,omitempty"`
-	RawPayload   string `json:"raw_payload,omitempty"`
-	BuildVersion string `json:"build_version,omitempty"`
+	RawText        string `json:"raw_text,omitempty"`
+	RawTooltip     string `json:"raw_tooltip,omitempty"`
+	RawPayload     string `json:"raw_payload,omitempty"`
+	rawPayloadFull string
+	BuildVersion   string `json:"build_version,omitempty"`
 }
 
 // Prober provides an abstraction for zero-token quota querying.
