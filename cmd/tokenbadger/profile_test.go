@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mschulkind-oss/tokenbadger/internal/discovery"
+	"github.com/mschulkind-oss/tokenbadger/internal/config"
 	"github.com/mschulkind-oss/tokenbadger/internal/provider"
 )
 
@@ -36,10 +36,10 @@ func TestProfileListAndShowCommands(t *testing.T) {
 	}
 
 	// Save default and named profiles.
-	if err := discovery.Save("", discovery.Profile{Version: 1, Timezone: "America/New_York"}); err != nil {
+	if err := config.Save("", config.Profile{Version: 1, Timezone: "America/New_York"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := discovery.Save("work", discovery.Profile{
+	if err := config.Save("work", config.Profile{
 		Version:    1,
 		Timezone:   "UTC",
 		Workspaces: []string{ws},
@@ -53,7 +53,7 @@ func TestProfileListAndShowCommands(t *testing.T) {
 	if code := run([]string{"profile", "list", "--format", "json"}, &out, &diag, provider.Reader{}); code != 0 {
 		t.Fatalf("profile list json failed (%d): %s", code, diag.String())
 	}
-	var listed []discovery.ProfileInfo
+	var listed []config.ProfileInfo
 	if err := json.Unmarshal(out.Bytes(), &listed); err != nil {
 		t.Fatalf("unmarshal profile list: %v\n%s", err, out.String())
 	}
@@ -82,7 +82,7 @@ func TestProfileListAndShowCommands(t *testing.T) {
 	if code := run([]string{"profile", "show", "--profile", "work", "--format", "json"}, &out, &diag, provider.Reader{}); code != 0 {
 		t.Fatalf("profile show json failed (%d): %s", code, diag.String())
 	}
-	var shown discovery.ProfileInfo
+	var shown config.ProfileInfo
 	if err := json.Unmarshal(out.Bytes(), &shown); err != nil {
 		t.Fatalf("unmarshal profile show: %v\n%s", err, out.String())
 	}

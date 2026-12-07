@@ -109,10 +109,6 @@ func coordinationMux(t *testing.T, res local.Result, tagsPath string, subs []pri
 		scan: func(string) local.Result { return res },
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/v1/sessions/summary", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_, _ = w.Write([]byte(`{"legacy":"summary"}`))
-	})
 	registerCoordinationRoutes(mux, cache, tagsPath, func() []pricing.Subscription { return subs })
 	registerSessionRoutes(mux, cache, tagsPath, func() []pricing.Subscription { return subs })
 	return mux
@@ -415,9 +411,7 @@ func TestSessionEndpointEnvelope(t *testing.T) {
 	}
 }
 
-// TestSessionEndpointUnknownKey pins the 404 code and the legacy-route
-// precedence: a literal /api/v1/sessions/summary still reaches its own
-// handler, so the {sessionKey} wildcard cannot swallow the legacy shape.
+// TestSessionEndpointUnknownKey pins the 404 code.
 func TestSessionEndpointUnknownKey(t *testing.T) {
 	res := coordinationFixtureResult()
 	mux := coordinationMux(t, res, writeTagFixture(t), nil)
@@ -428,10 +422,6 @@ func TestSessionEndpointUnknownKey(t *testing.T) {
 	}
 	if !strings.Contains(string(body), `"unknown_session"`) {
 		t.Fatalf("body = %s", body)
-	}
-	code, _, body = getJSON(t, mux, "/api/v1/sessions/summary?"+coordTestWindow)
-	if code != http.StatusOK || !strings.Contains(string(body), `"legacy":"summary"`) {
-		t.Fatalf("the {sessionKey} route swallowed the legacy summary route: %d %s", code, body)
 	}
 }
 

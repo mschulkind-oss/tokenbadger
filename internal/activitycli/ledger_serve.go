@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/collector"
-	config "github.com/mschulkind-oss/tokenbadger/internal/discovery"
+	config "github.com/mschulkind-oss/tokenbadger/internal/config"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/collect"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/price"

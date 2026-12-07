@@ -23,6 +23,7 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/derive"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/quota"
+	"github.com/mschulkind-oss/tokenbadger/internal/serve"
 	"github.com/mschulkind-oss/tokenbadger/internal/tags"
 )
 
@@ -348,40 +349,6 @@ type EdgesResponse struct {
 	Windows []quota.PlanWindowSeries `json:"windows,omitempty"`
 }
 
-// RepoModelStats aggregates model usage within a repository.
-type RepoModelStats struct {
-	Model    string  `json:"model"`
-	Provider string  `json:"provider"`
-	Turns    int     `json:"turns"`
-	Tokens   int64   `json:"tokens"`
-	Cost     float64 `json:"cost"`
-}
-
-// RepoSessionItem represents one session file within a repository drilldown.
-type RepoSessionItem struct {
-	Path        string   `json:"path"`
-	ID          string   `json:"id"`
-	LastTurn    string   `json:"last_turn"`
-	Turns       int      `json:"turns"`
-	TotalTokens int64    `json:"total_tokens"`
-	Cost        float64  `json:"cost"`
-	Models      []string `json:"models"`
-	Roles       []string `json:"roles"`
-}
-
-// RepoDetailResponse is the response model for GET /api/v1/sessions/repo.
-type RepoDetailResponse struct {
-	Repo            string            `json:"repo"`
-	TotalSessions   int               `json:"total_sessions"`
-	TotalTurns      int               `json:"total_turns"`
-	TotalTokens     int64             `json:"total_tokens"`
-	CacheReadTokens int64             `json:"cache_read_tokens"`
-	CacheHitRatePct float64           `json:"cache_hit_rate_pct"`
-	ByRole          map[string]int    `json:"by_role"`
-	Models          []RepoModelStats  `json:"models"`
-	Sessions        []RepoSessionItem `json:"sessions"`
-}
-
 // InferenceSourceSummary describes an observed model provider across session histories.
 type InferenceSourceSummary struct {
 	ID                 string   `json:"id"`
@@ -469,18 +436,42 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 		})
 	})
 
+	writeWebJSONError := func(w http.ResponseWriter, status int, msg string) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	}
+
 	// GET /api/v1/system/doctor
 	mux.HandleFunc("/api/v1/system/doctor", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		rep := buildDoctorReport(false)
-		_ = json.NewEncoder(w).Encode(rep)
+		env := serve.Build(rep, serve.Params{
+			AsOf:      time.Now().UTC(),
+			Grain:     "diagnostic",
+			N:         len(rep.Checks),
+			NUnit:     "checks",
+			AgentLink: &serve.AgentLink{CLI: "tokenbadger doctor --json", Endpoint: "/api/v1/system/doctor"},
+		})
+		_ = json.NewEncoder(w).Encode(env)
 	})
 
 	// GET /api/v1/quota/current
 	mux.HandleFunc("/api/v1/quota/current", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		resp := buildCurrentQuotaResponseWithInterval(reg, opts.WatchIntervalSec)
-		_ = json.NewEncoder(w).Encode(resp)
+		asOf := time.Now().UTC()
+		if parsed, err := time.Parse(time.RFC3339, resp.Timestamp); err == nil {
+			asOf = parsed.UTC()
+		}
+		env := serve.Build(resp, serve.Params{
+			AsOf:      asOf,
+			Grain:     "quota",
+			N:         len(resp.Plans),
+			NUnit:     "plans",
+			AgentLink: &serve.AgentLink{CLI: "tokenbadger quota status --json", Endpoint: "/api/v1/quota/current"},
+		})
+		_ = json.NewEncoder(w).Encode(env)
 	})
 
 	// GET /api/v1/quota/edges
@@ -506,10 +497,18 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 
 		resp, err := buildEdgesResponse(edgesPath, planFilter, stepType, sinceTime, limit, loadEdgeAttributionLookup(edgeAttributionPath))
 		if err != nil {
-			http.Error(w, fmt.Sprintf(`{"error":"failed to read edges: %v"}`, err), http.StatusInternalServerError)
+			writeWebJSONError(w, http.StatusInternalServerError, fmt.Sprintf("failed to read edges: %v", err))
 			return
 		}
-		_ = json.NewEncoder(w).Encode(resp)
+		env := serve.Build(resp, serve.Params{
+			AsOf:      time.Now().UTC(),
+			Matched:   resp.FilteredCount,
+			Grain:     "quota_edge",
+			N:         len(resp.Edges),
+			NUnit:     "edges",
+			AgentLink: &serve.AgentLink{CLI: "tokenbadger quota edges --json", Endpoint: r.URL.RequestURI()},
+		})
+		_ = json.NewEncoder(w).Encode(env)
 	})
 
 	// GET /api/v1/quota/correlate
@@ -519,14 +518,22 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 		planFilter := r.URL.Query().Get("plan")
 		edges, err := quota.ReadEdgesFile(edgesPath, 0, planFilter)
 		if err != nil {
-			http.Error(w, fmt.Sprintf(`{"error":"failed to read edges: %v"}`, err), http.StatusInternalServerError)
+			writeWebJSONError(w, http.StatusInternalServerError, fmt.Sprintf("failed to read edges: %v", err))
 			return
 		}
 
 		lookup := loadEdgeAttributionLookup(edgeAttributionPath)
 		attachReconstructedAttribution(edges, lookup)
 		report := derive.CorrelateEmpirical(edges, planFilter)
-		_ = json.NewEncoder(w).Encode(report)
+		env := serve.Build(report, serve.Params{
+			AsOf:      time.Now().UTC(),
+			Matched:   len(edges),
+			Grain:     "quota_edge",
+			N:         len(edges),
+			NUnit:     "edges",
+			AgentLink: &serve.AgentLink{CLI: "tokenbadger quota correlate --json", Endpoint: r.URL.RequestURI()},
+		})
+		_ = json.NewEncoder(w).Encode(env)
 	})
 
 	// GET /api/v1/quota/analysis
@@ -539,7 +546,7 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 		}
 		edges, err := quota.ReadEdgesFile(edgesPath, 0, planFilter)
 		if err != nil {
-			http.Error(w, fmt.Sprintf(`{"error":"failed to read edges: %v"}`, err), http.StatusInternalServerError)
+			writeWebJSONError(w, http.StatusInternalServerError, fmt.Sprintf("failed to read edges: %v", err))
 			return
 		}
 		// Optional window: the edges log is append-only history, so any
@@ -547,14 +554,14 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 		if sinceStr := r.URL.Query().Get("since"); sinceStr != "" {
 			since, err := time.Parse(time.RFC3339, sinceStr)
 			if err != nil {
-				http.Error(w, fmt.Sprintf(`{"error":"bad since: %v"}`, err), http.StatusBadRequest)
+				writeWebJSONError(w, http.StatusBadRequest, fmt.Sprintf("bad since: %v", err))
 				return
 			}
 			var until time.Time
 			if untilStr := r.URL.Query().Get("until"); untilStr != "" {
 				until, err = time.Parse(time.RFC3339, untilStr)
 				if err != nil {
-					http.Error(w, fmt.Sprintf(`{"error":"bad until: %v"}`, err), http.StatusBadRequest)
+					writeWebJSONError(w, http.StatusBadRequest, fmt.Sprintf("bad until: %v", err))
 					return
 				}
 			}
@@ -564,7 +571,15 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 		lookup := loadEdgeAttributionLookup(edgeAttributionPath)
 		attachReconstructedAttribution(edges, lookup)
 		report := derive.RunRegressionAnalysis(edges, planFilter)
-		_ = json.NewEncoder(w).Encode(report)
+		env := serve.Build(report, serve.Params{
+			AsOf:      time.Now().UTC(),
+			Matched:   len(edges),
+			Grain:     "quota_edge",
+			N:         len(edges),
+			NUnit:     "edges",
+			AgentLink: &serve.AgentLink{CLI: "tokenbadger quota analysis --json", Endpoint: r.URL.RequestURI()},
+		})
+		_ = json.NewEncoder(w).Encode(env)
 	})
 
 	// GET /api/v1/quota/cache-lifetimes
@@ -577,269 +592,42 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 		}
 		modelFilter := r.URL.Query().Get("model")
 
-		res, _ := snapshotCache.getWithTime()
+		res, at := snapshotCache.getWithTime()
 		summary := derive.AnalyzeCacheLifetimes(res.Observations, vendorFilter, modelFilter)
-		_ = json.NewEncoder(w).Encode(summary)
-	})
-
-	// GET /api/v1/sessions/summary
-	mux.HandleFunc("/api/v1/sessions/summary", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-
-		query := r.URL.Query()
-		repoFilter := query.Get("repo")
-		roleFilter := query.Get("role")
-		sinceStr := query.Get("since")
-
-		q := legacyQueryFilter{
-			Repo: repoFilter,
-			Role: roleFilter,
-		}
-		if sinceStr != "" {
-			if t, err := time.Parse(time.RFC3339, sinceStr); err == nil {
-				q.Since = t
-			}
-		}
-
-		res, _ := snapshotCache.getWithTime()
-		summary := summarizeObservations(res.Observations, q)
-		_ = json.NewEncoder(w).Encode(summary)
-	})
-
-	// GET /api/v1/sessions/query
-	mux.HandleFunc("/api/v1/sessions/query", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-
-		query := r.URL.Query()
-		q := legacyQueryFilter{
-			Repo:     query.Get("repo"),
-			Role:     query.Get("role"),
-			Provider: query.Get("provider"),
-			Model:    query.Get("model"),
-		}
-		if sinceStr := query.Get("since"); sinceStr != "" {
-			if t, err := time.Parse(time.RFC3339, sinceStr); err == nil {
-				q.Since = t
-			}
-		}
-
-		res, _ := snapshotCache.getWithTime()
-		result := queryObservations(res.Observations, q)
-		_ = json.NewEncoder(w).Encode(result)
-	})
-
-	// GET /api/v1/sessions/repo?repo=...
-	mux.HandleFunc("/api/v1/sessions/repo", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-
-		repoTarget := r.URL.Query().Get("repo")
-		if repoTarget == "" {
-			http.Error(w, `{"error":"missing repo parameter"}`, http.StatusBadRequest)
-			return
-		}
-		// exact=1 disables the legacy substring fallback so a short
-		// filter cannot bleed turns across repos (web.go:380 trap).
-		exactOnly := r.URL.Query().Get("exact") == "1" || r.URL.Query().Get("exact") == "true"
-		repoMatch := func(have string) bool {
-			if have == repoTarget {
-				return true
-			}
-			return !exactOnly && strings.Contains(have, repoTarget)
-		}
-
-		bySession := make(map[string][]local.Observation)
-		snapRes, _ := snapshotCache.getWithTime()
-		for _, o := range snapRes.Observations {
-			if !repoMatch(o.Repo) {
-				continue
-			}
-			key := o.Session
-			if key == "" {
-				key = o.Source
-			}
-			bySession[key] = append(bySession[key], o)
-		}
-
-		res := RepoDetailResponse{
-			Repo:     repoTarget,
-			ByRole:   map[string]int{"coordinator": 0, "worker": 0},
-			Models:   []RepoModelStats{},
-			Sessions: []RepoSessionItem{},
-		}
-
-		modelMap := make(map[string]*RepoModelStats)
-		var sessionItems []RepoSessionItem
-
-		for sessKey, turns := range bySession {
-			if len(turns) == 0 {
-				continue
-			}
-
-			res.TotalSessions++
-			sessTurns := 0
-			var sessTokens int64
-			var sessCost float64
-			sessModels := make(map[string]struct{})
-			sessRoles := make(map[string]struct{})
-			var lastTurnTime time.Time
-
-			for _, o := range turns {
-				in := legacyTok(o.Tokens.Input)
-				out := legacyTok(o.Tokens.Output)
-				cr := legacyTok(o.Tokens.CacheRead)
-				cost := legacyObsCost(o)
-
-				res.TotalTurns++
-				toks := in + out + cr
-				res.TotalTokens += toks
-				res.CacheReadTokens += cr
-
-				sessTurns++
-				sessTokens += toks
-				sessCost += cost
-
-				if o.Agent != "" {
-					res.ByRole[o.Agent]++
-					sessRoles[o.Agent] = struct{}{}
-				}
-				if o.Model != "" {
-					sessModels[o.Model] = struct{}{}
-					mKey := o.Provider + "/" + o.Model
-					mStats, exists := modelMap[mKey]
-					if !exists {
-						mStats = &RepoModelStats{
-							Model:    o.Model,
-							Provider: o.Provider,
-						}
-						modelMap[mKey] = mStats
-					}
-					mStats.Turns++
-					mStats.Tokens += toks
-					mStats.Cost += cost
-				}
-
-				if o.Time.After(lastTurnTime) {
-					lastTurnTime = o.Time
-				}
-			}
-
-			if sessTurns > 0 {
-				var mList []string
-				for m := range sessModels {
-					mList = append(mList, m)
-				}
-				sort.Strings(mList)
-
-				var rList []string
-				for rl := range sessRoles {
-					rList = append(rList, rl)
-				}
-				sort.Strings(rList)
-
-				base := filepath.Base(sessKey)
-				id := strings.TrimSuffix(base, filepath.Ext(base))
-
-				sessionItems = append(sessionItems, RepoSessionItem{
-					Path:        sessKey,
-					ID:          id,
-					LastTurn:    lastTurnTime.Format(time.RFC3339),
-					Turns:       sessTurns,
-					TotalTokens: sessTokens,
-					Cost:        sessCost,
-					Models:      mList,
-					Roles:       rList,
-				})
-			}
-		}
-
-		if res.TotalTokens > 0 {
-			res.CacheHitRatePct = math.Round((float64(res.CacheReadTokens)/float64(res.TotalTokens))*1000) / 10
-		}
-
-		for _, ms := range modelMap {
-			res.Models = append(res.Models, *ms)
-		}
-		sort.Slice(res.Models, func(i, j int) bool {
-			return res.Models[i].Tokens > res.Models[j].Tokens
+		env := serve.Build(summary, serve.Params{
+			Coverage:  res.Coverage,
+			Warnings:  res.Warnings,
+			Matched:   len(res.Observations),
+			Limited:   res.Limited || res.GapLimited,
+			AsOf:      at,
+			Grain:     "transcript",
+			N:         summary.TotalCacheableTurns,
+			NUnit:     "turns",
+			AgentLink: &serve.AgentLink{CLI: "tokenbadger cache --json", Endpoint: r.URL.RequestURI()},
 		})
-
-		sort.Slice(sessionItems, func(i, j int) bool {
-			return sessionItems[i].LastTurn > sessionItems[j].LastTurn
-		})
-		if len(sessionItems) > 30 {
-			sessionItems = sessionItems[:30]
-		}
-		res.Sessions = sessionItems
-
-		_ = json.NewEncoder(w).Encode(res)
-	})
-
-	// GET /api/v1/sessions/time-breakdown
-	mux.HandleFunc("/api/v1/sessions/time-breakdown", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		query := r.URL.Query()
-		q := legacyTimeBreakdownFilter{
-			Granularity: query.Get("granularity"),
-			Repo:        query.Get("repo"),
-			Model:       query.Get("model"),
-			ModelType:   query.Get("model_type"),
-			Provider:    query.Get("provider"),
-		}
-		if s := query.Get("since"); s != "" {
-			if t, err := time.Parse(time.RFC3339, s); err == nil {
-				q.Since = t
-			}
-		}
-		if u := query.Get("until"); u != "" {
-			if t, err := time.Parse(time.RFC3339, u); err == nil {
-				q.Until = t
-			}
-		}
-		if l := query.Get("limit"); l != "" {
-			if n, err := strconv.Atoi(l); err == nil {
-				q.Limit = n
-			}
-		}
-
-		snapRes, _ := snapshotCache.getWithTime()
-		resp := timeBreakdownObservations(snapRes.Observations, q)
-		_ = json.NewEncoder(w).Encode(resp)
-	})
-
-	// GET /api/v1/sessions/time-increment-detail
-	mux.HandleFunc("/api/v1/sessions/time-increment-detail", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		query := r.URL.Query()
-		period := query.Get("period")
-		if period == "" {
-			http.Error(w, `{"error":"missing period parameter"}`, http.StatusBadRequest)
-			return
-		}
-		q := legacyTimeBreakdownFilter{
-			Granularity: query.Get("granularity"),
-			Repo:        query.Get("repo"),
-			Model:       query.Get("model"),
-			ModelType:   query.Get("model_type"),
-			Provider:    query.Get("provider"),
-		}
-		snapRes, _ := snapshotCache.getWithTime()
-		resp := timeIncrementDetailObservations(snapRes.Observations, period, q)
-		_ = json.NewEncoder(w).Encode(resp)
+		_ = json.NewEncoder(w).Encode(env)
 	})
 
 	// GET /api/v1/quota/sources (Historical inference sources browser)
 	mux.HandleFunc("/api/v1/quota/sources", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		snapRes, _ := snapshotCache.getWithTime()
+		snapRes, at := snapshotCache.getWithTime()
 		resp := buildInferenceSourcesResponse(snapRes.Observations, reg)
-		_ = json.NewEncoder(w).Encode(resp)
+		env := serve.Build(resp, serve.Params{
+			Coverage:  snapRes.Coverage,
+			Warnings:  snapRes.Warnings,
+			Matched:   len(snapRes.Observations),
+			Limited:   snapRes.Limited || snapRes.GapLimited,
+			AsOf:      at,
+			Grain:     "transcript",
+			N:         len(resp.Sources),
+			NUnit:     "sources",
+			AgentLink: &serve.AgentLink{CLI: "tokenbadger sources --json", Endpoint: "/api/v1/quota/sources"},
+		})
+		_ = json.NewEncoder(w).Encode(env)
 	})
 
-	// Explore drilldown on the shared aggregation core (S3):
-	// W1/W2/W3 breakdown + W4 insights. Handlers live in explore.go.
 	tagsPath := tagsReadPath(opts.TagsPath, reg.DurableDir())
-	registerExploreRoutes(mux, snapshotCache, tagsPath)
-	registerPerformanceRoutes(mux, snapshotCache, reg.DurableDir(), tagsPath)
 	registerCostRoutes(mux, snapshotCache, tagsPath, costSubscriptions)
 	registerProjectRoutes(mux, snapshotCache, tagsPath, costSubscriptions)
 	registerBriefRoutes(mux, snapshotCache, tagsPath, filepath.Join(reg.DurableDir(), "openrouter_generations.jsonl"), costSubscriptions)
@@ -983,7 +771,7 @@ func runWeb(args []string, out, diag io.Writer) int {
 	}
 
 	fmt.Fprintf(out, "🦡 tokenbadger web dashboard listening on http://%s\n", addr)
-	fmt.Fprintln(out, "   Endpoints: /api/v1/quota/current, /api/v1/quota/edges, /api/v1/ws, /api/v1/sessions/summary, /healthz, /api/v1/explore/breakdown, /api/v1/explore/insights, /api/v1/costs/price, /api/v1/tags")
+	fmt.Fprintln(out, "   Endpoints: /api/v1/brief, /api/v1/projects/summary, /api/v1/models, /api/v1/cache, /api/v1/coordination/rollups, /api/v1/sessions, /api/v1/costs/price, /api/v1/tags, /api/v1/quota/current, /api/v1/quota/edges, /api/v1/ws, /healthz")
 	fmt.Fprintln(out, "   Press Ctrl+C to stop.")
 
 	serverErrCh := make(chan error, 1)

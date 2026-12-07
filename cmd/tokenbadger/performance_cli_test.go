@@ -45,27 +45,14 @@ func TestPerformanceUsageOnError(t *testing.T) {
 	}
 }
 
-// TestPerformanceEraDeprecationWarning pins the two-release expiry window: the
-// retired --era flag still filters, but every accepted use names its expiry on
-// stderr. At 0 releases the flag is removed and an explicit --era becomes a
-// usage error (exit 1 with the help text), never a silently ignored filter.
-func TestPerformanceEraDeprecationWarning(t *testing.T) {
-	code, _, diag := runPerf(t, "--no-default-homes", "--home", t.TempDir(),
-		"--durable-dir", t.TempDir(), "--section", "speed", "--era", "era2", "--format", "json")
-	if code != 0 {
-		t.Fatalf("--era must still be accepted in its window: code=%d diag=%q", code, diag)
-	}
-	want := "tokenbadger: --era is deprecated and expires in 2 releases; use --tag"
-	if !strings.Contains(diag, want) {
-		t.Fatalf("--era must warn about its expiry: diag=%q want %q", diag, want)
-	}
-	code, _, diag = runPerf(t, "--no-default-homes", "--home", t.TempDir(),
-		"--durable-dir", t.TempDir(), "--section", "speed", "--format", "json")
-	if code != 0 {
-		t.Fatalf("no --era: code=%d diag=%q", code, diag)
-	}
-	if strings.Contains(diag, "--era is deprecated") {
-		t.Fatalf("a run without --era must not warn about it: diag=%q", diag)
+// TestPerformanceEraFlagRemoved pins that the retired --era flag is a usage error.
+func TestPerformanceEraFlagRemoved(t *testing.T) {
+	for _, val := range []string{"era1", "era2", "all", "bogus"} {
+		code, _, diag := runPerf(t, "--no-default-homes", "--home", t.TempDir(),
+			"--durable-dir", t.TempDir(), "--section", "speed", "--era", val, "--format", "json")
+		if code != 1 || !strings.Contains(diag, "usage: tokenbadger performance") {
+			t.Fatalf("--era=%s must fail as a usage error: code=%d diag=%q", val, code, diag)
+		}
 	}
 }
 
@@ -306,35 +293,6 @@ func TestPerformanceMatrixTextCacheTokensNoGenerations(t *testing.T) {
 	}
 }
 
-func TestPerformanceEraScopesLocalWindow(t *testing.T) {
-	home := t.TempDir()
-	code, out, _ := runPerf(t, "--no-default-homes", "--home", home,
-		"--durable-dir", t.TempDir(), "--section", "speed", "--era", "era2", "--format", "json")
-	if code != 0 {
-		t.Fatalf("era2 speed: code=%d", code)
-	}
-	var v struct {
-		Filters map[string]string `json:"filters"`
-	}
-	if err := json.Unmarshal([]byte(out), &v); err != nil {
-		t.Fatal(err)
-	}
-	if v.Filters["since"] != "2026-10-07T18:12:00Z" {
-		t.Fatalf("era2 must map to since=cutoff, got %+v", v.Filters)
-	}
-	code, out, _ = runPerf(t, "--no-default-homes", "--home", home,
-		"--durable-dir", t.TempDir(), "--section", "speed", "--era", "era1", "--format", "json")
-	if code != 0 {
-		t.Fatalf("era1 speed: code=%d", code)
-	}
-	if err := json.Unmarshal([]byte(out), &v); err != nil {
-		t.Fatal(err)
-	}
-	if v.Filters["as-of"] != "2026-10-07T18:12:00Z" {
-		t.Fatalf("era1 must map to as-of=cutoff, got %+v", v.Filters)
-	}
-}
-
 // writeCacheTokensFixture writes a generations log with recorded cache counts
 // and a timing log so the matrix section renders both cache views.
 func writeCacheTokensFixture(t *testing.T, dir string) {
@@ -432,7 +390,6 @@ func TestPerformanceEraEchoMatchesRenderedEra(t *testing.T) {
 		wantExcluded int
 	}{
 		{name: "default", wantEra: "era2", wantExcluded: 1},
-		{name: "explicit all", extra: []string{"--era", "all"}, wantEra: "all", wantExcluded: 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

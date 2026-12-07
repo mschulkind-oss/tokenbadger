@@ -113,7 +113,7 @@ func runBrief(args []string, out, diag io.Writer) int {
 		scope.AsOf = now
 	}
 	if scope.Since.IsZero() && scope.Range != "" && scope.Range != uistate.RangeLastSeen && scope.Range != uistate.RangeCustom {
-		scope.Since = scope.AsOf.Add(-rangeWindow(scope.Range))
+		scope.Since = scope.AsOf.Add(-derive.RangeWindow(scope.Range))
 	}
 	if scope.Range == uistate.RangeCustom && (scope.Since.IsZero() || end.IsZero()) {
 		fmt.Fprintln(diag, "invalid time window: custom range needs --since and --as-of")
@@ -153,7 +153,7 @@ func runBrief(args []string, out, diag io.Writer) int {
 	// The envelope reports the window this scan priced, not the token the
 	// flags parsed to: a tag window can narrow either bound, and the endpoint
 	// already spells the result this way (acceptance check 4).
-	reportScope := reportScopeOf(scope, resolved.Since, resolved.AsOf)
+	reportScope := derive.ReportScopeOf(scope, resolved.Since, resolved.AsOf)
 	attachBriefExplain(&brief, &card, reportScope, resolved)
 
 	if *format == "text" {

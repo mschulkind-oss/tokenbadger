@@ -1,5 +1,5 @@
 // Package config owns the durable local application profile and writer lock.
-package discovery
+package config
 
 import (
 	"encoding/json"

@@ -1,4 +1,4 @@
-package deploy
+package quota
 
 import (
 	"errors"
@@ -13,10 +13,10 @@ func TestAtomicInstallationAndRejectLinkedTargets(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "bin", "tokenbadger")
 	write := func(w io.Writer) error { _, err := io.WriteString(w, "old executable"); return err }
-	if err := install(path, 0755, write); err != nil {
+	if err := installDeployFile(path, 0755, write); err != nil {
 		t.Fatal(err)
 	}
-	err := install(path, 0755, func(w io.Writer) error { _, _ = io.WriteString(w, "partial"); return errors.New("copy interrupted") })
+	err := installDeployFile(path, 0755, func(w io.Writer) error { _, _ = io.WriteString(w, "partial"); return errors.New("copy interrupted") })
 	if err == nil {
 		t.Fatal("copy error ignored")
 	}
@@ -34,7 +34,7 @@ func TestAtomicInstallationAndRejectLinkedTargets(t *testing.T) {
 	if err := os.Symlink(outside, path); err != nil {
 		t.Fatal(err)
 	}
-	if err := install(path, 0755, write); err == nil {
+	if err := installDeployFile(path, 0755, write); err == nil {
 		t.Fatal("linked target accepted")
 	}
 	data, _ = os.ReadFile(outside)
@@ -47,7 +47,7 @@ func TestAtomicInstallationAndRejectLinkedTargets(t *testing.T) {
 	if err := os.Link(outside, path); err != nil {
 		t.Fatal(err)
 	}
-	if err := install(path, 0755, write); err == nil {
+	if err := installDeployFile(path, 0755, write); err == nil {
 		t.Fatal("hardlinked target accepted")
 	}
 }
@@ -66,7 +66,7 @@ func TestOwnedGroupWritableInstallationDirectories(t *testing.T) {
 			if err := os.Chmod(filepath.Dir(path), 0775); err != nil {
 				t.Fatal(err)
 			}
-			if err := install(path, 0600, func(w io.Writer) error { _, err := io.WriteString(w, "installed"); return err }); err != nil {
+			if err := installDeployFile(path, 0600, func(w io.Writer) error { _, err := io.WriteString(w, "installed"); return err }); err != nil {
 				t.Fatalf("user-owned group-writable directory rejected: %v", err)
 			}
 			info, err := os.Stat(path)
@@ -111,7 +111,7 @@ func TestAncestorPermissionPolicy(t *testing.T) {
 }
 
 func TestSystemdArgumentQuoting(t *testing.T) {
-	got := quote(`/home/test space/profile%"\$file`)
+	got := systemdQuote(`/home/test space/profile%"\$file`)
 	for _, want := range []string{`%%`, `\"`, `\\`, `$$`} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("missing %s in %s", want, got)
@@ -123,7 +123,7 @@ func TestGenerateUnitWithYolo(t *testing.T) {
 	binary := "/home/test/.local/bin/tokenbadger"
 
 	t.Run("with yolo host wrapper", func(t *testing.T) {
-		unit, err := generateUnit(binary, Options{
+		unit, err := generateActivityUnit(binary, ActivityDeployOptions{
 			Profile:       "/tmp/my profile",
 			QuotaDisabled: true,
 		}, "/usr/local/bin/yolo")
@@ -137,7 +137,7 @@ func TestGenerateUnitWithYolo(t *testing.T) {
 	})
 
 	t.Run("fallback without yolo", func(t *testing.T) {
-		unit, err := generateUnit(binary, Options{}, "")
+		unit, err := generateActivityUnit(binary, ActivityDeployOptions{}, "")
 		if err != nil {
 			t.Fatal(err)
 		}

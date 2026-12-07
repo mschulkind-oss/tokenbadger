@@ -49,7 +49,7 @@ func serveModels(w http.ResponseWriter, r *http.Request, cache *exploreSnapshotC
 		return
 	}
 	res, at := cache.getWithTime()
-	since, asOf, err := scopeWindow(scope, q, at)
+	since, asOf, err := derive.ScopeWindow(scope, q, at)
 	if err != nil {
 		writeCostError(w, err.Error())
 		return
@@ -158,7 +158,7 @@ func buildModels(res local.Result, scope uistate.Scope, since, asOf time.Time, g
 	// The reproducing pair and the explain name the window this build priced
 	// (custom once the tag union narrowed it), so the CLI and the endpoint
 	// cannot spell a different URL for the same payload.
-	reportScope := reportScopeOf(scope, resolved.Since, resolved.AsOf)
+	reportScope := derive.ReportScopeOf(scope, resolved.Since, resolved.AsOf)
 	inputs.Speed = derive.ModelSpeed(res, modelsSpeedFilter(scope, resolved, grain), grain)
 	inputs.EndpointHealth = derive.EndpointHealth(res, modelsSpeedFilter(scope, resolved, grain), grain)
 	// The assembler's payload does not repeat the speed envelope; the caller
@@ -345,7 +345,7 @@ func modelsSources(scope uistate.Scope, resolved modelsResolved, grain, sense, c
 // drift between them.
 func modelsEnvelope(m derive.ModelsPayload, res local.Result, scope uistate.Scope, resolved modelsResolved,
 	card *pricing.Card, grain, sense string) serve.Envelope {
-	reportScope := reportScopeOf(scope, resolved.Since, resolved.AsOf)
+	reportScope := derive.ReportScopeOf(scope, resolved.Since, resolved.AsOf)
 	warnings := make([]serve.Warning, 0, len(res.Warnings)+len(resolved.Warnings))
 	warnings = append(warnings, res.Warnings...)
 	warnings = append(warnings, resolved.Warnings...)

@@ -303,9 +303,7 @@ func TestBackfillToEdgesAPIEndToEndProvenancePayload(t *testing.T) {
 	var raw struct {
 		Edges []map[string]json.RawMessage `json:"edges"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
-		t.Fatalf("invalid edges json: %v", err)
-	}
+	decodeData(t, rec.Body.Bytes(), &raw)
 	byTS := map[string]map[string]json.RawMessage{}
 	for _, e := range raw.Edges {
 		byTS[string(e["timestamp"])] = e

@@ -365,3 +365,18 @@ func normalize(values []string) []string {
 	sort.Strings(out)
 	return out
 }
+
+// RangeWindow returns a preset's duration. last-seen is client-only and has no
+// server window; unknown tokens default to 24h.
+func RangeWindow(token string) time.Duration {
+	switch token {
+	case Range8h:
+		return 8 * time.Hour
+	case Range7d:
+		return 7 * 24 * time.Hour
+	case Range30d:
+		return 30 * 24 * time.Hour
+	default:
+		return 24 * time.Hour
+	}
+}

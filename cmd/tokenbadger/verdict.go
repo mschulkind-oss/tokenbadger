@@ -11,7 +11,7 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/mschulkind-oss/tokenbadger/internal/discovery"
+	"github.com/mschulkind-oss/tokenbadger/internal/config"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/price"
 )
@@ -36,7 +36,7 @@ func resolveVerdictStateDir(stateDir, profileSpec string) (string, error) {
 	if s := strings.TrimSpace(stateDir); s != "" {
 		return s, nil
 	}
-	p, err := discovery.Load(profileSpec)
+	p, err := config.Load(profileSpec)
 	if err != nil {
 		return "", fmt.Errorf("load profile %q: %w", profileSpec, err)
 	}

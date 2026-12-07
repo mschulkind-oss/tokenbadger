@@ -14,7 +14,7 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/mschulkind-oss/tokenbadger/internal/discovery"
+	"github.com/mschulkind-oss/tokenbadger/internal/config"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/price"
 	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
@@ -193,7 +193,7 @@ func parsePricingAsOf(raw string) (time.Time, error) {
 }
 
 func loadProfileWorkloadShape(ctx context.Context, profileSpec string) (pricing.WorkloadShape, error) {
-	p, err := discovery.Load(profileSpec)
+	p, err := config.Load(profileSpec)
 	if err != nil {
 		return pricing.WorkloadShape{}, fmt.Errorf("load profile %q: %w", profileSpec, err)
 	}

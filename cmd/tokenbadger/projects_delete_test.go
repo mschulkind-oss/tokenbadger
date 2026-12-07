@@ -82,8 +82,7 @@ func TestNoRivalProjectCost(t *testing.T) {
 	}
 
 	webGo := readRepoFile(t, "web.go")
-	repoDetail := between(t, webGo, "type RepoDetailResponse struct {", "}")
-	mustNotContain(t, repoDetail, "RepoDetailResponse", "ActualCostUSD")
+	mustNotContain(t, webGo, "web.go", "type RepoDetailResponse struct")
 }
 
 // TestProjectsSingleTotalSource: every surviving per-project dollar is read

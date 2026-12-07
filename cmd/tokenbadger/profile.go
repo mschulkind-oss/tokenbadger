@@ -7,7 +7,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/mschulkind-oss/tokenbadger/internal/discovery"
+	"github.com/mschulkind-oss/tokenbadger/internal/config"
 )
 
 const profileUsage = `tokenbadger profile — inspect configured activity/ledger profiles
@@ -51,13 +51,13 @@ func runProfileList(args []string, out, diag io.Writer) int {
 		fmt.Fprintln(diag, "profile list: format must be human, text, or json")
 		return 1
 	}
-	profiles, err := discovery.ListProfiles()
+	profiles, err := config.ListProfiles()
 	if err != nil {
 		fmt.Fprintf(diag, "profile list: %v\n", err)
 		return 1
 	}
 	if profiles == nil {
-		profiles = []discovery.ProfileInfo{}
+		profiles = []config.ProfileInfo{}
 	}
 	if *format == "json" {
 		enc := json.NewEncoder(out)
@@ -110,7 +110,7 @@ func runProfileShow(args []string, out, diag io.Writer) int {
 		fmt.Fprintln(diag, "profile show: format must be human, text, or json")
 		return 1
 	}
-	info, err := discovery.InspectProfile(*profileFlag)
+	info, err := config.InspectProfile(*profileFlag)
 	if err != nil {
 		fmt.Fprintf(diag, "profile show: %v\n", err)
 		return 1

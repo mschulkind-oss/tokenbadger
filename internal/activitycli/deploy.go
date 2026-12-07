@@ -8,13 +8,13 @@ import (
 	"io"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/buildinfo"
-	"github.com/mschulkind-oss/tokenbadger/internal/deploy"
+	"github.com/mschulkind-oss/tokenbadger/internal/quota"
 )
 
 func deployCommand(ctx context.Context, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("deploy", flag.ContinueOnError)
 	flags.SetOutput(out)
-	var options deploy.Options
+	var options quota.ActivityDeployOptions
 	flags.StringVar(&options.Profile, "profile", "", "Persistent profile for the user service")
 	flags.BoolVar(&options.QuotaDisabled, "quota-disabled", false, "Run service without provider quota sampling")
 	if err := flags.Parse(args); err != nil {
@@ -24,5 +24,5 @@ func deployCommand(ctx context.Context, args []string, out io.Writer) error {
 		return errors.New("unexpected deploy arguments")
 	}
 	fmt.Fprintln(out, "deploying tokenbadger "+buildinfo.Read().String())
-	return deploy.Run(ctx, options, out)
+	return quota.RunActivityDeploy(ctx, options, out)
 }

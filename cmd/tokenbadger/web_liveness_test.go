@@ -449,9 +449,7 @@ func TestQuotaLivenessHandler(t *testing.T) {
 		t.Fatalf("status %d, want 200", rec.Code)
 	}
 	var resp CurrentQuotaResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("invalid JSON: %v", err)
-	}
+	decodeData(t, rec.Body.Bytes(), &resp)
 	pv := planByID(t, resp, "openai-codex")
 	if pv.Liveness.Status != "fresh" || pv.Liveness.LastSeen == nil {
 		t.Fatalf("handler liveness = %+v, want fresh with last_seen", pv.Liveness)

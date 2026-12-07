@@ -44,7 +44,7 @@ func serveCache(w http.ResponseWriter, r *http.Request, cache *exploreSnapshotCa
 		return
 	}
 	res, at := cache.getWithTime()
-	since, asOf, err := scopeWindow(scope, q, at)
+	since, asOf, err := derive.ScopeWindow(scope, q, at)
 	if err != nil {
 		writeCostError(w, err.Error())
 		return
@@ -164,7 +164,7 @@ func buildCache(res local.Result, scope uistate.Scope, since, asOf time.Time,
 		}
 	}
 
-	reportScope := reportScopeOf(scope, resolved.Since, resolved.AsOf)
+	reportScope := derive.ReportScopeOf(scope, resolved.Since, resolved.AsOf)
 	inputs.Sources = cacheSources(reportScope, resolved, card.Version)
 
 	return derive.Cache(res, f, card, subs, inputs), resolved, ""
@@ -210,7 +210,7 @@ func cacheFlappingStats(s provider.SwitchingStats) derive.FlappingStats {
 // cacheEnvelope is the one envelope both consumers emit, so no field can
 // drift between them.
 func cacheEnvelope(p derive.CachePayload, res local.Result, scope uistate.Scope, resolved cacheResolved, card *pricing.Card) serve.Envelope {
-	reportScope := reportScopeOf(scope, resolved.Since, resolved.AsOf)
+	reportScope := derive.ReportScopeOf(scope, resolved.Since, resolved.AsOf)
 	warnings := make([]serve.Warning, 0, len(res.Warnings)+len(resolved.Warnings))
 	warnings = append(warnings, res.Warnings...)
 	warnings = append(warnings, resolved.Warnings...)

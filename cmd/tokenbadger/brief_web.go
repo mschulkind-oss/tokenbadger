@@ -41,7 +41,7 @@ func serveBrief(w http.ResponseWriter, r *http.Request, cache *exploreSnapshotCa
 		return
 	}
 	res, at := cache.getWithTime()
-	since, asOf, err := scopeWindow(scope, q, at)
+	since, asOf, err := derive.ScopeWindow(scope, q, at)
 	if err != nil {
 		writeCostError(w, err.Error())
 		return
@@ -61,7 +61,7 @@ func serveBrief(w http.ResponseWriter, r *http.Request, cache *exploreSnapshotCa
 	// query parsed to, so the scope, the reproducing URL and the explain's
 	// inputs agree between the two consumers for one window (acceptance
 	// check 4).
-	reportScope := reportScopeOf(scope, resolved.Since, resolved.AsOf)
+	reportScope := derive.ReportScopeOf(scope, resolved.Since, resolved.AsOf)
 	attachBriefExplain(&brief, &card, reportScope, resolved)
 
 	grain := brief.EvidenceGrain()

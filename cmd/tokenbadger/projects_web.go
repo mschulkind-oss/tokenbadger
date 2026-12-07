@@ -42,7 +42,7 @@ func serveProjects(w http.ResponseWriter, r *http.Request, cache *exploreSnapsho
 	}
 	res, at := cache.getWithTime()
 	// An unpinned request describes the snapshot it read, not the clock.
-	since, asOf, err := scopeWindow(scope, q, at)
+	since, asOf, err := derive.ScopeWindow(scope, q, at)
 	if err != nil {
 		writeCostError(w, err.Error())
 		return
@@ -81,7 +81,7 @@ func serveProjects(w http.ResponseWriter, r *http.Request, cache *exploreSnapsho
 	endpoint := projectsEndpoint(scope, since, asOf, card.Version)
 	// The envelope reports the window this handler priced, not the token the
 	// query parsed to, so a pinned lower bound is never reported as a preset.
-	reportScope := reportScopeOf(scope, since, asOf)
+	reportScope := derive.ReportScopeOf(scope, since, asOf)
 	warnings := make([]serve.Warning, 0, len(res.Warnings)+len(tagWarnings))
 	warnings = append(warnings, res.Warnings...)
 	for _, tw := range tagWarnings {

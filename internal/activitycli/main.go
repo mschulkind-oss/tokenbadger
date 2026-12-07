@@ -24,7 +24,7 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/activity"
 	"github.com/mschulkind-oss/tokenbadger/internal/buildinfo"
 	"github.com/mschulkind-oss/tokenbadger/internal/collector"
-	config "github.com/mschulkind-oss/tokenbadger/internal/discovery"
+	config "github.com/mschulkind-oss/tokenbadger/internal/config"
 	usage "github.com/mschulkind-oss/tokenbadger/internal/ledger/usagev1"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/wire"
 	"github.com/mschulkind-oss/tokenbadger/internal/server"

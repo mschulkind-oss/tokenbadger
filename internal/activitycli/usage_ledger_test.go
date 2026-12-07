@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	config "github.com/mschulkind-oss/tokenbadger/internal/discovery"
+	config "github.com/mschulkind-oss/tokenbadger/internal/config"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger"
 	usage "github.com/mschulkind-oss/tokenbadger/internal/ledger/usagev1"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/wire"

@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
-	config "github.com/mschulkind-oss/tokenbadger/internal/discovery"
+	config "github.com/mschulkind-oss/tokenbadger/internal/config"
 	quota "github.com/mschulkind-oss/tokenbadger/internal/quota/activity"
 )
 

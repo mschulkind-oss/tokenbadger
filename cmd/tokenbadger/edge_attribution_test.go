@@ -90,9 +90,7 @@ func fetchEdges(t *testing.T, handler http.Handler) EdgesResponse {
 		t.Fatalf("GET /api/v1/quota/edges status %d; body %s", rec.Code, rec.Body.String())
 	}
 	var resp EdgesResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("invalid edges json: %v", err)
-	}
+	decodeData(t, rec.Body.Bytes(), &resp)
 	return resp
 }
 
@@ -243,9 +241,7 @@ func TestEdgesEndpointAbsentVsZeroOnWire(t *testing.T) {
 	var raw struct {
 		Edges []map[string]json.RawMessage `json:"edges"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
-		t.Fatalf("invalid edges json: %v", err)
-	}
+	decodeData(t, rec.Body.Bytes(), &raw)
 	byTS := map[string]map[string]json.RawMessage{}
 	for _, e := range raw.Edges {
 		byTS[string(e["timestamp"])] = e
@@ -404,9 +400,7 @@ func TestEdgesEndpointAbsentVsZeroRawWireViaRealServer(t *testing.T) {
 	}
 
 	var raw map[string]any
-	if err := json.Unmarshal(body, &raw); err != nil {
-		t.Fatalf("invalid edges json: %v; body %s", err, body)
-	}
+	decodeData(t, body, &raw)
 	edgesRaw, ok := raw["edges"].([]any)
 	if !ok || len(edgesRaw) != 4 {
 		t.Fatalf("edges = %v, want 4 raw edges; body %s", raw["edges"], body)

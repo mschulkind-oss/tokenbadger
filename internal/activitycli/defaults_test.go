@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	config "github.com/mschulkind-oss/tokenbadger/internal/discovery"
+	config "github.com/mschulkind-oss/tokenbadger/internal/config"
 	"os"
 	"path/filepath"
 	"testing"

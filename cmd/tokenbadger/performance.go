@@ -16,12 +16,6 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/tags"
 )
 
-// eraFlagReleases is the number of landed releases the retired --era flag is
-// still accepted for. It decrements once per release that touches the flag and
-// reaches 0 at removal; the web redirect notice uses the same two-release
-// window (url_state.js LEGACY_NOTICE_RELEASES, PA-R6-4).
-const eraFlagReleases = 2
-
 // Only this public capture-directory variable is consulted; no config or auth
 // files are opened and collection never creates/enables the recorder.
 func selectedPerformanceDirs(explicit homes) []string {
@@ -35,17 +29,13 @@ func selectedPerformanceDirs(explicit homes) []string {
 }
 
 func printPerformanceHelp(w io.Writer) {
-	fmt.Fprintln(w, "usage: tokenbadger performance [--section speed|context|ttft|providers|matrix|all] [--grain sdk|tokstats|legacy_tokrate|core|or-upstream|all] [--model FAMILY] [--provider NAME] [--repo X] [--since RFC3339] [--as-of RFC3339] [--era era1|era2|all] [--format json|text] [--home PATH]... [--no-default-homes] [--cache-dir DIR] [--durable-dir DIR] [--revalidate]")
+	fmt.Fprintln(w, "usage: tokenbadger performance [--section speed|context|ttft|providers|matrix|all] [--grain sdk|tokstats|legacy_tokrate|core|or-upstream|all] [--model FAMILY] [--provider NAME] [--repo X] [--since RFC3339] [--as-of RFC3339] [--tag SLUG] [--format json|text] [--home PATH]... [--no-default-homes] [--cache-dir DIR] [--durable-dir DIR] [--revalidate]")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Speed analyses computed by the shared aggregation core over local")
 	fmt.Fprintln(w, "evidence. Grains are never pooled: each section names its grain and")
 	fmt.Fprintln(w, "client-derived boundary inline. providers/matrix read the durable")
 	fmt.Fprintln(w, "upstream logs (switching + adherence + shares; timing + generation")
-	fmt.Fprintln(w, "matrix cells, separate and labeled). --era is deprecated: it warns")
-	fmt.Fprintf(w, "for %d releases and is then removed; use --tag. Until then an explicit\n", eraFlagReleases)
-	fmt.Fprintln(w, "non-all --era scopes the local sections as a time window (era2:")
-	fmt.Fprintln(w, "since=cutoff, era1: as-of=cutoff) and filters the provider sections")
-	fmt.Fprintln(w, "(default era2 there).")
+	fmt.Fprintln(w, "matrix cells, separate and labeled). Use --tag for regime windows.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Flags:")
 	fmt.Fprintln(w, "  --section speed|context|ttft|providers|matrix|all")
@@ -57,8 +47,7 @@ func printPerformanceHelp(w io.Writer) {
 	fmt.Fprintln(w, "  --repo X                       exact repo filter")
 	fmt.Fprintln(w, "  --since RFC3339                inclusive lower time bound")
 	fmt.Fprintln(w, "  --as-of RFC3339                inclusive upper time bound (default now)")
-	fmt.Fprintf(w, "  --era era1|era2|all            deprecated, expires in %d releases: era view for\n", eraFlagReleases)
-	fmt.Fprintln(w, "                                 providers/matrix (default era2 there, all elsewhere); use --tag")
+	fmt.Fprintln(w, "  --tag SLUG                     tag scope (comma separated); intersects the window")
 	fmt.Fprintln(w, "  --format json|text             output format (default json)")
 	fmt.Fprintln(w, "  --home PATH                    agent home (repeatable; overrides defaults)")
 	fmt.Fprintln(w, "  --no-default-homes             skip default homes")
@@ -84,7 +73,6 @@ func runPerformance(args []string, out, diag io.Writer) int {
 	repo := fs.String("repo", "", "exact repo filter")
 	sinceStr := fs.String("since", "", "inclusive RFC3339 lower time bound")
 	asOfStr := fs.String("as-of", "", "inclusive RFC3339 upper time bound")
-	era := fs.String("era", "", "deprecated: era1|era2|all; prefer --tag (the era control is removed, tag= replaces it)")
 	tagScope := fs.String("tag", "", "tag scope (comma separated); intersects the window")
 	format := fs.String("format", "json", "json or text")
 	help := fs.Bool("help", false, "show help")
@@ -148,38 +136,12 @@ func runPerformance(args []string, out, diag io.Writer) int {
 		}
 		start, asOf = from, to
 	}
-	// Era resolution: provider sections take --era as a view filter
-	// (default era2); an explicit non-all --era also scopes the local
-	// sections as a time window (era2 => since=cutoff, era1 => as-of=cutoff).
+	// Provider sections render the default era2; local-only sections have no era view.
 	providerEra := provider.Era2
-	explicitEra := *era != ""
-	if explicitEra {
-		e, err := provider.ParseEraFilter(*era)
-		if err != nil {
-			fmt.Fprintf(diag, "invalid --era %q: want era1|era2|all\n", *era)
-			printPerformanceHelp(diag)
-			return 1
-		}
-		providerEra = e
-		fmt.Fprintf(diag, "tokenbadger: --era is deprecated and expires in %d releases; use --tag\n", eraFlagReleases)
-	}
 	needLocal := *section == "all" || *section == "speed" || *section == "context" || *section == "ttft"
 	needProvider := *section == "all" || *section == "providers" || *section == "matrix"
-	if needLocal && explicitEra && providerEra != provider.EraAll {
-		var err error
-		start, asOf, err = derive.EraWindowForLocal(string(providerEra), start, asOf)
-		if err != nil {
-			fmt.Fprintf(diag, "invalid --era %q: want era1|era2|all\n", *era)
-			printPerformanceHelp(diag)
-			return 1
-		}
-	}
-	// The era echo names the era the report renders, resolved once: an
-	// explicit --era scopes the whole report, and provider sections render
-	// the default era2 even when --era is absent. Local-only sections have
-	// no era view, so they report all.
 	eraForFilters := string(provider.EraAll)
-	if explicitEra || needProvider {
+	if needProvider {
 		eraForFilters = string(providerEra)
 	}
 	// The upper scan bound stays open so AsOf-only filtering happens in

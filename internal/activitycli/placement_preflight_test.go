@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	config "github.com/mschulkind-oss/tokenbadger/internal/discovery"
+	config "github.com/mschulkind-oss/tokenbadger/internal/config"
 )
 
 func TestPlacementPreflightProspectiveInventoryRoot(t *testing.T) {

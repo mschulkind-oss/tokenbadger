@@ -32,7 +32,7 @@ install-service: install
     #!/usr/bin/env bash
     set -euo pipefail
     export PATH="${HOME}/.local/bin:${PATH}"
-    tokenbadger service install --exec-path "${HOME}/.local/bin/tokenbadger" --yolo-host
+    tokenbadger quota service install --exec-path "${HOME}/.local/bin/tokenbadger" --yolo-host
     if [ -z "${YOLO_VERSION:-}" ] && command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
         systemctl --user daemon-reload
         if ! systemctl --user is-enabled --quiet tokenbadger.service 2>/dev/null; then
@@ -82,7 +82,7 @@ status:
     if [ -z "${YOLO_VERSION:-}" ] && command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
         systemctl --user status tokenbadger.service --no-pager
     else
-        tokenbadger service status
+        tokenbadger quota service status
     fi
 
 # View service logs (follow mode)
@@ -95,7 +95,7 @@ doctor *args:
 
 # Manage systemd user service via installed binary (install, restart, start, stop, status, cat, uninstall)
 service cmd="status" *args:
-    tokenbadger service {{cmd}} {{args}}
+    tokenbadger quota service {{cmd}} {{args}}
 
 # Quality gate (local dev): format, lint, and run tests
 check: format lint test

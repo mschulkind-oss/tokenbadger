@@ -1,4 +1,4 @@
-package discovery
+package config
 
 import (
 	"github.com/mschulkind-oss/tokenbadger/internal/collector"

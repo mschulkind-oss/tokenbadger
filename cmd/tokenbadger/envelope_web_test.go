@@ -54,10 +54,15 @@ func derivationMux(t *testing.T) *http.ServeMux {
 		scan: func(string) local.Result { return fixture },
 	}
 	tagsPath := writeTagFixture(t)
+	subs := func() []pricing.Subscription { return []pricing.Subscription{localfixture.Subscription()} }
 	mux := http.NewServeMux()
-	registerExploreRoutes(mux, cache, tagsPath)
-	registerPerformanceRoutes(mux, cache, t.TempDir(), tagsPath)
-	registerCostRoutes(mux, cache, tagsPath, func() []pricing.Subscription { return nil })
+	registerProjectRoutes(mux, cache, tagsPath, subs)
+	registerBriefRoutes(mux, cache, tagsPath, "", subs)
+	registerModelRoutes(mux, cache, tagsPath, "", subs)
+	registerCacheRoutes(mux, cache, tagsPath, "", subs)
+	registerCoordinationRoutes(mux, cache, tagsPath, subs)
+	registerSessionRoutes(mux, cache, tagsPath, subs)
+	registerCostRoutes(mux, cache, tagsPath, subs)
 	registerTagsRoutes(mux, tagsPath)
 	return mux
 }
@@ -67,15 +72,13 @@ func derivationMux(t *testing.T) *http.ServeMux {
 func derivationRoutes() []string {
 	window := "since=2026-10-01T00:00:00Z&as_of=2026-10-13T00:00:00Z"
 	return []string{
-		"/api/v1/explore/breakdown?granularity=day&" + window,
-		"/api/v1/explore/buckets?granularity=day&" + window,
-		"/api/v1/explore/detail?granularity=day&" + window,
-		"/api/v1/explore/insights?granularity=day&" + window,
-		"/api/v1/performance/speed?grain=sdk&" + window,
-		"/api/v1/performance/context?grain=sdk&" + window,
-		"/api/v1/performance/ttft?grain=sdk&" + window,
-		"/api/v1/performance/providers?era=era2",
-		"/api/v1/performance/matrix?era=era2",
+		"/api/v1/brief?" + window,
+		"/api/v1/projects/summary?" + window,
+		"/api/v1/models?grain=sdk&" + window,
+		"/api/v1/cache?" + window,
+		"/api/v1/coordination/rollups?" + window,
+		"/api/v1/coordination/runs?" + window,
+		"/api/v1/sessions?" + window,
 		"/api/v1/costs/price?" + window,
 		"/api/v1/tags",
 	}
@@ -149,15 +152,13 @@ func TestEnvelopeOnEveryDerivationRoute(t *testing.T) {
 func TestScopeRejectedOnEveryDerivationRoute(t *testing.T) {
 	mux := derivationMux(t)
 	paths := []string{
-		"/api/v1/explore/breakdown",
-		"/api/v1/explore/buckets",
-		"/api/v1/explore/detail",
-		"/api/v1/explore/insights",
-		"/api/v1/performance/speed?grain=sdk",
-		"/api/v1/performance/context?grain=sdk",
-		"/api/v1/performance/ttft?grain=sdk",
-		"/api/v1/performance/providers",
-		"/api/v1/performance/matrix",
+		"/api/v1/brief",
+		"/api/v1/projects/summary",
+		"/api/v1/models",
+		"/api/v1/cache",
+		"/api/v1/coordination/rollups",
+		"/api/v1/coordination/runs",
+		"/api/v1/sessions",
 		"/api/v1/costs/price",
 	}
 	sep := func(path string) string {
@@ -356,6 +357,39 @@ func scopeProbe(t *testing.T, mux *http.ServeMux, path, query string) scopeEnv {
 		t.Fatalf("GET %s?%s: invalid JSON: %v", path, query, err)
 	}
 	return env
+}
+
+// TestEnvelopeOnRetainedQuotaDiagnosticRoutes proves criterion 1: all seven
+// retained quota/doctor diagnostic endpoints emit internal/serve envelopes.
+func TestEnvelopeOnRetainedQuotaDiagnosticRoutes(t *testing.T) {
+	handler := setupTestWebHandler(t)
+	routes := []string{
+		"/api/v1/system/doctor",
+		"/api/v1/quota/current",
+		"/api/v1/quota/edges",
+		"/api/v1/quota/analysis?plan=metamuse-coder",
+		"/api/v1/quota/correlate",
+		"/api/v1/quota/cache-lifetimes?vendor=meta",
+		"/api/v1/quota/sources",
+	}
+	for _, path := range routes {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK {
+			t.Errorf("GET %s status %d: %s", path, rec.Code, rec.Body.String())
+			continue
+		}
+		var env map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Errorf("GET %s: invalid JSON: %v", path, err)
+			continue
+		}
+		for _, key := range envelopeKeys {
+			if _, ok := env[key]; !ok {
+				t.Errorf("GET %s: envelope missing %q", path, key)
+			}
+		}
+	}
 }
 
 func scopeAt(t *testing.T, ts string) time.Time {

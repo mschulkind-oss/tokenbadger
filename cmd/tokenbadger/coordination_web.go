@@ -114,7 +114,7 @@ func serveCoordination(w http.ResponseWriter, r *http.Request, cache *exploreSna
 		return
 	}
 	res, at := cache.getWithTime()
-	since, asOf, err := scopeWindow(scope, q, at)
+	since, asOf, err := derive.ScopeWindow(scope, q, at)
 	if err != nil {
 		writeCostError(w, err.Error())
 		return
@@ -214,7 +214,7 @@ func coordinationEnvelope(payload derive.CoordinationPayload, res local.Result, 
 	if code != "" {
 		return nil
 	}
-	reportScope := reportScopeOf(scope, resolved.Since, resolved.AsOf)
+	reportScope := derive.ReportScopeOf(scope, resolved.Since, resolved.AsOf)
 	grain := payload.EvidenceGrain()
 	if grain == "" {
 		grain = "workflow_agent"

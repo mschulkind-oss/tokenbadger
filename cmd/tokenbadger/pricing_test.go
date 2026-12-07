@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mschulkind-oss/tokenbadger/internal/discovery"
+	"github.com/mschulkind-oss/tokenbadger/internal/config"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/collect"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/ledgertest"
@@ -183,15 +183,15 @@ func TestPricingIndexProfileLedgerMix(t *testing.T) {
 	claudeRoot := filepath.Join(ws, ".yolo", "home", "claude", "projects")
 	ledgertest.WriteClaudeTree(t, claudeRoot, time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC))
 
-	prof := discovery.Profile{
+	prof := config.Profile{
 		Version:    1,
 		Timezone:   "UTC",
 		Workspaces: []string{ws},
 	}
-	if err := discovery.Save("work", prof); err != nil {
+	if err := config.Save("work", prof); err != nil {
 		t.Fatalf("save profile: %v", err)
 	}
-	loaded, err := discovery.Load("work")
+	loaded, err := config.Load("work")
 	if err != nil {
 		t.Fatalf("load profile: %v", err)
 	}
@@ -236,7 +236,7 @@ func TestPricingIndexProfileLedgerMix(t *testing.T) {
 	}
 
 	// Missing ledger for an existing profile with no synced state returns exit 1.
-	if err := discovery.Save("empty", discovery.Profile{Version: 1, Timezone: "UTC"}); err != nil {
+	if err := config.Save("empty", config.Profile{Version: 1, Timezone: "UTC"}); err != nil {
 		t.Fatalf("save empty profile: %v", err)
 	}
 	out.Reset()

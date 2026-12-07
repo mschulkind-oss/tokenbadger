@@ -84,9 +84,6 @@ func run(args []string, out, diag io.Writer, reader provider.Reader) int {
 	if len(args) > 0 && args[0] == "doctor" {
 		return runDoctor(args[1:], out, diag)
 	}
-	if len(args) > 0 && args[0] == "service" {
-		return runQuotaService(args[1:], out, diag)
-	}
 	if len(args) > 0 && args[0] == "breakdown" {
 		return runBreakdown(args[1:], out, diag)
 	}
@@ -145,7 +142,7 @@ func run(args []string, out, diag io.Writer, reader provider.Reader) int {
 		return runVerdict(args[1:], out, diag)
 	}
 	if len(args) == 0 || args[0] != "report" {
-		fmt.Fprintln(diag, "usage: tokenbadger collect | compare | report | spend | ledger | activity | requests | sources | routes | quota | agy | openrouter | web | config | profile | pricing | verdict | tags | doctor | service | breakdown | projects | brief | models | cache | coordination | session | insights | performance")
+		fmt.Fprintln(diag, "usage: tokenbadger collect | compare | report | spend | ledger | activity | requests | sources | routes | quota | agy | openrouter | web | config | profile | pricing | verdict | tags | doctor | breakdown | projects | brief | models | cache | coordination | session | insights | performance")
 		return 1
 	}
 	fs := flag.NewFlagSet("report", flag.ContinueOnError)

@@ -45,51 +45,6 @@ type legacySessionsSummary struct {
 	TopRepos      []legacyRepoSummary          `json:"top_repos,omitempty"`
 }
 
-type legacyQueryResult struct {
-	TotalTurns int     `json:"total_turns"`
-	TotalInp   int64   `json:"total_input"`
-	TotalOut   int64   `json:"total_output"`
-	TotalCache int64   `json:"total_cache"`
-	TotalCost  float64 `json:"total_cost"`
-}
-
-type legacyTimeBreakdownFilter struct {
-	Granularity string
-	Repo        string
-	Model       string
-	ModelType   string
-	Provider    string
-	Since       time.Time
-	Until       time.Time
-	Limit       int
-}
-
-type legacyTimeIncrement struct {
-	Period     string `json:"period"`
-	Turns      int    `json:"turns"`
-	Input      int64  `json:"input"`
-	Output     int64  `json:"output"`
-	CacheRead  int64  `json:"cache_read"`
-	TotalToken int64  `json:"total_tokens"`
-}
-
-type legacyTimeBreakdownResponse struct {
-	Granularity string                `json:"granularity"`
-	TotalTurns  int                   `json:"total_turns"`
-	Increments  []legacyTimeIncrement `json:"increments"`
-}
-
-type legacyIncrementSession struct {
-	SessionID string `json:"session_id"`
-	Turns     int    `json:"turns"`
-}
-
-type legacyIncrementDetailResponse struct {
-	Period     string                   `json:"period"`
-	TotalTurns int                      `json:"total_turns"`
-	Sessions   []legacyIncrementSession `json:"sessions"`
-}
-
 func legacyTok(t local.Token) int64 {
 	if t.Value == nil {
 		return 0
@@ -106,18 +61,6 @@ func legacyObsCost(o local.Observation) float64 {
 		return 0
 	}
 	return v
-}
-
-func legacyFormatPeriod(ts time.Time, granularity string) string {
-	u := ts.UTC()
-	switch strings.ToLower(granularity) {
-	case "hour", "hourly":
-		return u.Format("2006-01-02 15:00")
-	case "month", "monthly":
-		return u.Format("2006-01")
-	default:
-		return u.Format("2006-01-02")
-	}
 }
 
 func summarizeObservations(obs []local.Observation, q legacyQueryFilter) *legacySessionsSummary {
@@ -183,112 +126,4 @@ func summarizeObservations(obs []local.Observation, q legacyQueryFilter) *legacy
 	})
 	res.ByRepository = res.TopRepos
 	return res
-}
-
-func queryObservations(obs []local.Observation, q legacyQueryFilter) *legacyQueryResult {
-	s := summarizeObservations(obs, q)
-	return &legacyQueryResult{
-		TotalTurns: s.TotalTurns,
-		TotalInp:   s.TotalInput,
-		TotalOut:   s.TotalOutput,
-		TotalCache: s.TotalCache,
-		TotalCost:  s.ActualCostUSD,
-	}
-}
-
-func timeBreakdownObservations(obs []local.Observation, q legacyTimeBreakdownFilter) *legacyTimeBreakdownResponse {
-	gran := q.Granularity
-	if gran == "" {
-		gran = "day"
-	}
-	byPeriod := map[string]*legacyTimeIncrement{}
-	total := 0
-	for _, o := range obs {
-		if !q.Since.IsZero() && o.Time.Before(q.Since) {
-			continue
-		}
-		if !q.Until.IsZero() && !o.Time.Before(q.Until) {
-			continue
-		}
-		if q.Repo != "" && !strings.Contains(o.Repo, q.Repo) {
-			continue
-		}
-		if q.Model != "" && !strings.EqualFold(o.Model, q.Model) {
-			continue
-		}
-		if q.Provider != "" && !strings.EqualFold(o.Provider, q.Provider) {
-			continue
-		}
-		p := legacyFormatPeriod(o.Time, gran)
-		inc := byPeriod[p]
-		if inc == nil {
-			inc = &legacyTimeIncrement{Period: p}
-			byPeriod[p] = inc
-		}
-		in := legacyTok(o.Tokens.Input)
-		out := legacyTok(o.Tokens.Output)
-		cr := legacyTok(o.Tokens.CacheRead)
-		inc.Turns++
-		inc.Input += in
-		inc.Output += out
-		inc.CacheRead += cr
-		inc.TotalToken += in + out + cr
-		total++
-	}
-	increments := make([]legacyTimeIncrement, 0, len(byPeriod))
-	for _, inc := range byPeriod {
-		increments = append(increments, *inc)
-	}
-	sort.Slice(increments, func(i, j int) bool {
-		return increments[i].Period < increments[j].Period
-	})
-	if q.Limit > 0 && len(increments) > q.Limit {
-		increments = increments[len(increments)-q.Limit:]
-	}
-	return &legacyTimeBreakdownResponse{
-		Granularity: gran,
-		TotalTurns:  total,
-		Increments:  increments,
-	}
-}
-
-func timeIncrementDetailObservations(obs []local.Observation, period string, q legacyTimeBreakdownFilter) *legacyIncrementDetailResponse {
-	gran := q.Granularity
-	if gran == "" {
-		gran = "day"
-	}
-	bySess := map[string]int{}
-	total := 0
-	for _, o := range obs {
-		if q.Repo != "" && !strings.Contains(o.Repo, q.Repo) {
-			continue
-		}
-		if q.Model != "" && !strings.EqualFold(o.Model, q.Model) {
-			continue
-		}
-		if q.Provider != "" && !strings.EqualFold(o.Provider, q.Provider) {
-			continue
-		}
-		if legacyFormatPeriod(o.Time, gran) != period {
-			continue
-		}
-		sid := o.Session
-		if sid == "" {
-			sid = o.Source
-		}
-		bySess[sid]++
-		total++
-	}
-	sessions := make([]legacyIncrementSession, 0, len(bySess))
-	for sid, turns := range bySess {
-		sessions = append(sessions, legacyIncrementSession{SessionID: sid, Turns: turns})
-	}
-	sort.Slice(sessions, func(i, j int) bool {
-		return sessions[i].SessionID < sessions[j].SessionID
-	})
-	return &legacyIncrementDetailResponse{
-		Period:     period,
-		TotalTurns: total,
-		Sessions:   sessions,
-	}
 }

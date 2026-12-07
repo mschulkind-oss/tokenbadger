@@ -181,9 +181,7 @@ func TestSystemDoctorEndpoint(t *testing.T) {
 	}
 
 	var rep DoctorReport
-	if err := json.Unmarshal(rec.Body.Bytes(), &rep); err != nil {
-		t.Fatalf("invalid doctor report JSON: %v", err)
-	}
+	decodeData(t, rec.Body.Bytes(), &rep)
 	if len(rep.Checks) == 0 {
 		t.Fatalf("expected doctor checks in report")
 	}
@@ -204,9 +202,7 @@ func TestCurrentQuotaEndpoint(t *testing.T) {
 	}
 
 	var resp CurrentQuotaResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("invalid current quota JSON: %v", err)
-	}
+	decodeData(t, rec.Body.Bytes(), &resp)
 	if len(resp.Plans) == 0 {
 		t.Fatalf("expected active plans returned")
 	}
@@ -277,9 +273,7 @@ func TestEdgesEndpoint(t *testing.T) {
 	}
 
 	var resp EdgesResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("invalid edges json: %v", err)
-	}
+	decodeData(t, rec.Body.Bytes(), &resp)
 	if resp.TotalEdges != 2 {
 		t.Fatalf("expected 2 edges, got %d", resp.TotalEdges)
 	}
@@ -290,7 +284,7 @@ func TestEdgesEndpoint(t *testing.T) {
 	handler.ServeHTTP(recSingle, reqSingle)
 
 	var respSingle EdgesResponse
-	_ = json.Unmarshal(recSingle.Body.Bytes(), &respSingle)
+	decodeData(t, recSingle.Body.Bytes(), &respSingle)
 	if respSingle.FilteredCount != 1 {
 		t.Fatalf("expected 1 single_step edge, got %d", respSingle.FilteredCount)
 	}
@@ -340,9 +334,7 @@ func TestEdgesEndpointCarriesGapRecovery(t *testing.T) {
 		t.Errorf("edges response lost the gap_recovery flag the browser badges on: %s", rec.Body.String())
 	}
 	var resp EdgesResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("invalid edges json: %v", err)
-	}
+	decodeData(t, rec.Body.Bytes(), &resp)
 	if len(resp.Edges) != 1 || !resp.Edges[0].GapRecovery {
 		t.Fatalf("decoded edges = %+v, want one gap_recovery edge", resp.Edges)
 	}
@@ -393,9 +385,7 @@ func TestEdgesEndpointSingleStepFilterExcludesBoundaries(t *testing.T) {
 		t.Fatalf("status %d; expected 200", rec.Code)
 	}
 	var resp EdgesResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("invalid edges json: %v", err)
-	}
+	decodeData(t, rec.Body.Bytes(), &resp)
 	if resp.FilteredCount != 1 {
 		t.Fatalf("single_step filter returned %d edges, want 1 (switch/roll excluded, genuine kept); edges=%+v", resp.FilteredCount, resp.Edges)
 	}
@@ -416,9 +406,7 @@ func TestCorrelateEndpoint(t *testing.T) {
 	}
 
 	var rep derive.EmpiricalReport
-	if err := json.Unmarshal(rec.Body.Bytes(), &rep); err != nil {
-		t.Fatalf("invalid correlate json: %v", err)
-	}
+	decodeData(t, rec.Body.Bytes(), &rep)
 
 	if rep.ExchangeMultipliers.AstraToSolRatio <= 0 {
 		t.Fatalf("expected positive astra_to_sol_ratio")
@@ -428,33 +416,6 @@ func TestCorrelateEndpoint(t *testing.T) {
 	}
 	if !strings.Contains(rep.ExchangeMultipliers.Interpretation, "Astra token") {
 		t.Fatalf("expected interpretation string in exchange multipliers")
-	}
-}
-
-func TestSessionsSummaryEndpoint(t *testing.T) {
-	handler := setupTestWebHandler(t)
-
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/summary", nil)
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/sessions/summary status %d; expected 200", rec.Code)
-	}
-
-	var summary legacySessionsSummary
-	if err := json.Unmarshal(rec.Body.Bytes(), &summary); err != nil {
-		t.Fatalf("invalid sessions summary json: %v", err)
-	}
-
-	if summary.ByRole == nil {
-		t.Fatalf("expected by_role map in response")
-	}
-	if _, ok := summary.ByRole["coordinator"]; !ok {
-		t.Fatalf("expected coordinator role in by_role")
-	}
-	if _, ok := summary.ByRole["worker"]; !ok {
-		t.Fatalf("expected worker role in by_role")
 	}
 }
 
@@ -481,9 +442,7 @@ func TestQuotaAnalysisEndpoint(t *testing.T) {
 	}
 
 	var rep derive.PlanRegressionReport
-	if err := json.Unmarshal(rec.Body.Bytes(), &rep); err != nil {
-		t.Fatalf("invalid analysis json: %v", err)
-	}
+	decodeData(t, rec.Body.Bytes(), &rep)
 
 	if rep.Plan != "metamuse-coder" {
 		t.Errorf("expected plan metamuse-coder, got %q", rep.Plan)
@@ -508,121 +467,13 @@ func TestQuotaCacheLifetimesEndpoint(t *testing.T) {
 	}
 
 	var summary derive.CacheLifetimeSummary
-	if err := json.Unmarshal(rec.Body.Bytes(), &summary); err != nil {
-		t.Fatalf("invalid cache lifetimes json: %v", err)
-	}
+	decodeData(t, rec.Body.Bytes(), &summary)
 
 	if summary.Vendor != "meta" {
 		t.Errorf("expected vendor meta, got %q", summary.Vendor)
 	}
 	if len(summary.Bins) != len(derive.DefaultCacheBins()) {
 		t.Errorf("expected %d bins, got %d", len(derive.DefaultCacheBins()), len(summary.Bins))
-	}
-}
-
-func TestSessionsRepoAndQueryEndpoints(t *testing.T) {
-	handler := setupTestWebHandler(t)
-
-	// Test GET /api/v1/sessions/query
-	reqQuery := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/query", nil)
-	recQuery := httptest.NewRecorder()
-	handler.ServeHTTP(recQuery, reqQuery)
-	if recQuery.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/sessions/query status %d; expected 200", recQuery.Code)
-	}
-
-	// Test GET /api/v1/sessions/repo (missing repo param)
-	reqRepoErr := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/repo", nil)
-	recRepoErr := httptest.NewRecorder()
-	handler.ServeHTTP(recRepoErr, reqRepoErr)
-	if recRepoErr.Code != http.StatusBadRequest {
-		t.Fatalf("GET /api/v1/sessions/repo without param status %d; expected 400", recRepoErr.Code)
-	}
-
-	// Test GET /api/v1/sessions/repo?repo=test-repo
-	reqRepo := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/repo?repo=test-repo", nil)
-	recRepo := httptest.NewRecorder()
-	handler.ServeHTTP(recRepo, reqRepo)
-	if recRepo.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/sessions/repo?repo=test-repo status %d; expected 200", recRepo.Code)
-	}
-
-	var detail RepoDetailResponse
-	if err := json.Unmarshal(recRepo.Body.Bytes(), &detail); err != nil {
-		t.Fatalf("invalid json from /api/v1/sessions/repo: %v", err)
-	}
-	if detail.Repo != "test-repo" {
-		t.Errorf("expected repo test-repo, got %q", detail.Repo)
-	}
-}
-
-func TestTimeBreakdownEndpoints(t *testing.T) {
-	fixedTime := time.Date(2026, 10, 13, 15, 0, 0, 0, time.UTC)
-	cost := "0.04"
-	in := int64(1500)
-	out := int64(350)
-	cr := int64(5000)
-	obs := []local.Observation{{
-		ID:        "turn-tb-1",
-		Session:   "session-tb-1",
-		Time:      fixedTime,
-		Repo:      "projects/tokenbadger",
-		Agent:     "coordinator",
-		Provider:  "openai-codex",
-		Model:     "gpt-6.1-sol",
-		ActualUSD: &cost,
-		Tokens: local.Tokens{
-			Input:     local.Token{Value: &in},
-			Output:    local.Token{Value: &out},
-			CacheRead: local.Token{Value: &cr},
-		},
-	}}
-
-	handler := NewWebHandler(WebServerOptions{
-		Observations: obs,
-	})
-
-	// 1. Test GET /api/v1/sessions/time-breakdown?granularity=hour
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/time-breakdown?granularity=hour", nil)
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("time-breakdown status %d; expected 200", rec.Code)
-	}
-
-	var tbResp legacyTimeBreakdownResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &tbResp); err != nil {
-		t.Fatalf("failed to decode time breakdown: %v", err)
-	}
-	if tbResp.TotalTurns != 1 {
-		t.Errorf("expected 1 total turn, got %d", tbResp.TotalTurns)
-	}
-	if len(tbResp.Increments) != 1 {
-		t.Fatalf("expected 1 increment, got %d", len(tbResp.Increments))
-	}
-	if tbResp.Increments[0].Period != "2026-10-13 15:00" {
-		t.Errorf("expected period 2026-10-13 15:00, got %s", tbResp.Increments[0].Period)
-	}
-
-	// 2. Test GET /api/v1/sessions/time-increment-detail?period=2026-10-13 15:00&granularity=hour
-	reqDetail := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/time-increment-detail?period=2026-10-13+15:00&granularity=hour", nil)
-	recDetail := httptest.NewRecorder()
-	handler.ServeHTTP(recDetail, reqDetail)
-
-	if recDetail.Code != http.StatusOK {
-		t.Fatalf("time-increment-detail status %d; expected 200", recDetail.Code)
-	}
-
-	var detailResp legacyIncrementDetailResponse
-	if err := json.Unmarshal(recDetail.Body.Bytes(), &detailResp); err != nil {
-		t.Fatalf("failed to decode increment detail: %v", err)
-	}
-	if detailResp.TotalTurns != 1 {
-		t.Errorf("expected 1 turn in detail, got %d", detailResp.TotalTurns)
-	}
-	if len(detailResp.Sessions) != 1 {
-		t.Errorf("expected 1 session in detail, got %d", len(detailResp.Sessions))
 	}
 }
 
@@ -660,9 +511,7 @@ func TestInferenceSourcesEndpoint(t *testing.T) {
 	}
 
 	var sourcesResp InferenceSourcesResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &sourcesResp); err != nil {
-		t.Fatalf("failed to decode inference sources: %v", err)
-	}
+	decodeData(t, rec.Body.Bytes(), &sourcesResp)
 
 	if sourcesResp.TotalSources == 0 {
 		t.Fatalf("expected non-zero sources")
@@ -679,49 +528,5 @@ func TestInferenceSourcesEndpoint(t *testing.T) {
 	}
 	if !foundAnthropic {
 		t.Errorf("expected anthropic source to be found in historical sources")
-	}
-}
-
-func TestRepoExactMatchParam(t *testing.T) {
-	tmpDir := t.TempDir()
-	ts := time.Date(2026, 10, 12, 1, 0, 0, 0, time.UTC)
-	n1, n2 := int64(1), int64(2)
-	obs := []local.Observation{
-		{ID: "a", Session: "sess-a", Time: ts, Repo: "myrepo", Agent: "worker", Model: "m", Provider: "p", Tokens: local.Tokens{Input: local.Token{Value: &n1}, Output: local.Token{Value: &n1}}},
-		{ID: "b", Session: "sess-b", Time: ts, Repo: "myrepo-extended", Agent: "worker", Model: "m", Provider: "p", Tokens: local.Tokens{Input: local.Token{Value: &n2}, Output: local.Token{Value: &n2}}},
-	}
-
-	_ = os.WriteFile(filepath.Join(tmpDir, "config.json"), []byte(`{"durable_dir": "`+tmpDir+`"}`), 0644)
-	reg, _ := quota.NewRegistry(filepath.Join(tmpDir, "config.json"))
-	handler := NewWebHandler(WebServerOptions{
-		Host: "127.0.0.1", Port: 8080, Registry: reg,
-		Observations: obs,
-	})
-
-	looseReq := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/repo?repo=myrepo", nil)
-	loose := httptest.NewRecorder()
-	handler.ServeHTTP(loose, looseReq)
-	if loose.Code != http.StatusOK {
-		t.Fatalf("loose status %d", loose.Code)
-	}
-	var looseOut RepoDetailResponse
-	if err := json.Unmarshal(loose.Body.Bytes(), &looseOut); err != nil {
-		t.Fatal(err)
-	}
-	if looseOut.TotalSessions != 2 {
-		t.Fatalf("legacy substring match should bleed across repos, got %d sessions", looseOut.TotalSessions)
-	}
-	exactReq := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/repo?repo=myrepo&exact=1", nil)
-	exact := httptest.NewRecorder()
-	handler.ServeHTTP(exact, exactReq)
-	if exact.Code != http.StatusOK {
-		t.Fatalf("exact status %d", exact.Code)
-	}
-	var exactOut RepoDetailResponse
-	if err := json.Unmarshal(exact.Body.Bytes(), &exactOut); err != nil {
-		t.Fatal(err)
-	}
-	if exactOut.TotalSessions != 1 || exactOut.TotalTurns != 1 {
-		t.Fatalf("exact=1 should isolate myrepo, got %+v", exactOut)
 	}
 }

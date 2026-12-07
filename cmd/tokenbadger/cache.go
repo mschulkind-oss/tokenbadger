@@ -143,7 +143,7 @@ func cacheScope(rangeToken, sinceStr, asOfStr, project, model, providerFlag, tag
 		scope.AsOf = now
 	}
 	if scope.Since.IsZero() && scope.Range != "" && scope.Range != uistate.RangeLastSeen && scope.Range != uistate.RangeCustom {
-		scope.Since = scope.AsOf.Add(-rangeWindow(scope.Range))
+		scope.Since = scope.AsOf.Add(-derive.RangeWindow(scope.Range))
 	}
 	if scope.Range == uistate.RangeCustom && (scope.Since.IsZero() || end.IsZero()) {
 		return uistate.Scope{}, fmt.Errorf("custom range needs --since and --as-of")

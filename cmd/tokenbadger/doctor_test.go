@@ -92,15 +92,21 @@ func TestTopLevelDoctorAndServiceRouting(t *testing.T) {
 		t.Fatalf("expected json report from top-level doctor")
 	}
 
-	// Test top-level service routing through run()
+	// Retired top-level service spelling must fail as a usage error; quota service cat succeeds.
 	out.Reset()
 	diag.Reset()
 	code = run([]string{"service", "cat"}, out, diag, provider.Reader{})
+	if code != 1 {
+		t.Fatalf("expected retired top-level service to exit 1, got %d", code)
+	}
+	out.Reset()
+	diag.Reset()
+	code = run([]string{"quota", "service", "cat"}, out, diag, provider.Reader{})
 	if code != 0 {
-		t.Fatalf("expected run service cat exit 0, got %d", code)
+		t.Fatalf("expected run quota service cat exit 0, got %d", code)
 	}
 	if !strings.Contains(out.String(), "tokenbadger.service") {
-		t.Fatalf("expected unit content from top-level service cat: %s", out.String())
+		t.Fatalf("expected unit content from quota service cat: %s", out.String())
 	}
 }
 

@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/mschulkind-oss/bedrock-spend/bridge"
-	config "github.com/mschulkind-oss/tokenbadger/internal/discovery"
+	config "github.com/mschulkind-oss/tokenbadger/internal/config"
 	"golang.org/x/sys/unix"
 )
 

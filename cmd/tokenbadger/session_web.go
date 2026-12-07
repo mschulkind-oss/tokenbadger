@@ -42,7 +42,7 @@ func serveSessions(w http.ResponseWriter, r *http.Request, cache *exploreSnapsho
 		return
 	}
 	res, at := cache.getWithTime()
-	since, asOf, err := scopeWindow(scope, q, at)
+	since, asOf, err := derive.ScopeWindow(scope, q, at)
 	if err != nil {
 		writeCostError(w, err.Error())
 		return
@@ -76,7 +76,7 @@ func serveSessionDetail(w http.ResponseWriter, r *http.Request, cache *exploreSn
 		return
 	}
 	res, at := cache.getWithTime()
-	since, asOf, err := scopeWindow(scope, q, at)
+	since, asOf, err := derive.ScopeWindow(scope, q, at)
 	if err != nil {
 		writeCostError(w, err.Error())
 		return
@@ -188,7 +188,7 @@ func buildSessionDetail(res local.Result, scope uistate.Scope, since, asOf time.
 
 func sessionListEnvelope(payload derive.SessionsPayload, res local.Result, scope uistate.Scope,
 	resolved sessionResolved, card *pricing.Card, at time.Time) serve.Envelope {
-	reportScope := reportScopeOf(scope, resolved.Since, resolved.AsOf)
+	reportScope := derive.ReportScopeOf(scope, resolved.Since, resolved.AsOf)
 	grain := payload.EvidenceGrain()
 	if grain == "" {
 		grain = "transcript"
@@ -212,7 +212,7 @@ func sessionListEnvelope(payload derive.SessionsPayload, res local.Result, scope
 
 func sessionDetailEnvelope(payload derive.SessionPayload, res local.Result, scope uistate.Scope,
 	resolved sessionResolved, card *pricing.Card, key string) serve.Envelope {
-	reportScope := reportScopeOf(scope, resolved.Since, resolved.AsOf)
+	reportScope := derive.ReportScopeOf(scope, resolved.Since, resolved.AsOf)
 	grain := payload.EvidenceGrain()
 	if grain == "" {
 		grain = "transcript"

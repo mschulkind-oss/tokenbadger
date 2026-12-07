@@ -14,7 +14,7 @@ import (
 	"github.com/mschulkind-oss/bedrock-spend/bridge"
 	"github.com/mschulkind-oss/tokenbadger/internal/activity"
 	"github.com/mschulkind-oss/tokenbadger/internal/collector"
-	config "github.com/mschulkind-oss/tokenbadger/internal/discovery"
+	config "github.com/mschulkind-oss/tokenbadger/internal/config"
 )
 
 func discoveryProjection(s activity.Snapshot, inventory collector.DiscoverySnapshot) activity.Snapshot {

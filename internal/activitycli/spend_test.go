@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	config "github.com/mschulkind-oss/tokenbadger/internal/discovery"
+	config "github.com/mschulkind-oss/tokenbadger/internal/config"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/wire"
 	"github.com/muesli/termenv"
 )

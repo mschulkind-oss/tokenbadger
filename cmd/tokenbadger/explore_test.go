@@ -7,568 +7,21 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/mschulkind-oss/tokenbadger/internal/derive"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/localfixture"
+	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
 )
 
 // exploreFixtureResult is the shared fixture in internal/localfixture; the
 // derive, pricing and HTTP tests all price the same rows.
 func exploreFixtureResult() local.Result {
 	return localfixture.Result()
-}
-
-func withExploreFixture(t *testing.T, res local.Result) {
-	t.Helper()
-	old := exploreScan
-	exploreScan = func(cacheDir string) local.Result { return res }
-	t.Cleanup(func() { exploreScan = old })
-}
-
-// TestExploreSnapshotSharesOneScan proves the S3 perf fix structurally:
-// sequential breakdown+insights requests (and repeats) reuse one shared
-// scan instead of re-scanning per request. Timing-independent: it counts
-// scan invocations, not wall time. The ttl lives on the cache itself, and
-// the non-nil wake channel makes the freshness explicit: a stale snapshot
-// would nudge the warmer on the second request, which the tail check
-// catches (with a tiny ttl this test fails).
-func TestExploreSnapshotSharesOneScan(t *testing.T) {
-	calls := 0
-	fixture := exploreFixtureResult()
-	cache := &exploreSnapshotCache{
-		wake: make(chan struct{}, 1),
-		ttl:  time.Hour,
-		scan: func(cacheDir string) local.Result {
-			calls++
-			return fixture
-		},
-	}
-	mux := http.NewServeMux()
-	registerExploreRoutes(mux, cache, "")
-	for _, path := range []string{
-		"/api/v1/explore/breakdown?granularity=day",
-		"/api/v1/explore/insights?granularity=day",
-		"/api/v1/explore/breakdown?granularity=month&group_by=model",
-		"/api/v1/explore/buckets?granularity=day",
-	} {
-		rec := getExplore(t, mux, path)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("GET %s status %d; expected 200", path, rec.Code)
-		}
-	}
-	if calls != 1 {
-		t.Fatalf("want 1 shared scan for 4 requests, got %d", calls)
-	}
-	select {
-	case <-cache.wake:
-		t.Fatal("a request nudged the warmer: the snapshot went stale despite its hour-long ttl")
-	default:
-	}
-}
-
-func getExplore(t *testing.T, handler http.Handler, path string) *httptest.ResponseRecorder {
-	t.Helper()
-	req := httptest.NewRequest(http.MethodGet, path, nil)
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	return rec
-}
-
-func TestExploreBreakdownParityWithCore(t *testing.T) {
-	res := exploreFixtureResult()
-	withExploreFixture(t, res)
-	handler := setupTestWebHandler(t)
-
-	path := "/api/v1/explore/breakdown?granularity=day&group_by=repo&since=2026-10-10T00:00:00Z&as_of=2026-10-12T00:00:00Z"
-	rec := getExplore(t, handler, path)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET %s status %d; expected 200 (body %s)", path, rec.Code, rec.Body.String())
-	}
-	var httpOut derive.Breakdown
-	decodeData(t, rec.Body.Bytes(), &httpOut)
-	since, _ := time.Parse(time.RFC3339, "2026-10-10T00:00:00Z")
-	asOf, _ := time.Parse(time.RFC3339, "2026-10-12T00:00:00Z")
-	coreOut, err := derive.BuildBreakdown(res, derive.Filter{
-		Since: since, AsOf: asOf, Granularity: "day", GroupBy: "repo",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	hj, _ := json.Marshal(httpOut)
-	cj, _ := json.Marshal(coreOut)
-	if string(hj) != string(cj) {
-		t.Fatalf("parity mismatch:\nhttp: %s\ncore: %s", hj, cj)
-	}
-	if httpOut.SchemaVersion != derive.SchemaVersion || len(httpOut.Buckets) != 2 {
-		t.Fatalf("unexpected buckets: %s", hj)
-	}
-	if len(httpOut.Caveats) == 0 {
-		t.Fatalf("expected caveats in envelope: %s", hj)
-	}
-}
-
-func TestExploreInsightsParityWithCore(t *testing.T) {
-	res := exploreFixtureResult()
-	withExploreFixture(t, res)
-	handler := setupTestWebHandler(t)
-
-	path := "/api/v1/explore/insights?granularity=day&group_by=repo&since=2026-10-10T00:00:00Z&as_of=2026-10-12T00:00:00Z"
-	rec := getExplore(t, handler, path)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET %s status %d; expected 200 (body %s)", path, rec.Code, rec.Body.String())
-	}
-	var httpOut derive.Insights
-	decodeData(t, rec.Body.Bytes(), &httpOut)
-	since, _ := time.Parse(time.RFC3339, "2026-10-10T00:00:00Z")
-	asOf, _ := time.Parse(time.RFC3339, "2026-10-12T00:00:00Z")
-	coreOut, err := derive.BuildInsights(res, derive.Filter{
-		Since: since, AsOf: asOf, Granularity: "day", GroupBy: "repo",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	hj, _ := json.Marshal(httpOut)
-	cj, _ := json.Marshal(coreOut)
-	if string(hj) != string(cj) {
-		t.Fatalf("parity mismatch:\nhttp: %s\ncore: %s", hj, cj)
-	}
-	if httpOut.SchemaVersion != derive.SchemaVersion || len(httpOut.TopRepos) == 0 {
-		t.Fatalf("unexpected insights: %s", hj)
-	}
-}
-
-func TestExploreBreakdownThenBy(t *testing.T) {
-	res := exploreFixtureResult()
-	withExploreFixture(t, res)
-	handler := setupTestWebHandler(t)
-	path := "/api/v1/explore/breakdown?granularity=day&group_by=repo&then_by=model"
-	rec := getExplore(t, handler, path)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET %s status %d; expected 200 (body %s)", path, rec.Code, rec.Body.String())
-	}
-	var httpOut derive.Breakdown
-	decodeData(t, rec.Body.Bytes(), &httpOut)
-	// An open window (no bound, no range) still applies the snapshot instant
-	// it read, so the core filter is given that same as_of (PA-12, plan §7.1).
-	var env struct {
-		AsOf time.Time `json:"as_of"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
-		t.Fatal(err)
-	}
-	coreOut, err := derive.BuildBreakdown(res, derive.Filter{Granularity: "day", GroupBy: "repo", ThenBy: "model", AsOf: env.AsOf})
-	if err != nil {
-		t.Fatal(err)
-	}
-	hj, _ := json.Marshal(httpOut)
-	cj, _ := json.Marshal(coreOut)
-	if string(hj) != string(cj) {
-		t.Fatalf("parity mismatch:\nhttp: %s\ncore: %s", hj, cj)
-	}
-	if httpOut.ThenBy != "model" {
-		t.Fatalf("then_by %q", httpOut.ThenBy)
-	}
-	// 2026-10-10: alpha splits into m2 (50) + m1 (20) on the same
-	// bucket; beta has the single subgroup m1 (30).
-	day := httpOut.Buckets[0]
-	byKey := map[string]derive.GroupRow{}
-	for _, g := range day.Groups {
-		byKey[g.Key] = g
-		// Parent reconciliation and descending subgroup order.
-		var u int
-		var tot int64
-		for i, sg := range g.SubGroups {
-			u += sg.Units
-			if sg.Tokens.Total.Value != nil {
-				tot += *sg.Tokens.Total.Value
-			}
-			if i > 0 && g.SubGroups[i-1].Tokens.Total.Value != nil && sg.Tokens.Total.Value != nil && *g.SubGroups[i-1].Tokens.Total.Value < *sg.Tokens.Total.Value {
-				t.Fatalf("group %s subgroups not descending: %+v", g.Key, g.SubGroups)
-			}
-		}
-		if u != g.Units || g.Tokens.Total.Value == nil || tot != *g.Tokens.Total.Value {
-			t.Fatalf("group %s subgroups (units %d, tokens %d) do not reconcile to parent (%d, %+v)", g.Key, u, tot, g.Units, g.Tokens.Total)
-		}
-	}
-	alpha := byKey["alpha"]
-	if alpha.Units != 2 || alpha.Tokens.Total.Value == nil || *alpha.Tokens.Total.Value != 70 {
-		t.Fatalf("alpha parent want 2u/70, got %+v", alpha)
-	}
-	if len(alpha.SubGroups) != 2 {
-		t.Fatalf("alpha must split into 2 subgroups, got %+v", alpha.SubGroups)
-	}
-	if s := alpha.SubGroups[0]; s.Key != "m2" || s.Units != 1 || s.Tokens.Total.Value == nil || *s.Tokens.Total.Value != 50 {
-		t.Fatalf("alpha subgroup[0] want m2 1u/50, got %+v", s)
-	}
-	if s := alpha.SubGroups[1]; s.Key != "m1" || s.Units != 1 || s.Tokens.Total.Value == nil || *s.Tokens.Total.Value != 20 {
-		t.Fatalf("alpha subgroup[1] want m1 1u/20, got %+v", s)
-	}
-	beta := byKey["beta"]
-	if len(beta.SubGroups) != 1 || beta.SubGroups[0].Key != "m1" || beta.SubGroups[0].Units != 1 || beta.SubGroups[0].Tokens.Total.Value == nil || *beta.SubGroups[0].Tokens.Total.Value != 30 {
-		t.Fatalf("beta subgroup want m1 1u/30, got %+v", beta.SubGroups)
-	}
-}
-
-// exploreCostedFixtureResult seeds one day bucket where parents split
-// into 2+ subgroups with DISTINCT costs (the pre-existing fixtures set
-// no ActualUSD, so Cost.USD was nil and cost reconciliation was never
-// asserted), and where token-descending order differs from cost order
-// inside alpha (m2: 60 tok/$0.15 before m1: 20 tok/$0.30).
-func exploreCostedFixtureResult() local.Result {
-	i := func(n int64) *int64 { return &n }
-	tok := func(v int64) local.Token { return local.Token{Value: i(v), Fidelity: "observed"} }
-	mk := func(ts, repo, model, provider string, total int64, cost string) local.Observation {
-		t, _ := time.Parse(time.RFC3339, ts)
-		c := cost
-		return local.Observation{
-			IdentityKey: "costed-" + ts + repo + model,
-			Disposition: "included",
-			Agent:       "pi",
-			Repo:        repo,
-			Model:       model,
-			Provider:    provider,
-			Time:        t.UTC(),
-			ActualUSD:   &c,
-			Tokens: local.Tokens{
-				Input: tok(10), Output: tok(5), CacheRead: tok(4),
-				CacheWrite: tok(1), Reasoning: tok(0), Total: tok(total),
-			},
-		}
-	}
-	return local.Result{Observations: []local.Observation{
-		mk("2026-10-10T01:00:00Z", "alpha", "m1", "openrouter", 20, "0.30"),
-		mk("2026-10-10T02:00:00Z", "alpha", "m2", "direct", 50, "0.10"),
-		mk("2026-10-10T03:00:00Z", "alpha", "m2", "direct", 10, "0.05"),
-		mk("2026-10-10T04:00:00Z", "beta", "m1", "openrouter", 30, "0.20"),
-		mk("2026-10-10T05:00:00Z", "beta", "m2", "direct", 60, "0.40"),
-	}}
-}
-
-func decodeExploreBreakdown(t *testing.T, rec *httptest.ResponseRecorder, path string) derive.Breakdown {
-	t.Helper()
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET %s status %d; expected 200 (body %s)", path, rec.Code, rec.Body.String())
-	}
-	var out derive.Breakdown
-	decodeData(t, rec.Body.Bytes(), &out)
-	return out
-}
-
-func findGroupRow(t *testing.T, rows []derive.GroupRow, key string) derive.GroupRow {
-	t.Helper()
-	for _, r := range rows {
-		if r.Key == key {
-			return r
-		}
-	}
-	t.Fatalf("group %q not in %+v", key, rows)
-	return derive.GroupRow{}
-}
-
-func assertCost(t *testing.T, label string, got derive.CostTotal, wantUSD float64, wantUnits int) {
-	t.Helper()
-	if got.USD == nil || math.Abs(*got.USD-wantUSD) > 1e-9 || got.Units != wantUnits || got.Unavailable != 0 {
-		t.Fatalf("%s cost want $%.2f/%du/0-unavailable, got %+v", label, wantUSD, wantUnits, got)
-	}
-}
-
-// assertTwoLevelReconciles checks descending order at both levels and
-// that subgroup units, token totals AND cost sums reconcile to parent.
-func assertTwoLevelReconciles(t *testing.T, out derive.Breakdown) {
-	t.Helper()
-	for _, bk := range out.Buckets {
-		for gi, g := range bk.Groups {
-			if gi > 0 && bk.Groups[gi-1].Tokens.Total.Value != nil && g.Tokens.Total.Value != nil && *bk.Groups[gi-1].Tokens.Total.Value < *g.Tokens.Total.Value {
-				t.Fatalf("bucket %s groups not descending: %+v", bk.Period, bk.Groups)
-			}
-			var units, costUnits int
-			var tot int64
-			var usd float64
-			for si, sg := range g.SubGroups {
-				if si > 0 && g.SubGroups[si-1].Tokens.Total.Value != nil && sg.Tokens.Total.Value != nil && *g.SubGroups[si-1].Tokens.Total.Value < *sg.Tokens.Total.Value {
-					t.Fatalf("bucket %s group %s subgroups not descending: %+v", bk.Period, g.Key, g.SubGroups)
-				}
-				units += sg.Units
-				costUnits += sg.Cost.Units
-				if sg.Tokens.Total.Value != nil {
-					tot += *sg.Tokens.Total.Value
-				}
-				if sg.Cost.USD != nil {
-					usd += *sg.Cost.USD
-				}
-			}
-			if units != g.Units || g.Tokens.Total.Value == nil || tot != *g.Tokens.Total.Value || g.Cost.USD == nil || math.Abs(usd-*g.Cost.USD) > 1e-9 || costUnits != g.Cost.Units {
-				t.Fatalf("bucket %s group %s: subgroups (units %d, tokens %d, cost $%v/%du) do not reconcile to parent (%d, %+v, %+v)", bk.Period, g.Key, units, tot, usd, costUnits, g.Units, g.Tokens.Total, g.Cost)
-			}
-		}
-	}
-}
-
-// TestExploreBreakdownThenByCostedCacheEndToEnd is the strictly-stronger
-// HTTP proof missing from TestExploreBreakdownThenBy: distinct COSTS
-// (previously nil/unasserted), and the snapshot-cache path — the second
-// identical request must serve the same two-level shape with no rescan and
-// no stale-snapshot nudge. Routes come from the production registration
-// (registerExploreRoutes); the cache is owned by the test so its ttl is
-// pinned on the cache itself.
-func TestExploreBreakdownThenByCostedCacheEndToEnd(t *testing.T) {
-	calls := 0
-	fixture := exploreCostedFixtureResult()
-	// ttl on the cache itself, plus a wake channel so the freshness claim
-	// is asserted below rather than implied by an unconsumed channel.
-	cache := &exploreSnapshotCache{
-		wake: make(chan struct{}, 1),
-		ttl:  time.Hour,
-		scan: func(cacheDir string) local.Result { calls++; return fixture },
-	}
-	mux := http.NewServeMux()
-	registerExploreRoutes(mux, cache, "")
-	path := "/api/v1/explore/breakdown?granularity=day&group_by=repo&then_by=model"
-	first := getExplore(t, mux, path)
-	out := decodeExploreBreakdown(t, first, path)
-	second := getExplore(t, mux, path)
-	cached := decodeExploreBreakdown(t, second, path)
-	if calls != 1 {
-		t.Fatalf("second request must hit snapshot cache: scans=%d, want 1", calls)
-	}
-	select {
-	case <-cache.wake:
-		t.Fatal("second request nudged the warmer: the snapshot went stale despite its hour-long ttl")
-	default:
-	}
-	if first.Body.String() != second.Body.String() {
-		t.Fatalf("cached response differs:\nfirst: %s\nsecond: %s", first.Body.String(), second.Body.String())
-	}
-	if out.GroupBy != "repo" || out.ThenBy != "model" || out.Units != 5 || len(out.Buckets) != 1 {
-		t.Fatalf("envelope group_by=%q then_by=%q units=%d buckets=%d", out.GroupBy, out.ThenBy, out.Units, len(out.Buckets))
-	}
-	assertTwoLevelReconciles(t, out)
-	assertTwoLevelReconciles(t, cached)
-	groups := out.Buckets[0].Groups
-	if len(groups) != 2 || groups[0].Key != "beta" || groups[1].Key != "alpha" {
-		t.Fatalf("parent order want [beta(90) alpha(80)], got %+v", groups)
-	}
-	beta := findGroupRow(t, groups, "beta")
-	assertCost(t, "beta", beta.Cost, 0.60, 2)
-	if len(beta.SubGroups) != 2 || beta.SubGroups[0].Key != "m2" || beta.SubGroups[1].Key != "m1" {
-		t.Fatalf("beta subgroups want [m2 m1], got %+v", beta.SubGroups)
-	}
-	assertCost(t, "beta/m2", beta.SubGroups[0].Cost, 0.40, 1)
-	assertCost(t, "beta/m1", beta.SubGroups[1].Cost, 0.20, 1)
-	alpha := findGroupRow(t, groups, "alpha")
-	assertCost(t, "alpha", alpha.Cost, 0.45, 3)
-	if len(alpha.SubGroups) != 2 || alpha.SubGroups[0].Key != "m2" || alpha.SubGroups[0].Units != 2 || alpha.SubGroups[1].Key != "m1" || alpha.SubGroups[1].Units != 1 {
-		t.Fatalf("alpha subgroups want [m2(2u) m1(1u)] token-descending despite cost order, got %+v", alpha.SubGroups)
-	}
-	assertCost(t, "alpha/m2", alpha.SubGroups[0].Cost, 0.15, 2)
-	assertCost(t, "alpha/m1", alpha.SubGroups[1].Cost, 0.30, 1)
-}
-
-// TestExploreBreakdownThenByReversedDimensions proves then_by is a real
-// second dimension: model&then_by=repo transposes repo&then_by=model
-// over the same fixture (same grand totals, swapped parent/subgroup keys).
-func TestExploreBreakdownThenByReversedDimensions(t *testing.T) {
-	withExploreFixture(t, exploreCostedFixtureResult())
-	handler := setupTestWebHandler(t)
-	path := "/api/v1/explore/breakdown?granularity=day&group_by=model&then_by=repo"
-	out := decodeExploreBreakdown(t, getExplore(t, handler, path), path)
-	if out.GroupBy != "model" || out.ThenBy != "repo" || out.Units != 5 || len(out.Buckets) != 1 {
-		t.Fatalf("envelope group_by=%q then_by=%q units=%d buckets=%d", out.GroupBy, out.ThenBy, out.Units, len(out.Buckets))
-	}
-	assertTwoLevelReconciles(t, out)
-	groups := out.Buckets[0].Groups
-	if len(groups) != 2 || groups[0].Key != "m2" || groups[1].Key != "m1" {
-		t.Fatalf("parent order want [m2(120) m1(50)], got %+v", groups)
-	}
-	m2 := findGroupRow(t, groups, "m2")
-	assertCost(t, "m2", m2.Cost, 0.55, 3)
-	// alpha and beta tie at 60 tokens under m2: key-ascending tie-break.
-	if len(m2.SubGroups) != 2 || m2.SubGroups[0].Key != "alpha" || m2.SubGroups[0].Units != 2 || m2.SubGroups[1].Key != "beta" || m2.SubGroups[1].Units != 1 {
-		t.Fatalf("m2 subgroups want [alpha(2u/60) beta(1u/60)], got %+v", m2.SubGroups)
-	}
-	assertCost(t, "m2/alpha", m2.SubGroups[0].Cost, 0.15, 2)
-	assertCost(t, "m2/beta", m2.SubGroups[1].Cost, 0.40, 1)
-	m1 := findGroupRow(t, groups, "m1")
-	assertCost(t, "m1", m1.Cost, 0.50, 2)
-	if len(m1.SubGroups) != 2 || m1.SubGroups[0].Key != "beta" || m1.SubGroups[1].Key != "alpha" {
-		t.Fatalf("m1 subgroups want [beta(30) alpha(20)], got %+v", m1.SubGroups)
-	}
-	assertCost(t, "m1/beta", m1.SubGroups[0].Cost, 0.20, 1)
-	assertCost(t, "m1/alpha", m1.SubGroups[1].Cost, 0.30, 1)
-}
-
-// TestExploreBreakdownThenByWithFilter proves then_by still partitions
-// correctly when combined with repo= and provider= filters over HTTP.
-func TestExploreBreakdownThenByWithFilter(t *testing.T) {
-	withExploreFixture(t, exploreCostedFixtureResult())
-	handler := setupTestWebHandler(t)
-	for _, tc := range []struct {
-		path        string
-		wantUnits   int
-		wantParents []string
-		parent      string
-		wantSubs    []string
-		parentCost  float64
-	}{
-		{"/api/v1/explore/breakdown?granularity=day&group_by=repo&then_by=model&repo=alpha", 3, []string{"alpha"}, "alpha", []string{"m2", "m1"}, 0.45},
-		{"/api/v1/explore/breakdown?granularity=day&group_by=repo&then_by=model&provider=direct", 3, []string{"alpha", "beta"}, "alpha", []string{"m2"}, 0.15},
-	} {
-		out := decodeExploreBreakdown(t, getExplore(t, handler, tc.path), tc.path)
-		if out.Units != tc.wantUnits || len(out.Buckets) != 1 || len(out.Buckets[0].Groups) != len(tc.wantParents) {
-			t.Fatalf("%s: units=%d buckets=%+v, want %d units/%v", tc.path, out.Units, out.Buckets, tc.wantUnits, tc.wantParents)
-		}
-		for i, k := range tc.wantParents {
-			if out.Buckets[0].Groups[i].Key != k {
-				t.Fatalf("%s: parent[%d]=%q want %q (%+v)", tc.path, i, out.Buckets[0].Groups[i].Key, k, out.Buckets[0].Groups)
-			}
-		}
-		assertTwoLevelReconciles(t, out)
-		parent := findGroupRow(t, out.Buckets[0].Groups, tc.parent)
-		assertCost(t, tc.path+" "+tc.parent, parent.Cost, tc.parentCost, parent.Cost.Units)
-		if len(parent.SubGroups) != len(tc.wantSubs) {
-			t.Fatalf("%s: %s subgroups %+v, want keys %v", tc.path, tc.parent, parent.SubGroups, tc.wantSubs)
-		}
-		for i, k := range tc.wantSubs {
-			if parent.SubGroups[i].Key != k {
-				t.Fatalf("%s: %s subgroup[%d]=%q want %q", tc.path, tc.parent, i, parent.SubGroups[i].Key, k)
-			}
-		}
-	}
-}
-
-func TestParseExploreFilterThenBy(t *testing.T) {
-	for path, want := range map[string]string{
-		"/api/v1/explore/breakdown?then_by=model":                   "model",
-		"/api/v1/explore/breakdown?then_by=planet":                  "",
-		"/api/v1/explore/breakdown?then_by=repo":                    "", // equals default group_by=repo
-		"/api/v1/explore/breakdown?group_by=model&then_by=provider": "provider",
-	} {
-		req := httptest.NewRequest(http.MethodGet, path, nil)
-		f, _, err := parseExploreFilter(req, "", time.Time{})
-		if want == "" {
-			if err == nil {
-				t.Errorf("GET %s: want error, got filter %+v", path, f)
-			}
-			continue
-		}
-		if err != nil {
-			t.Errorf("GET %s: %v", path, err)
-		} else if f.ThenBy != want {
-			t.Errorf("GET %s: ThenBy %q want %q", path, f.ThenBy, want)
-		}
-	}
-}
-
-func TestExploreAliasesMatchBreakdown(t *testing.T) {
-	withExploreFixture(t, exploreFixtureResult())
-	handler := setupTestWebHandler(t)
-	q := "?granularity=month&group_by=model"
-	base := getExplore(t, handler, "/api/v1/explore/breakdown"+q)
-	for _, alias := range []string{"/api/v1/explore/buckets", "/api/v1/explore/detail"} {
-		rec := getExplore(t, handler, alias+q)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("GET %s status %d; expected 200", alias, rec.Code)
-		}
-		var got, want derive.Breakdown
-		decodeData(t, rec.Body.Bytes(), &got)
-		decodeData(t, base.Body.Bytes(), &want)
-		gj, _ := json.Marshal(got)
-		wj, _ := json.Marshal(want)
-		if string(gj) != string(wj) {
-			t.Fatalf("alias %s differs from breakdown:\n%s\n%s", alias, gj, wj)
-		}
-	}
-}
-
-func TestExploreBadParams(t *testing.T) {
-	withExploreFixture(t, exploreFixtureResult())
-	handler := setupTestWebHandler(t)
-	cases := map[string]string{
-		"/api/v1/explore/breakdown?granularity=fortnight":                                 "granularity",
-		"/api/v1/explore/breakdown?group_by=planet":                                       "group-by",
-		"/api/v1/explore/breakdown?since=not-a-time":                                      "timestamp_invalid",
-		"/api/v1/explore/breakdown?since=2026-10-12T00:00:00Z&as_of=2026-10-10T00:00:00Z": "since_not_before_as_of",
-		"/api/v1/explore/insights?granularity=fortnight":                                  "granularity",
-		"/api/v1/explore/insights?group_by=planet":                                        "group-by",
-		"/api/v1/explore/breakdown?then_by=planet":                                        "then-by",
-		"/api/v1/explore/breakdown?group_by=repo&then_by=repo":                            "then-by",
-		"/api/v1/explore/insights?group_by=repo&then_by=model":                            "then-by",
-	}
-	for path, want := range cases {
-		rec := getExplore(t, handler, path)
-		if rec.Code != http.StatusBadRequest {
-			t.Errorf("GET %s status %d; expected 400", path, rec.Code)
-			continue
-		}
-		var obj map[string]string
-		if err := json.Unmarshal(rec.Body.Bytes(), &obj); err != nil || obj["error"] == "" {
-			t.Errorf("GET %s: want JSON {error}, got %q", path, rec.Body.String())
-			continue
-		}
-		if !containsFold(obj["error"], want) {
-			t.Errorf("GET %s: error %q should mention %q", path, obj["error"], want)
-		}
-	}
-}
-
-func TestExploreEmptyWindow(t *testing.T) {
-	withExploreFixture(t, exploreFixtureResult())
-	handler := setupTestWebHandler(t)
-	rec := getExplore(t, handler, "/api/v1/explore/breakdown?since=2020-01-01T00:00:00Z&as_of=2020-02-01T00:00:00Z")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("empty window status %d; expected 200", rec.Code)
-	}
-	var out derive.Breakdown
-	decodeData(t, rec.Body.Bytes(), &out)
-	if len(out.Buckets) != 0 || out.Units != 0 {
-		t.Fatalf("want explainable empty result, got %+v", out)
-	}
-	if len(out.Caveats) == 0 {
-		t.Fatalf("empty result must still carry caveats")
-	}
-	rec = getExplore(t, handler, "/api/v1/explore/insights?since=2020-01-01T00:00:00Z&as_of=2020-02-01T00:00:00Z")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("insights empty window status %d; expected 200", rec.Code)
-	}
-	var in derive.Insights
-	decodeData(t, rec.Body.Bytes(), &in)
-	if in.Units != 0 || len(in.Caveats) == 0 {
-		t.Fatalf("want explainable empty insights, got %+v", in)
-	}
-}
-
-// TestExploreSnapshotAgeHeader proves the P2 disclosure: every Explore
-// response carries X-Snapshot-At outside the parity-compared core
-// payload, and it equals the serving snapshot's instant.
-func TestExploreSnapshotAgeHeader(t *testing.T) {
-	withExploreFixture(t, exploreFixtureResult())
-	cache := &exploreSnapshotCache{}
-	for path, serve := range map[string]http.HandlerFunc{
-		"/api/v1/explore/breakdown?granularity=day": serveExploreBreakdown(cache, ""),
-		"/api/v1/explore/insights?granularity=day":  serveExploreInsights(cache, ""),
-	} {
-		req := httptest.NewRequest(http.MethodGet, path, nil)
-		rec := httptest.NewRecorder()
-		serve.ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("GET %s status %d; expected 200", path, rec.Code)
-		}
-		got := rec.Header().Get("X-Snapshot-At")
-		if got == "" {
-			t.Fatalf("GET %s: missing X-Snapshot-At header", path)
-		}
-		want := cache.at.UTC().Format(time.RFC3339Nano)
-		if got != want {
-			t.Fatalf("GET %s: X-Snapshot-At %q != snapshot time %q", path, got, want)
-		}
-	}
 }
 
 // TestExploreSnapshotStaleWhileRevalidate proves the D3 fix: once a
@@ -727,35 +180,36 @@ func TestExploreSnapshotStaleWhileRevalidateInFlight(t *testing.T) {
 	// During the block: several handler requests must all return v1
 	// promptly — asserted by collecting them BEFORE releasing the
 	// refresh — with X-Snapshot-At pinned to v1's build instant.
-	handler := serveExploreBreakdown(cache, "")
+	mux := http.NewServeMux()
+	registerProjectRoutes(mux, cache, writeTagFixture(t), func() []pricing.Subscription { return nil })
 	type outcome struct {
-		code  int
-		at    string
-		units int
+		code    int
+		at      time.Time
+		matched int
 	}
 	done := make(chan outcome, 3)
 	for i := 0; i < 3; i++ {
 		go func() {
-			req := httptest.NewRequest(http.MethodGet, "/api/v1/explore/breakdown?granularity=day", nil)
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/summary", nil)
 			rec := httptest.NewRecorder()
-			handler.ServeHTTP(rec, req)
-			var b derive.Breakdown
+			mux.ServeHTTP(rec, req)
 			var env struct {
-				Data json.RawMessage `json:"data"`
+				AsOf    time.Time `json:"as_of"`
+				Matched int       `json:"matched"`
 			}
-			if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil || json.Unmarshal(env.Data, &b) != nil {
+			if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
 				done <- outcome{code: -1}
 				return
 			}
-			done <- outcome{code: rec.Code, at: rec.Header().Get("X-Snapshot-At"), units: b.Units}
+			done <- outcome{code: rec.Code, at: env.AsOf, matched: env.Matched}
 		}()
 	}
-	wantAt := v1At.UTC().Format(time.RFC3339Nano)
+	wantAt := v1At.UTC()
 	for i := 0; i < 3; i++ {
 		select {
 		case o := <-done:
-			if o.code != http.StatusOK || o.at != wantAt || o.units != len(v1.Observations) {
-				t.Fatalf("during-refresh request = (status %d, X-Snapshot-At %q, units %d); want (200, %q, %d = v1)", o.code, o.at, o.units, wantAt, len(v1.Observations))
+			if o.code != http.StatusOK || !o.at.Equal(wantAt) || o.matched != len(v1.Observations) {
+				t.Fatalf("during-refresh request = (status %d, as_of %v, matched %d); want (200, %v, %d = v1)", o.code, o.at, o.matched, wantAt, len(v1.Observations))
 			}
 		case <-time.After(3 * time.Second): // deadlock guard only
 			t.Fatal("request blocked behind the in-flight refresh (stale serve not prompt)")
@@ -790,18 +244,18 @@ func TestExploreSnapshotStaleWhileRevalidateInFlight(t *testing.T) {
 	cache.mu.Lock()
 	cache.ttl = time.Hour // v2 is fresh now; no further nudge
 	cache.mu.Unlock()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/explore/breakdown?granularity=day", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/summary", nil)
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	var b derive.Breakdown
+	mux.ServeHTTP(rec, req)
 	var env struct {
-		Data json.RawMessage `json:"data"`
+		AsOf    time.Time `json:"as_of"`
+		Matched int       `json:"matched"`
 	}
-	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &env) != nil || json.Unmarshal(env.Data, &b) != nil {
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &env) != nil {
 		t.Fatalf("post-refresh request status %d body %s", rec.Code, rec.Body.String())
 	}
-	if b.Units != len(v2.Observations) || rec.Header().Get("X-Snapshot-At") == wantAt {
-		t.Fatalf("post-refresh served (units %d, X-Snapshot-At %q); want v2 (units %d, newer than %q)", b.Units, rec.Header().Get("X-Snapshot-At"), len(v2.Observations), wantAt)
+	if env.Matched != len(v2.Observations) || env.AsOf.Equal(wantAt) {
+		t.Fatalf("post-refresh served (matched %d, as_of %v); want v2 (matched %d, newer than %v)", env.Matched, env.AsOf, len(v2.Observations), wantAt)
 	}
 }
 
@@ -1048,30 +502,4 @@ func TestExploreSnapshotWarmUpKnobsArePerCache(t *testing.T) {
 	case <-time.After(3 * time.Second): // deadlock guard only
 		t.Fatal("stale request did not wake the warmer: the staleness check read exploreSnapshotTTL (an hour) instead of the cache's captured ttl")
 	}
-}
-
-func containsFold(hay, needle string) bool {
-	if len(needle) == 0 {
-		return true
-	}
-	for i := 0; i+len(needle) <= len(hay); i++ {
-		match := true
-		for j := 0; j < len(needle); j++ {
-			a, b := hay[i+j], needle[j]
-			if a >= 'A' && a <= 'Z' {
-				a += 'a' - 'A'
-			}
-			if b >= 'A' && b <= 'Z' {
-				b += 'a' - 'A'
-			}
-			if a != b {
-				match = false
-				break
-			}
-		}
-		if match {
-			return true
-		}
-	}
-	return false
 }

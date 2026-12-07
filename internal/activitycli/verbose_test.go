@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	config "github.com/mschulkind-oss/tokenbadger/internal/discovery"
+	config "github.com/mschulkind-oss/tokenbadger/internal/config"
 )
 
 func TestParseOptionsVerboseFlag(t *testing.T) {

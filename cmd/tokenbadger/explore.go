@@ -20,19 +20,12 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
-	"github.com/mschulkind-oss/tokenbadger/internal/derive"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
-	"github.com/mschulkind-oss/tokenbadger/internal/serve"
-	"github.com/mschulkind-oss/tokenbadger/internal/tags"
-	"github.com/mschulkind-oss/tokenbadger/internal/uistate"
 )
 
 // exploreSnapshotTTL bounds snapshot staleness. A full scan costs ~26s on a
@@ -247,180 +240,6 @@ func (c *exploreSnapshotCache) getWithTime() (local.Result, time.Time) {
 	return c.res, c.at
 }
 
-// parseExploreFilter parses and validates the shared Explore query
-// contract. The canonical scope comes from internal/uistate (one grammar
-// with the browser hash and the API), and the page-local params
-// (granularity, group_by, then_by, agent, role, model_type) stay here.
-// `until` is the older time-breakdown alias for the canonical as_of.
-// defaultAsOf is the snapshot instant the handler read, used when the
-// request names no bound.
-func parseExploreFilter(r *http.Request, tagsPath string, defaultAsOf time.Time) (derive.Filter, uistate.Scope, error) {
-	q := r.URL.Query()
-	scope, err := uistate.ParseQuery(q)
-	if err != nil {
-		return derive.Filter{}, uistate.Scope{}, err
-	}
-	if scope.AsOf.IsZero() && q.Get("until") != "" {
-		until, err := time.Parse(time.RFC3339Nano, q.Get("until"))
-		if err != nil {
-			return derive.Filter{}, uistate.Scope{}, fmt.Errorf("timestamp_invalid")
-		}
-		scope.AsOf = until.UTC()
-	}
-	since, asOf, err := scopeWindow(scope, q, defaultAsOf)
-	if err != nil {
-		return derive.Filter{}, uistate.Scope{}, err
-	}
-	f := derive.Filter{
-		Granularity: q.Get("granularity"),
-		GroupBy:     q.Get("group_by"),
-		ThenBy:      q.Get("then_by"),
-		Projects:    splitCSV(q.Get("repo")),
-		Models:      splitCSV(q.Get("model")),
-		Providers:   splitCSV(q.Get("provider")),
-		Agent:       q.Get("agent"),
-		Role:        q.Get("role"),
-		ModelType:   q.Get("model_type"),
-	}
-	if f.ModelType == "" {
-		f.ModelType = q.Get("model-type")
-	}
-	if f.Granularity == "" {
-		f.Granularity = "day"
-	}
-	if f.GroupBy == "" {
-		f.GroupBy = "repo"
-	}
-	f.Since = since
-	f.AsOf = asOf
-	f.CardVersion = q.Get("card_version")
-	if len(scope.Tags) > 0 {
-		records, _, err := tags.Load(tagsPath)
-		if err != nil {
-			return derive.Filter{}, uistate.Scope{}, fmt.Errorf("tag_store_unreadable")
-		}
-		from, to, unknown := tags.Window(tags.Current(records), scope.Tags, f.Since, f.AsOf)
-		if len(unknown) > 0 {
-			return derive.Filter{}, uistate.Scope{}, fmt.Errorf("unknown_tag")
-		}
-		f.Tags, f.Since, f.AsOf = scope.Tags, from, to
-	}
-	if err := f.Validate(); err != nil {
-		return derive.Filter{}, uistate.Scope{}, err
-	}
-	return f, scope, nil
-}
-
-// exploreEnvelope wraps an Explore payload in the one envelope every
-// derivation route carries (design §6, plan §7.1). The handler supplies the
-// numbers the core already computed; it derives none of them.
-func exploreEnvelope(r *http.Request, f derive.Filter, scope uistate.Scope, res local.Result, at time.Time, units int, data any, cli string) serve.Envelope {
-	return serve.Build(data, serve.Params{
-		Coverage: res.Coverage, Warnings: res.Warnings,
-		Matched: units, Limited: res.Limited || res.GapLimited,
-		AsOf: at, Scope: scope, Grain: "transcript",
-		N: units, NUnit: "units",
-		RateCardVersion: f.CardVersion,
-		TagScope:        scope.Tags,
-		AgentLink:       &serve.AgentLink{CLI: cli, Endpoint: r.URL.RequestURI()},
-	})
-}
-
-// breakdownCLI is the command that reproduces an Explore window. Every flag
-// it names is defined by `breakdown` in the same build.
-func breakdownCLI(f derive.Filter) string {
-	parts := []string{"tokenbadger", "breakdown", "--format", "json",
-		"--granularity", f.Granularity, "--group-by", f.GroupBy}
-	if f.ThenBy != "" {
-		parts = append(parts, "--then-by", f.ThenBy)
-	}
-	if !f.Since.IsZero() {
-		parts = append(parts, "--since", f.Since.UTC().Format(time.RFC3339))
-	}
-	if !f.AsOf.IsZero() {
-		parts = append(parts, "--as-of", f.AsOf.UTC().Format(time.RFC3339))
-	}
-	for _, kv := range [][2]string{{"--repo", strings.Join(f.Projects, ",")}, {"--model", strings.Join(f.Models, ",")}, {"--provider", strings.Join(f.Providers, ",")},
-		{"--agent", f.Agent}, {"--role", f.Role}, {"--model-type", f.ModelType}} {
-		if kv[1] != "" {
-			parts = append(parts, kv[0], kv[1])
-		}
-	}
-	if len(f.Tags) > 0 {
-		parts = append(parts, "--tag", strings.Join(f.Tags, ","))
-	}
-	if f.CardVersion != "" {
-		parts = append(parts, "--card-version", f.CardVersion)
-	}
-	return strings.Join(parts, " ")
-}
-
-func writeExploreError(w http.ResponseWriter, err error) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(http.StatusBadRequest)
-	msg, _ := json.Marshal(map[string]string{"error": err.Error()})
-	_, _ = w.Write(msg)
-}
-
-// serveExploreBreakdown answers W1 (period table) with a per-bucket
-// dimension split (W2); ?repo=X narrows to filtered detail (W3).
-// Empty evidence yields the core's explainable empty result: 200 with
-// zero buckets plus coverage caveats, never a zero reading as no usage.
-func serveExploreBreakdown(cache *exploreSnapshotCache, tagsPath string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		res, at := cache.getWithTime()
-		f, scope, err := parseExploreFilter(r, tagsPath, at)
-		if err != nil {
-			writeExploreError(w, err)
-			return
-		}
-		b, err := derive.BuildBreakdown(res, f)
-		if err != nil {
-			writeExploreError(w, err)
-			return
-		}
-		w.Header().Set("X-Snapshot-At", at.UTC().Format(time.RFC3339Nano))
-		_ = json.NewEncoder(w).Encode(exploreEnvelope(r, f, scope, res, at, b.Units, b, breakdownCLI(f)))
-	}
-}
-
-// serveExploreInsights answers W4: the five caveated analyses. Insights
-// text clients read the same core via `tokenbadger insights`.
-func serveExploreInsights(cache *exploreSnapshotCache, tagsPath string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		res, at := cache.getWithTime()
-		f, scope, err := parseExploreFilter(r, tagsPath, at)
-		if err != nil {
-			writeExploreError(w, err)
-			return
-		}
-		in, err := derive.BuildInsights(res, f)
-		if err != nil {
-			writeExploreError(w, err)
-			return
-		}
-		w.Header().Set("X-Snapshot-At", at.UTC().Format(time.RFC3339Nano))
-		_ = json.NewEncoder(w).Encode(exploreEnvelope(r, f, scope, res, at, in.Units, in, breakdownCLI(f)))
-	}
-}
-
-// registerExploreRoutes wires the Explore API onto mux (call from
-// NewWebHandler; buckets/detail are aliases so the §5 table names and
-// CLI-parity names resolve to one handler) and returns the shared
-// snapshot cache so the server can warm it in the background. One scan
-// serves the breakdown+insights pair, backed by a private cache dir
-// under the server's durable dir.
-// newExploreSnapshotCache builds the one evidence snapshot cache shared
-// by the Explore and Performance routes: both serve the same local.Result,
-// so a single background scan warms both instead of two identical
-// multi-minute scans competing on every first viewer and TTL tick. It is
-// also where the warm-up knobs are read: the cache keeps its own copies
-// (initialDelay, ttl) so nothing it runs later reads the package vars. This
-// is the only supported constructor; production code must come through it
-// rather than building a literal, which would leave the knobs at the zero
-// value (scan now, instantly stale) instead of the runtime defaults.
 func newExploreSnapshotCache(durableDir string) *exploreSnapshotCache {
 	cacheDir := ""
 	if durableDir != "" {
@@ -431,11 +250,4 @@ func newExploreSnapshotCache(durableDir string) *exploreSnapshotCache {
 		initialDelay: backgroundRefreshInitialDelay,
 		ttl:          exploreSnapshotTTL,
 	}
-}
-
-func registerExploreRoutes(mux *http.ServeMux, cache *exploreSnapshotCache, tagsPath string) {
-	mux.HandleFunc("/api/v1/explore/breakdown", serveExploreBreakdown(cache, tagsPath))
-	mux.HandleFunc("/api/v1/explore/buckets", serveExploreBreakdown(cache, tagsPath))
-	mux.HandleFunc("/api/v1/explore/detail", serveExploreBreakdown(cache, tagsPath))
-	mux.HandleFunc("/api/v1/explore/insights", serveExploreInsights(cache, tagsPath))
 }
