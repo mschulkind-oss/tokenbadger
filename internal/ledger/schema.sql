@@ -1,5 +1,5 @@
 PRAGMA application_id = 1279543122; -- 0x4C444752
-PRAGMA user_version = 7;
+PRAGMA user_version = 8;
 
 CREATE TABLE meta (
   key   TEXT PRIMARY KEY,   -- generation, catalog_revision, last_commit_ms, created_ms, catalog_models:<revision>, backup_v<N>
@@ -289,3 +289,19 @@ CREATE UNIQUE INDEX reconciliation_findings_no_api
   WHERE reason_class = 'no_provider_api';
 CREATE INDEX reconciliation_findings_lookup
   ON reconciliation_findings (provider, day, model, reason_class);
+
+-- Human recorded verdicts per session or workflow run (schema 8, RULING-3, OQ-PM4).
+CREATE TABLE verdicts (
+  verdict_id    TEXT PRIMARY KEY,
+  session_id    TEXT NOT NULL DEFAULT '',
+  run_id        TEXT NOT NULL DEFAULT '',
+  value         TEXT NOT NULL CHECK (value IN ('keep','redo','discard')),
+  source        TEXT NOT NULL DEFAULT 'human' CHECK (source = 'human'),
+  recorded_at   TEXT NOT NULL,
+  scale_version TEXT NOT NULL DEFAULT 'v1',
+  note          TEXT NOT NULL DEFAULT '',
+  CHECK (session_id != '' OR run_id != '')
+) STRICT;
+CREATE INDEX verdicts_session ON verdicts (session_id, recorded_at) WHERE session_id != '';
+CREATE INDEX verdicts_run ON verdicts (run_id, recorded_at) WHERE run_id != '';
+CREATE INDEX verdicts_recorded ON verdicts (recorded_at);

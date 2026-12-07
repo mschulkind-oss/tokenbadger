@@ -103,11 +103,15 @@ func (s *Store) migrateRequests(ctx context.Context) error {
 		if i < 0 {
 			return false, errors.New("schema has no requests table")
 		}
+		j := strings.Index(schemaSQL, priceHistoryDDL)
+		if j < i {
+			return false, errors.New("schema has no price history marker")
+		}
 		for _, q := range []string{
 			`ALTER TABLE files ADD COLUMN skip_incomplete INTEGER NOT NULL DEFAULT 0`,
 			`ALTER TABLE files ADD COLUMN skip_other INTEGER NOT NULL DEFAULT 0`,
 			`ALTER TABLE facts ADD COLUMN request_named INTEGER NOT NULL DEFAULT 0`,
-			schemaSQL[i:],
+			schemaSQL[i:j],
 			`UPDATE files SET consumed = 0, head_hash = NULL, head_len = 0, skip_synthetic = 0, skip_api_error = 0,
 			  skip_malformed = 0, skip_oversize = 0, state = CASE WHEN state = 'current' THEN 'behind' ELSE state END
 			  WHERE kind = 'transcript'
@@ -312,7 +316,46 @@ FROM facts`, nowMS); err != nil {
 	})
 }
 
+// migrateVerdicts upgrades schema 7 to 8 in one transaction: it creates the verdicts table
+// for human recorded verdicts (RULING-3, OQ-PM4).
+func (s *Store) migrateVerdicts(ctx context.Context) error {
+	return s.write(ctx, func(tx *sql.Tx) (bool, error) {
+		var version int64
+		if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+			return false, err
+		}
+		if version != 7 {
+			return false, nil
+		}
+		stmts := []string{
+			`CREATE TABLE IF NOT EXISTS verdicts (
+  verdict_id    TEXT PRIMARY KEY,
+  session_id    TEXT NOT NULL DEFAULT '',
+  run_id        TEXT NOT NULL DEFAULT '',
+  value         TEXT NOT NULL CHECK (value IN ('keep','redo','discard')),
+  source        TEXT NOT NULL DEFAULT 'human' CHECK (source = 'human'),
+  recorded_at   TEXT NOT NULL,
+  scale_version TEXT NOT NULL DEFAULT 'v1',
+  note          TEXT NOT NULL DEFAULT '',
+  CHECK (session_id != '' OR run_id != '')
+) STRICT`,
+			`CREATE INDEX IF NOT EXISTS verdicts_session ON verdicts (session_id, recorded_at) WHERE session_id != ''`,
+			`CREATE INDEX IF NOT EXISTS verdicts_run ON verdicts (run_id, recorded_at) WHERE run_id != ''`,
+			`CREATE INDEX IF NOT EXISTS verdicts_recorded ON verdicts (recorded_at)`,
+			`PRAGMA user_version = 8`,
+		}
+		for _, q := range stmts {
+			if _, err := tx.ExecContext(ctx, q); err != nil {
+				return false, err
+			}
+		}
+		_, err := bumpGeneration(ctx, tx)
+		return true, err
+	})
+}
+
 const (
-	requestsDDL    = "-- One provider request:"
-	autoModeSuffix = "-pi-automode.jsonl"
+	requestsDDL     = "-- One provider request:"
+	priceHistoryDDL = "-- Append-only derived price history"
+	autoModeSuffix  = "-pi-automode.jsonl"
 )

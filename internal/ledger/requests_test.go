@@ -21,7 +21,11 @@ func dropV4() []string { return append(dropV5(), `ALTER TABLE facts DROP COLUMN 
 
 // dropV6 turns a fresh ledger's tables back into schema 5's.
 func dropV6() []string {
-	var out []string
+	out := []string{
+		`DROP TABLE IF EXISTS verdicts`,
+		`DROP TABLE IF EXISTS reconciliation_findings`,
+		`DROP TABLE IF EXISTS fact_price_history`,
+	}
 	for _, table := range []string{"minute_usage", "run_totals"} {
 		for _, col := range strings.Fields(strings.ReplaceAll(subPriceCols, ",", "")) {
 			out = append(out, `ALTER TABLE `+table+` DROP COLUMN `+col)

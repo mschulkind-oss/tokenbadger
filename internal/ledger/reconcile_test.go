@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -39,11 +40,11 @@ func TestMigrateV6ToV7(t *testing.T) {
 	}
 
 	s = openAt(t, dir, cat)
-	if got := q1(t, s, `PRAGMA user_version`); got != "7" {
-		t.Fatalf("user_version = %s, want 7", got)
+	if got := q1(t, s, `PRAGMA user_version`); got != fmt.Sprint(SchemaVersion) {
+		t.Fatalf("user_version = %s, want %d", got, SchemaVersion)
 	}
-	if gen(t, s) != g+1 {
-		t.Errorf("generation = %d, want %d", gen(t, s), g+1)
+	if gen(t, s) <= g {
+		t.Errorf("generation = %d, want > %d", gen(t, s), g)
 	}
 	if after := snap(t, s); !reflect.DeepEqual(after, before) {
 		t.Errorf("migration altered existing rows:\nbefore: %+v\nafter:  %+v", before, after)

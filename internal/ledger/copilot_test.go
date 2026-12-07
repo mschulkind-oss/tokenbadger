@@ -225,9 +225,9 @@ func TestMigrateV5PricesCopilotFacts(t *testing.T) {
 		[]string{"p:c1|" + staleRevision, "p:c2|" + staleRevision, "p:cx|" + staleRevision}) {
 		t.Errorf("facts sent to reprice %v", got)
 	}
-	// 5 to 6 and 6 to 7 each bump the generation once.
-	if gen(t, s) != g+2 {
-		t.Errorf("generation %d, want %d", gen(t, s), g+2)
+	// 5 to 6, 6 to 7, and 7 to 8 each bump the generation once.
+	if gen(t, s) != g+3 {
+		t.Errorf("generation %d, want %d", gen(t, s), g+3)
 	}
 	// Before the reprice the rollups already agree with the stored facts: three unpriced Copilot responses.
 	checkFold(t, s)

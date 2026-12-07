@@ -393,8 +393,8 @@ func TestMigrateV4ResetsPiCursors(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("cursors %v", got)
 	}
-	// 4 to 5, 5 to 6, and 6 to 7 each bump the generation once.
-	if after := snap(t, s); !reflect.DeepEqual(after, before) || gen(t, s) != g+3 {
+	// 4 to 5, 5 to 6, 6 to 7, and 7 to 8 each bump the generation once.
+	if after := snap(t, s); !reflect.DeepEqual(after, before) || gen(t, s) != g+4 {
 		t.Errorf("the migration changed facts or rollups, or did not bump the generation once each")
 	}
 	checkFold(t, s)
@@ -434,8 +434,8 @@ func TestMigrateV3ResetsPiCursors(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("cursors %v", got)
 	}
-	// 3 to 4, 4 to 5, 5 to 6, and 6 to 7 each bump the generation once.
-	if after := snap(t, s); !reflect.DeepEqual(after, before) || gen(t, s) != g+4 {
+	// 3 to 4, 4 to 5, 5 to 6, 6 to 7, and 7 to 8 each bump the generation once.
+	if after := snap(t, s); !reflect.DeepEqual(after, before) || gen(t, s) != g+5 {
 		t.Errorf("the migrations changed facts or rollups, or did not bump the generation once each")
 	}
 	checkFold(t, s)

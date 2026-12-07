@@ -16,7 +16,7 @@ import (
 const (
 	FileName      = "ledger.sqlite" // file in the profile state directory
 	ApplicationID = 0x4C444752      // PRAGMA application_id
-	SchemaVersion = 7               // PRAGMA user_version; 2 added billing channels, 3 request records, 4 pi providers, 5 carried models, 6 subscription prices, 7 price history and reconciliation findings
+	SchemaVersion = 8               // PRAGMA user_version; 2 added billing channels, 3 request records, 4 pi providers, 5 carried models, 6 subscription prices, 7 price history and reconciliation findings, 8 human recorded verdicts
 	RepriceBatch  = 10000           // facts per repricing transaction
 )
 
