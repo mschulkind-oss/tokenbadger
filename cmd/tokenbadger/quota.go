@@ -33,6 +33,15 @@ func runQuota(args []string, out, diag io.Writer) int {
 	sub := args[0]
 	subArgs := args[1:]
 
+	if sub == "waybar" {
+		reg, err := quota.NewRegistry("")
+		if err != nil {
+			fmt.Fprintf(diag, "error loading quota registry: %v\n", err)
+			return 1
+		}
+		return runQuotaWaybar(subArgs, out, diag, reg)
+	}
+
 	reg, err := quota.NewRegistry("")
 	if err != nil {
 		fmt.Fprintf(diag, "error loading quota registry: %v\n", err)
@@ -133,6 +142,7 @@ func printQuotaHelp(w io.Writer) {
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Subcommands:")
 	fmt.Fprintln(w, "  status [--plan ID] [--json]         Query live zero-token quota across active plans")
+	fmt.Fprintln(w, "  waybar [--plan ID] [--format TMPL]  Emit Waybar JSON from cached quota_state.json")
 	fmt.Fprintln(w, "  export [--json] [--live] [--max-age DUR] [--web-url URL] [--include-disabled]  Export all-plans quota JSON v1 contract")
 	fmt.Fprintln(w, "  watch  [--interval SECS] [--no-probe-debug]  Run foreground daemon watching quota and logging edges")
 	fmt.Fprintln(w, "  edges  [--limit N] [--plan ID]      Show recorded monotonic quota transitions")
