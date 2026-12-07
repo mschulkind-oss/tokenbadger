@@ -29,21 +29,21 @@ await check(path.join(pack, "pi/observer.ts"), pack);
 const temp = await mkdtemp(path.join(tmpdir(), "activity-pack-layout-"));
 try {
   const extensionDir = path.join(temp, ".pi/agent/extensions");
-  const runtime = path.join(temp, ".local/share/agent-activity");
+  const runtime = path.join(temp, ".local/share/tokenbadger");
   await mkdir(extensionDir, { recursive: true });
   await cp(
     path.join(pack, "pi-entry.ts"),
-    path.join(extensionDir, "agent-activity.ts"),
+    path.join(extensionDir, "tokenbadger-observer.ts"),
   );
   await cp(path.join(pack, "pi"), path.join(runtime, "pi"), {
     recursive: true,
   });
   await cp(
-    path.join(pack, "skills/agent-activity/hooks"),
-    path.join(runtime, "skills/agent-activity/hooks"),
+    path.join(pack, "skills/tokenbadger/hooks"),
+    path.join(runtime, "skills/tokenbadger/hooks"),
     { recursive: true },
   );
-  await check(path.join(extensionDir, "agent-activity.ts"), temp);
+  await check(path.join(extensionDir, "tokenbadger-observer.ts"), temp);
 } finally {
   await rm(temp, { recursive: true, force: true });
 }

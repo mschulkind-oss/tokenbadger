@@ -7,7 +7,7 @@ import {
   projectSnapshot,
   shellTasks,
   state,
-} from "../skills/agent-activity/hooks/core.mjs";
+} from "../skills/tokenbadger/hooks/core.mjs";
 import { AT, SECRET, piStatus } from "./harness.mjs";
 function activity() {
   return new Activity({

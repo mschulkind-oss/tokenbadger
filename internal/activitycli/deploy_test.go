@@ -47,12 +47,12 @@ func TestDeployCommandInstallsAndRestartsUserService(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	installed := filepath.Join(home, ".local", "bin", "agent-activity")
+	installed := filepath.Join(home, ".local", "bin", "tokenbadger")
 	info, err := os.Stat(installed)
 	if err != nil || info.Mode().Perm() != 0755 {
 		t.Fatal("missing executable", err)
 	}
-	data, err := os.ReadFile(filepath.Join(home, "config", "systemd", "user", "agent-activity.service"))
+	data, err := os.ReadFile(filepath.Join(home, "config", "systemd", "user", "tokenbadger-activity.service"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestDeployCommandInstallsAndRestartsUserService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "--user daemon-reload\n--user enable agent-activity.service\n--user restart agent-activity.service\n"
+	want := "--user daemon-reload\n--user enable tokenbadger-activity.service\n--user restart tokenbadger-activity.service\n"
 	if string(data) != want+want {
 		t.Fatalf("unexpected systemctl calls: %s", data)
 	}

@@ -24,7 +24,7 @@ workspace location below or an explicitly configured absolute root.
 
 ```text
 <workspace>/.yolo/tokenbadger/v1/<producer-id>.json
-AGENT_ACTIVITY_ROOT=<explicit-absolute-source-root>
+TOKENBADGER_ACTIVITY_ROOT=<explicit-absolute-source-root>
 ```
 
 The collector registers host workspace/source roots explicitly. Producer-reported

@@ -502,11 +502,11 @@ function App() {
   return (
     <div className="app-shell">
       <header className="topbar">
-        <a className="brand" href="#home" aria-label="Agent activity home">
+        <a className="brand" href="#home" aria-label="TokenBadger home">
           <span className="brand-mark">
             <Activity size={18} />
           </span>
-          <span className="brand-name">Agent Activity</span>
+          <span className="brand-name">TokenBadger</span>
           <span className="brand-divider" />
           <span className="brand-context">read-only view</span>
         </a>

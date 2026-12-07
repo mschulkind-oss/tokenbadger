@@ -15,16 +15,16 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { spawn } from "node:child_process";
-import { Activity, MAX_BYTES } from "../skills/agent-activity/hooks/core.mjs";
+import { Activity, MAX_BYTES } from "../skills/tokenbadger/hooks/core.mjs";
 import {
   publisher,
   sourceRoot,
   writeSnapshot,
-} from "../skills/agent-activity/hooks/persist.mjs";
+} from "../skills/tokenbadger/hooks/persist.mjs";
 import {
   readInput,
   run,
-} from "../skills/agent-activity/hooks/write-snapshot.mjs";
+} from "../skills/tokenbadger/hooks/write-snapshot.mjs";
 import { AT, SECRET } from "./harness.mjs";
 const activity = (id = "pi-test") =>
   new Activity({
@@ -95,7 +95,7 @@ test("root override is absolute, never interpreted as a command", async (t) => {
   const dir = await temp(t);
   assert.equal(
     sourceRoot("/workspace", undefined),
-    "/workspace/.yolo/agent-activity/v1",
+    "/workspace/.yolo/tokenbadger/v1",
   );
   assert.throws(() => sourceRoot("/workspace", "relative"), /root-invalid/);
   assert.throws(() => sourceRoot("relative", undefined), /root-invalid/);
@@ -103,7 +103,7 @@ test("root override is absolute, never interpreted as a command", async (t) => {
   await run(
     ["publish"],
     Readable.from([JSON.stringify(activity().snapshot())]),
-    { AGENT_ACTIVITY_ROOT: root },
+    { TOKENBADGER_ACTIVITY_ROOT: root },
   );
   assert.equal((await readdir(root)).length, 1);
   await assert.rejects(
@@ -132,12 +132,12 @@ test("classic process helper is stdin-only, emits no payload or raw errors", asy
   const dir = await temp(t),
     root = path.join(dir, "source");
   const helper = new URL(
-    "../skills/agent-activity/hooks/write-snapshot.mjs",
+    "../skills/tokenbadger/hooks/write-snapshot.mjs",
     import.meta.url,
   ).pathname;
   async function call(input) {
     const child = spawn(process.execPath, [helper, "publish"], {
-      env: { ...process.env, AGENT_ACTIVITY_ROOT: root },
+      env: { ...process.env, TOKENBADGER_ACTIVITY_ROOT: root },
       stdio: ["pipe", "pipe", "pipe"],
     });
     let stdout = "",
@@ -156,7 +156,7 @@ test("classic process helper is stdin-only, emits no payload or raw errors", asy
   assert.deepEqual(await call(SECRET), {
     code: 1,
     stdout: "",
-    stderr: "agent-activity: snapshot-write-failed\n",
+    stderr: "tokenbadger: snapshot-write-failed\n",
   });
 });
 test("coalesced publisher never overlaps writes and shutdown preserves running children", async () => {

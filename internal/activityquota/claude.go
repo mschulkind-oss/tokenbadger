@@ -67,7 +67,7 @@ func doClaude(ctx context.Context, token string, now time.Time, client httpDoer)
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("anthropic-beta", "oauth-2025-04-20")
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "agent-activity-quota/1")
+	req.Header.Set("User-Agent", "tokenbadger-quota/1")
 	resp, err := client.Do(req)
 	if err != nil {
 		return providerResponse{}, err

@@ -44,7 +44,7 @@ func TestFlagsDefaultsRepeatedRootsAndSecurity(t *testing.T) {
 }
 func TestDemoNeverReadsRootAndShutsDown(t *testing.T) {
 	// A malformed default root would make live mode fail registration. Demo ignores it entirely.
-	t.Setenv("AGENT_ACTIVITY_ROOT", "relative-invalid-root")
+	t.Setenv("TOKENBADGER_ACTIVITY_ROOT", "relative-invalid-root")
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	if err := run(ctx, []string{"--demo", "--listen", "127.0.0.1:0", "--rescan-interval", "100ms"}); err != nil {

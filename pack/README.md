@@ -1,4 +1,4 @@
-# Agent Activity observer pack
+# TokenBadger observer pack
 
 **Optional, metadata-only, read-only observers. Nothing here installs or enables itself.**
 No model calls, agent actions, dashboard control channel, transcript reads, or host services.
@@ -16,7 +16,7 @@ Use one loading route per harness. From an extraction containing this `pack/` di
 pi --extension /absolute/path/to/pack/pi/observer.ts
 
 # Claude only, one explicitly requested plugin in a NEW session:
-claude --plugin-dir /absolute/path/to/pack/skills/agent-activity
+claude --plugin-dir /absolute/path/to/pack/skills/tokenbadger
 ```
 
 The latter uses current **function hooks**, not settings command hooks. Claude Code mods
@@ -42,8 +42,8 @@ An example user-config entry (instruction only, not an executed deployment):
 ```
 
 [`pack.json`](pack.json) uses current `requires`, `files`, and wrapped-plugin `skills` contributions.
-The Pi entry imports its private runtime under `~/.local/share/agent-activity/`; Claude
-loads the wrapped plugin under `~/.claude/skills/agent-activity/`. This copies no personal
+The Pi entry imports its private runtime under `~/.local/share/tokenbadger/`; Claude
+loads the wrapped plugin under `~/.claude/skills/tokenbadger/`. This copies no personal
 policies, enables no environment flags, and does not replace either harness's settings.
 Keep development `node_modules/` out of distributed packs: YOLO's local footprint also
 inspects untracked files, although this pack contributes none of that directory.
@@ -52,8 +52,8 @@ There is no need to run npm install in a delivered pack.
 ## Deliberately register the source root
 
 Loading an observer is the explicit recording opt-in. Its default is
-`<initial session cwd>/.yolo/agent-activity/v1`. Register that workspace in the dashboard
-server separately. To choose an exact root, set **absolute** `AGENT_ACTIVITY_ROOT` before
+`<initial session cwd>/.yolo/tokenbadger/v1`. Register that workspace in the dashboard
+server separately. To choose an exact root, set **absolute** `TOKENBADGER_ACTIVITY_ROOT` before
 starting the harness and register that same root with the server's `--source-root` option.
 The observer cannot verify server registration; it never discovers other workspaces.
 Relative overrides fail closed. The initial workspace remains fixed until a new session
@@ -132,7 +132,7 @@ Observer failures yield a fixed diagnostic only and never retry/swallow the engi
 
 Pi uses a process-global session/cwd owner claim; multiple loaded copies emit one producer.
 Claims and subscriptions are released on session shutdown. Claude uses a module registration
-guard and process-local `AGENT_ACTIVITY_CLAUDE_OWNER` environment claim, established before
+guard and process-local `TOKENBADGER_CLAUDE_OWNER` environment claim, established before
 calling the next plugin in the session-start chain. It is cleared on ordinary session end,
 including `/clear`, then a new producer starts lazily on the next observed hook. Do not set
 this internal owner variable yourself. If a mod hot-reloads or its end hook is cut before
@@ -184,7 +184,7 @@ npm run lint
 npm run typecheck:pi
 npm run check:pi-loader
 npm run format:check
-claude plugin validate ./skills/agent-activity
+claude plugin validate ./skills/tokenbadger
 ```
 
 Pi typechecking uses the current installed API by default from

@@ -21,14 +21,14 @@ import (
 )
 
 // TestDurableStartSyntheticLifecycleReplay exercises public Start with a
-// bounded synthetic fixture. Set AGENT_ACTIVITY_REPLAY_4X_SYNTHETIC=1 for its
+// bounded synthetic fixture. Set TOKENBADGER_REPLAY_4X_SYNTHETIC=1 for its
 // explicitly opt-in fourfold synthetic variant; neither mode is retained-host-scale evidence.
 func TestDurableStartSyntheticLifecycleReplay(t *testing.T) {
 	root, roots := workspace(t)
 	stateDir := filepath.Join(t.TempDir(), "owned")
 	database := filepath.Join(stateDir, "usage.sqlite")
 	multiplier := 1
-	if os.Getenv("AGENT_ACTIVITY_REPLAY_4X_SYNTHETIC") == "1" {
+	if os.Getenv("TOKENBADGER_REPLAY_4X_SYNTHETIC") == "1" {
 		multiplier = 4
 	}
 	nonTargetClaude := 12 * multiplier

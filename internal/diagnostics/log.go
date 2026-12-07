@@ -114,7 +114,7 @@ func (l *Logger) Emit(event Event) (resultErr error) {
 	}
 	defer func() {
 		if resultErr != nil {
-			fmt.Fprintln(os.Stderr, "agent-activity: diagnostic log write unavailable ("+ErrorEvent("", resultErr).ErrorClass+")")
+			fmt.Fprintln(os.Stderr, "tokenbadger: diagnostic log write unavailable ("+ErrorEvent("", resultErr).ErrorClass+")")
 		}
 	}()
 	l.mu.Lock()

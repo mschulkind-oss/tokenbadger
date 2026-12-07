@@ -11,7 +11,7 @@ import (
 
 func TestAtomicInstallationAndRejectLinkedTargets(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "bin", "agent-activity")
+	path := filepath.Join(dir, "bin", "tokenbadger")
 	write := func(w io.Writer) error { _, err := io.WriteString(w, "old executable"); return err }
 	if err := install(path, 0755, write); err != nil {
 		t.Fatal(err)
@@ -53,7 +53,7 @@ func TestAtomicInstallationAndRejectLinkedTargets(t *testing.T) {
 }
 
 func TestOwnedGroupWritableInstallationDirectories(t *testing.T) {
-	for _, name := range []string{"bin/agent-activity", "systemd/user/agent-activity.service"} {
+	for _, name := range []string{"bin/tokenbadger", "systemd/user/tokenbadger-activity.service"} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			if err := os.Chmod(dir, 0775); err != nil {
@@ -82,7 +82,7 @@ func TestWorldWritableInstallationAncestorNamesPath(t *testing.T) {
 	if err := os.Chmod(dir, 0777); err != nil {
 		t.Fatal(err)
 	}
-	err := safeTarget(filepath.Join(dir, "agent-activity"))
+	err := safeTarget(filepath.Join(dir, "tokenbadger"))
 	if err == nil || !strings.Contains(err.Error(), dir) || !strings.Contains(err.Error(), "0777") {
 		t.Fatalf("unsafe ancestor was accepted or not identified: %v", err)
 	}

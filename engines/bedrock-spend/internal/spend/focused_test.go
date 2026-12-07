@@ -283,7 +283,7 @@ func TestFocusedLegacyMetadataReplacementPreservesPrice(t *testing.T) {
 }
 
 func TestFocusedEngineRejectsNestedProducerState(t *testing.T) {
-	for _, suffix := range []string{".claude/state", ".pi/state", ".yolo/home/claude/projects/state", ".yolo/agent-activity/state"} {
+	for _, suffix := range []string{".claude/state", ".pi/state", ".yolo/home/claude/projects/state", ".yolo/tokenbadger/state"} {
 		t.Run(suffix, func(t *testing.T) {
 			root := t.TempDir()
 			repo := filepath.Join(root, "child")

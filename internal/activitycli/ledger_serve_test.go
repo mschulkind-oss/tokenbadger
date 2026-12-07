@@ -36,7 +36,7 @@ func newLedgerServeFixture(t *testing.T) ledgerServeFixture {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
-	t.Setenv("AGENT_ACTIVITY_ROOT", "")
+	t.Setenv("TOKENBADGER_ACTIVITY_ROOT", "")
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	workspace := filepath.Join(home, "workspace")
 	tree := ledgertest.WriteClaudeTree(t, filepath.Join(workspace, ".yolo", "home", "claude", "projects"), time.Now().Add(-time.Hour))

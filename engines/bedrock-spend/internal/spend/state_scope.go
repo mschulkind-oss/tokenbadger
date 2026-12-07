@@ -24,7 +24,7 @@ func (e *Engine) validateStateScope(cfg SourceConfig) error {
 		}
 		parts := strings.Split(filepath.ToSlash(rel), "/")
 		for i, part := range parts {
-			if part == ".claude" || part == ".pi" || (part == ".yolo" && i+1 < len(parts) && (parts[i+1] == "home" || parts[i+1] == "agent-activity")) {
+			if part == ".claude" || part == ".pi" || (part == ".yolo" && i+1 < len(parts) && (parts[i+1] == "home" || parts[i+1] == "tokenbadger")) {
 				return fmt.Errorf("accounting state overlaps a registered producer directory")
 			}
 		}

@@ -23,7 +23,7 @@ export async function run(argv, stream, env = process.env) {
     throw new Error("argv-invalid");
   const snapshot = await readInput(stream);
   // Root is resolved in Node, never through shell interpolation. Relative overrides are errors.
-  const root = sourceRoot(snapshot.producer.workspace, env.AGENT_ACTIVITY_ROOT);
+  const root = sourceRoot(snapshot.producer.workspace, env.TOKENBADGER_ACTIVITY_ROOT);
   return writeSnapshot(root, snapshot);
 }
 if (
@@ -33,7 +33,7 @@ if (
   try {
     await run(process.argv.slice(2), process.stdin);
   } catch {
-    process.stderr.write("agent-activity: snapshot-write-failed\n");
+    process.stderr.write("tokenbadger: snapshot-write-failed\n");
     process.exitCode = 1;
   }
 }

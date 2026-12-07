@@ -46,7 +46,7 @@ func TestPlacementPreflightDoesNotCreateProducerState(t *testing.T) {
 				home := t.TempDir()
 				t.Setenv("HOME", home)
 				t.Setenv("CLAUDE_CONFIG_DIR", "")
-				t.Setenv("AGENT_ACTIVITY_ROOT", "")
+				t.Setenv("TOKENBADGER_ACTIVITY_ROOT", "")
 				producer := filepath.Join(home, "producer")
 				if err := os.MkdirAll(producer, 0700); err != nil {
 					t.Fatal(err)

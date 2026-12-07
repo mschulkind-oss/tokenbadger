@@ -1,5 +1,5 @@
 {
-  "name": "agent-activity",
+  "name": "tokenbadger",
   "description": "Opt-in metadata-only local activity observations for Pi and Claude; no agent actions or model calls",
   "contributes": [
     {
@@ -13,16 +13,16 @@
         "nix": "nodejs"
       }
     },
-    { "kind": "files", "from": "pi", "into": ".local/share/agent-activity/pi" },
+    { "kind": "files", "from": "pi", "into": ".local/share/tokenbadger/pi" },
     {
       "kind": "files",
-      "from": "skills/agent-activity/hooks",
-      "into": ".local/share/agent-activity/skills/agent-activity/hooks"
+      "from": "skills/tokenbadger/hooks",
+      "into": ".local/share/tokenbadger/skills/tokenbadger/hooks"
     },
     {
       "kind": "files",
       "from": "pi-entry.ts",
-      "into": ".pi/agent/extensions/agent-activity.ts"
+      "into": ".pi/agent/extensions/tokenbadger-observer.ts"
     },
     { "kind": "skills", "from": "skills", "into": ".claude/skills" }
   ]

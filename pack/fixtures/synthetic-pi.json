@@ -4,7 +4,7 @@
     "id": "pi-041413b9-5d7a-4bf7-a850-960e563b882c",
     "harness": "pi",
     "sessionId": "c8462315c9a7e5a4901034b3643d119cc92c239f5b6b2ed3fb9bb45878b3f86d",
-    "workspace": "/synthetic/agent-activity-fixture",
+    "workspace": "/synthetic/tokenbadger-fixture",
     "name": "Workspace"
   },
   "observedAt": "2026-10-09T05:00:00.000Z",

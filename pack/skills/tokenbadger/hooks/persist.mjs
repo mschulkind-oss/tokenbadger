@@ -4,10 +4,10 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { MAX_BYTES, projectSnapshot } from "./core.mjs";
 
-export function sourceRoot(cwd, override = process.env.AGENT_ACTIVITY_ROOT) {
+export function sourceRoot(cwd, override = process.env.TOKENBADGER_ACTIVITY_ROOT) {
   if (typeof cwd !== "string" || !path.isAbsolute(cwd))
     throw new Error("root-invalid");
-  const root = override ?? path.join(cwd, ".yolo", "agent-activity", "v1");
+  const root = override ?? path.join(cwd, ".yolo", "tokenbadger", "v1");
   if (
     !path.isAbsolute(root) ||
     root.includes("\0") ||

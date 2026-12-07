@@ -89,7 +89,7 @@ func TestDiscoveryPartialCacheStatus(t *testing.T) {
 }
 
 func TestDiscoveryCachedGuardDoesNotResolveProducer(t *testing.T) {
-	roots := []collector.Root{{Workspace: "/unavailable/workspace", Path: "/unavailable/workspace/.yolo/agent-activity/v1", Kind: collector.WorkspaceRegistration}}
+	roots := []collector.Root{{Workspace: "/unavailable/workspace", Path: "/unavailable/workspace/.yolo/tokenbadger/v1", Kind: collector.WorkspaceRegistration}}
 	o := Options{Database: filepath.Join(t.TempDir(), "usage.sqlite")}
 	if _, err := ownedDatabase(roots, o); err != nil {
 		t.Fatal(err)

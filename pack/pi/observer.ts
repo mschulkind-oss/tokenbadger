@@ -8,12 +8,12 @@ import {
   metadata,
   piChildren,
   shellTasks,
-} from "../skills/agent-activity/hooks/core.mjs";
+} from "../skills/tokenbadger/hooks/core.mjs";
 import {
   publisher,
   sourceRoot,
   writeSnapshot,
-} from "../skills/agent-activity/hooks/persist.mjs";
+} from "../skills/tokenbadger/hooks/persist.mjs";
 
 type ReadOnlyTaskService = {
   version: "v1";
@@ -30,7 +30,7 @@ type ObserverOptions = {
   now?: () => number;
   onError?: (code: string) => void;
 };
-const GUARD = Symbol.for("agent-activity.pi.observers.v1");
+const GUARD = Symbol.for("tokenbadger.pi.observers.v1");
 const shared = globalThis as typeof globalThis & {
   [GUARD]?: Map<string, object>;
 };
@@ -68,7 +68,7 @@ export function installObserver(
     | undefined;
   const fail = () => {
     if (options.onError) options.onError("observer-unavailable");
-    else console.error("agent-activity: observer-unavailable");
+    else console.error("tokenbadger: observer-unavailable");
   };
   function requestStatus(c: NonNullable<typeof current>): Promise<unknown> {
     return new Promise((resolve) => {
@@ -173,7 +173,7 @@ export function installObserver(
       const sid = ctx.sessionManager.getSessionId();
       const key = `${sidHash(sid)}:${ctx.cwd}`;
       if (current || claims().has(key)) return;
-      const root = sourceRoot(ctx.cwd, env.AGENT_ACTIVITY_ROOT);
+      const root = sourceRoot(ctx.cwd, env.TOKENBADGER_ACTIVITY_ROOT);
       claims().set(key, token);
       const activity = new Activity({
         harness: "pi",

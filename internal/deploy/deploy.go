@@ -14,7 +14,7 @@ import (
 	"syscall"
 )
 
-const UnitName = "agent-activity.service"
+const UnitName = "tokenbadger-activity.service"
 
 type Options struct {
 	Profile       string
@@ -76,7 +76,7 @@ func install(path string, mode os.FileMode, write func(io.Writer) error) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".agent-activity-install-*")
+	f, err := os.CreateTemp(filepath.Dir(path), ".tokenbadger-install-*")
 	if err != nil {
 		return err
 	}
@@ -116,7 +116,7 @@ func Run(ctx context.Context, options Options, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	binary := filepath.Join(home, ".local", "bin", "agent-activity")
+	binary := filepath.Join(home, ".local", "bin", "tokenbadger")
 	unitPath := filepath.Join(configHome, "systemd", "user", UnitName)
 	if err = safeTarget(binary); err != nil {
 		return err
@@ -124,7 +124,7 @@ func Run(ctx context.Context, options Options, out io.Writer) error {
 	if err = safeTarget(unitPath); err != nil {
 		return err
 	}
-	args := []string{binary, "serve"}
+	args := []string{binary, "activity", "serve"}
 	if options.Profile != "" {
 		profile, e := filepath.Abs(options.Profile)
 		if e != nil {
@@ -141,7 +141,7 @@ func Run(ctx context.Context, options Options, out io.Writer) error {
 	for i := range args {
 		args[i] = quote(args[i])
 	}
-	unit := "[Unit]\nDescription=Agent Activity local usage and quota monitor\n\n[Service]\nType=exec\nExecStart=" + strings.Join(args, " ") + "\nWorkingDirectory=%h\nRestart=on-failure\nRestartSec=5\nUMask=0077\nStandardOutput=journal\nStandardError=journal\nSyslogIdentifier=agent-activity\nUnsetEnvironment=AGENT_ACTIVITY_ROOT\n\n[Install]\nWantedBy=default.target\n"
+	unit := "[Unit]\nDescription=TokenBadger local usage and quota monitor\n\n[Service]\nType=exec\nExecStart=" + strings.Join(args, " ") + "\nWorkingDirectory=%h\nRestart=on-failure\nRestartSec=5\nUMask=0077\nStandardOutput=journal\nStandardError=journal\nSyslogIdentifier=tokenbadger\nUnsetEnvironment=TOKENBADGER_ACTIVITY_ROOT\n\n[Install]\nWantedBy=default.target\n"
 	source, err := os.Executable()
 	if err != nil {
 		return err

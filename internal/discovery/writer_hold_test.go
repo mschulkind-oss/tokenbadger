@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-const holdHelperEnv = "AGENT_ACTIVITY_HOLD_HELPER_DIR"
+const holdHelperEnv = "TOKENBADGER_HOLD_HELPER_DIR"
 
 // TestHoldWriterHelper runs only in a child process and reports through its exit code.
 func TestHoldWriterHelper(t *testing.T) {

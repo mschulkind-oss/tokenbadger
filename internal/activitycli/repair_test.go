@@ -10,7 +10,7 @@ import (
 )
 
 func TestRepairForcedRebuildCLI(t *testing.T) {
-	t.Setenv("AGENT_ACTIVITY_ROOT", "")
+	t.Setenv("TOKENBADGER_ACTIVITY_ROOT", "")
 	dir := t.TempDir()
 	profile := filepath.Join(dir, "profile.json")
 	p := config.Profile{Version: 1, CollectionPaths: []string{}, NativeRoots: map[string][]string{}, Workspaces: []string{t.TempDir()}, StateDir: filepath.Join(dir, "state"), Timezone: "UTC"}

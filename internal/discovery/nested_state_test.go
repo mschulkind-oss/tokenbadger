@@ -13,7 +13,7 @@ func TestNestedProducerStateOverlap(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := Profile{Version: 1, Workspaces: []string{w}}
-	for _, rel := range []string{"repo/.yolo/home/claude/projects/state", "repo/.yolo/agent-activity/state", "repo/.claude/state", "repo/.pi/state", "repo/deeper/.yolo/home/state"} {
+	for _, rel := range []string{"repo/.yolo/home/claude/projects/state", "repo/.yolo/tokenbadger/state", "repo/.claude/state", "repo/.pi/state", "repo/deeper/.yolo/home/state"} {
 		p.StateDir = filepath.Join(w, rel)
 		if _, err := p.Roots(nil, nil, ""); err == nil {
 			t.Errorf("accepted nested producer %s", rel)

@@ -4,7 +4,7 @@
     "id": "claude-f214fe5f-a0bf-4d54-98b4-97628b78673c",
     "harness": "claude",
     "sessionId": "8fc328f520d299146af739a420b63732031df4a9227da4521e738a9ed3dbd704",
-    "workspace": "/synthetic/agent-activity-fixture",
+    "workspace": "/synthetic/tokenbadger-fixture",
     "name": "Workspace"
   },
   "observedAt": "2026-10-09T05:00:00.000Z",

@@ -1,7 +1,7 @@
 # Ledger v1 series fixtures
 
 Synthetic answers of [`GET /api/ledger/series`](../ledger-v1.md#get-apiledgerseries)
-and `agent-activity ledger series --format json`, with the capabilities answer, for a consumer to test its
+and `tokenbadger ledger series --format json`, with the capabilities answer, for a consumer to test its
 reader against. Every name, path, token count, cost and quota weight here is invented: the
 workspaces are `ws` and `ws2`, and `mystery-9` is a model no catalog prices.
 

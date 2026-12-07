@@ -21,7 +21,7 @@ func event(id, model string, tokens bridge.Tokens) bridge.Event {
 	return bridge.Event{EventID: id, Agent: "pi", Model: text(model), Timestamp: text(testNow.Add(-time.Minute).Format(time.RFC3339)), SourcePath: "/registered/.yolo/home/pi/agent/sessions/test.jsonl", Tokens: tokens}
 }
 func roots() []collector.Root {
-	return []collector.Root{{Path: "/registered/.yolo/agent-activity/v1", Workspace: "/registered", Name: "Registered", Kind: collector.WorkspaceRegistration}}
+	return []collector.Root{{Path: "/registered/.yolo/tokenbadger/v1", Workspace: "/registered", Name: "Registered", Kind: collector.WorkspaceRegistration}}
 }
 func bounds(t *testing.T) bridge.Report {
 	t.Helper()

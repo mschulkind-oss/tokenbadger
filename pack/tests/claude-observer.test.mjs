@@ -109,7 +109,7 @@ test("main user attention is visible during AskUserQuestion without retaining qu
 });
 test("an inherited owner for another Claude session does not suppress recording", async () => {
   const environment = new Map([
-    ["AGENT_ACTIVITY_CLAUDE_OWNER", "other-process-module:other-session-hash"],
+    ["TOKENBADGER_CLAUDE_OWNER", "other-process-module:other-session-hash"],
   ]);
   const h = await claudeHarness({ environment });
   await h.fire("session.start");

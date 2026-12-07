@@ -33,14 +33,14 @@ func openJournalAt(dir, lockDir string, now time.Time) (*journal, []Observation,
 		if err != nil {
 			return nil, nil, err
 		}
-		dir = filepath.Join(cache, "agent-activity", "quota")
+		dir = filepath.Join(cache, "tokenbadger", "quota")
 	}
 	if lockDir == "" {
 		cache, err := os.UserCacheDir()
 		if err != nil {
 			return nil, nil, err
 		}
-		lockDir = filepath.Join(cache, "agent-activity", "quota")
+		lockDir = filepath.Join(cache, "tokenbadger", "quota")
 	}
 	if err := secureDir(lockDir); err != nil {
 		return nil, nil, err

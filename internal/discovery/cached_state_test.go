@@ -34,7 +34,7 @@ func TestCachedStateGuardNestedNamespacesAndSafeOwnedState(t *testing.T) {
 	base := t.TempDir()
 	workspace := filepath.Join(base, "workspace")
 	roots := []collector.Root{{Path: filepath.Join(workspace, collector.RelativeRoot), Workspace: workspace, Kind: collector.WorkspaceRegistration}}
-	for _, relative := range []string{"repo/.pi/cache", "repo/.claude/cache", "repo/.yolo/home/pi/cache", "repo/.yolo/agent-activity/cache"} {
+	for _, relative := range []string{"repo/.pi/cache", "repo/.claude/cache", "repo/.yolo/home/pi/cache", "repo/.yolo/tokenbadger/cache"} {
 		if !StateOverlapsSourcesCached(roots, filepath.Join(workspace, relative)) {
 			t.Fatal("overlap accepted", relative)
 		}

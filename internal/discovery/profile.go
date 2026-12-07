@@ -34,7 +34,7 @@ type Profile struct {
 
 func DefaultPath() (string, error) {
 	d, e := os.UserConfigDir()
-	return filepath.Join(d, "agent-activity", "profile.json"), e
+	return filepath.Join(d, "tokenbadger", "profile.json"), e
 }
 func DefaultState() (string, error) {
 	d := os.Getenv("XDG_STATE_HOME")
@@ -48,7 +48,7 @@ func DefaultState() (string, error) {
 	if !filepath.IsAbs(d) {
 		return "", errors.New("state home must be absolute")
 	}
-	return filepath.Join(d, "agent-activity"), nil
+	return filepath.Join(d, "tokenbadger"), nil
 }
 func Load(path string) (Profile, error) {
 	p := Profile{Version: 1, Workspaces: []string{}, SourceRoots: []string{}, Timezone: DefaultTimezone}
@@ -114,7 +114,7 @@ func (p Profile) Roots(workspaces, sources []string, env string) ([]collector.Ro
 	s := append(append([]string{}, p.SourceRoots...), sources...)
 	if env != "" {
 		if !filepath.IsAbs(env) {
-			return nil, errors.New("AGENT_ACTIVITY_ROOT must be absolute")
+			return nil, errors.New("TOKENBADGER_ACTIVITY_ROOT must be absolute")
 		}
 		s = append(s, env)
 	}

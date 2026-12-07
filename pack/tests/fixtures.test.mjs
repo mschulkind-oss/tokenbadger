@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { syntheticSnapshots } from "../scripts/synthetic-snapshots.mjs";
-import { projectSnapshot } from "../skills/agent-activity/hooks/core.mjs";
+import { projectSnapshot } from "../skills/tokenbadger/hooks/core.mjs";
 import { SECRET } from "./harness.mjs";
 function canonical(snapshot) {
   const s = structuredClone(snapshot);
@@ -22,7 +22,7 @@ test("committed synthetic source fixtures match actual offline adapter + helper 
     assert.ok(!JSON.stringify(fixture).includes(SECRET));
     assert.equal(
       fixture.producer.workspace,
-      "/synthetic/agent-activity-fixture",
+      "/synthetic/tokenbadger-fixture",
     );
   }
 });

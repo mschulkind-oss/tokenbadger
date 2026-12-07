@@ -138,7 +138,7 @@ func run(ctx context.Context, args []string) (resultErr error) {
 		preflight := profile
 		preflight.Workspaces = append(append([]string(nil), profile.Workspaces...), o.workspaces...)
 		preflight.SourceRoots = append(append([]string(nil), profile.SourceRoots...), o.roots...)
-		if env := os.Getenv("AGENT_ACTIVITY_ROOT"); env != "" {
+		if env := os.Getenv("TOKENBADGER_ACTIVITY_ROOT"); env != "" {
 			preflight.SourceRoots = append(preflight.SourceRoots, env)
 		}
 		if err := preflight.ValidateDiscoveryState(); err != nil {
@@ -178,7 +178,7 @@ func run(ctx context.Context, args []string) (resultErr error) {
 		initial = activity.Demo(time.Now())
 	} else {
 		discovery = &discoveryCoordinator{path: o.profile, profile: profile, workspaces: o.workspaces, sources: o.roots, onTrace: diagnosticLog.TraceCounters}
-		if env := os.Getenv("AGENT_ACTIVITY_ROOT"); env != "" {
+		if env := os.Getenv("TOKENBADGER_ACTIVITY_ROOT"); env != "" {
 			discovery.sources = append(discovery.sources, env)
 		}
 		if e := discovery.refresh(ctx); e != nil {

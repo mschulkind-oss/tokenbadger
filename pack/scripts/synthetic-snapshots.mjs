@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { AT, piHarness, claudeHarness, until } from "../tests/harness.mjs";
-import { writeSnapshot } from "../skills/agent-activity/hooks/persist.mjs";
-import { run } from "../skills/agent-activity/hooks/write-snapshot.mjs";
+import { writeSnapshot } from "../skills/tokenbadger/hooks/persist.mjs";
+import { run } from "../skills/tokenbadger/hooks/write-snapshot.mjs";
 
 /** Exercises both adapters AND their real private persistence paths; never opens an agent CLI. */
 export async function syntheticSnapshots() {
@@ -18,7 +18,7 @@ export async function syntheticSnapshots() {
     const piPublished = [],
       claudePublished = [];
     pi = piHarness({
-      env: { AGENT_ACTIVITY_ROOT: piRoot },
+      env: { TOKENBADGER_ACTIVITY_ROOT: piRoot },
       write: async (root, snapshot) => {
         const written = await writeSnapshot(root, snapshot);
         piPublished.push(written);
@@ -43,7 +43,7 @@ export async function syntheticSnapshots() {
         const written = await run(
           ["publish"],
           Readable.from([JSON.stringify(snapshot)]),
-          { AGENT_ACTIVITY_ROOT: claudeRoot },
+          { TOKENBADGER_ACTIVITY_ROOT: claudeRoot },
         );
         claudePublished.push(written);
       },

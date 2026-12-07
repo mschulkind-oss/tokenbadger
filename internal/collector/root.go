@@ -12,7 +12,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const RelativeRoot = ".yolo/agent-activity/v1"
+const RelativeRoot = ".yolo/tokenbadger/v1"
 const MaxRoots = 32
 
 // Root is host registration metadata, never producer-supplied path metadata.
@@ -66,7 +66,7 @@ func Register(workspaces, sourceRoots []string, cwd, environmentRoot string) ([]
 	if len(workspaces)+len(sourceRoots) == 0 {
 		if environmentRoot != "" {
 			if !filepath.IsAbs(environmentRoot) {
-				return nil, errors.New("AGENT_ACTIVITY_ROOT must be absolute")
+				return nil, errors.New("TOKENBADGER_ACTIVITY_ROOT must be absolute")
 			}
 			root, err := filepath.Abs(environmentRoot)
 			if err != nil {

@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { installObserver } from "../pi/observer.ts";
-import { projectSnapshot } from "../skills/agent-activity/hooks/core.mjs";
+import { projectSnapshot } from "../skills/tokenbadger/hooks/core.mjs";
 export const AT = Date.parse("2026-10-09T05:00:00Z");
 export const SECRET = "PRIVATE_PROMPT_RESULT_COMMAND_ERROR_SENTINEL";
 // until waits for predicate to hold. The timeout only guards against a hang: no test asserts speed, and a loaded
@@ -85,7 +85,7 @@ export function piHarness({
     writes = [],
     requests = [];
   const ctx = {
-    cwd: "/synthetic/agent-activity-fixture",
+    cwd: "/synthetic/tokenbadger-fixture",
     model: { id: "synthetic-model" },
     isIdle: () => true,
     sessionManager: { getSessionId: () => "synthetic-session" },
@@ -178,7 +178,7 @@ export async function claudeHarness({
   failReads = false,
 } = {}) {
   const module = await import(
-    `../skills/agent-activity/hooks/register.mjs?test=${crypto.randomUUID()}`
+    `../skills/tokenbadger/hooks/register.mjs?test=${crypto.randomUUID()}`
   );
   const handlers = new Map(),
     writes = [],
@@ -202,7 +202,7 @@ export async function claudeHarness({
   ];
   const $ = {
     plugin: {
-      root: new URL("../skills/agent-activity", import.meta.url).pathname,
+      root: new URL("../skills/tokenbadger", import.meta.url).pathname,
     },
     env: {
       async get(key) {
@@ -219,7 +219,7 @@ export async function claudeHarness({
         return "claude-synthetic-session";
       },
       async cwd() {
-        return "/synthetic/agent-activity-fixture";
+        return "/synthetic/tokenbadger-fixture";
       },
       async model() {
         return "synthetic-claude-model";

@@ -23,6 +23,6 @@ func deployCommand(ctx context.Context, args []string, out io.Writer) error {
 	if flags.NArg() != 0 {
 		return errors.New("unexpected deploy arguments")
 	}
-	fmt.Fprintln(out, "deploying agent-activity "+buildinfo.Read().String())
+	fmt.Fprintln(out, "deploying tokenbadger "+buildinfo.Read().String())
 	return deploy.Run(ctx, options, out)
 }

@@ -153,7 +153,7 @@ func databasePath(roots []collector.Root, config bridge.SourceConfig, explicit s
 			return "", err
 		}
 		sum := sha256.Sum256([]byte(strings.Join(config.WorkspaceRoots, "\x00")))
-		path = filepath.Join(cache, "agent-activity", fmt.Sprintf("usage-%x.sqlite", sum[:12]))
+		path = filepath.Join(cache, "tokenbadger", fmt.Sprintf("usage-%x.sqlite", sum[:12]))
 		for _, root := range roots {
 			if contains(root.Workspace, path) || contains(root.Path, path) {
 				return "", errors.New("default cache overlaps registered source inventory")

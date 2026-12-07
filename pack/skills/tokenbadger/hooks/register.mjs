@@ -16,7 +16,7 @@ async function initialize($) {
     const sessionId = [...new Uint8Array(digest)]
       .map((b) => b.toString(16).padStart(2, "0"))
       .join("");
-    const previous = await $.env.get("AGENT_ACTIVITY_CLAUDE_OWNER");
+    const previous = await $.env.get("TOKENBADGER_CLAUDE_OWNER");
     if (
       previous?.endsWith(":" + sessionId) &&
       !previous.startsWith(moduleId + ":")
@@ -24,10 +24,10 @@ async function initialize($) {
       return undefined;
     const workspace = await $.session.cwd();
     const model = metadata(await $.session.model(), 160);
-    const root = await $.env.get("AGENT_ACTIVITY_ROOT");
+    const root = await $.env.get("TOKENBADGER_ACTIVITY_ROOT");
     // All downstream copies in the hook chain see this process-local owner before next is called.
     const owner = `${moduleId}:${sessionId}`;
-    await $.env.set("AGENT_ACTIVITY_CLAUDE_OWNER", owner);
+    await $.env.set("TOKENBADGER_CLAUDE_OWNER", owner);
     const activity = new Activity({
       harness: "claude",
       producerId: `claude-${crypto.randomUUID()}`,
@@ -79,7 +79,7 @@ function schedule($, c) {
               timeoutMs: 1000,
               ...(c.root === undefined
                 ? {}
-                : { env: { AGENT_ACTIVITY_ROOT: c.root } }),
+                : { env: { TOKENBADGER_ACTIVITY_ROOT: c.root } }),
             },
           );
           if (result.exitCode !== 0) report($);
@@ -96,7 +96,7 @@ function schedule($, c) {
 function report($) {
   // Only a fixed diagnostic, never an OS message, payload, path, or helper stderr.
   try {
-    $.ui.log("agent-activity: observer-unavailable", { to: "debug" });
+    $.ui.log("tokenbadger: observer-unavailable", { to: "debug" });
   } catch {}
 }
 async function before($, event, e) {
@@ -152,8 +152,8 @@ async function after($, event, e) {
     if (c && event === "session.end") {
       // End is bounded by the engine. This drain may be cut by its short end budget.
       while (c.pending) await c.pending;
-      if ((await $.env.get("AGENT_ACTIVITY_CLAUDE_OWNER")) === c.owner)
-        await $.env.set("AGENT_ACTIVITY_CLAUDE_OWNER", undefined);
+      if ((await $.env.get("TOKENBADGER_CLAUDE_OWNER")) === c.owner)
+        await $.env.set("TOKENBADGER_CLAUDE_OWNER", undefined);
       current = undefined;
     }
   } catch {

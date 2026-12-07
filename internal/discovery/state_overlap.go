@@ -72,7 +72,7 @@ func StateOverlapsSourcesCached(roots []collector.Root, path string) bool {
 			if part == ".claude" || part == ".pi" {
 				return true
 			}
-			if part == ".yolo" && i+1 < len(parts) && (parts[i+1] == "home" || parts[i+1] == "agent-activity") {
+			if part == ".yolo" && i+1 < len(parts) && (parts[i+1] == "home" || parts[i+1] == "tokenbadger") {
 				return true
 			}
 		}

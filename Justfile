@@ -3,10 +3,14 @@
 default:
     @just --list
 
-# Build release binary into .yolo/durable/tokenbadger with trimpath and Git stamping
+# Build release binary into .yolo/durable/tokenbadger (including embedded frontend assets)
 build:
     #!/usr/bin/env bash
     set -euo pipefail
+    if [ ! -d frontend/node_modules ]; then
+        npm --prefix frontend ci --no-audit --no-fund
+    fi
+    npm --prefix frontend run build
     mkdir -p .yolo/durable
     rm -f .yolo/durable/usage
     VERSION="$(git describe --tags --always --dirty 2>/dev/null || echo unknown)"
@@ -148,10 +152,6 @@ lint-ci:
 # Run Go test suite (-p 1 avoids SQLite IO contention across ledger/usage packages)
 test *args:
     go test -p 1 ./cmd/... ./internal/... ./web/... {{args}}
-
-# Build the React activity/ledger frontend into web/dist
-activity-web-sync:
-    npm --prefix frontend run build
 
 # Run frontend lint, typecheck, and vitest suite
 test-frontend:
