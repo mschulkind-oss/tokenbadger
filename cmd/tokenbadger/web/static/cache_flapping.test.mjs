@@ -220,3 +220,54 @@ test('a multi-tag scope prints one flapping lead per tag and no blended ratio', 
   assert.match(textOf(rows[0]), /1\/10 multi-provider · 10\.0%/);
   assert.match(textOf(rows[1]), /0\/0 multi-provider · unknown \(no_sessions_in_window\)/);
 });
+
+test('S11 failover traps and S13 compaction prefix breaks render distinctly from flapping', () => {
+  const doc = fakeDocument();
+  const p = payload({
+    flapping: flapping({
+      failover_traps: [
+        {
+          type: 'failover_trap',
+          key: 'tokstats|cloudflare|m',
+          time: '2026-10-15T09:00:00Z',
+          session_key: '0123456789abcdef01234567',
+          provider: 'cloudflare',
+          model: 'deepseek-v3',
+          grain: 'tokstats',
+          ttft_ms: 92000,
+          decode_ms: 1400,
+          stall_count: 2,
+          multi_provider_session: true,
+          text: 'cloudflare failover queue-stall',
+        },
+      ],
+    }),
+    compaction_prefix_breaks: [
+      {
+        session_key: 'fedcba9876543210fedcba98',
+        time: '2026-10-15T09:10:00Z',
+        provider: 'anthropic',
+        model: 'claude-sonnet',
+        grain: 'sdk',
+        classification: 'architectural_prefix_break',
+        cold_prefill_tokens: 150000,
+        prior_cached_tokens: 120000,
+        latency_cost_ms: 8500,
+      },
+    ],
+  });
+  const card = CacheView.renderFlapping(doc, p, options(doc));
+  const text = textOf(card);
+  assert.match(text, /failover queue-stall traps \(TTFT >60s — distinct from provider cache invalidation\)/);
+  assert.match(text, /92000 ms/);
+  assert.match(text, /1400 ms/);
+  assert.match(text, /2 · multi-provider/);
+  assert.match(text, /compaction prefix breaks \(architectural prefix break — distinct from provider flapping\)/);
+  assert.match(text, /architectural_prefix_break/);
+  assert.match(text, /150,000/);
+  assert.match(text, /8500 ms/);
+  const trapRow = findByClass(card, 'cache-failover-row')[0];
+  assert.equal(trapRow.attributes['data-failover-grain'], 'tokstats');
+  const compRow = findByClass(card, 'cache-compaction-row')[0];
+  assert.equal(compRow.attributes['data-compaction-classification'], 'architectural_prefix_break');
+});

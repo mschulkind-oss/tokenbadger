@@ -225,3 +225,62 @@ test('an empty list is one line, not zero rows', () => {
   assert.equal(findByClass(container, 'session-row').length, 0);
   assert.equal(findByClass(container, 'session-empty')[0].textContent, SessionView.LIST_EMPTY);
 });
+
+test('S11 TTFT queue-vs-decode vitals and S13 compaction cold-prefill warnings render with zero transcript content', () => {
+  const o = opts();
+  const container = o.document.createElement('div');
+  const p = detailPayload();
+  p.queue_stalls = 1;
+  p.compaction_prefix_breaks = [{
+    session_key: KEY,
+    time: '2026-10-15T09:05:00Z',
+    provider: 'anthropic',
+    model: 'claude-sonnet',
+    grain: 'tokstats',
+    classification: 'architectural_prefix_break',
+    cold_prefill_tokens: 140000,
+    prior_cached_tokens: 100000,
+    latency_cost_ms: 8200,
+  }];
+  p.requests = [
+    {
+      time: '2026-10-15T09:00:00Z',
+      model: 'deepseek-floor',
+      provider: 'cloudflare',
+      tokens: 1000,
+      cache_read: 500,
+      completed_ms: 93500,
+      ttft_ms: 92000,
+      decode_ms: 1500,
+      decode_rate_tok_s: 42.5,
+      queue_stall: true,
+      grain: 'tokstats',
+    },
+    {
+      time: '2026-10-15T09:05:00Z',
+      model: 'claude-sonnet',
+      provider: 'anthropic',
+      tokens: 140000,
+      cache_read: 0,
+      completed_ms: 10200,
+      ttft_ms: 8200,
+      decode_ms: 2000,
+      decode_rate_tok_s: 60.0,
+      grain: 'tokstats',
+      compaction_prefix_break: true,
+      compaction_classification: 'architectural_prefix_break',
+      cold_prefill_tokens: 140000,
+      compaction_latency_cost_ms: 8200,
+    },
+  ];
+  SessionView.renderDetail(container, p, o);
+  const text = textOf(container);
+  assert.match(text, /1 queue stall\(s\) \(TTFT >60s\)/);
+  assert.match(text, /1 compaction cold-prefill warning\(s\) \(architectural_prefix_break\)/);
+  assert.match(text, /TTFT 92000 ms \[queue stall\] · decode 1500 ms \(42\.5 tok\/s\)/);
+  assert.match(text, /compaction cold prefill: 140,000 tok \(architectural_prefix_break, \+8200 ms\)/);
+  assert.doesNotMatch(text, /prompt|response|transcript|\/home\//i);
+  const rows = findByClass(container, 'session-request-row');
+  assert.equal(rows[0].attributes['data-queue-stall'], 'true');
+  assert.equal(rows[1].attributes['data-compaction-break'], 'true');
+});

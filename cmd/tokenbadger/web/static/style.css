@@ -2230,3 +2230,18 @@ a.nav-tab.active:visited {
 .session-request-row td, .session-lane-row td, .session-run-row td { vertical-align: top; }
 .session-lane-group { margin-top: 0.6rem; padding-top: 0.4rem; border-top: 1px dashed var(--border-color); }
 .session-provenance { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; margin-top: 0.5rem; }
+
+/* S11-S14 widgets across Brief, Models, Cache, and Session detail. */
+.brief-event-badge { display: inline-block; font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; padding: 1px 6px; border-radius: 4px; background: var(--bg-tertiary); color: var(--text-secondary); margin-right: 6px; }
+.brief-event-queue_stall .brief-event-badge, .brief-event-quota_oscillation .brief-event-badge { color: var(--accent-amber); }
+.brief-event-compaction_prefix_break .brief-event-badge, .brief-event-peak_schedule_exposure .brief-event-badge { color: var(--accent-blue); }
+.models-counterfactual, .models-endpoint-health { margin-top: 0.75rem; padding-top: 0.6rem; border-top: 1px dashed var(--border-color); }
+.models-cf-bar, .models-health-bar { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.4rem; }
+.models-cf-toggle, .models-health-toggle { background: var(--bg-tertiary); color: var(--text-primary); border: 1px solid var(--border-color); border-radius: var(--radius-xs); padding: 3px 10px; font-size: 0.8rem; cursor: pointer; }
+.models-cf-toggle[aria-pressed="true"], .models-health-toggle[aria-pressed="true"] { border-color: var(--accent-blue); }
+.models-cf-select { background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-color); border-radius: var(--radius-xs); padding: 3px 8px; font-size: 0.8rem; }
+.models-schedule-badge { background: var(--bg-tertiary); color: var(--text-secondary); border: 1px solid var(--border-color); border-radius: 999px; padding: 2px 8px; font-size: 0.72rem; cursor: pointer; }
+.models-schedule-trap { color: var(--accent-amber); border-color: var(--accent-amber); }
+.models-schedule-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 0.4rem; }
+.cache-failover-traps, .cache-compaction-breaks { margin-top: 0.75rem; padding-top: 0.6rem; border-top: 1px dashed var(--border-color); }
+.session-vitals-warning { margin: 0.4rem 0; padding: 0.4rem 0.6rem; border-left: 3px solid var(--accent-amber); background: var(--bg-tertiary); font-size: 0.82rem; color: var(--text-primary); }

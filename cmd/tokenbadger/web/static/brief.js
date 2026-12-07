@@ -19,9 +19,25 @@
   const TYPE_RANK = {
     cost_anomaly: 0,
     cache_drop: 1,
-    new_provider_first_seen: 2,
-    multi_provider_session: 3,
-    tag_created: 4,
+    queue_stall: 2,
+    quota_oscillation: 3,
+    new_provider_first_seen: 4,
+    multi_provider_session: 5,
+    tag_created: 6,
+    compaction_prefix_break: 7,
+    peak_schedule_exposure: 8,
+  };
+
+  const EVENT_LABELS = {
+    cost_anomaly: 'cost anomaly',
+    cache_drop: 'cache drop',
+    queue_stall: 'queue stall',
+    quota_oscillation: 'quota oscillation',
+    new_provider_first_seen: 'new provider',
+    multi_provider_session: 'multi-provider',
+    tag_created: 'tag',
+    compaction_prefix_break: 'compaction cold prefill',
+    peak_schedule_exposure: 'peak schedule',
   };
 
   const QUIET_LINE = 'Nothing unusual in this window.';
@@ -41,7 +57,38 @@
   function magnitude(ev) {
     if (ev && ev.multiple !== undefined && ev.multiple !== null) return Number(ev.multiple);
     if (ev && ev.drop_points !== undefined && ev.drop_points !== null) return Number(ev.drop_points);
+    if (ev && ev.ttft_ms !== undefined && ev.ttft_ms !== null) return Number(ev.ttft_ms);
+    if (ev && ev.oscillation_count !== undefined && ev.oscillation_count !== null) return Number(ev.oscillation_count);
+    if (ev && ev.cold_prefill_tokens !== undefined && ev.cold_prefill_tokens !== null) return Number(ev.cold_prefill_tokens);
+    if (ev && ev.peak_share_pct !== undefined && ev.peak_share_pct !== null) return Number(ev.peak_share_pct);
     return 0;
+  }
+
+  function eventHoverTitle(ev) {
+    if (!ev) return '';
+    const parts = [];
+    if (ev.source) parts.push('source: ' + ev.source);
+    if (ev.grain) parts.push('grain: ' + ev.grain);
+    if (ev.ttft_ms !== undefined && ev.ttft_ms !== null) {
+      parts.push('TTFT ' + Number(ev.ttft_ms).toFixed(0) + 'ms');
+      if (ev.decode_ms !== undefined && ev.decode_ms !== null) {
+        parts.push('decode ' + Number(ev.decode_ms).toFixed(0) + 'ms');
+      }
+    }
+    if (ev.cold_prefill_tokens !== undefined && ev.cold_prefill_tokens !== null) {
+      parts.push('cold prefill ' + Number(ev.cold_prefill_tokens).toLocaleString('en-US') + ' tok');
+      if (ev.classification) parts.push(ev.classification);
+    }
+    if (ev.peak_share_pct !== undefined && ev.peak_share_pct !== null) {
+      parts.push('peak share ' + Number(ev.peak_share_pct).toFixed(1) + '%');
+    }
+    if (ev.oscillation_count !== undefined && ev.oscillation_count !== null) {
+      parts.push('oscillations ' + ev.oscillation_count);
+      if (ev.hysteresis_secs !== undefined && ev.hysteresis_secs !== null) {
+        parts.push('hysteresis ' + Number(ev.hysteresis_secs).toFixed(0) + 's');
+      }
+    }
+    return parts.join(' · ');
   }
 
   // orderedEvents is the feed's order: type rank, then newest first, then
@@ -82,11 +129,13 @@
     const rows = orderedEvents(p.events).map(function (ev) {
       return {
         type: ev.type,
+        label: EVENT_LABELS[ev.type] || ev.type,
         time: ev.time,
         dayPrecision: !!ev.day_precision,
         text: ev.text,
         href: hrefFor(ev.link, UrlState),
         source: ev.source,
+        title: eventHoverTitle(ev),
       };
     });
     const out = { rows: rows, quiet: false, omitted: '' };
@@ -298,7 +347,10 @@
       const list = el(doc, 'ul', 'brief-feed');
       feed.rows.forEach(function (row) {
         const item = el(doc, 'li', 'brief-event brief-event-' + row.type);
+        item.setAttribute('data-event-type', row.type);
+        if (row.title) item.title = row.title;
         item.appendChild(el(doc, 'time', 'brief-event-time', row.dayPrecision ? row.time : String(row.time).slice(11, 16)));
+        item.appendChild(el(doc, 'span', 'brief-event-badge', row.label));
         item.appendChild(el(doc, 'span', 'brief-event-text', row.text));
         item.appendChild(el(doc, 'span', 'brief-event-source', row.source));
         const link = el(doc, 'a', 'brief-event-link', 'open');

@@ -71,3 +71,43 @@ test('every row link is the canonical encoding of the page window', () => {
   assert.equal(parsed.scope.since, '2026-10-11T16:00:00Z');
   assert.equal(parsed.scope.as_of, '2026-10-12T00:00:00Z');
 });
+
+test('S11-S14 events rank in order and render deep links to owning surfaces', () => {
+  const events = [
+    {
+      type: 'peak_schedule_exposure', key: 'deepseek|schedule', time: '2026-10-11T23:00:00Z',
+      source: 'observations_schedule', provider: 'deepseek', peak_share_pct: 50,
+      text: 'deepseek: 2 of 4 requests (50%) fell in UTC weekday peak.',
+      link: '#/models?range=custom&' + WINDOW,
+    },
+    {
+      type: 'compaction_prefix_break', key: 'sess-hash-1', time: '2026-10-11T22:00:00Z',
+      source: 'observations_compaction', session_key: '0123456789abcdef01234567',
+      classification: 'architectural_prefix_break', cold_prefill_tokens: 150000,
+      text: 'Compaction cold prefill: 150,000 tokens.',
+      link: '#/sessions/0123456789abcdef01234567?range=custom&' + WINDOW,
+    },
+    {
+      type: 'quota_oscillation', key: 'claude-max|5h', time: '2026-10-11T21:00:00Z',
+      source: 'quota_sentinels', plan: 'claude-max', window: '5h',
+      oscillation_count: 2, hysteresis_secs: 180,
+      text: 'claude-max (5h) quota oscillation: 2 transient unreset(s).',
+      link: '#/brief?range=custom&' + WINDOW,
+    },
+    {
+      type: 'queue_stall', key: 'tokstats|cf|m', time: '2026-10-11T20:00:00Z',
+      source: 'timing_observations', grain: 'tokstats', ttft_ms: 92000, decode_ms: 1500,
+      text: 'cloudflare (m, grain=tokstats) queue stall: TTFT 92s (>60s).',
+      link: '#/cache?range=custom&' + WINDOW,
+    },
+  ];
+  const feed = BriefView.feedRows(payload(events), UrlState);
+  assert.deepEqual(feed.rows.map(function (r) { return r.type; }),
+    ['queue_stall', 'quota_oscillation', 'compaction_prefix_break', 'peak_schedule_exposure']);
+  assert.match(feed.rows[0].href, /^#\/cache\?/);
+  assert.match(feed.rows[1].href, /^#\/brief\?/);
+  assert.match(feed.rows[2].href, /^#\/sessions\/0123456789abcdef01234567\?/);
+  assert.match(feed.rows[3].href, /^#\/models\?/);
+  assert.match(feed.rows[0].title, /grain: tokstats/);
+  assert.match(feed.rows[2].title, /architectural_prefix_break/);
+});

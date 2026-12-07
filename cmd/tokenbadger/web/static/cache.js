@@ -476,6 +476,8 @@
       firstSeen: f.first_seen || [],
       coldHeavy: f.cold_heavy || { rows: [] },
       perTag: f.per_tag || [],
+      failoverTraps: f.failover_traps || [],
+      compactionPrefixBreaks: (payload && payload.compaction_prefix_breaks) || [],
       impactClaimable: !!f.impact_claimable,
       impactReason: f.impact_reason || '',
       candidatesNote: f.candidates_note || '',
@@ -622,6 +624,91 @@
     if (cold.tokens_unknown) counts.push(cold.tokens_unknown + ' session(s) with unknown tokens (not ranked)');
     if (cold.rows_without_session) counts.push(cold.rows_without_session + ' row(s) without a session key (excluded)');
     if (counts.length) section.appendChild(el(doc, 'p', 'cache-note', counts.join(' · ')));
+
+    if (model.failoverTraps.length) {
+      const trapWrap = el(doc, 'div', 'cache-failover-traps');
+      trapWrap.setAttribute('data-cache-failover-traps', '');
+      trapWrap.appendChild(el(doc, 'p', 'cache-note',
+        'failover queue-stall traps (TTFT >60s — distinct from provider cache invalidation)'));
+      const table = el(doc, 'table', 'data-table interactive cache-failover-table');
+      const thead = el(doc, 'thead');
+      const hrow = el(doc, 'tr');
+      ['Provider', 'Model', 'Grain', 'TTFT', 'Decode', 'Stalls', 'Session'].forEach(function (label) {
+        hrow.appendChild(el(doc, 'th', '', label));
+      });
+      thead.appendChild(hrow);
+      table.appendChild(thead);
+      const tbody = el(doc, 'tbody');
+      model.failoverTraps.forEach(function (trap) {
+        const tr = el(doc, 'tr', 'cache-failover-row');
+        tr.setAttribute('data-failover-grain', trap.grain || UNKNOWN);
+        tr.title = trap.text || '';
+        tr.appendChild(el(doc, 'td', '', trap.provider || UNKNOWN));
+        tr.appendChild(el(doc, 'td', '', trap.model || UNKNOWN));
+        tr.appendChild(el(doc, 'td', '', trap.grain || UNKNOWN));
+        tr.appendChild(el(doc, 'td', '', isNull(trap.ttft_ms) ? UNKNOWN : Number(trap.ttft_ms).toFixed(0) + ' ms'));
+        tr.appendChild(el(doc, 'td', '', isNull(trap.decode_ms) ? NA : Number(trap.decode_ms).toFixed(0) + ' ms'));
+        tr.appendChild(el(doc, 'td', '', countText(trap.stall_count) + (trap.multi_provider_session ? ' · multi-provider' : '')));
+        const sCell = el(doc, 'td');
+        if (trap.session_key) {
+          const link = el(doc, 'a', 'cache-session-link', trap.session_key);
+          link.href = (o.UrlState && o.scope)
+            ? o.UrlState.encodeScope('sessions/' + trap.session_key, o.scope)
+            : '#/sessions/' + trap.session_key;
+          sCell.appendChild(link);
+        } else {
+          sCell.textContent = UNKNOWN;
+        }
+        tr.appendChild(sCell);
+        tbody.appendChild(tr);
+      });
+      table.appendChild(tbody);
+      trapWrap.appendChild(table);
+      section.appendChild(trapWrap);
+    }
+
+    if (model.compactionPrefixBreaks.length) {
+      const compWrap = el(doc, 'div', 'cache-compaction-breaks');
+      compWrap.setAttribute('data-cache-compaction-breaks', '');
+      compWrap.appendChild(el(doc, 'p', 'cache-note',
+        'compaction prefix breaks (architectural prefix break — distinct from provider flapping)'));
+      const table = el(doc, 'table', 'data-table interactive cache-compaction-table');
+      const thead = el(doc, 'thead');
+      const hrow = el(doc, 'tr');
+      ['Time', 'Provider', 'Model', 'Grain', 'Classification', 'Cold prefill', 'Prior cached', 'Latency cost', 'Session'].forEach(function (label) {
+        hrow.appendChild(el(doc, 'th', '', label));
+      });
+      thead.appendChild(hrow);
+      table.appendChild(thead);
+      const tbody = el(doc, 'tbody');
+      model.compactionPrefixBreaks.forEach(function (ev) {
+        const tr = el(doc, 'tr', 'cache-compaction-row');
+        tr.setAttribute('data-compaction-classification', ev.classification || 'architectural_prefix_break');
+        tr.appendChild(el(doc, 'td', '', ev.time || UNKNOWN));
+        tr.appendChild(el(doc, 'td', '', ev.provider || UNKNOWN));
+        tr.appendChild(el(doc, 'td', '', ev.model || UNKNOWN));
+        tr.appendChild(el(doc, 'td', '', ev.grain || UNKNOWN));
+        tr.appendChild(el(doc, 'td', '', ev.classification || 'architectural_prefix_break'));
+        tr.appendChild(el(doc, 'td', '', countText(ev.cold_prefill_tokens)));
+        tr.appendChild(el(doc, 'td', '', countText(ev.prior_cached_tokens)));
+        tr.appendChild(el(doc, 'td', '', isNull(ev.latency_cost_ms) ? NA : Number(ev.latency_cost_ms).toFixed(0) + ' ms'));
+        const sCell = el(doc, 'td');
+        if (ev.session_key) {
+          const link = el(doc, 'a', 'cache-session-link', ev.session_key);
+          link.href = (o.UrlState && o.scope)
+            ? o.UrlState.encodeScope('sessions/' + ev.session_key, o.scope)
+            : (ev.link || '#/sessions/' + ev.session_key);
+          sCell.appendChild(link);
+        } else {
+          sCell.textContent = UNKNOWN;
+        }
+        tr.appendChild(sCell);
+        tbody.appendChild(tr);
+      });
+      table.appendChild(tbody);
+      compWrap.appendChild(table);
+      section.appendChild(compWrap);
+    }
 
     // The tier-2 note is the payload's static sentence, absent only when an
     // impact claim is actually claimable (nothing in R4 sets that).

@@ -7,6 +7,7 @@ package main
 // cache's scan seam exactly as costs_web_test.go does.
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +21,7 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/localfixture"
 	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
+	"github.com/mschulkind-oss/tokenbadger/internal/quota"
 )
 
 func briefMux(t *testing.T, res local.Result, tagsPath, generationsPath string, subs []pricing.Subscription) *http.ServeMux {
@@ -217,5 +219,78 @@ func TestBriefNoSecrets(t *testing.T) {
 		if len(s.Key) != 24 {
 			t.Fatalf("session key = %q, want a 24-char hash", s.Key)
 		}
+	}
+}
+
+func TestBriefQuotaOscillationParity(t *testing.T) {
+	res, subs := briefFixtureResult(), []pricing.Subscription{localfixture.Subscription()}
+	durableDir := t.TempDir()
+	tagsPath := writeTagFixture(t)
+	gensPath := filepath.Join(durableDir, "openrouter_generations.jsonl")
+	if err := os.WriteFile(gensPath, []byte(""), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := quota.ContinuitySentinelEvent{
+		Plan:             "claude-max",
+		Window:           "5h",
+		Kind:             quota.SentinelKindUnreset,
+		PrePercent:       42,
+		TransientPercent: 0,
+		RecoveredPercent: 43,
+		FirstSeenAt:      time.Date(2026, 10, 12, 5, 0, 0, 0, time.UTC),
+		DetectedAt:       time.Date(2026, 10, 12, 5, 3, 0, 0, time.UTC),
+		HysteresisSecs:   180,
+	}
+	raw, err := json.Marshal(sentinel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(durableDir, quota.ContinuitySentinelsFilename), append(raw, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mux := briefMux(t, res, tagsPath, gensPath, subs)
+	_, webEnv := getBrief(t, mux, "/api/v1/brief?since=2026-10-12T00:00:00Z&as_of=2026-10-12T08:00:00Z")
+
+	oldScan, oldSubs, oldPaths := briefScan, briefSubscriptions, briefPaths
+	t.Cleanup(func() {
+		briefScan, briefSubscriptions, briefPaths = oldScan, oldSubs, oldPaths
+	})
+	briefScan = func(local.Options) local.Result { return res }
+	briefSubscriptions = func() []pricing.Subscription { return subs }
+	briefPaths = func() (string, string) { return tagsPath, gensPath }
+
+	var cliOut, cliDiag bytes.Buffer
+	code := runBrief([]string{
+		"--since", "2026-10-12T00:00:00Z",
+		"--as-of", "2026-10-12T08:00:00Z",
+		"--format", "json",
+	}, &cliOut, &cliDiag)
+	if code != 0 {
+		t.Fatalf("runBrief code = %d, diag = %s", code, cliDiag.String())
+	}
+	var cliEnv struct {
+		Data derive.BriefPayload `json:"data"`
+	}
+	if err := json.Unmarshal(cliOut.Bytes(), &cliEnv); err != nil {
+		t.Fatal(err)
+	}
+
+	findOsc := func(evs []derive.BriefEvent) []derive.BriefEvent {
+		var out []derive.BriefEvent
+		for _, e := range evs {
+			if e.Type == derive.EventQuotaOscillation {
+				out = append(out, e)
+			}
+		}
+		return out
+	}
+	webOsc := findOsc(webEnv.Data.Events)
+	cliOsc := findOsc(cliEnv.Data.Events)
+	if len(webOsc) != 1 || len(cliOsc) != 1 {
+		t.Fatalf("quota_oscillation count web=%d cli=%d, want 1 each", len(webOsc), len(cliOsc))
+	}
+	if webOsc[0].Plan != "claude-max" || webOsc[0].Text != cliOsc[0].Text || webOsc[0].Link != cliOsc[0].Link {
+		t.Fatalf("web vs cli mismatch: web=%+v cli=%+v", webOsc[0], cliOsc[0])
 	}
 }

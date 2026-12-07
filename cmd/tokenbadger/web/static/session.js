@@ -249,6 +249,14 @@
         completed_ms: isNull(row.completed_ms) ? null : Number(row.completed_ms),
         grain: grain,
         timing_na_reason: row.timing_na_reason || '',
+        ttft_ms: isNull(row.ttft_ms) ? null : Number(row.ttft_ms),
+        decode_ms: isNull(row.decode_ms) ? null : Number(row.decode_ms),
+        decode_rate_tok_s: isNull(row.decode_rate_tok_s) ? null : Number(row.decode_rate_tok_s),
+        queue_stall: !!row.queue_stall,
+        compaction_prefix_break: !!row.compaction_prefix_break,
+        compaction_classification: row.compaction_classification || '',
+        cold_prefill_tokens: isNull(row.cold_prefill_tokens) ? null : Number(row.cold_prefill_tokens),
+        compaction_latency_cost_ms: isNull(row.compaction_latency_cost_ms) ? null : Number(row.compaction_latency_cost_ms),
         text_time: row.time || UNKNOWN,
         text_model: row.model || UNKNOWN,
         text_provider: row.provider || UNKNOWN,
@@ -257,6 +265,22 @@
         text_timing: isNull(row.completed_ms)
           ? 'timing n/a (' + (row.timing_na_reason || UNKNOWN) + ')'
           : Number(row.completed_ms).toFixed(0) + ' ms',
+        text_vitals: (isNull(row.ttft_ms) && isNull(row.decode_ms))
+          ? 'vitals n/a (' + (row.timing_na_reason || grain) + ')'
+          : 'TTFT ' + (isNull(row.ttft_ms) ? UNKNOWN : Number(row.ttft_ms).toFixed(0) + ' ms') +
+            (row.queue_stall ? ' [queue stall]' : '') +
+            ' · decode ' + (isNull(row.decode_ms) ? UNKNOWN : Number(row.decode_ms).toFixed(0) + ' ms') +
+            (isNull(row.decode_rate_tok_s) ? '' : ' (' + Number(row.decode_rate_tok_s).toFixed(1) + ' tok/s)'),
+        text_warning: (function () {
+          const w = [];
+          if (row.queue_stall) w.push('queue stall (TTFT >60s)');
+          if (row.compaction_prefix_break) {
+            w.push('compaction cold prefill: ' + countText(row.cold_prefill_tokens) + ' tok (' +
+              (row.compaction_classification || 'architectural_prefix_break') +
+              (isNull(row.compaction_latency_cost_ms) ? '' : ', +' + Number(row.compaction_latency_cost_ms).toFixed(0) + ' ms') + ')');
+          }
+          return w.length ? w.join(' · ') : '—';
+        })(),
       });
     });
     return order.map(function (grain) { return { grain: grain, rows: groups[grain] }; });
@@ -354,6 +378,18 @@
     const timeline = el(doc, 'section', 'session-timeline');
     timeline.setAttribute('data-session-timeline', '');
     timeline.appendChild(el(doc, 'h3', 'session-section-title', 'Requests'));
+    const breaks = p.compaction_prefix_breaks || [];
+    if (p.queue_stalls > 0 || breaks.length) {
+      const notes = [];
+      if (p.queue_stalls > 0) notes.push(p.queue_stalls + ' queue stall(s) (TTFT >60s)');
+      if (breaks.length) {
+        notes.push(breaks.length + ' compaction cold-prefill warning(s) (' +
+          (breaks[0].classification || 'architectural_prefix_break') + ')');
+      }
+      const warn = el(doc, 'p', 'session-vitals-warning', notes.join(' · '));
+      warn.setAttribute('data-session-vitals-warning', '');
+      timeline.appendChild(warn);
+    }
     if (!groups.length) {
       timeline.appendChild(el(doc, 'p', 'session-empty', TIMELINE_EMPTY));
     } else {
@@ -364,7 +400,7 @@
         const table = el(doc, 'table', 'data-table session-requests');
         const thead = el(doc, 'thead');
         const hrow = el(doc, 'tr');
-        ['Time', 'Model', 'Provider', 'Tokens', 'Cache read', 'Completed'].forEach(function (label) {
+        ['Time', 'Model', 'Provider', 'Tokens', 'Cache read', 'Completed', 'TTFT / Decode', 'Warnings'].forEach(function (label) {
           hrow.appendChild(el(doc, 'th', '', label));
         });
         thead.appendChild(hrow);
@@ -372,7 +408,9 @@
         const tbody = el(doc, 'tbody');
         group.rows.forEach(function (row) {
           const tr = el(doc, 'tr', 'session-request-row');
-          [row.text_time, row.text_model, row.text_provider, row.text_tokens, row.text_cache, row.text_timing].forEach(function (v) {
+          if (row.queue_stall) tr.setAttribute('data-queue-stall', 'true');
+          if (row.compaction_prefix_break) tr.setAttribute('data-compaction-break', 'true');
+          [row.text_time, row.text_model, row.text_provider, row.text_tokens, row.text_cache, row.text_timing, row.text_vitals, row.text_warning].forEach(function (v) {
             tr.appendChild(el(doc, 'td', '', v));
           });
           tbody.appendChild(tr);

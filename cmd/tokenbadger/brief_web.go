@@ -7,6 +7,7 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
 	"github.com/mschulkind-oss/tokenbadger/internal/provider"
+	"github.com/mschulkind-oss/tokenbadger/internal/quota"
 	"github.com/mschulkind-oss/tokenbadger/internal/serve"
 	"github.com/mschulkind-oss/tokenbadger/internal/tags"
 	"github.com/mschulkind-oss/tokenbadger/internal/uistate"
@@ -137,6 +139,26 @@ func buildBrief(res local.Result, scope uistate.Scope, since, asOf time.Time, ca
 	if generationsPath != "" {
 		inputs.GenerationsPath = generationsPath
 		inputs.Generations = generationDays(provider.ReadGenerationsLog(generationsPath))
+		if sentinels, err := quota.ReadContinuitySentinels(filepath.Dir(generationsPath)); err != nil {
+			warnings = append(warnings, serve.Warning{Code: "quota_sentinels_unreadable", Source: "quota", Count: 1})
+			partial = true
+		} else {
+			for _, s := range sentinels {
+				if s == nil {
+					continue
+				}
+				inputs.QuotaSentinels = append(inputs.QuotaSentinels, derive.QuotaSentinelRef{
+					Plan:             s.Plan,
+					Window:           s.Window,
+					Kind:             s.Kind,
+					PrePercent:       s.PrePercent,
+					TransientPercent: s.TransientPercent,
+					RecoveredPercent: s.RecoveredPercent,
+					DetectedAt:       s.DetectedAt,
+					HysteresisSecs:   s.HysteresisSecs,
+				})
+			}
+		}
 	}
 
 	brief := derive.Brief(res, derive.Filter{

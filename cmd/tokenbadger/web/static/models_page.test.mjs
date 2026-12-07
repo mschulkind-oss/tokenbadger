@@ -166,3 +166,108 @@ test('the token-share note says the whole share is unknown, and no share is prin
   assert.match(text, /token share unknown: 1 rows lack token fields \(no share shown for any model\)/);
   assert.doesNotMatch(text, /rows with unknown tokens excluded from token share/);
 });
+
+test('S12 counterfactual picker/toggle, S11 endpoint health, and S12 peak-schedule badges render with PE provenance', () => {
+  const explainPanel = { textContent: '', children: [], appendChild(c) { this.children.push(c); } };
+  const doc = fakeDocument();
+  doc.getElementById = function (id) { return id === 'models-explain-panel' ? explainPanel : null; };
+  const container = doc.createElement('div');
+  const p = payload();
+  p.counterfactuals = {
+    baseline_card: 'streamlake-floor@2026-10-21',
+    parity_cache_hit_rate: 0.8,
+    parity_basis: 'observed_cache_hit_rate',
+    candidates: [
+      {
+        card_version: 'kilo@2026-10-21',
+        route: 'kilo',
+        total_cost_usd: 1.5,
+        active_cost_usd: 1.2,
+        cache_cost_usd: 0.3,
+        blended_per_m_usd: 0.75,
+        active_vs_baseline_pct: 20.0,
+      },
+      {
+        card_version: 'missing-cache@2026-10-21',
+        route: 'missing',
+        null_reason: 'rate_unknown',
+        unpriced_fields: ['cache_read'],
+      },
+    ],
+  };
+  p.endpoint_health = {
+    grain: 'tokstats',
+    rows: [
+      {
+        model_family: 'deepseek-floor',
+        provider: 'cloudflare',
+        grain: 'tokstats',
+        n: 12,
+        n_timed: 12,
+        uptime_pct: 95.0,
+        queue_stall_count: 2,
+        queue_stall_pct: 16.7,
+        ttft_p50_ms: 450,
+        ttft_p90_ms: 72000,
+        baseline_tok_s: 55.0,
+        deep_context_tok_s: 22.0,
+        decode_ratio: 0.4,
+        decode_degraded: true,
+        insufficient_n: false,
+      },
+      {
+        model_family: 'deepseek-floor',
+        provider: 'streamlake',
+        grain: 'tokstats',
+        n: 2,
+        n_timed: 0,
+        insufficient_n: true,
+      },
+    ],
+  };
+  p.providers.rows[0].peak_schedule = {
+    provider: 'StreamLake',
+    has_windowed_schedule: true,
+    exposed: true,
+    total_timestamps: 10,
+    peak_count: 4,
+    peak_share_pct: 40.0,
+    rule: { description: 'UTC weekday peak (01:00-04:00, 06:00-10:00 UTC)' },
+  };
+
+  ModelsView.render(container, p, options(doc));
+  const text = textOf(container);
+  // Counterfactual picker/toggle rendered inside ledger card.
+  assert.match(text, /Counterfactual reprice/);
+  assert.match(text, /kilo@2026-10-21/);
+  assert.match(text, /parity cache hit 80\.0%/);
+  // Switching candidate to rate_unknown shows unknown, never $0.00.
+  const select = findByClass(container, 'models-cf-select')[0];
+  select.value = 'missing-cache@2026-10-21';
+  select.listeners.change[0]();
+  assert.match(textOf(container), /unknown \(rate_unknown\)/);
+  assert.doesNotMatch(textOf(findByClass(container, 'models-cf-body')[0]), /\$0\.00/);
+
+  // Toggle collapses counterfactual body.
+  const cfToggle = findByClass(container, 'models-cf-toggle')[0];
+  cfToggle.listeners.click[0]();
+  assert.equal(cfToggle.attributes['aria-pressed'], 'false');
+
+  // Peak-schedule trap badge with PE hover and click provenance.
+  const badge = findByClass(container, 'models-schedule-badge')[0];
+  assert.match(badge.textContent, /peak trap · 40\.0% \(4\/10\)/);
+  assert.match(badge.title, /UTC weekday peak/);
+  badge.listeners.click[0]();
+  assert.equal(explainPanel.children.length, 1);
+
+  // Endpoint health breakdown: single grain, queue stalls separated from decode, untimed row says timing n/a (tokstats).
+  assert.match(text, /grain tokstats · one grain, never pooled/);
+  assert.match(text, /2 \(16\.7%\)/);
+  assert.match(text, /55\.0 → 22\.0 tok\/s/);
+  assert.match(text, /decode degraded/);
+  assert.match(text, /timing n\/a \(tokstats\)/);
+  const healthRow = findByClass(container, 'models-health-row')[0];
+  assert.match(healthRow.title, /grain=tokstats/);
+  healthRow.listeners.click[0]();
+  assert.equal(explainPanel.children.length, 2);
+});

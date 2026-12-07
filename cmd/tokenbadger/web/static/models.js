@@ -244,6 +244,19 @@
   // hoverLine over the payload's own components, the click the shared
   // explainBlock in the page's own panel. (Projects owns #explain-panel, so
   // the Models page names its own and reuses the component's content.)
+  function showExplain(doc, opts, formula, components, nulls) {
+    const Provenance = opts && opts.Provenance;
+    if (!Provenance || !doc || !doc.getElementById) return;
+    const panel = doc.getElementById('models-explain-panel');
+    if (!panel) return;
+    panel.textContent = '';
+    panel.appendChild(Provenance.explainBlock({
+      formula: formula,
+      components: components || {},
+      null_reasons: nulls || {},
+    }, doc));
+  }
+
   function bindCost(doc, cell, eff, opts) {
     const e = eff || {};
     const Provenance = opts && opts.Provenance;
@@ -254,14 +267,7 @@
     if (isNull(e.blended_usd) && e.null_reason) nulls.blended = e.null_reason;
     cell.title = Provenance.hoverLine(components, nulls);
     cell.addEventListener('click', function () {
-      const panel = doc.getElementById('models-explain-panel');
-      if (!panel) return;
-      panel.textContent = '';
-      panel.appendChild(Provenance.explainBlock({
-        formula: 'blended = actual(metered) + shadow(subscription), disjoint usage',
-        components: components,
-        null_reasons: nulls,
-      }, doc));
+      showExplain(doc, opts, 'blended = actual(metered) + shadow(subscription), disjoint usage', components, nulls);
     });
     return cell;
   }
@@ -387,10 +393,109 @@
     table.appendChild(tbody);
     section.appendChild(table);
 
+    const cfBox = renderCounterfactuals(doc, payload, o);
+    if (cfBox) section.appendChild(cfBox);
+
     const readiness = renderReadiness(doc, payload, o);
     if (readiness) section.appendChild(readiness);
     section.appendChild(panelProvenance(doc, payload, 'ledger', o, 'grain default: most-populated, surface-wide'));
     return section;
+  }
+
+  // -------------------------------------------------------------------------
+  // Counterfactual reprice picker & toggle (S12)
+
+  function renderCounterfactuals(doc, payload, opts) {
+    const o = opts || {};
+    const cf = payload && payload.counterfactuals;
+    if (!cf || (!cf.baseline_card && !(cf.candidates && cf.candidates.length))) return null;
+    const candidates = cf.candidates || [];
+    let open = o.counterfactualOpen !== false;
+    let selected = o.counterfactualCard || (candidates[0] && candidates[0].card_version) || '';
+
+    const wrap = el(doc, 'div', 'models-counterfactual');
+    wrap.setAttribute('data-models-counterfactual', '');
+
+    const bar = el(doc, 'div', 'models-cf-bar');
+    const toggle = el(doc, 'button', 'models-cf-toggle', 'Counterfactual reprice');
+    toggle.type = 'button';
+    toggle.setAttribute('aria-pressed', open ? 'true' : 'false');
+    bar.appendChild(toggle);
+
+    const select = el(doc, 'select', 'models-cf-select');
+    select.setAttribute('aria-label', 'Counterfactual candidate card');
+    candidates.forEach(function (c) {
+      const opt = el(doc, 'option', '', c.card_version + (c.route ? ' (' + c.route + ')' : ''));
+      opt.value = c.card_version;
+      if (c.card_version === selected) opt.selected = true;
+      select.appendChild(opt);
+    });
+    if (candidates.length) bar.appendChild(select);
+    wrap.appendChild(bar);
+
+    const body = el(doc, 'div', 'models-cf-body');
+    function drawBody() {
+      body.textContent = '';
+      if (!open) return;
+      const parity = isNull(cf.parity_cache_hit_rate)
+        ? UNKNOWN
+        : (Number(cf.parity_cache_hit_rate) * 100).toFixed(1) + '%';
+      body.appendChild(el(doc, 'p', 'models-note',
+        'baseline ' + (cf.baseline_card || UNKNOWN) + ' · parity cache hit ' + parity +
+        (cf.parity_basis ? ' (' + cf.parity_basis + ')' : '')));
+      const cand = candidates.filter(function (c) { return c.card_version === selected; })[0] || candidates[0];
+      if (!cand) {
+        body.appendChild(el(doc, 'p', 'models-empty', 'No candidate rate cards available.'));
+        return;
+      }
+      const row = el(doc, 'div', 'models-cf-result');
+      row.setAttribute('data-cf-card', cand.card_version);
+      if (cand.null_reason) {
+        const unpriced = (cand.unpriced_fields && cand.unpriced_fields.length)
+          ? ' · unpriced: ' + cand.unpriced_fields.join(', ')
+          : '';
+        const msg = el(doc, 'span', 'models-unknown',
+          cand.card_version + ': ' + UNKNOWN + ' (' + cand.null_reason + ')' + unpriced);
+        msg.title = 'counterfactual unknown: ' + cand.null_reason + unpriced;
+        row.appendChild(msg);
+      } else {
+        const fmt = o.formatCost || String;
+        const delta = isNull(cand.active_vs_baseline_pct)
+          ? UNKNOWN
+          : (Number(cand.active_vs_baseline_pct) >= 0 ? '+' : '') + Number(cand.active_vs_baseline_pct).toFixed(1) + '% active vs baseline';
+        const val = el(doc, 'span', 'models-cf-value',
+          cand.card_version + ': ' + fmt(cand.total_cost_usd) +
+          ' (active ' + fmt(cand.active_cost_usd) + ', cache ' + fmt(cand.cache_cost_usd) + ') · ' +
+          (isNull(cand.blended_per_m_usd) ? UNKNOWN : '$' + Number(cand.blended_per_m_usd).toFixed(3) + '/Mtok') +
+          ' · ' + delta);
+        const components = {
+          blended_usd: cand.total_cost_usd,
+          actual_usd: cand.active_cost_usd,
+          shadow_usd: cand.cache_cost_usd,
+        };
+        val.title = 'parity cache ' + parity + ' · baseline ' + (cf.baseline_card || UNKNOWN) + ' vs ' + cand.card_version;
+        val.addEventListener('click', function () {
+          showExplain(doc, o,
+            'counterfactual = active_tokens(uncached_at_parity + output) + cache_read_at_parity (' + cand.card_version + ')',
+            components, {});
+        });
+        row.appendChild(val);
+      }
+      body.appendChild(row);
+    }
+
+    toggle.addEventListener('click', function () {
+      open = !open;
+      toggle.setAttribute('aria-pressed', open ? 'true' : 'false');
+      drawBody();
+    });
+    select.addEventListener('change', function () {
+      selected = select.value;
+      drawBody();
+    });
+    drawBody();
+    wrap.appendChild(body);
+    return wrap;
   }
 
   // -------------------------------------------------------------------------
@@ -494,6 +599,123 @@
     });
   }
 
+  function scheduleExposureFor(payload, providerRow) {
+    if (providerRow && providerRow.peak_schedule) return providerRow.peak_schedule;
+    const list = (payload && payload.peak_schedule_exposures) || [];
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].provider === (providerRow && providerRow.provider)) return list[i];
+    }
+    return null;
+  }
+
+  function renderScheduleBadge(doc, exp, opts) {
+    if (!exp) return null;
+    const label = exp.exposed
+      ? 'peak trap · ' + (isNull(exp.peak_share_pct) ? UNKNOWN : Number(exp.peak_share_pct).toFixed(1) + '%') +
+        ' (' + exp.peak_count + '/' + exp.total_timestamps + ')'
+      : (exp.has_windowed_schedule ? 'off-peak · 0%' : 'flat 24/7');
+    const cls = 'models-schedule-badge ' +
+      (exp.exposed ? 'models-schedule-trap' : (exp.has_windowed_schedule ? 'models-schedule-offpeak' : 'models-schedule-flat'));
+    const badge = el(doc, 'button', cls, label);
+    badge.type = 'button';
+    badge.setAttribute('data-schedule-provider', exp.provider || '');
+    const ruleDesc = (exp.rule && exp.rule.description) || 'schedule';
+    badge.title = (exp.provider || UNKNOWN) + ': ' + ruleDesc + ' · ' +
+      exp.peak_count + '/' + exp.total_timestamps + ' in peak' +
+      (exp.latest_peak_time ? ' · latest ' + exp.latest_peak_time : '');
+    badge.addEventListener('click', function () {
+      showExplain(doc, opts,
+        'peak_share = peak_requests / total_timestamped_requests (' + ruleDesc + ')',
+        { blended_usd: exp.peak_share_pct },
+        exp.peak_share_pct === null || exp.peak_share_pct === undefined ? { blended: 'no_timestamps' } : {});
+    });
+    return badge;
+  }
+
+  function renderEndpointHealth(doc, payload, opts) {
+    const o = opts || {};
+    const eh = payload && payload.endpoint_health;
+    if (!eh || (!eh.grain && !(eh.rows && eh.rows.length) && !eh.status)) return null;
+    let open = o.healthOpen !== false;
+    const wrap = el(doc, 'div', 'models-endpoint-health');
+    wrap.setAttribute('data-models-endpoint-health', '');
+
+    const bar = el(doc, 'div', 'models-health-bar');
+    const toggle = el(doc, 'button', 'models-health-toggle', 'Endpoint health & queue-vs-decode');
+    toggle.type = 'button';
+    toggle.setAttribute('aria-pressed', open ? 'true' : 'false');
+    bar.appendChild(toggle);
+    bar.appendChild(el(doc, 'span', 'models-note',
+      'grain ' + (eh.grain || UNKNOWN) + ' · one grain, never pooled'));
+    wrap.appendChild(bar);
+
+    const body = el(doc, 'div', 'models-health-body');
+    function drawBody() {
+      body.textContent = '';
+      if (!open) return;
+      if (eh.caveat || eh.reason) {
+        body.appendChild(el(doc, 'p', 'models-note', eh.caveat || eh.reason));
+      }
+      const rows = eh.rows || [];
+      if (!rows.length) {
+        body.appendChild(el(doc, 'p', 'models-empty', 'No endpoint health rows on this grain.'));
+        return;
+      }
+      const table = el(doc, 'table', 'data-table interactive models-health-table');
+      const thead = el(doc, 'thead');
+      const hrow = el(doc, 'tr');
+      ['Model / Provider', 'Uptime', 'Queue stalls (TTFT >60s)', 'TTFT p50 / p90', 'Decode tok/s (base → deep)', 'Status'].forEach(function (label) {
+        hrow.appendChild(el(doc, 'th', '', label));
+      });
+      thead.appendChild(hrow);
+      table.appendChild(thead);
+      const tbody = el(doc, 'tbody');
+      rows.forEach(function (r) {
+        const tr = el(doc, 'tr', 'models-health-row');
+        tr.setAttribute('data-health-provider', r.provider || '');
+        const grain = r.grain || eh.grain || UNKNOWN;
+        tr.title = 'grain=' + grain + ' · n=' + countText(r.n) + ' · timed=' + countText(r.n_timed) +
+          ' · gen_ms/tok=' + (isNull(r.decode_gen_ms_per_tok_p50) ? UNKNOWN : Number(r.decode_gen_ms_per_tok_p50).toFixed(2)) +
+          (r.deep_context_bin ? ' · deep_bin=' + r.deep_context_bin : '');
+        tr.addEventListener('click', function () {
+          showExplain(doc, o,
+            'queue stall (TTFT >60s) separated from decode bandwidth on grain=' + grain,
+            { blended_usd: r.ttft_p50_ms, actual_usd: r.baseline_tok_s, shadow_usd: r.deep_context_tok_s },
+            r.insufficient_n ? { blended: 'insufficient_n' } : {});
+        });
+        tr.appendChild(el(doc, 'td', '', (r.model_family || UNKNOWN) + ' · ' + (r.provider || UNKNOWN)));
+        tr.appendChild(el(doc, 'td', '', pctText(r.uptime_pct)));
+        tr.appendChild(el(doc, 'td', '', r.queue_stall_count > 0
+          ? r.queue_stall_count + ' (' + pctText(r.queue_stall_pct) + ')'
+          : '0'));
+        const ttftCell = (r.insufficient_n || isNull(r.ttft_p50_ms))
+          ? 'timing n/a (' + grain + ')'
+          : Number(r.ttft_p50_ms).toFixed(0) + ' / ' + (isNull(r.ttft_p90_ms) ? UNKNOWN : Number(r.ttft_p90_ms).toFixed(0)) + ' ms';
+        tr.appendChild(el(doc, 'td', '', ttftCell));
+        const decodeCell = (r.insufficient_n || isNull(r.baseline_tok_s))
+          ? INSUFFICIENT
+          : Number(r.baseline_tok_s).toFixed(1) + ' → ' +
+            (isNull(r.deep_context_tok_s) ? UNKNOWN : Number(r.deep_context_tok_s).toFixed(1)) + ' tok/s' +
+            (isNull(r.decode_ratio) ? '' : ' (' + Number(r.decode_ratio).toFixed(2) + '×)');
+        tr.appendChild(el(doc, 'td', '', decodeCell));
+        const status = r.decode_degraded ? 'decode degraded' : (r.queue_stall_count > 0 ? 'queue stall' : 'ok');
+        tr.appendChild(el(doc, 'td', '', status));
+        tbody.appendChild(tr);
+      });
+      table.appendChild(tbody);
+      body.appendChild(table);
+    }
+
+    toggle.addEventListener('click', function () {
+      open = !open;
+      toggle.setAttribute('aria-pressed', open ? 'true' : 'false');
+      drawBody();
+    });
+    drawBody();
+    wrap.appendChild(body);
+    return wrap;
+  }
+
   function renderProviders(doc, payload, opts) {
     const o = opts || {};
     const p = (payload && payload.providers) || {};
@@ -521,6 +743,7 @@
     }
 
     const rows = p.rows || [];
+    const hasSchedules = rows.some(function (r) { return !!scheduleExposureFor(payload, r); });
     if (!rows.length) {
       const why = p.omitted ? ' (' + p.omitted + ')' : '';
       section.appendChild(el(doc, 'p', 'models-empty', 'No provider generations in window' + why + '.'));
@@ -528,7 +751,9 @@
       const table = el(doc, 'table', 'data-table interactive models-providers');
       const thead = el(doc, 'thead');
       const hrow = el(doc, 'tr');
-      ['Provider', 'Share of generations', 'Share of tokens', 'Effective $/Mtok', 'Cost consequence', 'Floor adherence'].forEach(function (label) {
+      const cols = ['Provider', 'Share of generations', 'Share of tokens', 'Effective $/Mtok', 'Cost consequence', 'Floor adherence'];
+      if (hasSchedules) cols.push('Schedule');
+      cols.forEach(function (label) {
         hrow.appendChild(el(doc, 'th', '', label));
       });
       thead.appendChild(hrow);
@@ -552,11 +777,29 @@
           isNull(row.cost_consequence_usd) ? UNKNOWN + (row.null_reason ? ' (' + row.null_reason + ')' : '') : (o.formatCost || String)(row.cost_consequence_usd)));
         tr.appendChild(el(doc, 'td', '', isNull(row.adherence_rate) ? 'n/a · ' + countText(row.floor_requests) + ' floor requests'
           : Number(row.adherence_rate * 100).toFixed(1) + '% of ' + countText(row.floor_requests) + ' floor requests'));
+        if (hasSchedules) {
+          const schedCell = el(doc, 'td', 'models-col-schedule');
+          const badge = renderScheduleBadge(doc, scheduleExposureFor(payload, row), o);
+          if (badge) schedCell.appendChild(badge);
+          tr.appendChild(schedCell);
+        }
         tbody.appendChild(tr);
       });
       table.appendChild(tbody);
       section.appendChild(table);
     }
+
+    if (!rows.length && payload && payload.peak_schedule_exposures && payload.peak_schedule_exposures.length) {
+      const schedWrap = el(doc, 'div', 'models-schedule-list');
+      payload.peak_schedule_exposures.forEach(function (exp) {
+        const b = renderScheduleBadge(doc, exp, o);
+        if (b) schedWrap.appendChild(b);
+      });
+      section.appendChild(schedWrap);
+    }
+
+    const healthBox = renderEndpointHealth(doc, payload, o);
+    if (healthBox) section.appendChild(healthBox);
 
     section.appendChild(el(doc, 'p', 'models-note',
       'adherence ' + (p.adherence_text || 'n/a') + (p.floor_requests ? '' : ' · n/a at zero floor requests, never 100%')));
