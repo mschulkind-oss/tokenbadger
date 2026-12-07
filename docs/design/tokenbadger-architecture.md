@@ -14,7 +14,7 @@ vantage:
 
 **Status:** 2026-12-07 (reconciled against `4daecce`). Architecture convergence is unbuilt;
 the personal+professional merge (`8975c04`, `bbda88b`, `3e4c184`) added `internal/ledger/`
-(`ledger.sqlite`, settled in [`sqlite-usage-ledger.md`](sqlite-usage-ledger.md)), the
+(`ledger.sqlite`, see [`sqlite-usage-ledger.md`](../reference/sqlite-usage-ledger.md)), the
 Bedrock spend engine, and the live activity/React stack alongside the offline collector.
 All five architectural principles ([`OQ-ARCH1`](#decision-ledger)–[`OQ-ARCH5`](#decision-ledger)) are settled as designer
 decisions (overturnable by the owner) in the [Decision Ledger](#decision-ledger).
@@ -36,7 +36,7 @@ decisions (overturnable by the owner) in the [Decision Ledger](#decision-ledger)
 
 **Reads with:** [`tokenbadger-architecture-plan.md`](tokenbadger-architecture-plan.md) (the
 execution plan sequencing architecture convergence),
-[`sqlite-usage-ledger.md`](sqlite-usage-ledger.md) (the live persistent
+[`sqlite-usage-ledger.md`](../reference/sqlite-usage-ledger.md) (as-built reference for the persistent
 SQLite ledger for incremental per-file tracking and coordinator rollups),
 [`web-experienced-user.md`](../reference/web-experienced-user.md) (as-built reference for stories S1–S14, five surfaces,
 principles PA–PF, and [derivation catalog](../reference/web-experienced-user.md#backend-derivation-pipeline-and-catalog)), [`price-model.md`](../reference/price-model.md) (rate
@@ -255,12 +255,12 @@ not survive as computation layers:
 | `internal/config` | Contract layer | **Survives and absorbs** durable-root resolution from `internal/quota/plan.go` ([§3.4](#34-one-durable-root-resolver)); dead keys removed ([§8.2](#82-categories-currently-condemned)) |
 | `internal/quota` | Quota recorder program | **Survives as the second program**, narrowed to probing, transition classification, and durable quota logs; its session parser, calibration derivations, and path resolution leave it ([§6](#6-the-quotaaccounting-seam)) |
 | `internal/agy` | Collect (one source) | **Survives** as a Collect source adapter under the same fidelity rules |
-| `internal/ledger` | Persistent SQLite ledger | **Survives** as the authoritative retained SQLite ledger (`ledger.sqlite`) for incremental per-file tailing, `spend`, and coordinator rollups ([§3.2](#32-storage-architecture-ephemeral-collect-and-persistent-sqlite-ledger), [`sqlite-usage-ledger.md`](sqlite-usage-ledger.md)) |
+| `internal/ledger` | Persistent SQLite ledger | **Survives** as the authoritative retained SQLite ledger (`ledger.sqlite`) for incremental per-file tailing, `spend`, and coordinator rollups ([§3.2](#32-storage-architecture-ephemeral-collect-and-persistent-sqlite-ledger), [`sqlite-usage-ledger.md`](../reference/sqlite-usage-ledger.md)) |
 | `internal/activity`, `internal/collector`, `internal/server`, `internal/activitycli`, `internal/procstat`, `internal/diagnostics`, `internal/buildinfo`, `internal/routehealth` | Live activity & `spend`/`ledger` CLI/server | **Survive (converging)**: read-only live activity observation and `spend`/`ledger`/`activity` surfaces; HTTP serving converges with `cmd/tokenbadger/web/` under Roadmap P2 #6 ([`web-ui-redesign.md`](web-ui-redesign.md)) |
 | `internal/activityquota` | Transitional duplicate | **Merges into `internal/quota`** (Roadmap P2 #4) |
 | `internal/discovery` | Transitional duplicate | **Merges into `internal/config`** (Roadmap P2 #4) |
 | `internal/deploy` | Transitional service helper | **Merges into `tokenbadger quota service`** (Roadmap P2 #4) |
-| `internal/usage` | Legacy `usage.sqlite` indexer | **Dies** in Slice 3 once ledger parity is verified across host profiles ([`OQ-L4`](sqlite-usage-ledger.md#decision-ledger) in [`sqlite-usage-ledger.md`](sqlite-usage-ledger.md), Roadmap P2 #5) |
+| `internal/usage` | Legacy `usage.sqlite` indexer | **Retired** in Slice 3 ([`OQ-L4`](../reference/sqlite-usage-ledger.md#settled-decisions) in [`sqlite-usage-ledger.md`](../reference/sqlite-usage-ledger.md), Roadmap P2 #5) |
 | `engines/bedrock-spend/`, `tools/pricing_index.py` | Bedrock catalog & MPI tools | **Unify with `internal/pricing`** into one Go pricing layer (Roadmap P0 #2) |
 | `cmd/tokenbadger` | Serve (dispatch) | **Survives thinned**: argument parsing, layer wiring, projection; no derivation, no pricing, no window rules |
 | `scripts/reprice.py`, `data/rate-cards/*.json` as pricing inputs | (second Reprice) | **Die as a pricing path** ([§4.6](#46-one-rate-source)) |
@@ -328,7 +328,7 @@ two complementary storage paths, each with a clear boundary:
 
 1. **Persistent SQLite usage ledger (`internal/ledger/`, `ledger.sqlite`
    via `modernc.org/sqlite`).** Designed and settled in
-   [`sqlite-usage-ledger.md`](sqlite-usage-ledger.md), this is
+   [`sqlite-usage-ledger.md`](../reference/sqlite-usage-ledger.md), this is
    authoritative retained state (class 2) for incremental per-file tailing,
    `spend` / `spend today`, and coordinator/worker session trees. Harnesses
    delete old transcripts, so `ledger.sqlite` retains deduplicated response
@@ -344,8 +344,8 @@ two complementary storage paths, each with a clear boundary:
 The older October SQLite indexer (`internal/usage`, `usage.sqlite`) is
 **not** part of the target architecture and is retired in Slice 3 once
 ledger parity is verified across host profiles
-([`OQ-L4`](sqlite-usage-ledger.md#decision-ledger) in
-[`sqlite-usage-ledger.md`](sqlite-usage-ledger.md), Roadmap P2
+([`OQ-L4`](../reference/sqlite-usage-ledger.md#settled-decisions) in
+[`sqlite-usage-ledger.md`](../reference/sqlite-usage-ledger.md), Roadmap P2
 #5). The earlier provisional note at `a62c66b` claiming no SQLite ledger
 existed in `go.mod` is superseded by the merged tree (`4daecce`). The
 ledger's vocabulary and invariants — null, coverage, identity, fidelity,
@@ -364,7 +364,7 @@ had been read.
 
 | Artifact | Writer (sole) | Readers | Kind | On missing | On corrupt |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `<state>/ledger.sqlite` | `internal/ledger` collector (`activity serve` / `ledger sync`) | `spend`, `ledger`, `/api/ledger/*`, `/api/usage` | Authoritative retained | Returns `ledger-not-created` (503 on HTTP); never reports zero usage | Refuses to open corrupt/foreign/newer-schema file (`ledger-unavailable` / `ledger-foreign-file` / `ledger-schema-newer`); never silently resets ([`sqlite-usage-ledger.md`](sqlite-usage-ledger.md)) |
+| `<state>/ledger.sqlite` | `internal/ledger` collector (`activity serve` / `ledger sync`) | `spend`, `ledger`, `/api/ledger/*`, `/api/usage` | Authoritative retained | Returns `ledger-not-created` (503 on HTTP); never reports zero usage | Refuses to open corrupt/foreign/newer-schema file (`ledger-unavailable` / `ledger-foreign-file` / `ledger-schema-newer`); never silently resets ([`sqlite-usage-ledger.md`](../reference/sqlite-usage-ledger.md)) |
 | Source stores (agent homes, journals, `<performance-dir>`) | External producers | Collect | Source evidence | Source reported absent in `coverage`; scan continues partial | Unparseable records counted in `warnings`; never guessed |
 | Accounting cache (`--cache-dir`, else `<db>/accounting-cache`) | Collect (`internal/local/cache.go:516`) | Collect | Derived | Full parse; slower, same result | Entry discarded and reparsed; cache requires mode 0700 or is disabled with a warning (`internal/local/local.go:345-348`) |
 | Evidence JSON (`collect` output file) | `collect` command | `compare` | Derived snapshot | `compare` fails: it never rescans (`cmd/tokenbadger/compare.go:22`) | Decode failure is an error; windows wider than the file are rejected (`internal/report/compare.go:316`) |
@@ -982,7 +982,7 @@ entry point or a Serve projection, and there is one spelling per job:
 | Commands | Role in the architecture |
 | :--- | :--- |
 | `collect`, `sources`, `requests`, `routes` | Collect entry points: evidence emission, source enumeration, request-row and route-health projections of one scan |
-| `spend`, `ledger`, `activity` | Persistent SQLite ledger (`internal/ledger`) and live read-only activity observation (`internal/activitycli`, [`sqlite-usage-ledger.md`](sqlite-usage-ledger.md)) |
+| `spend`, `ledger`, `activity` | Persistent SQLite ledger (`internal/ledger`) and live read-only activity observation (`internal/activitycli`, [`sqlite-usage-ledger.md`](../reference/sqlite-usage-ledger.md)) |
 | `compare`, `performance`, `report`, `breakdown`, `insights` | Serve projections of Derive derivations (comparison/readiness, performance families, priced report, breakdown, insight events); none computes its own variant |
 | `brief`, `projects`, `models`, `cache`, `coordination`, `session` | CLI parity commands for the five surfaces plus the drill |
 | `openrouter fetch|sync|timing`, `agy ingest` | Collect source-fetch commands: the only writers of fetched evidence and AGY capture input respectively |
@@ -1135,7 +1135,7 @@ under test 4 even where the conclusions they recorded are superseded.
 | D4 | 2026-11-01 | One derivation layer: `internal/derive` computes every reported number; `internal/aggregate` and `internal/report` are retired as computing packages into it (designer decision; owner may overturn). Answers A4 | [§2.2](#22-which-packages-own-the-layers-and-their-fates-answers-a4), [§4.5](#45-what-happens-to-aggregate-derive-and-report) |
 | D5 | 2026-11-01 | One envelope is mandatory for every HTTP and CLI-JSON derivation result; no handler computes or hand-writes its own JSON (designer decision; owner may overturn). Answers A5 | [§2.3](#23-one-envelope-mandatory-answers-a5) |
 | D6 | 2026-11-01 | One durable-root resolver in `internal/config` with the five-step precedence of [§3.4](#34-one-durable-root-resolver); git probing, cwd candidates, and all alias spellings are deleted (designer decision; owner may overturn). Answers A2 (with [§3.3](#33-the-state-ownership-table)) | [§3.4](#34-one-durable-root-resolver) |
-| D7 | 2026-12-07 | Reconciled against `4daecce`: the persistent SQLite usage ledger (`internal/ledger/`, `ledger.sqlite`, [`sqlite-usage-ledger.md`](sqlite-usage-ledger.md)) is live authoritative retained state for incremental per-file tracking, `spend`, and coordinator rollups, alongside ephemeral multi-store `collect`/derive (`internal/local/`); legacy `internal/usage` (`usage.sqlite`) is retired in Slice 3 ([`OQ-L4`](sqlite-usage-ledger.md#decision-ledger)) (designer decision; owner may overturn) | [§3.2](#32-storage-architecture-ephemeral-collect-and-persistent-sqlite-ledger), [§3.3](#33-the-state-ownership-table) |
+| D7 | 2026-12-07 | Reconciled against `4daecce`: the persistent SQLite usage ledger (`internal/ledger/`, `ledger.sqlite`, [`sqlite-usage-ledger.md`](../reference/sqlite-usage-ledger.md)) is live authoritative retained state for incremental per-file tracking, `spend`, and coordinator rollups, alongside ephemeral multi-store `collect`/derive (`internal/local/`); legacy `internal/usage` (`usage.sqlite`) was retired in Slice 3 ([`OQ-L4`](../reference/sqlite-usage-ledger.md#settled-decisions)) (designer decision; owner may overturn) | [§3.2](#32-storage-architecture-ephemeral-collect-and-persistent-sqlite-ledger), [§3.3](#33-the-state-ownership-table) |
 | D8 | 2026-11-01 | The quota recorder takes an exclusive lock on the durable root; single-writer is enforced by mechanism, and the web tier writes only derived caches and runs no sync or probe (designer decision; owner may overturn) | [§3.3](#33-the-state-ownership-table), [§6.4](#64-what-may-never-cross) |
 | D9 | 2026-11-01 | Grains are never pooled, for timing or for dollars; the four pooling sites of [§4.3](#43-the-four-pooling-sites-are-violations) are violations to remove with mixed-grain regression tests (designer decision; owner may overturn) | [§4.1](#41-the-rule-stated-enforceably)–4.3 |
 | D10 | 2026-11-01 | One rate source: the pinned `internal/pricing` card table (unifying `engines/bedrock-spend/` and `tools/pricing_index.py` under Roadmap P0 #2); `scripts/reprice.py` and JSON card dumps cease to be pricing inputs (designer decision; owner may overturn) | [§4.6](#46-one-rate-source) |

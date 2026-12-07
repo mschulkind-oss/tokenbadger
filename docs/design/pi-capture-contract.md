@@ -26,7 +26,7 @@ vantage:
 
 **Needs your ruling:** None.
 
-**Reads with:** [usage-ledger](../reference/usage-ledger.md) (the field inventory and the fidelity vocabulary this extends), [sqlite-usage-ledger](sqlite-usage-ledger.md) (the persistent SQLite ledger that consumes pi JSONL), [price-model](../reference/price-model.md) (why time-dependent rates and route identity matter), [request-evidence](../reference/request-evidence.md) (how local session and request records are found and validated on disk).
+**Reads with:** [usage-ledger](../reference/usage-ledger.md) (the field inventory and the fidelity vocabulary this extends), [sqlite-usage-ledger](../reference/sqlite-usage-ledger.md) (the persistent SQLite ledger that consumes pi JSONL), [price-model](../reference/price-model.md) (why time-dependent rates and route identity matter), [request-evidence](../reference/request-evidence.md) (how local session and request records are found and validated on disk).
 
 ---
 

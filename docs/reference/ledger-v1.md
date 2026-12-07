@@ -11,7 +11,7 @@ summary: "Read-only questions about coordinator and worker cost, answered from t
 
 **Status:** Written 2026-11-16 against the code that first wired the ledger into
 `serve`. The reasoning behind the shape is in the
-[usage ledger design](../design/sqlite-usage-ledger.md); this page does not repeat it.
+[SQLite usage ledger reference](sqlite-usage-ledger.md); this page does not repeat it.
 
 The usage ledger is one SQLite file, `ledger.sqlite`, in the profile's state
 directory. A collector tails approved coding-agent history files into it, stores
@@ -32,7 +32,7 @@ invoice.
 ## Terms
 
 Each term is defined here, on this page. The ones marked _(coined here)_ were
-coined for this project in the [design's terms list](../design/sqlite-usage-ledger.md#terms);
+coined for this project in the [ledger reference's terms list](sqlite-usage-ledger.md#terms);
 the rest are ordinary words used in one fixed sense.
 
 - **Session** is one conversation in one coding-agent harness (Claude Code or
@@ -72,9 +72,9 @@ the rest are ordinary words used in one fixed sense.
   the binary's catalog changes, facts whose price provably cannot differ move to
   the new revision at once, and the collector re-prices the rest in batches. Status
   reports `mixedPrices` until it finishes
-  ([fast advance](../design/sqlite-usage-ledger.md#33-pricing-happens-once-at-merge)).
+  ([fast advance](sqlite-usage-ledger.md#pricing-billing-channels-and-fast-advance)).
 - **Billing channel** *(coined in the
-  [usage ledger design](../design/sqlite-usage-ledger.md#terms))* is how a response is
+  [SQLite usage ledger reference](sqlite-usage-ledger.md#terms))* is how a response is
   paid for, as far as its record shows. `metered` responses are priced at Bedrock
   list rates. `subscription` responses are responses the harness recorded as going
   to a provider other than Bedrock: Claude Code responses with no Bedrock evidence,
@@ -86,7 +86,7 @@ the rest are ordinary words used in one fixed sense.
   classed `subscription`, because its record looks the same.
 - **Background fact**, **held record**, **legacy response** and **unlinked worker
   run** *(coined in the
-  [design's provider requests section](../design/sqlite-usage-ledger.md#35-provider-requests-and-usage-logs))*:
+  [provider requests and auxiliary usage logs](sqlite-usage-ledger.md#provider-requests-and-auxiliary-usage-logs))*:
   a background fact is a Claude Code cloud-usage record that no transcript response
   names, counted as its own response. A legacy response is a transcript response that
   never named its request id. A held record is a record written within ten minutes
@@ -216,7 +216,7 @@ An error body is `{"error":"<code>"}` and carries no other text. Example:
 | 400 | `reprice-model-not-in-catalog` | The `repriceAs` model has no catalog price |
 | 404 | `session-not-found` | No such session |
 | 404 | `not-found` | Any other path under `/api/ledger/`, including an id containing `/` |
-| 503 | `ledger-unavailable`, `ledger-not-created`, `ledger-state-unsafe`, `ledger-schema-newer`, `ledger-foreign-file`, `ledger-migration-failed`, `catalog-load-failed` | The ledger could not be opened. Activity and quota routes keep working. A reader also answers `ledger-migration-failed` for a ledger on an older schema until the writer has migrated it ([schema 3 to 5](../design/sqlite-usage-ledger.md#35-provider-requests-and-usage-logs)). See [failure and degraded states](../design/sqlite-usage-ledger.md#7-failure-and-degraded-states) |
+| 503 | `ledger-unavailable`, `ledger-not-created`, `ledger-state-unsafe`, `ledger-schema-newer`, `ledger-foreign-file`, `ledger-migration-failed`, `catalog-load-failed` | The ledger could not be opened. Activity and quota routes keep working. A reader also answers `ledger-migration-failed` for a ledger on an older schema until the writer has migrated it ([provider requests and auxiliary usage logs](sqlite-usage-ledger.md#provider-requests-and-auxiliary-usage-logs)). See [failure and degraded states](sqlite-usage-ledger.md#failure-and-degraded-states) |
 | 500 | `ledger-read-failed` | Any other read failure. The underlying error text is never returned |
 
 A 503 means the ledger is not available. It does not mean there is no usage.
@@ -859,7 +859,7 @@ to trust the figure beside it.
 
 ## Not covered
 
-From the [design's list](../design/sqlite-usage-ledger.md#11-not-covered):
+From the [boundaries and non-goals list](sqlite-usage-ledger.md#boundaries-and-non-goals):
 
 - **pi requested model and effort per launch.** They are in pi's launch artifact
   files, which name the parent session but not the child session. The join is
@@ -868,7 +868,7 @@ From the [design's list](../design/sqlite-usage-ledger.md#11-not-covered):
 - **pi `subagent-artifacts`.** The directory is not read because its
   transcripts repeat responses the child sessions already hold. Pi's recap,
   auto-mode and work-control calls are read since schema 3; see
-  [provider requests and usage logs](../design/sqlite-usage-ledger.md#35-provider-requests-and-usage-logs).
+  [provider requests and auxiliary usage logs](sqlite-usage-ledger.md#provider-requests-and-auxiliary-usage-logs).
 - **Headless and other-client calls** that leave neither a history file nor a
   Claude Code cloud-usage record.
 - **Judging coordination quality.** The ledger measures usage by role. Whether a
@@ -878,7 +878,7 @@ From the [design's list](../design/sqlite-usage-ledger.md#11-not-covered):
 - **Harnesses beyond Claude Code and pi.**
 - **Usage from before the ledger started** whose transcripts are already gone.
   The older usage index is not imported; the ledger starts empty and reads what
-  is on disk. See [OQ-L3](../design/sqlite-usage-ledger.md#decision-ledger) in the design's decision ledger.
+  is on disk. See [OQ-L3](sqlite-usage-ledger.md#settled-decisions) in the ledger reference's settled decisions.
 - **Host deployment.**
 
 ## Where it lives

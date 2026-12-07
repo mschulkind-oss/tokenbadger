@@ -36,7 +36,7 @@ Every usage event carries a value *and* a fidelity for each token field, because
 | Portable multi-machine bundle export & idempotent merge | `internal/ledger` | `BundleVersion`, `Export`, `MergeBundle`, `BundleHeader`, `BundleFact` |
 | Ledger CLI (`sync`, `status`, `reconcile`, `export`, `merge`) | `internal/activitycli` | `runLedger` (`cmd/tokenbadger` / `internal/activitycli/ledger.go`) |
 
-**Reads with:** [`ledger-v1.md`](ledger-v1.md) (SQLite ledger schema, HTTP routes, and operational states), [`usage-report.md`](usage-report.md) (read-only offline `collect`/`report` reference), [`rate-cards.md`](rate-cards.md) (published rate-card rows and provenance), [`request-evidence.md`](request-evidence.md) (local evidence validation and timing boundaries), [`../design/sqlite-usage-ledger.md`](../design/sqlite-usage-ledger.md) (persistent SQLite ledger design), [`price-model.md`](price-model.md) (rate cards, capacity, and repricing model), and [`../design/tokenbadger-architecture.md`](../design/tokenbadger-architecture.md) (overall package layout and honesty invariants).
+**Reads with:** [`ledger-v1.md`](ledger-v1.md) (SQLite ledger schema, HTTP routes, and operational states), [`usage-report.md`](usage-report.md) (read-only offline `collect`/`report` reference), [`rate-cards.md`](rate-cards.md) (published rate-card rows and provenance), [`request-evidence.md`](request-evidence.md) (local evidence validation and timing boundaries), [`sqlite-usage-ledger.md`](sqlite-usage-ledger.md) (persistent SQLite ledger reference), [`price-model.md`](price-model.md) (rate cards, capacity, and repricing model), and [`../design/tokenbadger-architecture.md`](../design/tokenbadger-architecture.md) (overall package layout and honesty invariants).
 
 ---
 
