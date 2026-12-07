@@ -118,3 +118,72 @@ func TestSystemdArgumentQuoting(t *testing.T) {
 		}
 	}
 }
+
+func TestGenerateUnitWithYolo(t *testing.T) {
+	binary := "/home/test/.local/bin/tokenbadger"
+
+	t.Run("with yolo host wrapper", func(t *testing.T) {
+		unit, err := generateUnit(binary, Options{
+			Profile:       "/tmp/my profile",
+			QuotaDisabled: true,
+		}, "/usr/local/bin/yolo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantExec := `ExecStart="/usr/local/bin/yolo" "host" "--credentials-only" "--with-credentials" "all" "--" "/home/test/.local/bin/tokenbadger" "activity" "serve" "--profile" "/tmp/my profile" "--quota-disabled"`
+		if !strings.Contains(unit, wantExec) {
+			t.Fatalf("unexpected unit:\n%s\nwant ExecStart:\n%s", unit, wantExec)
+		}
+	})
+
+	t.Run("fallback without yolo", func(t *testing.T) {
+		unit, err := generateUnit(binary, Options{}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantExec := `ExecStart="/home/test/.local/bin/tokenbadger" "activity" "serve"`
+		if !strings.Contains(unit, wantExec) {
+			t.Fatalf("unexpected unit:\n%s\nwant ExecStart:\n%s", unit, wantExec)
+		}
+		if strings.Contains(unit, "yolo") {
+			t.Fatalf("unexpected yolo in fallback unit:\n%s", unit)
+		}
+	})
+}
+
+func TestResolveYolo(t *testing.T) {
+	t.Run("from PATH", func(t *testing.T) {
+		binDir := t.TempDir()
+		yoloPath := filepath.Join(binDir, "yolo")
+		if err := os.WriteFile(yoloPath, []byte("#!/bin/sh\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", binDir)
+		if got := resolveYolo(t.TempDir()); got != yoloPath {
+			t.Fatalf("resolveYolo() = %q, want %q", got, yoloPath)
+		}
+	})
+
+	t.Run("from home local bin fallback", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+		home := t.TempDir()
+		localBin := filepath.Join(home, ".local", "bin")
+		if err := os.MkdirAll(localBin, 0755); err != nil {
+			t.Fatal(err)
+		}
+		yoloPath := filepath.Join(localBin, "yolo")
+		if err := os.WriteFile(yoloPath, []byte("#!/bin/sh\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if got := resolveYolo(home); got != yoloPath {
+			t.Fatalf("resolveYolo() = %q, want %q", got, yoloPath)
+		}
+	})
+
+	t.Run("absent", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+		if got := resolveYolo(t.TempDir()); got != "" {
+			t.Fatalf("resolveYolo() = %q, want empty", got)
+		}
+	})
+}

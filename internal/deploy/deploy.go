@@ -100,6 +100,47 @@ func install(path string, mode os.FileMode, write func(io.Writer) error) error {
 	return os.Rename(f.Name(), path)
 }
 
+func resolveYolo(home string) string {
+	if path, err := exec.LookPath("yolo"); err == nil {
+		return path
+	}
+	if home != "" {
+		candidate := filepath.Join(home, ".local", "bin", "yolo")
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0111 != 0 {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func generateUnit(binary string, options Options, yoloPath string) (string, error) {
+	var args []string
+	if yoloPath != "" {
+		if strings.ContainsAny(yoloPath, "\x00\r\n") {
+			return "", errors.New("invalid yolo path")
+		}
+		args = append(args, yoloPath, "host", "--credentials-only", "--with-credentials", "all", "--")
+	}
+	args = append(args, binary, "activity", "serve")
+	if options.Profile != "" {
+		profile, err := filepath.Abs(options.Profile)
+		if err != nil {
+			return "", err
+		}
+		if strings.ContainsAny(profile, "\x00\r\n") {
+			return "", errors.New("invalid profile path")
+		}
+		args = append(args, "--profile", profile)
+	}
+	if options.QuotaDisabled {
+		args = append(args, "--quota-disabled")
+	}
+	for i := range args {
+		args[i] = quote(args[i])
+	}
+	return "[Unit]\nDescription=TokenBadger local usage and quota monitor\n\n[Service]\nType=exec\nExecStart=" + strings.Join(args, " ") + "\nWorkingDirectory=%h\nRestart=on-failure\nRestartSec=5\nUMask=0077\nStandardOutput=journal\nStandardError=journal\nSyslogIdentifier=tokenbadger\nUnsetEnvironment=TOKENBADGER_ACTIVITY_ROOT\n\n[Install]\nWantedBy=default.target\n", nil
+}
+
 func Run(ctx context.Context, options Options, out io.Writer) error {
 	if runtime.GOOS != "linux" {
 		return errors.New("deploy requires Linux with a systemd user manager")
@@ -124,24 +165,10 @@ func Run(ctx context.Context, options Options, out io.Writer) error {
 	if err = safeTarget(unitPath); err != nil {
 		return err
 	}
-	args := []string{binary, "activity", "serve"}
-	if options.Profile != "" {
-		profile, e := filepath.Abs(options.Profile)
-		if e != nil {
-			return e
-		}
-		if strings.ContainsAny(profile, "\x00\r\n") {
-			return errors.New("invalid profile path")
-		}
-		args = append(args, "--profile", profile)
+	unit, err := generateUnit(binary, options, resolveYolo(home))
+	if err != nil {
+		return err
 	}
-	if options.QuotaDisabled {
-		args = append(args, "--quota-disabled")
-	}
-	for i := range args {
-		args[i] = quote(args[i])
-	}
-	unit := "[Unit]\nDescription=TokenBadger local usage and quota monitor\n\n[Service]\nType=exec\nExecStart=" + strings.Join(args, " ") + "\nWorkingDirectory=%h\nRestart=on-failure\nRestartSec=5\nUMask=0077\nStandardOutput=journal\nStandardError=journal\nSyslogIdentifier=tokenbadger\nUnsetEnvironment=TOKENBADGER_ACTIVITY_ROOT\n\n[Install]\nWantedBy=default.target\n"
 	source, err := os.Executable()
 	if err != nil {
 		return err
