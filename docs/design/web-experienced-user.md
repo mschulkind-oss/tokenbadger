@@ -64,7 +64,7 @@ because every surface decision in [§3](#3-proposed-surfaces-story--surface-exac
    metered dollars (e.g. OpenRouter) with *shadow* dollars for
    subscription usage — shadow meaning the fully-loaded cost of the work
    under the full-utilization subscription model previously established
-   (see `docs/design/price-model.md`), not a metered repricing. Conditions:
+   (see `docs/reference/price-model.md`), not a metered repricing. Conditions:
    the blend is always **identified** as such, and every blended figure
    **drills down** into its actual vs shadow components (and from there to
    the rate/utilization assumptions). Unknown-model/rate usage stays null
@@ -769,7 +769,7 @@ this rule exists to prevent.)
 | Stage | Responsibility | Exists today as |
 |---|---|---|
 | **Collect** | Discover sources (agent homes, jail-local stores), parse, normalize to request/session observations, pair started/closed, dedupe aliases, never sum nonadditive evidence | `collect` (schema 3), accounting cache |
-| **Reprice** | Produce cost components: actual metered $ where billed, subscription shadow $ (fully-loaded/full-utilization) where not; unknown model/rate → null, never 0 | repricer + subscription model, `docs/design/price-model.md` |
+| **Reprice** | Produce cost components: actual metered $ where billed, subscription shadow $ (fully-loaded/full-utilization) where not; unknown model/rate → null, never 0 | repricer + subscription model, `docs/reference/price-model.md` |
 | **Derive** | The canonical derivation catalog ([§7.2](#72-derivation-catalog-one-definition-per-number)): buckets, shares, effective rates, per-grain speed, cache trend/savings, coordination rollups, brief events | `compare`, `performance`, report assembly — to be unified behind one derivation layer in R0 |
 | **Annotate** | Tags (named date ranges) written by agents via CLI, read by Derive (tag scoping/bands); append-only per Open Q2 lean | new in R0 |
 | **Serve** | One JSON envelope per derivation set, consumed identically by web handlers and CLI commands; coverage/warnings ride in the envelope, never side-channel | `/api/v1/*` + CLI subcommands |

@@ -161,7 +161,7 @@ func EvaluatePeakScheduleWithRule(provider string, rule ScheduleRule, windowed b
 }
 
 // Schedule-aware rate cards, peak/holiday calendars, separate fees, and
-// price_gap tracking (docs/design/price-model.md §3-§4, §15).
+// price_gap tracking (docs/reference/price-model.md).
 
 const (
 	CurrencyUSD        = "USD"

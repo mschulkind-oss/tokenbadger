@@ -33,7 +33,7 @@ Precedence: the design wins on behavior, the tree wins on fact, this file is the
 | `internal/discovery/`, `internal/deploy/` | Merge into `internal/config/` and `internal/quota/service.go` (`quota service`) respectively, then delete the transitional packages (Roadmap P2 #4). |
 | `internal/provider/sync.go`, `upstream.go` | Replace `quota.DefaultDurableDir()` with `internal/config` resolver; migrate `ReconcileSessions` off `quota.SessionCache` onto `internal/local` observations. |
 | `cmd/tokenbadger/main.go`, `web.go`, `websocket.go`, `web_scope.go`, `web_orphans_test.go`, `explore.go`, `performance_web.go`, `quota.go`, `doctor.go` | Remove in-process tracker, HTTP-path probe execution, and OpenRouter autosync from `web`; wrap retained quota diagnostic endpoints in `internal/serve` envelopes; delete legacy duplicate endpoints (`/api/v1/explore/*`, `/api/v1/performance/*`, legacy `/api/v1/sessions/*`); fix orphan test consumer definition; delete `session-cache` and `service` subcommands and `--era` flag. |
-| `docs/design/tokenbadger-architecture.md`, `price-model.md`, `usage-ledger.md`, `roadmap.md` | Reconcile diverged normative claims (§8.2), mark Roadmap P2 #4 done, and stamp `tokenbadger-architecture.md` `stage: BUILT`. |
+| `docs/design/tokenbadger-architecture.md`, `docs/reference/price-model.md`, `usage-ledger.md`, `roadmap.md` | Reconcile diverged normative claims (§8.2), mark Roadmap P2 #4 done, and stamp `tokenbadger-architecture.md` `stage: BUILT`. |
 
 ## Reuse and boundaries
 
@@ -157,13 +157,13 @@ Scope:
 - **Seat:** docs
 - **Waits on questions:** none
 - **Criteria:**
-  - **c1:** Diverged normative documents named in §8.2 (`docs/design/price-model.md`, `docs/design/usage-ledger.md`, `docs/reference/internal-cli.md`, durable-dir / mount-liveness instructions, `openrouter-upstream` → `or-upstream` spellings, and transcript-cache version claims) are reconciled with the converged tree.
+  - **c1:** Diverged normative documents named in §8.2 (`docs/reference/price-model.md`, `docs/design/usage-ledger.md`, `docs/reference/internal-cli.md`, durable-dir / mount-liveness instructions, `openrouter-upstream` → `or-upstream` spellings, and transcript-cache version claims) are reconciled with the converged tree.
   - **c2:** `docs/design/tokenbadger-architecture.md` is stamped `stage: BUILT` and `roadmap.md` marks P2 #4 complete.
   - **c3:** `just check-doc-anchors` and `just check-ci` pass with zero failures.
 
 Scope:
-- Update `docs/design/price-model.md` (narrowed cost-summing rule per D3) and `docs/design/usage-ledger.md` (storage architecture per D7).
-- Update `docs/reference/internal-cli.md` and any remaining docs referencing deleted endpoints, `scripts/reprice.py`, `openrouter-upstream`, or old durable-dir/cache-version rules.
+- Update `docs/reference/price-model.md` (narrowed cost-summing rule per D3) and `docs/design/usage-ledger.md` (storage architecture per D7).
+- Update `docs/reference/internal-cli.md` and any remaining docs referencing deleted endpoints, the removed Python repricer, `openrouter-upstream`, or old durable-dir/cache-version rules.
 - Stamp `docs/design/tokenbadger-architecture.md` `stage: BUILT`, update `roadmap.md` P2 #4, and run `just check-doc-anchors` and `just check-ci`.
 
 ## Verification

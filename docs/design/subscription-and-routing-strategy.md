@@ -9,7 +9,7 @@ summary: "Decision document evaluating subscription additions and metered routin
 vantage:
   status-chip: true
 design-audit:
-  content-sha256: "1d581452d7d11b8f70d43ef4143014d05ca1437191945b880e44cdf2a68bd763"
+  content-sha256: "83bbf5419abff7d82e39e262bbd98ff5e21424dd8466a2bd6f114fef371a1f9b"
   open-oqs:
     - OQ-SR1
 ---
@@ -28,7 +28,7 @@ design-audit:
 
 **Needs your ruling:** [`OQ-SR1`](#OQ-SR1).
 
-**Reads with:** [`personal-pricing-index.md`](../reference/personal-pricing-index.md) (rate cards, workload shape, and MPI arithmetic), [`price-model.md`](price-model.md) (repricer, capacity model, and base-plus-spill primitives), [`tokenbadger-architecture.md`](tokenbadger-architecture.md) (pull-only and non-eval-harness boundaries), and [`charter.md`](../charter.md) (project non-goals).
+**Reads with:** [`personal-pricing-index.md`](../reference/personal-pricing-index.md) (rate cards, workload shape, and MPI arithmetic), [`price-model.md`](../reference/price-model.md) (repricer, capacity model, and base-plus-spill primitives), [`tokenbadger-architecture.md`](tokenbadger-architecture.md) (pull-only and non-eval-harness boundaries), and [`charter.md`](../charter.md) (project non-goals).
 
 ---
 
@@ -248,7 +248,7 @@ Before routing code mutation traffic away from DeepSeek Flash `:floor`, any cand
 
 | ID | Decision | Date | Settled in |
 | :--- | :--- | :--- | :--- |
-| OQ-SR2 | Use a tiered base-plus-spill workhorse split: exhaust sunk $0-marginal subscription pools (AGY Flash, Muse Ember, Sol) first for every role where the model clears qualification, and spill unqualified roles, failed compiler loops, 200k-cliff prompts, or overflow to pinned DeepSeek Flash `:floor` (designer decision; owner may overturn — follows the base-plus-spill rule in [`price-model.md`](price-model.md) and subsumes DeepSeek-only mutation as the fallback when a candidate fails qualification). | 2026-12-07 | [§1](#1-context-and-invariants) |
+| OQ-SR2 | Use a tiered base-plus-spill workhorse split: exhaust sunk $0-marginal subscription pools (AGY Flash, Muse Ember, Sol) first for every role where the model clears qualification, and spill unqualified roles, failed compiler loops, 200k-cliff prompts, or overflow to pinned DeepSeek Flash `:floor` (designer decision; owner may overturn — follows the base-plus-spill rule in [`price-model.md`](../reference/price-model.md) and subsumes DeepSeek-only mutation as the fallback when a candidate fails qualification). | 2026-12-07 | [§1](#1-context-and-invariants) |
 | OQ-SR3 | Gate workhorse code-mutation privileges with an external 20-task local repo regression harness (`go test ./...`, `golangci-lint`) plus `tokenbadger routes health` cache-stability verification rather than synthetic LiveBench scores alone; keep the eval harness outside TokenBadger's binary (designer decision; owner may overturn — aligns with [`charter.md`](../charter.md) and [`OQ-ARCH4`](tokenbadger-architecture.md#decision-ledger)). | 2026-12-07 | [§5](#5-workhorse-model-evaluation--qualification-matrix) |
 
 ---

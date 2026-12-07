@@ -115,7 +115,7 @@ A single persistent header bar sits above all surfaces and owns all cross-cuttin
 
 | Control | URL key(s) | Behavior |
 | :--- | :--- | :--- |
-| **Profile selector** | `profile` | Selects a named profile from P0 #1 (e.g., `personal`, `work`) or `all` for read-only cross-profile comparison. Defaults to the server's active/default profile. When `profile=all`, every panel displays per-profile attribution and explicitly discloses coverage differences (e.g., metadata-only work profile vs. local-transcript personal profile per [`OQ-PM2`](price-model.md#18-decision-ledger)). |
+| **Profile selector** | `profile` | Selects a named profile from P0 #1 (e.g., `personal`, `work`) or `all` for read-only cross-profile comparison. Defaults to the server's active/default profile. When `profile=all`, every panel displays per-profile attribution and explicitly discloses coverage differences (e.g., metadata-only work profile vs. local-transcript personal profile per [`OQ-PM2`](../reference/price-model.md#settled-rulings-and-provenance)). |
 | **Range control** | `range`, `from`, `to` | Presets: `Since last seen` (8h floor), `Today`, `8h`, `24h`, `7d`, `30d`, `Custom` (two explicit ISO datetime inputs, never a heavy calendar widget). |
 | **Scope filters** | `project`, `model`, `provider`, `tag`, `harness` | Multi-value chips; empty = all. Clicking a project row on Today/Projects or a provider on Models mutates the exact same URL scope object. |
 | **Freshness strip** | *(read-only)* | Always visible, never collapsible: `as of HH:MM · coverage X% · live|offline · partial` (only applicable tokens render). Stale sources name their last timestamp explicitly (e.g., `generations log: Oct 13`) rather than reading as zero. |

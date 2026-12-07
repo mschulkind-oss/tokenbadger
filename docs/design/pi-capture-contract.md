@@ -26,7 +26,7 @@ vantage:
 
 **Needs your ruling:** None.
 
-**Reads with:** [usage-ledger](usage-ledger.md) (the field inventory and the fidelity vocabulary this extends), [sqlite-usage-ledger](sqlite-usage-ledger.md) (the persistent SQLite ledger that consumes pi JSONL), [price-model](price-model.md) (why time-dependent rates and route identity matter), [request-evidence](../reference/request-evidence.md) (how local session and request records are found and validated on disk).
+**Reads with:** [usage-ledger](usage-ledger.md) (the field inventory and the fidelity vocabulary this extends), [sqlite-usage-ledger](sqlite-usage-ledger.md) (the persistent SQLite ledger that consumes pi JSONL), [price-model](../reference/price-model.md) (why time-dependent rates and route identity matter), [request-evidence](../reference/request-evidence.md) (how local session and request records are found and validated on disk).
 
 ---
 
@@ -123,7 +123,7 @@ Settled in [OQ-PI2](#9-decision-ledger) (designer decision; owner may overturn).
 **Why pi must capture it.** Headers are consumed by the client and then dropped; the provider's API does not re-expose per-request headers later. Once the response is gone, so are they.
 
 **Why it matters.** Two things live only there:
-- **Window state.** Rate-limit and quota windows are reported in headers, not on disk. Without them the ledger cannot correlate per-request quota consumption against window state ([price-model](price-model.md)).
+- **Window state.** Rate-limit and quota windows are reported in headers, not on disk. Without them the ledger cannot correlate per-request quota consumption against window state ([price-model](../reference/price-model.md)).
 - **Retry and backoff signals.** A 429 with `retry-after` is a wall-hit observation, and wall-hits are the natural experiments that bound a subscription's capacity without any new instrumentation.
 
 **Normative shape ([OQ-PI2](#9-decision-ledger)).** Capture via pi's `after_provider_response` hook (which fires after the response arrives and before the body is consumed, exposing `event.status` and `event.headers`) using a **narrow, explicit allowlist** — never a full header dump:
@@ -152,7 +152,7 @@ Normative header rules:
 
 **Why pi must capture it.** The client is the only place that knows which credential was presented for a given request.
 
-**Why it matters.** Accounts pool and split: two keys may bill one balance, or one key may be swapped mid-window. Without a fingerprint, a per-credential cost and capacity model cannot attribute correctly ([price-model §5.1](price-model.md#51-the-arithmetic)).
+**Why it matters.** Accounts pool and split: two keys may bill one balance, or one key may be swapped mid-window. Without a fingerprint, a per-credential cost and capacity model cannot attribute correctly ([price-model](../reference/price-model.md#subscription-capacity-account-pools-and-project-amortization)).
 
 **Normative shape.** A **non-reversible fingerprint** under `message.credential`:
 

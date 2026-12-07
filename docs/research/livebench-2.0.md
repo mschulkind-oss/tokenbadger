@@ -16,7 +16,7 @@ vantage:
 > [!IMPORTANT]
 > **The executive thesis.** LiveBench 2.0 fundamentally overhauled the leaderboard by replacing short-horizon synthetic tasks with five long-horizon, tool-using agentic suites. Muse Spark 1.3 and Wonder 1.0 score poorly in **Agentic** (40.4 and 53.2) not because they cannot code—Spark scores **90.2 in Coding**, outperforming Gemini 4 Argon and DeepSeek—but because they suffer from **terse output termination, lack of state-reconciliation loops, and catastrophic drift in multi-turn stateful operations** (scoring 6.9 and 20.8 on simulated multi-month operational tasks). In an orchestrated harness with deterministic gates (`just done`), Muse Spark is a sharp code engine, but at **$0.974 per successful task**, it remains economically dominated by DeepSeek V4.1 Flash at **$0.134**.
 
-**Reads with:** [model-choice.md](./model-choice.md) (the implementer cost frontier and the turns-versus-rate trap), [benchmark-scoring.md](./benchmark-scoring.md) (gates, variance arithmetic, and why public benchmarks cannot substitute for private gates), [planner-implementer-split.md](./planner-implementer-split.md) (cost per completed task), and [price-model.md](../design/price-model.md) (the recorded verdict and effective route cost).
+**Reads with:** [model-choice.md](./model-choice.md) (the implementer cost frontier and the turns-versus-rate trap), [benchmark-scoring.md](./benchmark-scoring.md) (gates, variance arithmetic, and why public benchmarks cannot substitute for private gates), [planner-implementer-split.md](./planner-implementer-split.md) (cost per completed task), and [price-model.md](../reference/price-model.md) (the recorded verdict and effective route cost).
 
 **Needs your ruling:** [OQ-LB1](#OQ-LB1), [OQ-LB2](#OQ-LB2).
 

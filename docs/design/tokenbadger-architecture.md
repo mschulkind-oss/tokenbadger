@@ -39,7 +39,7 @@ execution plan sequencing architecture convergence),
 [`sqlite-usage-ledger.md`](sqlite-usage-ledger.md) (the live persistent
 SQLite ledger for incremental per-file tracking and coordinator rollups),
 [`web-experienced-user.md`](web-experienced-user.md) (stories S1–S14, five surfaces,
-principles PA–PF, and [§7](web-experienced-user.md#7-backend-architecture-data-derivations-and-flow) derivation catalog), [`price-model.md`](price-model.md) (rate
+principles PA–PF, and [§7](web-experienced-user.md#7-backend-architecture-data-derivations-and-flow) derivation catalog), [`price-model.md`](../reference/price-model.md) (rate
 cards and pricing rules), [`usage-ledger.md`](usage-ledger.md) (null, coverage, identity,
 and fidelity invariants), [`activity-architecture.md`](activity-architecture.md) (live
 read-only activity observation), and [`web-ui-redesign.md`](web-ui-redesign.md) (deferred
@@ -54,7 +54,7 @@ not reopened: the stories S1–S14, the five surfaces, principles PA–PF, and
 the backend derivation architecture in
 [§7](web-experienced-user.md#7-backend-architecture-data-derivations-and-flow); the null, coverage,
 identity, and fidelity invariants in [usage-ledger](usage-ledger.md) and
-[price-model](price-model.md); and the operator hard rules in `AGENTS.md`.
+[price-model](../reference/price-model.md); and the operator hard rules in `AGENTS.md`.
 Original violation anchors were checked at `a62c66b` and reconciled against
 the merged repository at `4daecce`.
 
@@ -223,7 +223,7 @@ Three rules make the contract enforceable rather than aspirational:
    rules) are removed, not imitated.
 2. **Reprice is beneath Derive, never downstream of aggregation.** Pricing
    is a pure function of an observation's token mix and a card version
-   ([§3.5](price-model.md#35-purity-recomputation-one-writer)). No derivation prices by calling
+   ([price-model](../reference/price-model.md#repricer-and-schedule-aware-rate-cards)). No derivation prices by calling
    another derivation's helper, removing the current shape in which
    `internal/report/report.go:205` and `internal/aggregate/aggregate.go:256`
    both reach into Derive to price.
@@ -573,7 +573,7 @@ metered dollars and fully-loaded subscription shadow dollars over the
 same additive row set, always labeled `blended`, always drillable into
 its `metered` and `subscription (fee ÷ capacity)` components
 (`internal/pricing/price.go:13`; the disjointness rule is `:74`). This ruling supersedes the
-blanket prohibition in [price-model](price-model.md): that document's
+blanket prohibition in [price-model](../reference/price-model.md): that document's
 underlying rules survive in narrowed form — an amortized *ratio* is
 never added to a dollar amount, a counterfactual price is never blended
 into an observed total, and a bill is never presented as a comparison or
@@ -622,7 +622,7 @@ difference the rule cares about.
 
 Rates enter Reprice from exactly one table: the pinned card table owned
 by `internal/pricing` (`internal/pricing/card.go:38-48`), versioned,
-sourced, and dated per [§4](price-model.md#4-the-rate-card). The fetched JSON
+sourced, and dated per [price-model](../reference/price-model.md#repricer-and-schedule-aware-rate-cards). The fetched JSON
 dumps under `data/rate-cards/` are review staging for updating that
 table, never a runtime input; `scripts/reprice.py`, which prices from the
 dumps, is deleted as a pricing path, and documents that call it "the
@@ -1004,7 +1004,7 @@ is created for any of them.
 | Story | Derivation(s), owned by Derive | Surface home | CLI/agent home |
 | :--- | :--- | :--- | :--- |
 | **S11 Degradation: queue stalls vs decode throttling** | Per-grain TTFT decomposition separating queue wait (TTFT outliers beyond the PD-set threshold) from decode rate; per-endpoint speed-by-context derivation exposing bandwidth collapse under context depth; endpoint error/timeout rates from generations evidence. Queue and decode are separate series under H1's boundary rule: a stall is never averaged into a decode tok/s | Models (provider choice & health panel), Brief (stall alert events), Session detail (per-request queue-vs-decode vitals) | `performance` ttft and speed families; `compare` readiness where cohorts are unmatched |
-| **S12 Counterfactuals and schedule traps** | Cross-workload reprice: workload A on card B and workload B on card A at *settled parity cache hit rates* (ruling 2026-10-24), isolating active-token savings from cache effects; peak-schedule exposure from card schedule rules crossed with generation timestamps, with the card's timezone and holiday calendar made explicit ([§4.5](price-model.md#45-time-dependent-rates-and-purchase-tax)) | Models (counterfactual toggle on the ledger, peak-trap badges on the provider panel) | `compare` is the primary home; agent-driven by design (S9) |
+| **S12 Counterfactuals and schedule traps** | Cross-workload reprice: workload A on card B and workload B on card A at *settled parity cache hit rates* (ruling 2026-10-24), isolating active-token savings from cache effects; peak-schedule exposure from card schedule rules crossed with generation timestamps, with the card's timezone and holiday calendar made explicit ([price-model](../reference/price-model.md#repricer-and-schedule-aware-rate-cards)) | Models (counterfactual toggle on the ledger, peak-trap badges on the provider panel) | `compare` is the primary home; agent-driven by design (S9) |
 | **S13 Compaction prefix breaks** | Prefix-break detection over the session request series: a context-swollen turn with `cached_tokens = 0` following warm turns, classified as an architectural prefix break (out-of-band prompt reformatting) rather than provider invalidation, with cold-prefill volume and latency quantified against the warm continuation | Cache (events list), Session detail (compaction marker on the timeline), Brief (spike events) | `session` drill output; `requests` rows carry the classification field for agent analysis |
 | **S14 Quota continuity** | Continuity sentinel over telemetry and edges: phantom-reset and unreset classification, multi-pool headline-flip detection, hysteresis audit ([§6.3](#63-attribution-and-calibration-live-in-derive)). This is measurement debugging under PF, with one sanctioned web presence: a Brief alert, because "dispatch into an exhausted pool" is a story-level consequence, not a debugging detail | Brief (alert event only; no quota surface) | `doctor` quota-continuity checks; `quota` inspection commands |
 

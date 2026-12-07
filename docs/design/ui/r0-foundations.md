@@ -10,7 +10,7 @@ out of scope (parent Decision `51cdf2c1`).
 Grounding: parent doc `docs/design/web-experienced-user.md` ([§1](../web-experienced-user.md#1-principles-the-stories-forced) Principles,
 [§5](../web-experienced-user.md#5-roadmap-sequenced-slices) R0 row, [§6.0](../web-experienced-user.md#60-global-chrome-every-surface) global chrome, [§4](../web-experienced-user.md#4-open-questions-for-the-owner) open questions, honesty invariants);
 `docs/research/ux-research-synthesis-2026-10-20.md` [§3](../../research/ux-research-synthesis-2026-10-20.md#3-data-reality-per-question) (data reality);
-`docs/design/price-model.md` (repricer, null-never-zero, blended cost);
+`docs/reference/price-model.md` (repricer, null-never-zero, blended cost);
 existing surfaces `cmd/tokenbadger/explore.go` (query params + snapshot),
 `cmd/tokenbadger/collect.go` / `requests.go` (coverage/warnings/limited
 envelope), `cmd/tokenbadger/performance_web.go` + `performance.go`
@@ -149,7 +149,7 @@ all (no `all` token).
 **Definition (owner ruling 2026-10-21).** The canonical dollar is
 **blended**: `actual_usd` (real metered dollars, e.g. OpenRouter) +
 `shadow_usd` (subscription usage priced by the fully-loaded,
-full-utilization subscription model in `docs/design/price-model.md` —
+full-utilization subscription model in `docs/reference/price-model.md` —
 *not* repriced as if metered). Every priced response carries all three
 components `{actual_usd, shadow_usd, blended_usd}` plus assumption
 versions (rate-card version for metered components; subscription-model
@@ -163,7 +163,7 @@ it does not redefine it.
 
 **Unknown = null.** Unavailable token fields or unmatched models/rates
 price to **null, never 0**. Subscription usage prices to *shadow*, not
-null (price-model [§1](../price-model.md#1-what-this-decides)–[§2](../price-model.md#2-non-goals);
+null ([price-model](../../reference/price-model.md#principles-and-invariants);
 synthesis [§3](../../research/ux-research-synthesis-2026-10-20.md#3-data-reality-per-question)(a)). Aggregates skip nulls and count them
 (`cost_unknown_n`, `cost_unknown_models[]`); a fully-unknown total renders
 "cost unknown" ([§7](#7-states-inherited-by-every-surface)). SDK and transcript evidence are never summed into one

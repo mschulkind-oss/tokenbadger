@@ -27,7 +27,7 @@ The role-based model index pipeline replaces a single composite benchmark score 
 | LiveBench snapshot input | `data/livebench/latest` | `breakdown_2026_09_02.json`, `cost_2026_09_02.csv` (resolves to `data/livebench/2026-10-18`) |
 | Generated role matrix | [`data/benchmarks/role-model-indices.json`](../../data/benchmarks/role-model-indices.json) | Schema version `1` (`source_dataset`, `total_models`, `models[]`) |
 
-**Reads with:** [`role-based-model-rankings.md`](role-based-model-rankings.md) (computed Empirical Bayes rankings, Flash canonicalization, and subscription portfolio analysis), [`../research/livebench-2.0.md`](../research/livebench-2.0.md) (underlying LiveBench 2.0 scraped assets), [`personal-pricing-index.md`](personal-pricing-index.md) (workload-normalized pricing index), [`../design/price-model.md`](../design/price-model.md) (100%-utilization subscription capacity model).
+**Reads with:** [`role-based-model-rankings.md`](role-based-model-rankings.md) (computed Empirical Bayes rankings, Flash canonicalization, and subscription portfolio analysis), [`../research/livebench-2.0.md`](../research/livebench-2.0.md) (underlying LiveBench 2.0 scraped assets), [`personal-pricing-index.md`](personal-pricing-index.md) (workload-normalized pricing index), [`price-model.md`](price-model.md) (100%-utilization subscription capacity model).
 
 ---
 
@@ -214,7 +214,7 @@ For the full ranked tables, head-to-head Flash analysis, and subscription portfo
 ## Operational routing boundaries
 
 - **The mid-tier cost dead zone (`claude-sonnet-5.5`):** Deprecated from default routing on **cost at implementation volume**, not capability ([`OQ-2`](#why-its-this-way)). It ranks near the top on implementation and scouting, but its list pricing ($2.00/$10.00 per Mtok) is much higher than metered workhorses (`deepseek-v4.1-flash-1017` at $0.15/$0.60) while trailing frontier leads on architecture. Revisit if effective route pricing drops.
-- **Subscription economics are theoretical floors, not metered costs:** List prices from the LiveBench cost card and 100%-utilization floor rates in [`../design/price-model.md`](../design/price-model.md#5-the-capacity-model-at-100-utilization) and [`role-based-model-rankings.md`](role-based-model-rankings.md#3-subscription-economics-at-100-utilization) are upper-bound utilization ceilings, not measured per-task spend. Routing decisions wait on metered TokenBadger telemetry per gate-passing task.
+- **Subscription economics are theoretical floors, not metered costs:** List prices from the LiveBench cost card and 100%-utilization floor rates in [`price-model.md`](price-model.md#subscription-capacity-account-pools-and-project-amortization) and [`role-based-model-rankings.md`](role-based-model-rankings.md#3-subscription-economics-at-100-utilization) are upper-bound utilization ceilings, not measured per-task spend. Routing decisions wait on metered TokenBadger telemetry per gate-passing task.
 - **Domain specialist review boundary:** LiveBench 2.0 tests general coding, browser, and synthetic tasks with zero coverage of graduate-level physical sciences, PDE boundary dynamics, or scientific literature provenance. Route general software and CLI architecture to frontier software leads (`muse-wonder-1.0`, `claude-opus-5.5`, `gpt-6.1-sol`) and specialized scientific, DSP, or physical-modeling review to `gemini-4-argon`.
 
 ---
