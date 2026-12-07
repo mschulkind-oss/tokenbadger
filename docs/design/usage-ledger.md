@@ -1,6 +1,9 @@
 ---
 title: "A usage ledger that can tell a zero from an unknown"
-status: in-review
+date: 2026-12-07
+status: accepted
+stage: DECIDED
+next: "Reconcile callable provider billing APIs (§8) and lift the v1 single-machine boundary (Roadmap P1 #3), then graduate to docs/reference/"
 tags: [design, usage, cost, observability, post-hoc]
 summary: "A post-hoc usage ledger and cost-optimization base for LLM inference across this machine's agent homes: a normalized event carrying per-field fidelity, nullable actual and shadow cost, an explicit dedupe identity, and provider reconciliation."
 vantage:
@@ -9,31 +12,39 @@ vantage:
 
 # A usage ledger that can tell a zero from an unknown
 
-**Status:** DESIGN, 2026-09-21; partially built. The event model, null-vs-zero fidelity,
-identity rule and aggregate coverage vocabulary ship in `internal/local/evidence.go`,
-`internal/aggregate/` and `internal/pricing/`, read-only through `cmd/tokenbadger/collect.go`.
-The persistent SQLite usage ledger now ships in `internal/ledger/` (backed by `modernc.org/sqlite`); see [`sqlite-usage-ledger.md`](sqlite-usage-ledger.md) and [`../reference/ledger-v1.md`](../reference/ledger-v1.md). Evidence verified across
-this machine's agent homes 2026-09-21 ([§16](#16-evidence-index)).
+**Status:** 2026-12-07 (reconciled against `37d362d`). Partially built: the event model,
+null-vs-zero fidelity, identity rule, multi-store adapters (Claude, Codex, pi, Copilot,
+Gemini/Antigravity, OpenCode, Muse), and aggregate coverage vocabulary ship in
+`internal/local/`, `internal/aggregate/`, and `internal/pricing/`, read-only through
+`cmd/tokenbadger/collect.go`. The persistent single-writer SQLite usage ledger (`ledger.sqlite`,
+backed by `modernc.org/sqlite`) ships in `internal/ledger/`; see
+[`sqlite-usage-ledger.md`](sqlite-usage-ledger.md) and
+[`../reference/ledger-v1.md`](../reference/ledger-v1.md). General provider reconciliation
+(`reconciliation_findings` in [§8](#8-reconciliation)) remains unbuilt outside the offline
+Bedrock CUR2 backtest (`engines/bedrock-spend/`) and OpenRouter generation join. All nine
+open questions ([`OQ-1`](#decision-ledger), [`OQ-2`](#decision-ledger), [`OQ-4`](#decision-ledger)–[`OQ-10`](#decision-ledger)) are settled as designer decisions
+(overturnable by the owner) in the [Decision Ledger](#decision-ledger). Original corpus
+evidence was verified across this machine's agent homes on 2026-09-21 ([§14](#14-evidence-index)).
 
 > **In short.** Every usage event carries a value *and* a fidelity for each token field, because in this environment a missing count and a genuine zero are written identically — so the ledger's first property is that it never silently turns an unknown into a zero, in the event, in a price lookup, or in an aggregate.
 
 **Why it matters.** The status quo is worse than having no numbers. One transcript alone reports three different output-token totals for the same session (43,450 raw, 12,940 deduped, 18,783 self-reported) and a dollar figure priced at an unexplained $25.00/Mtok, while every input and cache token is structurally zero; summing that produces a plausible-looking bill that is wrong in several directions at once.
 
-**The shape.** Per-source adapters normalize each store into one immutable usage event; a pricing resolver attaches a shadow cost from a versioned price table; a single-writer SQLite ledger (the [OQ-2](#OQ-2) lean) holds events, source cursors, price rows and reconciliation findings; a reconciler compares derived estimates against provider billing APIs where one exists, and the same events feed post-hoc cost advice on provider, caching and model choice — analysis, never enforcement.
+**The shape.** Per-source adapters normalize each store into one immutable usage event; a pricing resolver attaches a shadow cost from a versioned price table; a single-writer SQLite ledger in WAL mode ([OQ-2](#decision-ledger)) holds persistent facts, source cursors, and derived pricing while ephemeral `collect` runs share the same event contract; a reconciler compares derived estimates against provider billing APIs where one exists, and the same events feed post-hoc cost advice on provider, caching and model choice — analysis, never enforcement.
 
-**Cost.** It forecloses live enforcement by construction — by the time an event is in the ledger the request is over. (Enforcing which models an agent may call is a separate policy layer with its own question, [OQ-7](#OQ-7), and is not foreclosed here.) It commits us to maintaining one adapter per store against format drift, and to a price table that must be kept current or shadow cost goes null.
+**Cost.** It forecloses live enforcement by construction — by the time an event is in the ledger the request is over. (Enforcing which models an agent may call is a separate external policy layer — [OQ-7](#decision-ledger) — and the ledger never depends on it.) It commits us to maintaining one adapter per store against format drift, and to a price table that must be kept current or shadow cost goes null.
 
 **Start at [§4.2](#42-fidelity-per-token-field)** — per-field fidelity is the idea the rest of the document earns. The field inventory in [§4.1](#41-fields) falls out of it.
 
-**Needs your ruling:** [OQ-1](#OQ-1), [OQ-2](#OQ-2), [OQ-4](#OQ-4), [OQ-5](#OQ-5), [OQ-6](#OQ-6), [OQ-7](#OQ-7), [OQ-8](#OQ-8), [OQ-9](#OQ-9), [OQ-10](#OQ-10).
+**Needs your ruling:** None.
 
-**Reads with:** the built [SQLite usage ledger design](sqlite-usage-ledger.md), [corpus inventory](../reference/corpus-inventory.md) (what the in-scope corpus contains), and [data sufficiency](../research/data-sufficiency.md) (what that corpus can and cannot answer).
+**Reads with:** the persistent [SQLite usage ledger design](sqlite-usage-ledger.md), [`tokenbadger-architecture.md`](tokenbadger-architecture.md) (overall package layout and invariants), [`../reference/usage-report.md`](../reference/usage-report.md) (read-only offline collector and report reference), and [data sufficiency](../research/data-sufficiency.md) (what the corpus can and cannot answer).
 
 ---
 
 ## 1. Goal
 
-Build a local, post-hoc usage ledger for LLM inference that serves two goals from evidence already on disk.
+Build a local, post-hoc usage ledger for LLM inference that serves two goals from evidence already on disk. The project is an open-source local toolkit (`tokenbadger`) designed around personal and professional workflows first with strict content-free privacy defaults ([OQ-1](#decision-ledger), designer decision; owner may overturn).
 
 **Goal one — accounting.** Answer three questions, and reconcile the first two against provider billing where a provider exposes it:
 
@@ -41,7 +52,7 @@ Build a local, post-hoc usage ledger for LLM inference that serves two goals fro
 2. **What it would have cost** — a shadow cost at list API rates, for every event, including subscription and marketplace traffic that produces no dollars.
 3. **What it did cost** — an actual cost, present only where a real dollar figure exists, and explicitly absent where none does.
 
-**Goal two — cost and usage optimization (added 2026-09-21).** Use the same events to advise on **provider choice, caching strategy and model choice**. Optimization here means **post-hoc analysis producing advice**: the ledger reads history and recommends, it never enforces and never steers traffic mid-flight. The [§2](#2-non-goals) non-goals still stand — no budget gate, no in-path proxy, no redirecting requests. This is not a second pipeline: the optimization goal competes with the accounting goal for the same event data, which is why the coverage, fidelity and dedupe rules below are stated as invariants rather than reporting conveniences. A number good enough to bill against is the number an optimization claim needs.
+**Goal two — cost and usage optimization (added 2026-09-21).** Use the same events to advise on **provider choice, caching strategy and model choice**. Optimization here means **post-hoc analysis producing advice**: the ledger reads history and recommends, it never enforces and never steers traffic mid-flight. For provider comparisons (such as Kilo versus OpenRouter), v1 reports the schedule comparison, coverage, and workload sensitivity (cache-hit break-even) as advice rather than issuing a migration verdict without a like-for-like measurement ([OQ-8](#decision-ledger), designer decision; owner may overturn). The [§2](#2-non-goals) non-goals still stand — no budget gate, no in-path proxy, no redirecting requests. This is not a second pipeline: the optimization goal competes with the accounting goal for the same event data, which is why the coverage, fidelity and dedupe rules below are stated as invariants rather than reporting conveniences. A number good enough to bill against is the number an optimization claim needs.
 
 Five principles constrain every decision below. They are numbered so later sections and sibling documents can cite them.
 
@@ -60,11 +71,11 @@ These are out of scope, not by omission. The 2026-09-21 rulings set two goals �
 | Live enforcement or budget gates | Not the goal: a post-hoc ledger cannot act on a request it sees after the fact. |
 | Rate-limit pacing or throttling | A consequence of the post-hoc goal — the design does not centre on it — and the relevant data (usage percentages) is not stored on disk anyway; it is read live from credentials. |
 | Redirecting traffic mid-flight | A consequence of the post-hoc goal: the ledger reads history, it does not steer requests. |
-| A proxy or gateway in the request path **as this project's accounting source** | Outside the post-hoc goal, and the ledger must never depend on an in-path component. Note carefully what the constraint is: the wire-bridge's contract restricts *the bridge*, and says nothing about a separate gateway someone might run elsewhere. A gateway adopted for policy is [OQ-7](#OQ-7), not a non-goal. |
-| Enforcing which models an agent may call | Not an accounting concern, and deliberately not this layer's job. The need is real and lives at a different layer ([OQ-7](#OQ-7)). If a gateway is adopted to satisfy it, its logs are an opportunistic extra source — never the source of record. |
+| A proxy or gateway in the request path **as this project's accounting source** | Outside the post-hoc goal, and the ledger must never depend on an in-path component. Note carefully what the constraint is: the wire-bridge's contract restricts *the bridge*, and says nothing about a separate gateway someone might run elsewhere. Any external gateway adopted for policy is out of scope for the ledger ([OQ-7](#decision-ledger)), and every number this ledger produces must remain obtainable with no gateway running. |
+| Enforcing which models an agent may call | Not an accounting concern, and deliberately not this layer's job. Model allowlists belong at the narrowest credential-owning layer externally (provider org tokens where supported, else an external gateway allowlist on metered/marketplace paths only, never on subscription OAuth paths — [OQ-7](#decision-ledger), designer decision; owner may overturn). If a gateway is run externally, its logs are at most an opportunistic extra source — never the source of record. |
 | Modifying the wire-bridge to record usage | It is a yolo-owned component configured outside this repo, and its design forbids body logging and caching ([§3.4](#34-what-the-wire-bridge-preserves)). |
-| Per-prompt content analysis / semantic attribution | Not needed for cost or attribution by project, model and session. Content retention is a separate question ([OQ-5](#OQ-5)). |
-| Cross-machine aggregation (a second computer) | v1 reads this machine's agent homes only — every project jail's home plus the host's own homes ([§14](#14-decision-ledger), [OQ-3](#14-decision-ledger)). A second computer is out of scope. |
+| Per-prompt content analysis / semantic attribution | Not needed for cost or attribution by project, model and session. The ledger is permanently content-free by default: adapters whitelist token, timing, cost, and attribution fields and never read prompt/completion bodies or credential files ([OQ-5](#decision-ledger), designer decision; owner may overturn). |
+| Cross-machine aggregation (a second computer) | v1 reads this machine's agent homes only — every project jail's home plus the host's own homes ([Decision Ledger](#decision-ledger), [OQ-3](#decision-ledger)). A second computer is out of scope for v1 (tracked as Roadmap P1 #3). |
 | Real-time dashboards | Read-only queries over a file are enough; "live" is not a requirement of post-hoc analysis. |
 
 ## 3. What exists today
@@ -73,7 +84,7 @@ This design is grounded in what is actually on disk across this machine's agent 
 
 The topology matters to the interpretation. `ANTHROPIC_BASE_URL` points at `http://127.0.0.1:8214`, yolo's **wire-bridge**: an Anthropic-messages endpoint that translates to upstream OpenAI-shaped providers (here, Kilo's gateway). So the agents in play write transcripts whose accounting reflects what the bridge emitted, which is not necessarily what the upstream charged. `~/.pi/agent/sessions/` shows provider `kilo`, model `deepseek/deepseek-v4.1-flash`.
 
-**The in-scope corpus is now the whole machine (2026-09-21 scope change).** Every project jail keeps its own agent home, and the host keeps its own; both are read-only here. That is ~45 jail homes under `/ctx/code/*/.yolo/home/` and `/ctx/projects/*/.yolo/home/`, plus the host homes mounted at `/ctx/.claude`, `/ctx/.codex`, `/ctx/.pi` and `/ctx/.gemini`. Measured across it: ~2,939 Claude transcripts (~2.5 GB), ~66 Codex rollouts (~566 MB), ~41 pi sessions (~31 MB) plus 41 workflow-run JSON files, and agy (Antigravity) stores (~226 transcript files plus ~115 conversation databases). Cross-machine aggregation — a second computer — stays out of scope. The full inventory, per-store counts, sizes and date ranges live in [corpus inventory](../reference/corpus-inventory.md); what each store can and cannot answer, and its per-store token/cost coverage, is in [data sufficiency](../research/data-sufficiency.md). Several of the jail-local blind spots below are narrower corpus-wide, so the corpus-wide characterization in those two documents is the one to build against.
+**The in-scope corpus is now the whole machine (2026-09-21 scope change).** Every project jail keeps its own agent home, and the host keeps its own; both are read-only here. That is ~45 jail homes under `/ctx/code/*/.yolo/home/` and `/ctx/projects/*/.yolo/home/`, plus the host homes mounted at `/ctx/.claude`, `/ctx/.codex`, `/ctx/.pi` and `/ctx/.gemini`. Measured across it: ~2,939 Claude transcripts (~2.5 GB), ~66 Codex rollouts (~566 MB), ~41 pi sessions (~31 MB) plus 41 workflow-run JSON files, and agy (Antigravity) stores (~226 transcript files plus ~115 conversation databases). Cross-machine aggregation — a second computer — stays out of scope for v1. The per-store counts, sizes and date ranges were recorded in the archived 2026-09-21 corpus inventory; what each store can and cannot answer, and its per-store token/cost coverage, is in [data sufficiency](../research/data-sufficiency.md). Several of the jail-local blind spots below are narrower corpus-wide, so the corpus-wide characterization in [data sufficiency](../research/data-sufficiency.md) is the one to build against.
 
 The stores in this jail are five, in three agent families (the in-scope corpus adds Codex and agy):
 
@@ -113,7 +124,7 @@ In `~/.pi/agent/sessions/--workspace--/2026-09-21T00-51-10-309Z_01a0c172-0564-72
 | totalTokens | 1,274,827 |
 | cost.total | 0 at first read; a nonzero local-table estimate once a price row exists |
 
-Messages carry `provider: kilo`, `model: deepseek/deepseek-v4.1-flash`, `api: openai-completions`. The zero cost on these 29 records is not a free model, and it is no longer a standing catalogue gap: it is a **price-table miss that was repaired on 2026-09-21 at 12:15:13 -0400 (16:15:13Z)**. `~/.pi/agent/models-store.json` still declares only `cerebras`, `zai` and `anthropic` (no `kilo` provider, no `deepseek` substring), but `~/.pi/agent/models.json` now carries a `kilo -> deepseek/deepseek-v4.1-flash` row with `cost {input:0.3,output:1.2,cacheRead:0.006,cacheWrite:0}`. Records written after the row existed carry a nonzero `cost.total` computed from it, while the earlier records stay 0 ([local sources](../reference/local-sources.md#blind-spot-2--pis-tokens-are-complete-but-its-price-lookup-misses) records the live split). That nonzero figure is a **shadow cost from pi's own price table**, never an actual charge. Each assistant message carries a unique `responseId` in the `gen_01…` namespace.
+Messages carry `provider: kilo`, `model: deepseek/deepseek-v4.1-flash`, `api: openai-completions`. The zero cost on these 29 records is not a free model, and it is no longer a standing catalogue gap: it is a **price-table miss that was repaired on 2026-09-21 at 12:15:13 -0400 (16:15:13Z)**. `~/.pi/agent/models-store.json` still declares only `cerebras`, `zai` and `anthropic` (no `kilo` provider, no `deepseek` substring), but `~/.pi/agent/models.json` now carries a `kilo -> deepseek/deepseek-v4.1-flash` row with `cost {input:0.3,output:1.2,cacheRead:0.006,cacheWrite:0}`. Records written after the row existed carry a nonzero `cost.total` computed from it, while the earlier records stay 0 (recorded in the archived 2026-09-21 local-sources audit). That nonzero figure is a **shadow cost from pi's own price table**, never an actual charge. Each assistant message carries a unique `responseId` in the `gen_01…` namespace.
 
 ### 3.3 Blind spot three: Copilot carries neither
 
@@ -258,7 +269,7 @@ The worked example is pi's `deepseek/deepseek-v4.1-flash` ([§3.2](#32-blind-spo
 Repricing is a derived recomputation keyed on `price_version`:
 
 - The repricing job recomputes `cost_shadow` for every event whose matched row's window has changed or whose previously-missed model now resolves.
-- It derives a value per `(event_id, price_version)`; the prior derivation is retained so a report can say which table produced which number. Whether that derivation is a persisted row or a read-time computation is [OQ-6](#OQ-6).
+- It derives a value per `(event_id, price_version)`; the prior derivation is retained so a report can say which table produced which number. For historical multi-version auditability, derived shadow and actual cost live in an append-only derived table keyed by `(event_id, price_version)` with aggregate views computed on read (or derived on demand in ephemeral `collect` runs); in the persistent SQLite ledger (`internal/ledger/`, [`sqlite-usage-ledger.md`](sqlite-usage-ledger.md)), current-catalog pricing (`catalog_revision`) is persisted alongside facts and updated atomically with incremental rollups on reprice without mutating observed token counts ([OQ-6](#decision-ledger), designer decision; owner may overturn).
 - Events are never mutated ([P2](#1-goal)). There is no in-place shadow-cost edit anywhere in the system.
 
 ## 6. Identity and deduplication
@@ -298,7 +309,7 @@ Each source has a `source_cursors` row:
 
 The rule: **advance the cursor only to the last fully-processed, committed record, and only inside the same transaction that writes its event.** A crash between event write and cursor write is impossible; a crash after both is a no-op on rerun.
 
-Sources already on disk on first run are read from offset 0 / first record; this is the backfill. The ruled scope is every agent home on this machine — all project jails plus the host's own homes — backfilled in full; a second computer is out of scope ([§14](#14-decision-ledger), [OQ-3](#14-decision-ledger)).
+Sources already on disk on first run are read from offset 0 / first record; this is the backfill. The ruled scope is every agent home on this machine — all project jails plus the host's own homes — backfilled in full; a second computer is out of scope for v1 ([Decision Ledger](#decision-ledger), [OQ-3](#decision-ledger)).
 
 ### 7.3 Failure paths
 
@@ -365,11 +376,11 @@ Only some providers expose a post-hoc dollar or token API, and the ones with the
 | Cerebras | No usage/cost API; a Prometheus endpoint exists for dedicated endpoints only | Console CSV only |
 | z.ai | No usage/cost API | Console only |
 
-So reconciliation is **per-provider and optional**. Adding a provider API later adds rows to a derived table and never touches events. The Copilot user-level billing endpoint is the one in-principle path to actual dollars for an individual account; whether this jail's login can call it is unverified, and that is part of [OQ-4](#OQ-4).
+So reconciliation is **per-provider and optional**. Adding a provider API later adds rows to a derived table and never touches events. Metered marketplace providers that expose no usage API (Kilo, z.ai, Cerebras) are not reconciled via console scraping: they rely on shadow cost plus a `no_provider_api` finding, with manual CSV import left as a separate opt-in feature if ever needed ([OQ-4](#decision-ledger), designer decision; owner may overturn). Active reconciliation targets providers that expose real billing/usage surfaces (such as OpenRouter generation/activity, AWS Bedrock CUR2 offline backtest in `engines/bedrock-spend/`, or the Copilot user-level billing endpoint where authorized).
 
 ## 9. Storage and one writer
 
-The lean for the v1 store, pending [OQ-2](#OQ-2), is a single SQLite database in WAL mode. It is one file, it handles the write volume of a personal ledger, and its uniqueness and transaction guarantees carry the idempotency rules above without a separate dedupe pass.
+The v1 persistent store is a single SQLite database in WAL mode (`ledger.sqlite`, shipped in `internal/ledger/` via `modernc.org/sqlite`; [OQ-2](#decision-ledger), designer decision; owner may overturn). It is one file, it handles the write volume of a personal ledger, and its uniqueness and transaction guarantees carry the idempotency rules above without a separate dedupe pass.
 
 | State | Sole writer | Readers |
 | :--- | :--- | :--- |
@@ -377,7 +388,7 @@ The lean for the v1 store, pending [OQ-2](#OQ-2), is a single SQLite database in
 | `source_cursors`, `quarantine`, `ingest_runs` | the ingest run | reconciler, reports |
 | `price_rows` (append-only) | the pricing job | ingest, reports |
 | `reconciliation_findings` | the reconciler | reports |
-| derived shadow-cost and aggregate views | [OQ-6](#OQ-6) decides whether the pricing job persists rows; aggregate views are computed on read | everyone |
+| derived shadow-cost and aggregate views | append-only `(event_id, price_version)` rows for historical audit; aggregate views computed on read (`internal/ledger/` maintains current-catalog `catalog_revision` rollups; [OQ-6](#decision-ledger)) | everyone |
 
 Rules:
 
@@ -387,16 +398,16 @@ Rules:
 - No mutable counters. Anything that looks like a running total is a view over `events`, recomputed, so a bug in aggregation is fixable by redeploying a query rather than repairing state.
 - Migrations are append-only in effect: new columns get defaults, and no migration rewrites a committed event.
 
-If [OQ-2](#OQ-2) rules against a database, the event contract is storage-neutral: an append-only JSONL ledger plus a derived index preserves every rule in [§4](#4-the-unit-of-record) through [§8](#8-reconciliation). SQLite is the lean, and the one-writer discipline is what the design actually depends on.
+The event contract itself remains storage-neutral: ephemeral multi-store runs (`cmd/tokenbadger/collect.go`) emit schema-3 evidence directly from disk while preserving every rule in [§4](#4-the-unit-of-record) through [§8](#8-reconciliation). SQLite in WAL mode is the persistent v1 store, and the one-writer discipline is what the design depends on.
 
 ## 10. Alternatives considered
 
 | Alternative | Disposition |
 | :--- | :--- |
-| **Stand a proxy/gateway in the request path** (LiteLLM, Helicone, Claude Code Router) | **Deferred, not rejected on principle.** Nothing in the post-hoc goal needs it, and this ledger must not depend on an in-path component — so it is out of scope *here* without being forbidden anywhere. It is not the bridge contract that rules it out: that contract restricts the bridge. A gateway may yet be adopted for policy ([OQ-7](#OQ-7)), and then its logs are an opportunistic source. Two caveats recorded there: an in-path translator on this wire can *worsen* cache fidelity, and gateway dollar budgets are only as trustworthy as the price table that has already failed on `deepseek/deepseek-v4.1-flash` ([§5.2](#52-matching-and-what-an-unknown-model-does)). |
+| **Stand a proxy/gateway in the request path** (LiteLLM, Helicone, Claude Code Router) | **Deferred, not rejected on principle.** Nothing in the post-hoc goal needs it, and this ledger must not depend on an in-path component — so it is out of scope *here* without being forbidden anywhere. It is not the bridge contract that rules it out: that contract restricts the bridge. If a gateway is run externally for policy ([OQ-7](#decision-ledger)), its logs are an opportunistic source only, and every number this ledger produces must remain obtainable with no gateway running. Two caveats recorded there: an in-path translator on this wire can *worsen* cache fidelity, and gateway dollar budgets are only as trustworthy as the price table that has already failed on `deepseek/deepseek-v4.1-flash` ([§5.2](#52-matching-and-what-an-unknown-model-does)). |
 | **Extend the wire-bridge to record usage** | **Rejected.** Its contract forbids body logging and caching, it is stateless by design, and its stream path structurally destroys input and cache accounting ([§3.4](#34-what-the-wire-bridge-preserves)). Recording would require fixing its translation first — a yolo change, not a workspace one. |
 | **Adopt `ccusage` wholesale as the engine** | **Rejected as the engine, adopted as prior art.** It covers many agents' formats, but it models a token count and a cost estimate, not a per-field fidelity — so it cannot represent "this zero is an unknown". Its per-agent parsers are candidate adapter starting points. |
-| **OpenTelemetry as the primary channel** | **Rejected as primary, retained as an adapter.** Some agents can emit OTel token/cost metrics when enabled, but there is no `~/.copilot/otel/` store in this jail, and OTel is thin on attribution. A future adapter can feed the same event contract. |
+| **OpenTelemetry as the primary channel** | **Rejected as primary, retained as an optional future adapter ([OQ-10](#decision-ledger)).** Some agents can emit OTel token/cost metrics when enabled, but there is no `~/.copilot/otel/` store in this jail, and OTel is thin on attribution. Transcripts remain the v1 source of record, `unavailable` is a first-class value, and optional metadata-only observer extensions (`pack/`) or future OTel adapters remain additive rather than required (designer decision; owner may overturn). |
 | **Provider billing APIs as the primary source** | **Rejected as primary.** They give coarse, org-scoped dollars with no project or session attribution, and the three metered providers actually in play expose no usage API at all. |
 | **Scrape the bridge's stderr line** | **Rejected.** It records method, path, status and duration — no tokens ([§3.4](#34-what-the-wire-bridge-preserves)). |
 | **Trust Claude's `cost-state` as actual cost** | **Rejected.** `hasUnknownModelCost:true`, an implied price of $25.00/Mtok, and an output-token figure unreconcilable with the transcript. It is an estimate with unknown provenance ([§3.1](#31-blind-spot-one-claude-zeroes-its-own-accounting)). |
@@ -410,7 +421,7 @@ If [OQ-2](#OQ-2) rules against a database, the event contract is storage-neutral
 | Claude's self-reported cost is trusted by a consumer | A wrong "actual" number | Fidelity marks it `estimated`; `cost_actual_state` never `known` from that channel ([§4.2](#42-fidelity-per-token-field)). |
 | Dedupe key is not universal | Copilot double-count risk across eras | Fallback composite key scoped to the store; Copilot stores are disjoint and cannot collide ([§6](#6-identity-and-deduplication)). |
 | The `gen_*` collision assumption is wrong | Cross-store double count | Collision counter and both-source retention; reopen the rule if collisions appear ([§6.2](#62-behavior-under-repetition-and-concurrency)). |
-| Privacy exposure from source content | Secrets or prompt text leak into the ledger | Content-free event by design; field whitelisting; never read credential files ([§7.3](#73-failure-paths), [OQ-5](#OQ-5)). |
+| Privacy exposure from source content | Secrets or prompt text leak into the ledger | Content-free event by design; field whitelisting; never read credential files ([§7.3](#73-failure-paths), [OQ-5](#decision-ledger)). |
 | Live Copilot database changes under us | Cursor drift on a WAL database | Read-only open; cursor by monotonic row id, not byte offset; tolerate a moving WAL. |
 | Reconciliation has almost nothing to call | The drift check is vacuous | `no_provider_api` is recorded explicitly so a missing check is visible ([§8.3](#83-what-is-reachable-from-here)). |
 
@@ -419,127 +430,35 @@ If [OQ-2](#OQ-2) rules against a database, the event contract is storage-neutral
 1. **The event contract and its fidelity vocabulary**, frozen first, with two adapters — Claude and pi — because they are the two that expose the whole problem: one has zeroed tokens, the other has zeroed cost. If the contract cannot represent both faithfully, nothing later can.
 2. **The price table, shadow-cost resolver, and `price_gap` queue.** This closes pi's measured gap and makes the unknown-model case a first-class path rather than an exception.
 3. **The Copilot adapter, content-free.** Copilot is the purest test of [§4.2](#42-fidelity-per-token-field): it has no tokens at all, so every field must come out `unavailable` until a provider API says otherwise. If the schema survives Copilot, it survives anything.
-4. **Reconciliation, starting with whichever provider is actually callable.** That may be only Copilot's user-level billing API, and it may be nothing until [OQ-4](#OQ-4) and the credential-provisioning question [OQ-R1](../research/provider-billing-apis.md#OQ-R1) are ruled. Either way, an unrunnable provider is recorded as `no_provider_api`.
+4. **Reconciliation, starting with whichever provider is actually callable.** Metered marketplace providers without an API (Kilo, z.ai, Cerebras) are recorded as `no_provider_api` and priced via shadow cost ([OQ-4](#decision-ledger)); active reconciliation targets callable billing surfaces (OpenRouter, Bedrock CUR2, or Copilot where authorized, pending credential provisioning in [OQ-R1](../research/provider-billing-apis.md#OQ-R1)).
 5. **Reporting** — session, project and model rollups that always carry coverage.
 
 The contract in step 1 is the only thing expensive to change later; everything else is derived. That is why it is first and why it is the bulk of this document.
 
-**Not in this order: the Kilo model allowlist ([OQ-7](#OQ-7)).** It is a policy control on a different layer, no number this ledger produces depends on it, and nothing here waits on it.
+**Not in this order: the Kilo model allowlist ([OQ-7](#decision-ledger)).** It is a policy control on a different layer, no number this ledger produces depends on it, and nothing here waits on it.
 
-**Gated on [OQ-9](#OQ-9): the Codex and agy adapters the wider corpus adds.** Codex is a normal adapter once its decoded rollout schema is mapped; agy is blocked on an unpublished protobuf schema. Either can be declared `unavailable` for v1 rather than built, and that is the question [OQ-9](#OQ-9) puts to you.
+**Codex and Antigravity (`agy`) adapters ([OQ-9](#decision-ledger)).** Both are settled and shipped in `internal/local/`: Codex rollout parsing ships in `internal/local/local.go`, while Antigravity session segments ship in `internal/local/antigravity.go` with undecodable protobuf token fields recorded honestly as `unavailable` (further AGY token accounting is tracked in [`agy-token-accounting.md`](agy-token-accounting.md)). Transcripts remain the v1 source of record without requiring an OTel collector ([OQ-10](#decision-ledger)).
 
-## 13. Open Questions
+## Decision Ledger
 
-1. 💬 **OQ-1: Is this a private personal tool, or the seed of a public project?**
-
-   The answer changes schema stability, packaging, documentation weight and how much the privacy posture is a feature. The repo currently holds two docs-only commits and no source code, and the surrounding portfolio has public-project conventions, but the first job is your own ledger.
-
-   <!-- vantage: oq id=OQ-1 leaning="Private personal tool first, designed so it could be published later — the event contract is the hard part either way, and building it as a private tool first keeps the schema free to change." -->
-
-   _Leaning:_ Private personal tool first, publishable later. Nothing here depends on a public audience, and privacy constraints are cheaper to relax than to retro-fit.
-
-   **Answer:**
-   > _(empty — fill in when decided)_
-
-2. 💬 **OQ-2: Where does the ledger live — SQLite, an append-only JSONL plus index, or a columnar file (DuckDB/Parquet)?**
-
-   This is largely a preference, but it decides the one-writer mechanism and how queries are written. SQLite is the lean; the event contract is storage-neutral ([§9](#9-storage-and-one-writer)).
-
-   <!-- vantage: oq id=OQ-2 leaning="SQLite in WAL mode — single file, real uniqueness and transaction guarantees for the dedupe and cursor rules, and enough scale for one person's usage." -->
-
-   _Leaning:_ SQLite in WAL mode. It carries idempotency and single-writer discipline without extra machinery.
-
-   **Answer:**
-   > _(empty — fill in when decided)_
-
-3. 💬 **OQ-4: Are the metered marketplace providers — Kilo, z.ai, Cerebras — worth reconciling at all?**
-
-   None of the three documents a usage or cost API; their analytics live in vendor consoles, some with CSV export. Kilo computes exact per-request cost server-side but exposes no endpoint. Reconciling them would mean building a manual CSV importer, or accepting shadow cost as the only number they ever get.
-
-   <!-- vantage: oq id=OQ-4 leaning="No API reconciliation for these three; shadow cost plus an optional manual CSV import later. Build reconciliation against a provider that actually exposes an API, and treat console export as a separate, opt-in feature." -->
-
-   _Leaning:_ Shadow cost only for these three; no importer until a provider API or a real need appears.
-
-   **Answer:**
-   > _(empty — fill in when decided)_
-
-4. 💬 **OQ-5: Does the ledger ever retain prompt or completion content?**
-
-   The design is content-free, and token fields are siblings of content in the Claude and pi schemas, so nothing forces a change. Retaining content would unlock semantic attribution but import a much larger privacy surface — the Copilot stores alone contain roughly 20 MB of tool-result payloads and 25 MB of workspace file backups, and `~/.copilot/config.json` already holds a plaintext OAuth token.
-
-   <!-- vantage: oq id=OQ-5 leaning="Content-free: whitelist token, cost and attribution fields; never read content or credential files. Revisit only if a concrete attribution question cannot be answered without text." -->
-
-   _Leaning:_ Content-free, permanently unless a question demands otherwise.
-
-   **Answer:**
-   > _(empty — fill in when decided)_
-
-5. 💬 **OQ-6: Where do derived shadow and actual cost physically live — as columns, as persisted derived rows, or only as read-time computations?**
-
-   [P2](#1-goal) keeps events immutable and derives nothing into them, but [§5.3](#53-when-a-price-changes-retroactively) describes a repricing job that derives a value per `(event_id, price_version)`, while [§9](#9-storage-and-one-writer) lists derived shadow cost as computed on read. The choice changes the write path and what a report can reconstruct: a persisted derivation lets a report name the price version that produced a historical number, whereas a read-time computation leaves only the current table. This is the sketch's D8, opened here because it must be settled before the events table is written.
-
-   <!-- vantage: oq id=OQ-6 leaning="An append-only derived table keyed by (event_id, price_version) for shadow and actual cost, with aggregate views computed on read — it keeps events immutable, leaves the historical price version auditable, and matches §5.3's requirement that a report can name the table that priced an event." -->
-
-   _Leaning:_ Append-only derived rows for shadow and actual cost; aggregates computed on read.
-
-   **Answer:**
-   > _(empty — fill in when decided)_
-
-6. 💬 **OQ-7: Where does the Kilo model allowlist actually get enforced — and does that layer also become an accounting source?**
-
-   Raised 2026-09-21: restrict Kilo to a small set of models. Nothing enforces that today. Claude reaches Kilo through the wire-bridge, which passes model names through and is forbidden from remapping them, so the only constraint is the `ANTHROPIC_MODEL` / `ANTHROPIC_DEFAULT_*_MODEL` aliases; pi is narrower only because `~/.pi/agent/models.json` lists a single Kilo model. Both are prevention, not enforcement — a client that names another model is not stopped. Three placements, strongest first: **Kilo org-scoped gateway tokens** (Kilo's own docs say org tokens enforce model allow lists, provider restrictions and per-user spending limits, with a 15-minute expiry — server-side and unbypassable, but whether this account can mint them is unverified); **a gateway with a per-key model allowlist** (LiteLLM virtual keys carry a `models` list); or **client config only**. Two constraints if a gateway is chosen: make the allowlist the control and treat dollar budgets as advisory, because they rest on a price table that has already mispriced this model once ([§5.2](#52-matching-and-what-an-unknown-model-does)); and keep it away from the subscription OAuth paths, where yolo's brokers serialize single-use refreshes. Third, decide whose job protocol translation is rather than stacking a translator behind the bridge — LiteLLM's `/v1/messages` translation to an OpenAI-shaped upstream drops `cache_control`, the mechanism behind cache-read tokens, on a wire where cache accounting is already damaged ([§3.1](#31-blind-spot-one-claude-zeroes-its-own-accounting)).
-
-   <!-- vantage: oq id=OQ-7 leaning="Enforce at the narrowest layer that owns the credential: Kilo org tokens if this account can mint them, otherwise a gateway allowlist on the metered and marketplace paths only. Whatever is chosen, every number this ledger produces must be obtainable with no gateway running." -->
-
-   _Leaning:_ Kilo-side if available, else a gateway allowlist on the metered and marketplace paths; the ledger never depends on it.
-
-   **Answer:**
-   > _(empty — fill in when decided)_
-
-7. 💬 **OQ-8: Should the provider-cost comparison drive a migration off Kilo — and what evidence threshold would justify switching?**
-
-   The user suspects Kilo costs more than OpenRouter for the same DeepSeek model, and the schedule comparison supports the suspicion at face value: Kilo publishes a flat $0.30/$1.20/$0.006 per Mtok ([Kilo `/models` API](https://api.kilo.ai/api/gateway/models), checked 2026-09-21), while OpenRouter lists the same model at $0.15/$0.60/$0.003 off-peak ([OpenRouter `/models`](https://openrouter.ai/api/v1/models), checked 2026-09-21) and doubles to exactly Kilo's numbers in DeepSeek's peak windows (Mon–Fri 01:00–04:00 and 06:00–10:00 UTC). So Kilo equals OpenRouter's peak and is 2× its off-peak. But the measured 97.4% cache-hit rate moves the total far more than the headline rate does, and it is a workload property (prompt-prefix stability, request spacing, endpoint stickiness), not a provider constant — so it cannot be assumed to survive a switch, and OpenRouter's default routing spreads across 22 endpoints of which only one caches. This question decides whether the ledger's optimization output is a comparison with its coverage and inputs, or a migration recommendation carrying a numeric threshold. The stakes are the reporting contract and whether switching is a v1 deliverable at all; the comparison inputs and what must be held equal are in [data sufficiency](../research/data-sufficiency.md) and [provider cost comparison](../research/provider-cost-comparison.md).
-
-   <!-- vantage: oq id=OQ-8 leaning="Advice, not a verdict — v1 reports the comparison and its coverage; a migration recommendation waits for a like-for-like measurement (an OpenRouter credential and the same prompt sequence), because the hit rate is a workload property and the schedule gap is time-of-day dependent." -->
-
-   _Leaning:_ Report the comparison; do not recommend a switch until a like-for-like measurement exists.
-
-   **Answer:**
-   > _(empty — fill in when decided)_
-
-8. 💬 **OQ-9: Do the agents whose adapters need real work — Codex and agy — get built in v1, or declared unavailable?**
-
-   The in-scope corpus adds two agent families the jail-local design never saw. Codex is real work but tractable: its rollout JSONL format is now decoded and carries a first-class `token_usage_record` with per-response usage, a model field and a cwd, so building its adapter is writing code, not reverse-engineering. agy (Antigravity) is the genuine unknown: its transcript JSONL carries no token, cost or model fields at all, and its conversation SQLite databases hold token metadata as protobuf blobs in `gen_metadata.data` with a recoverable model-identity string but no decodable token schema. So agy's fields come out `unavailable` unless someone decodes the protobuf. This decides how much of the corpus the first ledger actually covers, and whether an adapter is blocked on unpublished format knowledge.
-
-   <!-- vantage: oq id=OQ-9 leaning="Ship the Codex adapter (schema decoded, worth the work); declare agy unavailable for v1 and record the gap, rather than block the ledger on an unpublished .proto." -->
-
-   _Leaning:_ Codex in v1; agy recorded `unavailable` rather than blocked on.
-
-   **Answer:**
-   > _(empty — fill in when decided)_
-
-9. 💬 **OQ-10: Enable a richer capture channel — an agent OTel export, for example — to close the token-fidelity gaps?**
-
-   The fidelity gaps are structural: the wire-bridge drops input and cache tokens on the Claude path, and agy carries none. An agent-side export such as Claude Code's OpenTelemetry (`claude_code.token.usage`, `claude_code.cost.usage`) reports tokens the transcript path loses. It is **additive instrumentation** — it runs beside the agent and writes to a collector the ledger reads — so it does not put the ledger in the request path and does not violate [P3](#1-goal). But it is a second source with its own fidelity, its own attribution limits (OTel is thin on project and session), and its own enablement and maintenance cost. The question is whether closing a fidelity gap is worth standing up and maintaining that channel for v1, or whether the transcript path plus an honest `unavailable` is enough.
-
-   <!-- vantage: oq id=OQ-10 leaning="Not for v1 — the transcript path stays the source of record, `unavailable` is a legal value, and OTel attribution is weaker than the transcripts it would supplement; revisit if a concrete optimization question cannot be answered at transcript fidelity." -->
-
-   _Leaning:_ Transcript path for v1; OTel retained as a future adapter.
-
-   **Answer:**
-   > _(empty — fill in when decided)_
-
-## 14. Decision Ledger
-
-The ledger is append-only and is the compaction target for the questions above: when one is ruled, its row lands here and the ruling is folded into the body section it governs. Rows that compact a question carry that question's id; the goal rulings were recorded before any question was opened, so they are named `GOAL` and `GOAL-2` rather than given `OQ-N` ids.
+The ledger is append-only and is the compaction target for settled questions: when one is ruled, its row lands here and the ruling is folded into the body section it governs. Rows that compact a question carry that question's id; the goal rulings were recorded before any question was opened, so they are named `GOAL` and `GOAL-2` rather than given `OQ-N` ids.
 
 | ID | Ruling / Decision | Date | Settled in | Built |
 | :--- | :--- | :--- | :--- | :--- |
-| GOAL | Primary goal is **post-hoc analysis**, not quota watching; quota watching is explicitly deprioritized. The 2026-09-21 direction is not to centre the design on live enforcement, budget gates, rate-limit pacing, or redirecting traffic mid-flight. No gateway stands in this project's accounting path; that is a scope decision, not a prohibition — the wire-bridge contract restricts the bridge, not a separate gateway, and a policy gateway is tracked separately as [OQ-7](#OQ-7). | 2026-09-21 | [§2](#2-non-goals) | — |
-| GOAL-2 | Second goal added 2026-09-21: **cost and usage optimization** — post-hoc analysis producing advice on provider choice, caching strategy and model choice. It is analysis, never enforcement or traffic steering; the [§2](#2-non-goals) non-goals stand. It competes with the accounting goal for the same event data, so the coverage, fidelity and dedupe rules serve both. | 2026-09-21 | [§1](#1-goal) | — |
-| OQ-3 | In-scope corpus is every agent home on this machine — all ~45 project jails plus the host's own agent homes — backfilled in full. Cross-machine (a second computer) stays out of scope. | 2026-09-21 | [§3](#3-what-exists-today), [§7.2](#72-incremental-and-idempotent-cursors) | — |
+| GOAL | Primary goal is **post-hoc analysis**, not quota watching; quota watching is explicitly deprioritized. The 2026-09-21 direction is not to centre the design on live enforcement, budget gates, rate-limit pacing, or redirecting traffic mid-flight. No gateway stands in this project's accounting path; that is a scope decision, not a prohibition — the wire-bridge contract restricts the bridge, not a separate gateway, and external policy gateways are tracked under [OQ-7](#decision-ledger). | 2026-09-21 | [§2](#2-non-goals) | yes |
+| GOAL-2 | Second goal added 2026-09-21: **cost and usage optimization** — post-hoc analysis producing advice on provider choice, caching strategy and model choice. It is analysis, never enforcement or traffic steering; the [§2](#2-non-goals) non-goals stand. It competes with the accounting goal for the same event data, so the coverage, fidelity and dedupe rules serve both. | 2026-09-21 | [§1](#1-goal) | yes |
+| OQ-3 | In-scope corpus is every agent home on this machine — all ~45 project jails plus the host's own agent homes — backfilled in full. Cross-machine (a second computer) stays out of scope for v1 (tracked as Roadmap P1 #3). | 2026-09-21 | [§3](#3-what-exists-today), [§7.2](#72-incremental-and-idempotent-cursors) | yes |
+| OQ-1 | Build as an open-source local toolkit (`tokenbadger`) serving personal and professional workflows first, with strict content-free privacy defaults and public-project packaging (designer decision reconciled with unified repo and `docs/charter.md`; owner may overturn). | 2026-12-07 | [§1](#1-goal) | yes |
+| OQ-2 | Persistent v1 ledger lives in a single-writer SQLite database in WAL mode (`ledger.sqlite`, `modernc.org/sqlite`), carrying uniqueness and transaction guarantees for dedupe and cursors while keeping the event contract storage-neutral for ephemeral `collect` runs (designer decision reconciled with shipped `internal/ledger/` and [`sqlite-usage-ledger.md`](sqlite-usage-ledger.md); owner may overturn). | 2026-12-07 | [§9](#9-storage-and-one-writer) | yes |
+| OQ-4 | No API reconciliation or console scraping for metered marketplace providers that expose no usage API (Kilo, z.ai, Cerebras): use shadow cost plus a `no_provider_api` finding, leaving optional manual CSV import as a separate opt-in feature; focus active reconciliation on providers with real billing/usage surfaces (designer decision; owner may overturn). | 2026-12-07 | [§8.3](#83-what-is-reachable-from-here), [§12](#12-what-i-would-build-in-order) | partial (Bedrock CUR2, OpenRouter join) |
+| OQ-5 | Permanently content-free by default: adapters whitelist token, timing, cost, and attribution fields and never read prompt/completion bodies or credential files (designer decision aligned with `docs/charter.md` Scope Boundaries; owner may overturn). | 2026-12-07 | [§2](#2-non-goals), [§4.1](#41-fields), [§11](#11-risks) | yes |
+| OQ-6 | Historical multi-version shadow and actual cost auditability uses an append-only derived table keyed by `(event_id, price_version)` with aggregate views computed on read (or on-demand repricing in ephemeral `collect` runs); the persistent SQLite ledger (`internal/ledger/`) stores current-catalog pricing (`catalog_revision`) and updates incremental rollups atomically on reprice without mutating observed token counts (designer decision; owner may overturn). | 2026-12-07 | [§5.3](#53-when-a-price-changes-retroactively), [§9](#9-storage-and-one-writer) | partial (`internal/ledger/` current-catalog + `internal/pricing/` on-demand) |
+| OQ-7 | Model-allowlist enforcement is out of scope for the ledger and belongs at the narrowest credential-owning layer externally (provider org tokens where supported, else an external gateway allowlist on metered/marketplace paths only, never on subscription OAuth paths); every number this ledger produces must remain obtainable with no gateway running (designer decision aligned with `docs/charter.md` and [P3](#1-goal); owner may overturn). | 2026-12-07 | [§2](#2-non-goals), [§10](#10-alternatives-considered), [§12](#12-what-i-would-build-in-order) | yes (enforced by scope boundary) |
+| OQ-8 | Advice, not a verdict: v1 reports provider-cost comparisons, coverage, and cache-hit break-even sensitivity, and does not issue a migration recommendation without a like-for-like measurement on the same prompt sequence (designer decision aligned with Goal 2 and [P5](#1-goal); owner may overturn). | 2026-12-07 | [§1](#1-goal) | yes |
+| OQ-9 | Ship the Codex adapter in v1 and record undecodable Antigravity (`agy`) protobuf token fields as `unavailable` rather than blocking the ledger on an unpublished `.proto` (designer decision reconciled with shipped `internal/local/local.go` and `internal/local/antigravity.go`; owner may overturn). | 2026-12-07 | [§12](#12-what-i-would-build-in-order) | yes |
+| OQ-10 | Keep the transcript path as the v1 source of record with `unavailable` as a first-class value; do not require an OTel collector for v1, retaining optional metadata-only observer extensions (`pack/`) and future OTel export as additive adapters only (designer decision aligned with [P1](#1-goal) and [P3](#1-goal); owner may overturn). | 2026-12-07 | [§10](#10-alternatives-considered), [§12](#12-what-i-would-build-in-order) | yes |
 
-## 15. What done looks like
+## 13. What done looks like
 
 Observable outcomes, each checkable by a human against the running system. None of these are test names or coverage numbers.
 
@@ -552,9 +471,9 @@ Observable outcomes, each checkable by a human against the running system. None 
 - A duplicate `gen_*` key observed in two stores yields one canonical event with a `seen_in` list of both, and the aggregate counts it once.
 - A reconciliation run against a callable provider produces either matched buckets within threshold or named finding rows — never a silent zero-finding success, and never a crash on `no_provider_api`.
 
-## 16. Evidence index
+## 14. Evidence index
 
-Every quantitative claim above comes from these artifacts, measured on 2026-09-21. The single-jail blind-spot measurements are the original artifacts; the corpus-wide counts are enumerated in [corpus inventory](../reference/corpus-inventory.md) and characterized in [data sufficiency](../research/data-sufficiency.md).
+Every quantitative claim above comes from these artifacts, measured on 2026-09-21. The single-jail blind-spot measurements are the original artifacts; the corpus-wide counts were recorded in the archived 2026-09-21 corpus inventory and characterized in [data sufficiency](../research/data-sufficiency.md).
 
 | Artifact | Size | sha256 (where recorded) |
 | :--- | :--- | :--- |
@@ -568,9 +487,9 @@ Every quantitative claim above comes from these artifacts, measured on 2026-09-2
 | `/nix/store/0530i3gyzj32msyjzjj0342fc1md28w2-source/docs/reference/wire-bridge.md` | contract rows and constraints | — |
 | `/ctx/code/*/.yolo/home/`, `/ctx/projects/*/.yolo/home/` | ~45 project-jail agent homes in scope, read-only | — |
 | `/ctx/.claude`, `/ctx/.codex`, `/ctx/.pi`, `/ctx/.gemini` | the host's own agent homes in scope, read-only | — |
-| [`docs/reference/corpus-inventory.md`](../reference/corpus-inventory.md) | machine-wide inventory: per-store counts, sizes and date ranges | — |
+| `docs/reference/corpus-inventory.md` *(archived 2026-09-21)* | machine-wide inventory: per-store counts, sizes and date ranges | — |
 | [`docs/research/data-sufficiency.md`](../research/data-sufficiency.md) | per-store token/cost coverage; what the corpus can and cannot answer | — |
-| [`docs/research/kilo-pricing-handoff.md`](../research/kilo-pricing-handoff.md) | the user's preserved Kilo pricing handoff and the project's checked annotations | — |
+| `docs/research/kilo-pricing-handoff.md` *(archived 2026-09-21)* | the user's preserved Kilo pricing handoff and the project's checked annotations | — |
 | [`docs/research/provider-cost-comparison.md`](../research/provider-cost-comparison.md) | Kilo-vs-OpenRouter schedule comparison for the in-use model | — |
 
 The Copilot database has an active WAL file that is not folded into its hash, so that identity is a point-in-time snapshot and its content can shift between runs. The pi session row is likewise point-in-time: it is the live workflow session and grows while the session runs, so its size, line count and hash will not reproduce on a later read.

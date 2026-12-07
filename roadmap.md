@@ -62,7 +62,7 @@ These operator-gated questions remain open in their source docs; nothing in P0�
 | Doc | Open questions | What ruling releases |
 | :--- | :--- | :--- |
 | [`docs/design/subscription-and-routing-strategy.md`](docs/design/subscription-and-routing-strategy.md) | [`OQ-SR1`](docs/design/subscription-and-routing-strategy.md#OQ-SR1) | Subscription and routing strategy above the $20/mo AGY baseline ([`price-model.md`](docs/design/price-model.md#18-decision-ledger) settled at `DECIDED`) |
-| [`docs/design/usage-ledger.md`](docs/design/usage-ledger.md) & [`docs/research/provider-billing-apis.md`](docs/research/provider-billing-apis.md) | `OQ-4`, `OQ-R1`, `OQ-7`, `OQ-10` | Provider billing API reconciliation (Kilo/Copilot/OpenRouter) and credential provisioning |
+| [`docs/research/provider-billing-apis.md`](docs/research/provider-billing-apis.md) | `OQ-R1` | Credential provisioning for provider billing API reconciliation (Copilot/OpenRouter) |
 | [`docs/design/pi-capture-contract.md`](docs/design/pi-capture-contract.md) | `OQ-PI1`–`OQ-PI3` | Pi-side capture of provider-reported cache split, allowlisted headers, and credential fingerprints |
 | [`docs/design/agy-token-accounting.md`](docs/design/agy-token-accounting.md) | `OQ-AGY1`–`OQ-AGY2` | Model attribution fallback and unmetered session handling for AGY totals |
 | [`docs/design/detector-registry.md`](docs/design/detector-registry.md) & [`docs/design/hindsight-key-archaeology.md`](docs/design/hindsight-key-archaeology.md) | `OQ-DR1`–`OQ-DR4`, `OQ-HK1`–`OQ-HK6` | Separate design-seat benchmark track (does not gate accounting/quota/pricing work) |
