@@ -339,3 +339,38 @@ func TestReasoningCounterConflict(t *testing.T) {
 		t.Fatal("reasoning disagreement ignored")
 	}
 }
+
+func TestCollectionModeFromCounts(t *testing.T) {
+	emptyDir := t.TempDir()
+	emptyRes := Scan(Options{Homes: []Home{{Path: emptyDir, Label: "empty"}}, NoDefaults: true})
+	if emptyRes.Collection.Mode != "empty" {
+		t.Fatalf("empty scan mode = %q, want empty", emptyRes.Collection.Mode)
+	}
+
+	d := t.TempDir()
+	cache := filepath.Join(t.TempDir(), "cache")
+	if err := os.MkdirAll(cache, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	line := `{"type":"message","id":"m1","timestamp":"2026-10-10T00:00:00Z","message":{"role":"assistant","responseId":"r1","model":"m","provider":"p","usage":{"input":1,"output":2,"cacheRead":0,"cacheWrite":0}}}` + "\n"
+	put(t, d, "pi/agent/sessions/a.jsonl", `{"type":"session","id":"s1"}`+"\n"+line)
+	put(t, d, "pi/agent/sessions/b.jsonl", `{"type":"session","id":"s2"}`+"\n"+line)
+
+	o := Options{Homes: []Home{{Path: d, Label: "fixture"}}, NoDefaults: true, CacheDir: cache}
+	cold := Scan(o)
+	if cold.Collection.Mode != "fresh" || cold.Collection.Parsed != 2 {
+		t.Fatalf("cold scan mode = %q (%+v), want fresh", cold.Collection.Mode, cold.Collection)
+	}
+
+	warm := Scan(o)
+	if warm.Collection.Mode != "cached" || warm.Collection.PartialsReused != 2 || warm.Collection.Parsed != 0 {
+		t.Fatalf("warm scan mode = %q (%+v), want cached", warm.Collection.Mode, warm.Collection)
+	}
+
+	// Modify one file so one is parsed and one is reused -> incremental.
+	put(t, d, "pi/agent/sessions/b.jsonl", `{"type":"session","id":"s2"}`+"\n"+line+`{"type":"message","id":"m2","timestamp":"2026-10-10T00:01:00Z","message":{"role":"assistant","responseId":"r2","model":"m","provider":"p","usage":{"input":3,"output":4,"cacheRead":0,"cacheWrite":0}}}`+"\n")
+	inc := Scan(o)
+	if inc.Collection.Mode != "incremental" || inc.Collection.Parsed != 1 || inc.Collection.PartialsReused != 1 {
+		t.Fatalf("incremental scan mode = %q (%+v), want incremental", inc.Collection.Mode, inc.Collection)
+	}
+}

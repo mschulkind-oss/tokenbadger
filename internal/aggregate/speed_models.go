@@ -26,6 +26,18 @@ func ModelSpeed(res local.Result, f SpeedFilter, grain string) ModelSpeedPayload
 
 	if grain == "" || grain == SpeedGrainAll {
 		grain = resolved
+	} else if grain == SpeedGrainSDK {
+		var sdkPops []derive.GrainPopulation
+		for _, p := range populations {
+			if p.Grain == SpeedGrainSDKStream || p.Grain == SpeedGrainSDKMessage {
+				sdkPops = append(sdkPops, p)
+			}
+		}
+		if g, _ := derive.PickGrain(sdkPops); g != "" {
+			grain = g
+		} else {
+			grain = SpeedGrainSDKStream
+		}
 	}
 	out := ModelSpeedPayload{Populations: populations, Rows: []ModelSpeedRow{}}
 	if len(tied) > 1 {
@@ -36,7 +48,7 @@ func ModelSpeed(res local.Result, f SpeedFilter, grain string) ModelSpeedPayload
 		out.Reason = "no timed rows in any grain for this window"
 		return out
 	}
-	if grain != SpeedGrainSDK && grain != SpeedGrainTokstats && grain != SpeedGrainLegacy && grain != SpeedGrainCore {
+	if grain != SpeedGrainSDKStream && grain != SpeedGrainSDKMessage && grain != SpeedGrainTokstats && grain != SpeedGrainLegacy && grain != SpeedGrainCore {
 		out.Status = "not_available_for_grain"
 		out.Reason = "or-upstream timing lives in the matrix section; no local rows exist at this boundary"
 		return out
@@ -112,7 +124,7 @@ func tiedGrains(populations []derive.GrainPopulation, n int) []string {
 // flagged, never ranked and never printed as a number.
 func modelSpeedRow(family, grain string, ss []speedSample) ModelSpeedRow {
 	row := ModelSpeedRow{Family: family, Grain: grain, Boundary: speedBoundary(grain),
-		Caveat: speedBoundary(grain), ThinkingKnown: grain != SpeedGrainSDK}
+		Caveat: speedBoundary(grain), ThinkingKnown: grain != SpeedGrainSDK && grain != SpeedGrainSDKStream && grain != SpeedGrainSDKMessage}
 	rate, first := []float64{}, []float64{}
 	for _, s := range ss {
 		if v := outputRate(s.output, s.completion); v != nil {

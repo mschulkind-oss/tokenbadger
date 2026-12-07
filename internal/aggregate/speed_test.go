@@ -98,38 +98,41 @@ func TestSpeedGatesAndGrainsNeverPooled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(p.Coverage) != 4 {
-		t.Fatalf("grain=all must carry 4 separate coverages: %+v", p.Coverage)
+	if len(p.Coverage) != 5 {
+		t.Fatalf("grain=all must carry 5 separate coverages: %+v", p.Coverage)
 	}
 	byGrain := map[string]SpeedGrainCoverage{}
 	for _, c := range p.Coverage {
 		byGrain[c.Grain] = c
 	}
-	if byGrain[SpeedGrainSDK].NTimed != 3 || byGrain[SpeedGrainSDK].NTotal != 3 {
-		t.Fatalf("sdk coverage: %+v", byGrain[SpeedGrainSDK])
+	if byGrain[SpeedGrainSDKStream].NTimed != 3 || byGrain[SpeedGrainSDKStream].NTotal != 3 {
+		t.Fatalf("sdk_stream_invocation coverage: %+v", byGrain[SpeedGrainSDKStream])
+	}
+	if byGrain[SpeedGrainSDKMessage].NTimed != 0 || byGrain[SpeedGrainSDKMessage].NTotal != 0 {
+		t.Fatalf("sdk_assistant_message coverage: %+v", byGrain[SpeedGrainSDKMessage])
 	}
 	if byGrain[SpeedGrainTokstats].NTimed != 6 || byGrain[SpeedGrainTokstats].NTotal != 7 || byGrain[SpeedGrainTokstats].NDiscardedInvalid != 1 {
 		t.Fatalf("tokstats coverage: %+v", byGrain[SpeedGrainTokstats])
 	}
-	// SDK-only view excludes tokstats rows entirely.
+	// SDK-only view yields separate series for each producer SDK grain, excluding tokstats.
 	p, err = BuildSpeedProfile(res, SpeedFilter{Grain: SpeedGrainSDK})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(p.Coverage) != 1 || p.Coverage[0].NTotal != 3 {
-		t.Fatalf("sdk-only view pooled: %+v", p.Coverage)
+	if len(p.Coverage) != 2 || p.Coverage[0].Grain != SpeedGrainSDKStream || p.Coverage[0].NTotal != 3 || p.Coverage[1].Grain != SpeedGrainSDKMessage || p.Coverage[1].NTotal != 0 {
+		t.Fatalf("sdk-only view pooled or wrong: %+v", p.Coverage)
 	}
 	for _, r := range p.Rows {
 		if !r.InsufficientN || r.CompletionMS.P50 != nil {
 			t.Fatalf("below-min-n cell summarized: %+v", r)
 		}
 	}
-	// Regression below fit size: insufficient_n with nil coefficients.
+	// Regression below fit size: insufficient_n with nil coefficients, one cohort per SDK producer grain.
 	e, err := BuildContextEffect(res, SpeedFilter{Grain: SpeedGrainSDK})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(e.Cohorts) != 1 || e.Cohorts[0].Regression.Status != "insufficient_n" || e.Cohorts[0].Regression.MSPer1KPromptTok != nil {
+	if len(e.Cohorts) != 1 || e.Cohorts[0].Grain != SpeedGrainSDKStream || e.Cohorts[0].Regression.Status != "insufficient_n" || e.Cohorts[0].Regression.MSPer1KPromptTok != nil {
 		t.Fatalf("small-n regression: %+v", e.Cohorts)
 	}
 	// Tokstats cohort (6 rows, 4 regressors): coefficients without SEs.
@@ -157,7 +160,7 @@ func TestSpeedTTFTDecomposition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(d.Grains) != 1 || len(d.Grains[0].Rows) != 1 {
+	if len(d.Grains) != 2 || d.Grains[0].Grain != SpeedGrainSDKStream || len(d.Grains[0].Rows) != 1 || d.Grains[1].Grain != SpeedGrainSDKMessage || len(d.Grains[1].Rows) != 0 {
 		t.Fatalf("ttft: %+v", d)
 	}
 	r := d.Grains[0].Rows[0]
@@ -279,5 +282,49 @@ func TestTTFTFirstContentSharePlausibilityNote(t *testing.T) {
 	}
 	if len(d.Grains[0].Rows) != 1 || d.Grains[0].Rows[0].InsufficientN {
 		t.Fatalf("reporting-only note must keep rows: %+v", d.Grains[0].Rows)
+	}
+}
+
+func TestSDKSpeedNeverPoolsProducerGrains(t *testing.T) {
+	res := local.Result{}
+	tm := time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < 6; i++ {
+		// sdk_stream_invocation: 100 output tokens in 1000ms -> 100 tok/s, TTFT 200ms
+		stream := sdkRow("m", "p", tm, 1000, 100, 0, 1000, 200)
+		stream.Grain = SpeedGrainSDKStream
+		res.SDKObservations = append(res.SDKObservations, stream)
+		// sdk_assistant_message: 100 output tokens in 2000ms -> 50 tok/s, TTFT 800ms
+		msg := sdkRow("m", "p", tm, 1000, 100, 0, 2000, 800)
+		msg.Grain = SpeedGrainSDKMessage
+		res.SDKObservations = append(res.SDKObservations, msg)
+	}
+
+	p, err := BuildSpeedProfile(res, SpeedFilter{Grain: SpeedGrainSDK})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Coverage) != 2 || len(p.Rows) != 2 {
+		t.Fatalf("expected 2 separate SDK grain series, got coverage=%+v rows=%+v", p.Coverage, p.Rows)
+	}
+	byGrain := map[string]SpeedRow{}
+	for _, r := range p.Rows {
+		byGrain[r.Grain] = r
+	}
+	if byGrain[SpeedGrainSDKStream].OutputPerS.P50 == nil || *byGrain[SpeedGrainSDKStream].OutputPerS.P50 != 100 {
+		t.Fatalf("sdk_stream_invocation rate = %+v, want 100", byGrain[SpeedGrainSDKStream].OutputPerS)
+	}
+	if byGrain[SpeedGrainSDKMessage].OutputPerS.P50 == nil || *byGrain[SpeedGrainSDKMessage].OutputPerS.P50 != 50 {
+		t.Fatalf("sdk_assistant_message rate = %+v, want 50", byGrain[SpeedGrainSDKMessage].OutputPerS)
+	}
+
+	d, err := BuildTTFTDecomposition(res, SpeedFilter{Grain: SpeedGrainSDK})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Grains) != 2 {
+		t.Fatalf("expected 2 TTFT grain views, got %+v", d.Grains)
+	}
+	if *d.Grains[0].Rows[0].TTFTMS.P50 != 200 || *d.Grains[1].Rows[0].TTFTMS.P50 != 800 {
+		t.Fatalf("TTFT pooled across SDK producer grains: %+v", d.Grains)
 	}
 }

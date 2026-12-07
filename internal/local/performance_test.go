@@ -77,3 +77,18 @@ func TestSinceAppliesToCopilot(t *testing.T) {
 		t.Fatal("old copilot record included")
 	}
 }
+
+func TestPerformanceBoundaryVsProvenance(t *testing.T) {
+	p := parsePerformance(json.RawMessage(`{"schema":1,"decodeRate":100}`))
+	if p == nil || p.Boundary == "" || p.Provenance != "" {
+		t.Fatalf("expected boundary without invented provenance, got %+v", p)
+	}
+	b, _ := json.Marshal(p)
+	if strings.Contains(string(b), `"provenance"`) {
+		t.Fatalf("absent provenance must be omitted from JSON: %s", b)
+	}
+	pWithProv := parsePerformance(json.RawMessage(`{"schema":1,"decodeRate":100,"provenance":"sdk_reported"}`))
+	if pWithProv == nil || pWithProv.Provenance != "sdk_reported" || pWithProv.Boundary == "" {
+		t.Fatalf("expected producer provenance preserved alongside boundary, got %+v", pWithProv)
+	}
+}

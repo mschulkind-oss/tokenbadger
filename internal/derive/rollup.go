@@ -1,6 +1,7 @@
 package derive
 
 import (
+	"sort"
 	"strconv"
 	"time"
 
@@ -55,6 +56,13 @@ func contains(values []string, v string) bool {
 	return false
 }
 
+// GrainRollup is one evidence grain's priced totals.
+type GrainRollup struct {
+	Grain string `json:"grain"`
+	pricing.Totals
+	Matched int `json:"matched"`
+}
+
 // PriceRollup is the R0 Derive function: the one place a window's dollars
 // are computed, called by both the CLI and the web handlers (they may parse
 // and serialize; they may not compute). It prices every matched row through
@@ -62,11 +70,12 @@ func contains(values []string, v string) bool {
 // subscription model that produced them.
 type Rollup struct {
 	pricing.Totals
-	Matched                  int       `json:"matched"`
-	Grain                    string    `json:"grain"`
-	AsOf                     time.Time `json:"as_of"`
-	CardVersion              string    `json:"rate_card_version,omitempty"`
-	SubscriptionModelVersion string    `json:"subscription_model_version"`
+	Matched                  int           `json:"matched"`
+	Grain                    string        `json:"grain"`
+	ByGrain                  []GrainRollup `json:"by_grain,omitempty"`
+	AsOf                     time.Time     `json:"as_of"`
+	CardVersion              string        `json:"rate_card_version,omitempty"`
+	SubscriptionModelVersion string        `json:"subscription_model_version"`
 }
 
 // additiveRows is the one additive-evidence predicate: a row is priced when
@@ -85,7 +94,8 @@ func additiveRows(res local.Result, f Filter) []local.Observation {
 
 // PriceRollup prices the additive observations in a filter's window.
 // Ambiguous-identity views are excluded, exactly as the token totals
-// exclude them: one number, one evidence rule.
+// exclude them: one number, one evidence rule. Observations from distinct
+// grains are never pooled into one dollar total.
 func PriceRollup(res local.Result, f Filter, card *pricing.Card, subs []pricing.Subscription) Rollup {
 	out := Rollup{
 		AsOf:                     f.AsOf,
@@ -94,21 +104,42 @@ func PriceRollup(res local.Result, f Filter, card *pricing.Card, subs []pricing.
 	if card != nil {
 		out.CardVersion = card.Version
 	}
-	var mixes []pricing.Mix
-	grains := map[string]int{}
-	for _, o := range additiveRows(res, f) {
-		mixes = append(mixes, MixOf(o))
-		if o.Grain != "" {
-			grains[o.Grain]++
+	rows := additiveRows(res, f)
+	byGrain := map[string][]pricing.Mix{}
+	for _, o := range rows {
+		byGrain[o.Grain] = append(byGrain[o.Grain], MixOf(o))
+	}
+	grains := make([]string, 0, len(byGrain))
+	for g := range byGrain {
+		grains = append(grains, g)
+	}
+	sort.Strings(grains)
+	for _, g := range grains {
+		mixes := byGrain[g]
+		out.ByGrain = append(out.ByGrain, GrainRollup{
+			Grain:   g,
+			Totals:  pricing.Rollup(mixes, card, subs),
+			Matched: len(mixes),
+		})
+	}
+	switch len(out.ByGrain) {
+	case 0:
+		out.Totals = pricing.Rollup(nil, card, subs)
+	case 1:
+		out.Grain = out.ByGrain[0].Grain
+		out.Totals = out.ByGrain[0].Totals
+		out.Matched = out.ByGrain[0].Matched
+	default:
+		out.Grain = "mixed_grains_not_pooled"
+		out.Matched = len(rows)
+		out.Totals = pricing.Totals{
+			Cost: pricing.Cost{
+				ActualNull: "mixed_grains_not_pooled",
+				ShadowNull: "mixed_grains_not_pooled",
+				Unknown:    []string{"mixed_grains_not_pooled"},
+			},
 		}
 	}
-	candidates := make([]GrainPopulation, 0, len(grains))
-	for g, n := range grains {
-		candidates = append(candidates, GrainPopulation{Grain: g, N: n})
-	}
-	out.Grain, _ = PickGrain(candidates)
-	out.Totals = pricing.Rollup(mixes, card, subs)
-	out.Matched = len(mixes)
 	return out
 }
 

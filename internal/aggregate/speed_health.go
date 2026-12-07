@@ -23,6 +23,18 @@ func EndpointHealth(res local.Result, f SpeedFilter, grain string) EndpointHealt
 	resolved, _ := derive.PickGrain(populations)
 	if grain == "" || grain == SpeedGrainAll {
 		grain = resolved
+	} else if grain == SpeedGrainSDK {
+		var sdkPops []derive.GrainPopulation
+		for _, p := range populations {
+			if p.Grain == SpeedGrainSDKStream || p.Grain == SpeedGrainSDKMessage {
+				sdkPops = append(sdkPops, p)
+			}
+		}
+		if g, _ := derive.PickGrain(sdkPops); g != "" {
+			grain = g
+		} else {
+			grain = SpeedGrainSDKStream
+		}
 	}
 	out := EndpointHealthPayload{
 		Populations: populations,
@@ -33,7 +45,7 @@ func EndpointHealth(res local.Result, f SpeedFilter, grain string) EndpointHealt
 		out.Reason = "no timed rows in any grain for this window"
 		return out
 	}
-	if grain != SpeedGrainSDK && grain != SpeedGrainTokstats && grain != SpeedGrainLegacy && grain != SpeedGrainCore {
+	if grain != SpeedGrainSDKStream && grain != SpeedGrainSDKMessage && grain != SpeedGrainTokstats && grain != SpeedGrainLegacy && grain != SpeedGrainCore {
 		out.Status = "not_available_for_grain"
 		out.Reason = "or-upstream timing lives in the matrix section; no local rows exist at this boundary"
 		return out

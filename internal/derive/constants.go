@@ -66,7 +66,7 @@ const GrainDefaultRule = "most_populated"
 
 // grainOrder is the PA-provisional tie-break: coarsest first, so equal
 // populations resolve deterministically and never pool.
-var grainOrder = []string{"sdk", "tokstats", "legacy_tokrate", "core", "or-upstream"}
+var grainOrder = []string{"sdk_stream_invocation", "sdk_assistant_message", "sdk", "tokstats", "legacy_tokrate", "core", "or-upstream"}
 
 // GrainPopulation is one candidate grain and how many rows it holds.
 type GrainPopulation struct {

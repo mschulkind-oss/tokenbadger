@@ -406,7 +406,7 @@ func isDir(path string) bool {
 // Scan reads only recognized usage paths. Missing default roots warn; missing explicit roots fail as source warnings.
 func Scan(o Options) Result {
 	r := Result{conflictedIdentities: map[string]bool{}, Observations: []Observation{}, Coverage: []Coverage{}, Warnings: []Warning{}}
-	r.Collection = Collection{Mode: "fresh", VerifiedAt: o.AsOf}
+	r.Collection = Collection{VerifiedAt: o.AsOf}
 	if o.CacheDir != "" && !privateCache(o.CacheDir) {
 		r.Warnings = append(r.Warnings, Warning{Code: "cache_unavailable", Source: "cache", Count: 1})
 		o.CacheDir = ""
@@ -795,6 +795,18 @@ func Scan(o Options) Result {
 				c.Status = "partial"
 			}
 		}
+	}
+	reused := r.Collection.Reused + r.Collection.PartialsReused
+	parsed := r.Collection.Parsed
+	switch {
+	case reused == 0 && parsed == 0:
+		r.Collection.Mode = "empty"
+	case reused == 0:
+		r.Collection.Mode = "fresh"
+	case parsed == 0:
+		r.Collection.Mode = "cached"
+	default:
+		r.Collection.Mode = "incremental"
 	}
 	return r
 }

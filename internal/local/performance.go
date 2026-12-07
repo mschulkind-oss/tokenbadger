@@ -11,7 +11,8 @@ import (
 // Pointer fields distinguish absent measurements from measured zeros.
 type Performance struct {
 	Schema                int      `json:"schema"`
-	Provenance            string   `json:"provenance"`
+	Boundary              string   `json:"boundary,omitempty"`
+	Provenance            string   `json:"provenance,omitempty"`
 	AnchoredBy            string   `json:"anchoredBy,omitempty"`
 	RatesFrom             string   `json:"ratesFrom,omitempty"`
 	TurnStartedAt         *int64   `json:"turnStartedAt,omitempty"`
@@ -36,8 +37,11 @@ func parsePerformance(raw json.RawMessage) *Performance {
 	if schema == nil || *schema != 1 {
 		return nil
 	}
-	p := &Performance{Schema: 1, Provenance: "client-derived; timing boundaries not independently verified",
+	p := &Performance{Schema: 1, Boundary: "client-derived; timing boundaries not independently verified",
 		TurnStartedAt: performanceInt(m, "turnStartedAt"), AssistantStartedAt: performanceInt(m, "assistantStartedAt"), FirstDeltaAt: performanceInt(m, "firstDeltaAt"), LastDeltaAt: performanceInt(m, "lastDeltaAt"), EndedAt: performanceInt(m, "endedAt"), OutputTokens: performanceInt(m, "outputTokens"), TurnChars: performanceInt(m, "turnChars"), ThinkingChars: performanceInt(m, "thinkingChars")}
+	if prov := str(m, "provenance"); safeModel.MatchString(prov) {
+		p.Provenance = prov
+	}
 	for _, v := range []string{"turn_start", "assistant_start"} {
 		if str(m, "anchoredBy") == v {
 			p.AnchoredBy = v
@@ -79,7 +83,8 @@ const maxSaneTurnMS = int64(86400000)
 // fields distinguish absent measurements from measured zeros.
 type TokStats struct {
 	Schema            int      `json:"schema"`
-	Provenance        string   `json:"provenance"`
+	Boundary          string   `json:"boundary,omitempty"`
+	Provenance        string   `json:"provenance,omitempty"`
 	WaitMS            *int64   `json:"wait_ms,omitempty"`
 	E2EMS             *int64   `json:"e2e_ms,omitempty"`
 	DurationMS        *int64   `json:"duration_ms,omitempty"`
@@ -113,8 +118,11 @@ func parseTokStats(tokRaw json.RawMessage, msg, rec map[string]json.RawMessage) 
 	if len(ts) == 0 && len(rm) == 0 {
 		return nil
 	}
-	t := &TokStats{Schema: 1, Provenance: "client-derived; timing boundaries not independently verified (wait is not TTFT)"}
+	t := &TokStats{Schema: 1, Boundary: "client-derived; timing boundaries not independently verified (wait is not TTFT)"}
 	if len(ts) > 0 {
+		if prov := str(ts, "provenance"); safeModel.MatchString(prov) {
+			t.Provenance = prov
+		}
 		t.WaitMS = tokStatsInt(ts["wait"], 0, maxSaneTurnMS)
 		t.E2EMS = tokStatsInt(ts["e2e"], 0, maxSaneTurnMS)
 	}

@@ -77,14 +77,14 @@ func TestCompareUnknownsOverlapAndBoundaries(t *testing.T) {
 	if r.Left.Population != 6 || r.Left.Exclusions["raw_session_sdk_overlap_unresolved"] != 1 || r.Left.Exclusions["unknown_output"] != 1 || r.Left.Exclusions["missing_start"] != 1 || r.Right.Exclusions["missing_close"] != 1 || r.Right.Exclusions["outcome_error"] != 1 {
 		t.Fatal("missing denominators", r.Left, r.Right)
 	}
-	if r.OverallBoundary != "mixed_boundaries_not_pooled" || r.Left.CompletionMS.P50 != nil {
+	if r.OverallBoundary != "mixed_boundaries_not_pooled" || r.Left.CompletionMS.P50 != nil || r.Left.Prompt.P50 != nil || r.Left.Output.P50 != nil || r.Left.CacheShare.P50 != nil {
 		t.Fatal("mixed boundaries pooled", r.Left)
 	}
 	found := false
 	for _, b := range r.Boundaries {
 		if b.Boundary == "sdk_stream_invocation:sdk_stream_invocation->sdk_stream_result" {
 			found = true
-			if b.Left.CompletionMS.Eligible != 3 || b.Left.OutputRate.Eligible != 2 {
+			if b.Left.CompletionMS.Eligible != 3 || b.Left.OutputRate.Eligible != 2 || b.Left.Prompt.P50 == nil {
 				t.Fatal("eligibility", b.Left)
 			}
 		}

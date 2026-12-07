@@ -45,8 +45,8 @@ func TestModelSpeedGrainDefaultMostPopulated(t *testing.T) {
 		res.Observations = append(res.Observations, modelSpeedTokStatsRow("deepseek-v4.1-flash", tm, 100, 1000))
 	}
 	payload := ModelSpeed(res, SpeedFilter{}, "")
-	if payload.Grain != SpeedGrainSDK {
-		t.Fatalf("grain = %q, want the most-populated sdk", payload.Grain)
+	if payload.Grain != SpeedGrainSDKStream {
+		t.Fatalf("grain = %q, want the most-populated sdk_stream_invocation", payload.Grain)
 	}
 	if len(payload.Rows) != 1 || payload.Rows[0].Family != "deepseek-v4.1-flash" {
 		t.Fatalf("rows = %+v, want one folded family row", payload.Rows)
@@ -150,8 +150,8 @@ func TestModelSpeedNeverPoolsGrains(t *testing.T) {
 		res.Observations = append(res.Observations, modelSpeedTokStatsRow("same-family", tm, 100, 1000))
 	}
 	payload := ModelSpeed(res, SpeedFilter{Grain: SpeedGrainAll}, SpeedGrainAll)
-	if payload.Grain != SpeedGrainSDK {
-		t.Fatalf("grain = %q, want the resolved sdk", payload.Grain)
+	if payload.Grain != SpeedGrainSDKStream {
+		t.Fatalf("grain = %q, want the resolved sdk_stream_invocation", payload.Grain)
 	}
 	if payload.Rows[0].N != 5 {
 		t.Fatalf("n = %d, want 5 (never the 2 tokstats samples added in)", payload.Rows[0].N)

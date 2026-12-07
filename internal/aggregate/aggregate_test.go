@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
+	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
 )
 
 func pv(v int64) *int64 { return &v }
@@ -429,5 +430,54 @@ func TestInsightsExpensiveSessions(t *testing.T) {
 		if s.Ref == "" || len(s.Ref) < 9 || s.Ref[:8] != "session-" {
 			t.Fatalf("ordinal ref %+v", s)
 		}
+	}
+}
+
+func TestCostTotalSeparatesGrainsAndPricesSubscriptions(t *testing.T) {
+	tm := time.Date(2026, 10, 10, 12, 0, 0, 0, time.UTC)
+	res := local.Result{
+		Observations: []local.Observation{
+			{
+				Agent: "pi", ID: "m1", Repo: "r", Provider: "deepseek", Model: "deepseek-v4.1-flash",
+				Grain: "transcript", Time: tm, Disposition: "included",
+				Tokens: local.Tokens{Input: otok(pv(1000)), Output: otok(pv(500)), CacheRead: otok(pv(0)), CacheWrite: otok(pv(0))},
+			},
+			{
+				Agent: "gemini", ID: "s1", Repo: "r", Provider: "codex", Model: "gpt-5.4",
+				Grain: "session", Time: tm, Disposition: "included",
+				Tokens: local.Tokens{Input: otok(pv(1000)), Output: otok(pv(500)), CacheRead: otok(pv(0)), CacheWrite: otok(pv(0))},
+			},
+		},
+	}
+	fee := 200.0
+	capTok := int64(1_000_000)
+	measured := tm
+	subs := []pricing.Subscription{{
+		Route:          "codex",
+		FeeUSD:         &fee,
+		Period:         "30d",
+		CapacityTokens: &capTok,
+		Models:         []string{"gpt-5.4"},
+		MeasuredAt:     &measured,
+	}}
+	b, err := BuildBreakdown(res, Filter{Granularity: "day", GroupBy: "repo", Subscriptions: subs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Buckets) != 1 {
+		t.Fatalf("buckets = %d, want 1", len(b.Buckets))
+	}
+	cost := b.Buckets[0].Cost
+	if cost.Grain != "mixed_grains_not_pooled" || cost.USD != nil || cost.NullReason != "mixed_grains_not_pooled" {
+		t.Fatalf("mixed grains must not pool in CostTotal: %+v", cost)
+	}
+	if len(cost.ByGrain) != 2 {
+		t.Fatalf("expected 2 per-grain entries in ByGrain, got %+v", cost.ByGrain)
+	}
+	if cost.ByGrain["transcript"].ActualUSD == nil {
+		t.Fatalf("expected metered actual_usd on transcript grain: %+v", cost.ByGrain["transcript"])
+	}
+	if cost.ByGrain["session"].ShadowUSD == nil || *cost.ByGrain["session"].ShadowUSD <= 0 {
+		t.Fatalf("expected subscription shadow_usd on session grain: %+v", cost.ByGrain["session"])
 	}
 }

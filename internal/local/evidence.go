@@ -50,7 +50,7 @@ type SDKObservation struct {
 	ClosedMS             *float64  `json:"observer_closed_ms"`
 	Activation           string    `json:"transport_activation"`
 	// Producer does not record reasoning settings or an exact core request link.
-	ReasoningSettings string `json:"reasoning_settings"`
+	ReasoningSettings string `json:"reasoning_settings,omitempty"`
 	InputConvention   string `json:"input_convention"`
 }
 type EvidenceCoverage struct {
@@ -116,7 +116,7 @@ func sdkToken(m map[string]json.RawMessage, k string) Token {
 func decodeSDK(m map[string]json.RawMessage, h Home, run, format string) (SDKObservation, bool) {
 	t := obj(m["timing"])
 	u := obj(m["usage"])
-	x := SDKObservation{Key: hashKey(str(m, "observationId")), RunKey: hashKey(run), Repo: h.Repo, Source: format, Role: "request_evidence", Disposition: "nonadditive_evidence", Grain: str(m, "granularity"), Provider: evidenceLabel(str(m, "requestedProvider")), Model: evidenceLabel(str(m, "requestedModel")), ReturnedModel: evidenceLabel(str(m, "returnedModel")), Outcome: str(m, "outcome"), Time: stamp(str(t, "startedAtUtc")), ClockKey: hashKey(str(t, "processClockId")), StartBoundary: str(t, "startBoundary"), CompletionBoundary: str(t, "completionBoundary"), ReasoningSettings: "unknown", InputConvention: "sdk_normalized_uncached_input"}
+	x := SDKObservation{Key: hashKey(str(m, "observationId")), RunKey: hashKey(run), Repo: h.Repo, Source: format, Role: "request_evidence", Disposition: "nonadditive_evidence", Grain: str(m, "granularity"), Provider: evidenceLabel(str(m, "requestedProvider")), Model: evidenceLabel(str(m, "requestedModel")), ReturnedModel: evidenceLabel(str(m, "returnedModel")), Outcome: str(m, "outcome"), Time: stamp(str(t, "startedAtUtc")), ClockKey: hashKey(str(t, "processClockId")), StartBoundary: str(t, "startBoundary"), CompletionBoundary: str(t, "completionBoundary"), InputConvention: "sdk_normalized_uncached_input"}
 	x.ObservedModel = evidenceLabel(str(m, "observedMessageModel"))
 	x.RetryRelation = str(m, "retryRelation")
 	if !member(x.RetryRelation, "observed", "unknown") {

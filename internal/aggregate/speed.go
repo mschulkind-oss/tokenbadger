@@ -32,12 +32,14 @@ const PerformanceSchemaVersion = 1
 // Speed grain selectors. or-upstream needs the P2 provider fetch; in P1 it
 // resolves to a not-available view, never to local rows.
 const (
-	SpeedGrainSDK      = "sdk"
-	SpeedGrainTokstats = "tokstats"
-	SpeedGrainLegacy   = "legacy_tokrate"
-	SpeedGrainCore     = "core"
-	SpeedGrainUpstream = "or-upstream"
-	SpeedGrainAll      = "all"
+	SpeedGrainSDK        = "sdk"
+	SpeedGrainSDKStream  = "sdk_stream_invocation"
+	SpeedGrainSDKMessage = "sdk_assistant_message"
+	SpeedGrainTokstats   = "tokstats"
+	SpeedGrainLegacy     = "legacy_tokrate"
+	SpeedGrainCore       = "core"
+	SpeedGrainUpstream   = "or-upstream"
+	SpeedGrainAll        = "all"
 )
 
 // SpeedContextBins are the printed context-bin constants
@@ -67,9 +69,9 @@ type SpeedFilter struct {
 
 func (f SpeedFilter) validate() error {
 	switch f.Grain {
-	case SpeedGrainSDK, SpeedGrainTokstats, SpeedGrainLegacy, SpeedGrainCore, SpeedGrainUpstream, SpeedGrainAll, "":
+	case SpeedGrainSDK, SpeedGrainSDKStream, SpeedGrainSDKMessage, SpeedGrainTokstats, SpeedGrainLegacy, SpeedGrainCore, SpeedGrainUpstream, SpeedGrainAll, "":
 	default:
-		return fmt.Errorf("invalid grain %q: want sdk|tokstats|legacy_tokrate|core|or-upstream|all", f.Grain)
+		return fmt.Errorf("invalid grain %q: want sdk|sdk_stream_invocation|sdk_assistant_message|tokstats|legacy_tokrate|core|or-upstream|all", f.Grain)
 	}
 	if !f.AsOf.IsZero() && f.Since.After(f.AsOf) {
 		return fmt.Errorf("inverted window: since is after as-of")
@@ -205,7 +207,7 @@ type SpeedGrainCoverage struct {
 
 func speedBoundary(grain string) string {
 	switch grain {
-	case SpeedGrainSDK:
+	case SpeedGrainSDK, SpeedGrainSDKStream, SpeedGrainSDKMessage:
 		return "sdk client completion (client-derived; timing boundaries not independently verified)"
 	case SpeedGrainTokstats:
 		return "client-derived/unverified (wait is not TTFT; e2e stands in for completion)"
@@ -223,7 +225,7 @@ func speedCaveats(grain string) []string {
 		"observational only: no causal speed winner; cache warmth and time-of-day uncontrolled",
 		"grain=" + grain + ", boundary=" + speedBoundary(grain),
 	}
-	if grain == SpeedGrainSDK {
+	if grain == SpeedGrainSDK || grain == SpeedGrainSDKStream || grain == SpeedGrainSDKMessage {
 		base = append(base, "thinking level unknown on the SDK grain")
 	}
 	if grain == SpeedGrainTokstats {
@@ -239,8 +241,10 @@ func speedCaveats(grain string) []string {
 // require adapter_terminal success. Invalid rows are flagged, never timed.
 func collectGrain(res local.Result, grain string) []speedSample {
 	switch grain {
-	case SpeedGrainSDK:
-		return sdkSpeedRows(res)
+	case SpeedGrainSDKStream:
+		return sdkSpeedRows(res, SpeedGrainSDKStream)
+	case SpeedGrainSDKMessage:
+		return sdkSpeedRows(res, SpeedGrainSDKMessage)
 	case SpeedGrainTokstats:
 		return tokstatsSpeedRows(res)
 	case SpeedGrainLegacy:
@@ -252,9 +256,12 @@ func collectGrain(res local.Result, grain string) []speedSample {
 	}
 }
 
-func sdkSpeedRows(res local.Result) []speedSample {
+func sdkSpeedRows(res local.Result, producerGrain string) []speedSample {
 	out := []speedSample{}
 	for _, x := range res.SDKObservations {
+		if x.Grain != producerGrain {
+			continue
+		}
 		p, c := speedPrompt(x.Tokens)
 		s := speedSample{model: x.Model, provider: x.Provider, repo: x.Repo, time: x.Time,
 			prompt: p, output: speedNum(x.Tokens.Output.Value), cache: c, reasoning: speedNum(x.Tokens.Reasoning.Value)}
@@ -397,13 +404,17 @@ func speedNumeric(m map[string]any, k string) *float64 {
 }
 
 // selectedGrains resolves the grain selector to per-grain views.
-// or-upstream has no local rows in P1; all concatenates the four local
-// grains as separate views, never pooled.
+// or-upstream has no local rows in P1; sdk expands to the two producer SDK
+// grains; all concatenates the five local grains as separate views, never pooled.
 func selectedGrains(grain string) []string {
-	if grain == "" || grain == SpeedGrainAll {
-		return []string{SpeedGrainSDK, SpeedGrainTokstats, SpeedGrainLegacy, SpeedGrainCore}
+	switch grain {
+	case "", SpeedGrainAll:
+		return []string{SpeedGrainSDKStream, SpeedGrainSDKMessage, SpeedGrainTokstats, SpeedGrainLegacy, SpeedGrainCore}
+	case SpeedGrainSDK:
+		return []string{SpeedGrainSDKStream, SpeedGrainSDKMessage}
+	default:
+		return []string{grain}
 	}
-	return []string{grain}
 }
 
 // QuantilePair holds p50/p90 summaries; nil means unknown, never zero.

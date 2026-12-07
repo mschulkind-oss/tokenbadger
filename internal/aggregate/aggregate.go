@@ -58,10 +58,11 @@ type Filter struct {
 	Tags []string
 	// CardVersion pins the card the per-bucket dollars are priced with.
 	// Empty means the default card.
-	CardVersion string
-	Granularity string // month|day|hour|minute
-	GroupBy     string // repo|model|provider|agent|role|model-type
-	ThenBy      string // optional second dimension, same values, must differ from GroupBy
+	CardVersion   string
+	Subscriptions []pricing.Subscription
+	Granularity   string // month|day|hour|minute
+	GroupBy       string // repo|model|provider|agent|role|model-type
+	ThenBy        string // optional second dimension, same values, must differ from GroupBy
 }
 
 var validGranularities = map[string]bool{"month": true, "day": true, "hour": true, "minute": true}
@@ -235,26 +236,45 @@ func (t TokenTotals) grandTotal() int64 {
 // and a named null reason when a contributing row is unknown. Nothing
 // unavailable becomes 0: an unpriced bucket is null with its reason.
 type CostTotal struct {
-	USD         *float64 `json:"usd"`
-	ActualUSD   *float64 `json:"actual_usd"`
-	ShadowUSD   *float64 `json:"shadow_usd"`
-	NullReason  string   `json:"null_reason,omitempty"`
-	Units       int      `json:"units"`
-	Unavailable int      `json:"unavailable"`
+	USD         *float64              `json:"usd"`
+	ActualUSD   *float64              `json:"actual_usd"`
+	ShadowUSD   *float64              `json:"shadow_usd"`
+	NullReason  string                `json:"null_reason,omitempty"`
+	Grain       string                `json:"grain,omitempty"`
+	ByGrain     map[string]*CostTotal `json:"by_grain,omitempty"`
+	Units       int                   `json:"units"`
+	Unavailable int                   `json:"unavailable"`
 
 	actualSum, shadowSum     float64
 	actualKnown, shadowKnown bool
 	actualBad, shadowBad     string
 	poisoned                 bool
+	byGrain                  map[string]*CostTotal
 }
 
 // add prices one observation through the one implementation and accumulates
-// the disjoint components. A metered row fills actual; a subscription row
-// fills shadow (null until a capacity is configured); an unclassifiable row
-// poisons blended rather than being guessed into a component.
-func (c *CostTotal) add(o local.Observation, card *pricing.Card) {
+// the disjoint components per grain. Observations from distinct grains are
+// never pooled into one dollar total.
+func (c *CostTotal) add(o local.Observation, card *pricing.Card, subs []pricing.Subscription) {
+	g := o.Grain
+	if g == "" {
+		g = "transcript"
+	}
+	if c.byGrain == nil {
+		c.byGrain = map[string]*CostTotal{}
+	}
+	gc := c.byGrain[g]
+	if gc == nil {
+		gc = &CostTotal{Grain: g}
+		c.byGrain[g] = gc
+	}
+	gc.addSingle(o, card, subs)
+	c.addSingle(o, card, subs)
+}
+
+func (c *CostTotal) addSingle(o local.Observation, card *pricing.Card, subs []pricing.Subscription) {
 	mix := derive.MixOf(o)
-	cost := pricing.Price(mix, card, nil)
+	cost := pricing.Price(mix, card, subs)
 	switch mix.Regime {
 	case pricing.RegimeMetered, pricing.RegimeMarketplace:
 		if cost.Actual == nil {
@@ -287,6 +307,22 @@ func (c *CostTotal) add(o local.Observation, card *pricing.Card) {
 
 // finish recomputes the exposed pointers from the accumulators.
 func (c *CostTotal) finish() {
+	if len(c.byGrain) > 1 {
+		c.Grain = "mixed_grains_not_pooled"
+		c.ByGrain = c.byGrain
+		c.ActualUSD = nil
+		c.ShadowUSD = nil
+		c.USD = nil
+		c.NullReason = "mixed_grains_not_pooled"
+		return
+	}
+	if len(c.byGrain) == 1 {
+		for g := range c.byGrain {
+			c.Grain = g
+		}
+		c.ByGrain = nil
+	}
+	c.ActualUSD, c.ShadowUSD = nil, nil
 	if c.actualKnown {
 		c.ActualUSD = new(float64)
 		*c.ActualUSD = c.actualSum
@@ -452,7 +488,7 @@ func BuildBreakdown(res local.Result, f Filter) (Breakdown, error) {
 		}
 		b.units++
 		b.tokens.add(o)
-		b.cost.add(o, &card)
+		b.cost.add(o, &card, f.Subscriptions)
 		k := groupKey(o, f.GroupBy)
 		ga := b.groups[k]
 		if ga == nil {
@@ -462,7 +498,7 @@ func BuildBreakdown(res local.Result, f Filter) (Breakdown, error) {
 		g := ga.row
 		g.Units++
 		g.Tokens.add(o)
-		g.Cost.add(o, &card)
+		g.Cost.add(o, &card, f.Subscriptions)
 		if f.ThenBy != "" {
 			sk := groupKey(o, f.ThenBy)
 			sg := ga.subs[sk]
@@ -472,7 +508,7 @@ func BuildBreakdown(res local.Result, f Filter) (Breakdown, error) {
 			}
 			sg.Units++
 			sg.Tokens.add(o)
-			sg.Cost.add(o, &card)
+			sg.Cost.add(o, &card, f.Subscriptions)
 		}
 	}
 	sort.Strings(order)

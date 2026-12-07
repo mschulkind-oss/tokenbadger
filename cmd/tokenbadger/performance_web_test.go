@@ -25,7 +25,7 @@ func perfWebFixture() local.Result {
 		t, _ := time.Parse(time.RFC3339, "2026-10-10T01:00:00Z")
 		fc := 400.0
 		return local.SDKObservation{
-			Key: "k", Model: "m1", Provider: "openrouter", Repo: "alpha",
+			Key: "k", Grain: "sdk_stream_invocation", Model: "m1", Provider: "openrouter", Repo: "alpha",
 			Disposition: "included", Outcome: "success",
 			Time:           t.Add(time.Duration(i) * time.Minute).UTC(),
 			CompletedMS:    &ms,

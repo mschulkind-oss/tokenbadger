@@ -411,6 +411,9 @@ func Compare(in ComparisonInput, o CompareOptions) (Comparison, int, error) {
 			s.FirstContentMS = metric(nil, s.Population)
 			s.FirstReasoningMS = metric(nil, s.Population)
 			s.FirstVisibleMS = metric(nil, s.Population)
+			s.Prompt = metric(nil, s.Population)
+			s.Output = metric(nil, s.Population)
+			s.CacheShare = metric(nil, s.Population)
 			s.WeightedRate = nil
 			s.Exclusions["mixed_boundaries_not_pooled"] = s.Population
 		}

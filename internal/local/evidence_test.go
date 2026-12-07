@@ -21,4 +21,7 @@ func TestCommittedSDKEvidenceRegression(t *testing.T) {
 	if len(rows) != 1 || rows[0]["pairing"] != "paired" {
 		t.Fatalf("committed SDK evidence omitted or counted twice: %s", b)
 	}
+	if _, has := rows[0]["reasoning_settings"]; has {
+		t.Fatalf("reasoning_settings must be absent when unobserved, got %v", rows[0]["reasoning_settings"])
+	}
 }

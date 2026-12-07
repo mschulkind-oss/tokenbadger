@@ -42,8 +42,11 @@ func TestTokStatsParseAndPresence(t *testing.T) {
 	if ts.FirstDeltaMS == nil || *ts.FirstDeltaMS != 3000 || ts.FirstDeltaInvalid {
 		t.Fatalf("ttft proxy: %+v", ts)
 	}
-	if ts.Provenance == "" || strings.Contains(strings.ToLower(ts.Provenance), "ttft:") {
-		t.Fatalf("provenance must not label wait as TTFT: %q", ts.Provenance)
+	if ts.Boundary == "" || strings.Contains(strings.ToLower(ts.Boundary), "ttft:") {
+		t.Fatalf("boundary must not label wait as TTFT: %q", ts.Boundary)
+	}
+	if ts.Provenance != "" {
+		t.Fatalf("provenance must be absent when not producer-supplied, got %q", ts.Provenance)
 	}
 	if r.Observations[1].TokStats != nil {
 		t.Fatalf("absent tokStats must be nil, got %+v", r.Observations[1].TokStats)

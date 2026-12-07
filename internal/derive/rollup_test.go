@@ -121,16 +121,32 @@ func TestRollupCountsNullsByReason(t *testing.T) {
 	}
 }
 
-// TestPriceRollupNamesTheGrain: an all-grains request still names exactly
-// one grain, never "all".
-func TestPriceRollupNamesTheGrain(t *testing.T) {
+// TestPriceRollupSeparatesMixedGrains: mixed grains are never pooled into
+// one dollar total or relabeled with the most-populated grain.
+func TestPriceRollupSeparatesMixedGrains(t *testing.T) {
 	card := streamlakeCard(t)
 	res := localfixture.Result()
-	res.Observations[0].Grain = "sdk"
-	res.Observations[1].Grain = "sdk"
+	res.Observations[0].Grain = "sdk_stream_invocation"
+	res.Observations[1].Grain = "sdk_stream_invocation"
 	res.Observations[2].Grain = "core"
-	if got := PriceRollup(res, Filter{}, &card, nil).Grain; got != "sdk" {
-		t.Fatalf("grain = %q, want the most populated", got)
+	res.Observations[3].Grain = "core"
+
+	got := PriceRollup(res, Filter{}, &card, nil)
+	if got.Grain != "mixed_grains_not_pooled" {
+		t.Fatalf("grain = %q, want mixed_grains_not_pooled", got.Grain)
+	}
+	if got.Blended != nil || got.Actual != nil || got.ActualNull != "mixed_grains_not_pooled" {
+		t.Fatalf("mixed-grain totals must not pool: %+v", got.Totals)
+	}
+	if len(got.ByGrain) != 2 {
+		t.Fatalf("by_grain len = %d, want 2: %+v", len(got.ByGrain), got.ByGrain)
+	}
+	perRow := (10*0.150 + 5*0.600 + 4*0.003) / 1e6
+	for _, g := range got.ByGrain {
+		if g.Matched != 2 {
+			t.Fatalf("grain %q matched = %d, want 2", g.Grain, g.Matched)
+		}
+		near(t, g.Actual, 2*perRow, "grain "+g.Grain+" actual")
 	}
 }
 
