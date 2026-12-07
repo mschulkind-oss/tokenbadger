@@ -49,8 +49,11 @@ func TestGenerateUnitWithOptions_UseYoloHost(t *testing.T) {
 	if !strings.Contains(unit, "EnvironmentFile=-%h/.config/tokenbadger/env") {
 		t.Errorf("expected tokenbadger EnvironmentFile directive in unit:\n%s", unit)
 	}
-	if !strings.Contains(unit, "yolo host --with-credentials all --") {
+	if !strings.Contains(unit, "yolo host --credentials-only --with-credentials all --") {
 		t.Errorf("expected yolo host wrapper in ExecStart:\n%s", unit)
+	}
+	if !strings.Contains(unit, "%h/.local/bin/yolo host --credentials-only --with-credentials all --") {
+		t.Errorf("expected fallback yolo host wrapper in ExecStart:\n%s", unit)
 	}
 	if !strings.Contains(unit, "--interval 15") {
 		t.Errorf("expected interval 15 in ExecStart:\n%s", unit)
@@ -83,7 +86,7 @@ func TestInstallWithOptions(t *testing.T) {
 	}
 
 	content := string(data)
-	if !strings.Contains(content, "yolo host --with-credentials all --") {
+	if !strings.Contains(content, "yolo host --credentials-only --with-credentials all --") {
 		t.Errorf("expected yolo host in unit content:\n%s", content)
 	}
 	if strings.Contains(content, "local.env") {

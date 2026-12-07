@@ -66,7 +66,7 @@ func GenerateUnitWithOptions(opts UnitOptions) string {
 
 	execStart := fmt.Sprintf("%s quota watch --interval %d", execPath, intervalSec)
 	if opts.UseYoloHost {
-		execStart = fmt.Sprintf("/bin/sh -c 'if command -v yolo >/dev/null 2>&1; then exec yolo host --with-credentials all -- %s quota watch --interval %d; elif [ -x %%h/.local/bin/yolo ]; then exec %%h/.local/bin/yolo host --with-credentials all -- %s quota watch --interval %d; else exec %s quota watch --interval %d; fi'", execPath, intervalSec, execPath, intervalSec, execPath, intervalSec)
+		execStart = fmt.Sprintf("/bin/sh -c 'if command -v yolo >/dev/null 2>&1; then exec yolo host --credentials-only --with-credentials all -- %s quota watch --interval %d; elif [ -x %%h/.local/bin/yolo ]; then exec %%h/.local/bin/yolo host --credentials-only --with-credentials all -- %s quota watch --interval %d; else exec %s quota watch --interval %d; fi'", execPath, intervalSec, execPath, intervalSec, execPath, intervalSec)
 	}
 
 	return fmt.Sprintf(`# %s.service
