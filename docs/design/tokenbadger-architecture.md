@@ -1,15 +1,23 @@
 ---
 title: "Tokenbadger architecture: one derivation for every number, two programs at one seam"
-date: 2026-11-01
-status: in-review
-stage: DESIGN
+date: 2026-12-07
+status: accepted
+stage: DECIDED
+next: "Write implementation plan and execute architecture convergence (unify duplicate packages, single derivation layer, single durable-root resolver, dead-state deletion)"
 tags: [design, tokenbadger, architecture, accounting, quota, derivation, realignment]
-summary: "The target architecture for tokenbadger: a post-hoc accounting program (Collect, Reprice, Derive, Annotate, Serve) and a quota-recording program that meet only at a read-only evidence seam, one derivation per number with grains never pooled, honesty invariants stated as schema rules, one durable-root resolver, one writer per durable artifact, and a deletion policy that removes the duplicated derivations, parsers, rate sources, and dead state the tree carries at a62c66b."
+summary: "The target architecture for tokenbadger: a post-hoc accounting program (Collect, Reprice, Derive, Annotate, Serve) and a quota-recording program that meet only at a read-only evidence seam, one derivation per number with grains never pooled, honesty invariants stated as schema rules, one durable-root resolver, one writer per durable artifact, and a deletion policy that removes the duplicated derivations, parsers, rate sources, and dead state."
 vantage:
   status-chip: true
 ---
 
 # Tokenbadger architecture: one derivation for every number, two programs at one seam
+
+**Status:** 2026-12-07 (reconciled against `4daecce`). Architecture convergence is unbuilt;
+the personal+professional merge (`8975c04`, `bbda88b`, `3e4c184`) added `internal/ledger/`
+(`ledger.sqlite`, settled in [`sqlite-usage-ledger.md`](sqlite-usage-ledger.md)), the
+Bedrock spend engine, and the live activity/React stack alongside the offline collector.
+All five architectural principles ([`OQ-ARCH1`](#decision-ledger)–[`OQ-ARCH5`](#decision-ledger)) are settled as designer
+decisions (overturnable by the owner) in the [Decision Ledger](#decision-ledger).
 
 > **In short.** Tokenbadger is a post-hoc accounting system for one person's
 > LLM work: it reads usage evidence that agents and providers already wrote
@@ -24,6 +32,17 @@ vantage:
 > its coverage, and its freshness in the same envelope, and is null with a
 > named reason — never zero — when the evidence does not support it.
 
+**Needs your ruling:** None.
+
+**Reads with:** [`sqlite-usage-ledger.md`](sqlite-usage-ledger.md) (the live persistent
+SQLite ledger for incremental per-file tracking and coordinator rollups),
+[`web-experienced-user.md`](web-experienced-user.md) (stories S1–S14, five surfaces,
+principles PA–PF, and [§7](web-experienced-user.md#7-backend-architecture-data-derivations-and-flow) derivation catalog), [`price-model.md`](price-model.md) (rate
+cards and pricing rules), [`usage-ledger.md`](usage-ledger.md) (null, coverage, identity,
+and fidelity invariants), [`activity-architecture.md`](activity-architecture.md) (live
+read-only activity observation), and [`web-ui-redesign.md`](web-ui-redesign.md) (deferred
+convergence of the two web dashboards).
+
 This document is the target state. It states the architecture in the present
 tense, as the standard the tree and the document set are brought to obey.
 Where the current tree diverges, the divergent site is named with an anchor
@@ -34,8 +53,8 @@ the backend derivation architecture in
 [§7](web-experienced-user.md#7-backend-architecture-data-derivations-and-flow); the null, coverage,
 identity, and fidelity invariants in [usage-ledger](usage-ledger.md) and
 [price-model](price-model.md); and the operator hard rules in `AGENTS.md`.
-Claims about the current tree are checked at base commit `a62c66b` against
-the tree itself.
+Original violation anchors were checked at `a62c66b` and reconciled against
+the merged repository at `4daecce`.
 
 **Terms of art, defined once.** An **observation** is one normalized record
 of one upstream model response (or, for non-additive evidence, one record
@@ -93,7 +112,15 @@ The following are out of scope by design, not by omission:
 - **Not a benchmark harness.** Benchmark and index designs exist as
   research this project's evidence can feed; running evaluations,
   scoring model quality, and deriving quality from retries or rework are
-  outside the program boundary (decision D15, open principle [`OQ-ARCH4`](#OQ-ARCH4)).
+  outside the program boundary (consistent with `docs/charter.md` Scope
+  Boundaries; see [D15](#decision-ledger) and [`OQ-ARCH4`](#decision-ledger)).
+  Role-index and ranking artifacts consume `collect` evidence externally
+  rather than acting as a second cost source.
+- **Not a push or alerting system.** Tokenbadger is pull-only: it answers
+  only when asked, with no webhooks, notifications, or dispatched
+  remediation ([`OQ-ARCH5`](#decision-ledger)). S11 and S14 findings are
+  Brief events and `doctor` checks; any push channel is an external agent
+  consuming the Brief envelope.
 - **Not a billing system of record.** Provider analytics and bills remain
   the upstream truth for what was charged. Tokenbadger reconciles against
   them where they exist and says so where they do not; it never presents
@@ -226,6 +253,13 @@ not survive as computation layers:
 | `internal/config` | Contract layer | **Survives and absorbs** durable-root resolution from `internal/quota/plan.go` ([§3.4](#34-one-durable-root-resolver)); dead keys removed ([§8.2](#82-categories-currently-condemned)) |
 | `internal/quota` | Quota recorder program | **Survives as the second program**, narrowed to probing, transition classification, and durable quota logs; its session parser, calibration derivations, and path resolution leave it ([§6](#6-the-quotaaccounting-seam)) |
 | `internal/agy` | Collect (one source) | **Survives** as a Collect source adapter under the same fidelity rules |
+| `internal/ledger` | Persistent SQLite ledger | **Survives** as the authoritative retained SQLite ledger (`ledger.sqlite`) for incremental per-file tailing, `spend`, and coordinator rollups ([§3.2](#32-storage-architecture-ephemeral-collect-and-persistent-sqlite-ledger), [`sqlite-usage-ledger.md`](sqlite-usage-ledger.md)) |
+| `internal/activity`, `internal/collector`, `internal/server`, `internal/activitycli`, `internal/procstat`, `internal/diagnostics`, `internal/buildinfo`, `internal/routehealth` | Live activity & `spend`/`ledger` CLI/server | **Survive (converging)**: read-only live activity observation and `spend`/`ledger`/`activity` surfaces; HTTP serving converges with `cmd/tokenbadger/web/` under Roadmap P2 #6 ([`web-ui-redesign.md`](web-ui-redesign.md)) |
+| `internal/activityquota` | Transitional duplicate | **Merges into `internal/quota`** (Roadmap P2 #4) |
+| `internal/discovery` | Transitional duplicate | **Merges into `internal/config`** (Roadmap P2 #4) |
+| `internal/deploy` | Transitional service helper | **Merges into `tokenbadger quota service`** (Roadmap P2 #4) |
+| `internal/usage` | Legacy `usage.sqlite` indexer | **Dies** in Slice 3 once ledger parity is verified across host profiles ([`OQ-L4`](sqlite-usage-ledger.md#decision-ledger) in [`sqlite-usage-ledger.md`](sqlite-usage-ledger.md), Roadmap P2 #5) |
+| `engines/bedrock-spend/`, `tools/pricing_index.py` | Bedrock catalog & MPI tools | **Unify with `internal/pricing`** into one Go pricing layer (Roadmap P0 #2) |
 | `cmd/tokenbadger` | Serve (dispatch) | **Survives thinned**: argument parsing, layer wiring, projection; no derivation, no pricing, no window rules |
 | `scripts/reprice.py`, `data/rate-cards/*.json` as pricing inputs | (second Reprice) | **Die as a pricing path** ([§4.6](#46-one-rate-source)) |
 
@@ -285,35 +319,35 @@ an artifact determines who may write it and what its loss means:
    number's *value* may depend on derived state being present — only its
    latency may.
 
-### 3.2 Is the persistent ledger still the target: no (answers A3)
+### 3.2 Storage architecture: ephemeral collect and persistent SQLite ledger
 
-The persistent SQLite ledger specified in
-[§9](usage-ledger.md#9-storage-and-one-writer) is **not** the target architecture and
-is retired as a direction. What ships and remains is ephemeral
-collect-and-derive: each invocation scans source evidence (incrementally,
-through the accounting cache), normalizes it under the ledger's event,
-fidelity, identity, and coverage rules, and derives answers per request.
-The ledger's *vocabulary and invariants* are load-bearing and survive
-intact in [§5](#5-honesty-invariants-as-schema-rules) and [§6](#6-the-quotaaccounting-seam) of this document; its *storage* claims do not. There
-is no `dedupe_key` unique constraint because there is no database
-(`go.mod` carries no SQLite dependency and no Go code names the field); identity is enforced by
-Collect's dedupe rule within a scan ([§5.5](#55-h5--identity-precedes-aggregation-and-ambiguity-is-excluded-not-averaged)), and the one-writer discipline
-applies to the durable logs in [§3.3](#33-the-state-ownership-table), which is where this system actually
-keeps state that outlives a process.
+Following the personal+professional merge (`8975c04`), the repository ships
+two complementary storage paths, each with a clear boundary:
 
-The reason is the one the shipped collector already proved: the source
-stores are the durable record, they are append-only by their producers'
-construction, and a second persistent copy would be a second source of
-truth requiring its own reconciliation — for a system whose owner does
-not require exact reconciliation and whose answers are recomputed as rate
-cards and rules change. A materialized store may be reintroduced only as
-derived state (class 3), rebuildable from a scan, if measured scan cost
-ever demands it; it may never become authoritative.
+1. **Persistent SQLite usage ledger (`internal/ledger/`, `ledger.sqlite`
+   via `modernc.org/sqlite`).** Designed and settled in
+   [`sqlite-usage-ledger.md`](sqlite-usage-ledger.md), this is
+   authoritative retained state (class 2) for incremental per-file tailing,
+   `spend` / `spend today`, and coordinator/worker session trees. Harnesses
+   delete old transcripts, so `ledger.sqlite` retains deduplicated response
+   facts, per-file cursors, and incrementally maintained rollups under its
+   single-writer collector discipline.
+2. **Ephemeral collect-and-derive (`internal/local/`, `collect` schema 3,
+   `compare`, `report`, `performance`).** Each invocation scans source
+   stores (incrementally through the class-3 accounting cache), normalizes
+   evidence under the fidelity, identity, and coverage rules of
+   [§5](#5-honesty-invariants-as-schema-rules), and derives answers per
+   request.
 
-> Provisional (PA): retirement of the ledger target is recorded as
-> decision D7. Not building a database paints no corner — the evidence
-> contract is storage-neutral — so this decision blocks nothing and can
-> be revisited on measured scan-cost evidence.
+The older October SQLite indexer (`internal/usage`, `usage.sqlite`) is
+**not** part of the target architecture and is retired in Slice 3 once
+ledger parity is verified across host profiles
+([`OQ-L4`](sqlite-usage-ledger.md#decision-ledger) in
+[`sqlite-usage-ledger.md`](sqlite-usage-ledger.md), Roadmap P2
+#5). The earlier provisional note at `a62c66b` claiming no SQLite ledger
+existed in `go.mod` is superseded by the merged tree (`4daecce`). The
+ledger's vocabulary and invariants — null, coverage, identity, fidelity,
+and one writer per durable artifact — bind both paths identically.
 
 ### 3.3 The state ownership table
 
@@ -328,6 +362,7 @@ had been read.
 
 | Artifact | Writer (sole) | Readers | Kind | On missing | On corrupt |
 | :--- | :--- | :--- | :--- | :--- | :--- |
+| `<state>/ledger.sqlite` | `internal/ledger` collector (`activity serve` / `ledger sync`) | `spend`, `ledger`, `/api/ledger/*`, `/api/usage` | Authoritative retained | Returns `ledger-not-created` (503 on HTTP); never reports zero usage | Refuses to open corrupt/foreign/newer-schema file (`ledger-unavailable` / `ledger-foreign-file` / `ledger-schema-newer`); never silently resets ([`sqlite-usage-ledger.md`](sqlite-usage-ledger.md)) |
 | Source stores (agent homes, journals, `<performance-dir>`) | External producers | Collect | Source evidence | Source reported absent in `coverage`; scan continues partial | Unparseable records counted in `warnings`; never guessed |
 | Accounting cache (`--cache-dir`, else `<db>/accounting-cache`) | Collect (`internal/local/cache.go:516`) | Collect | Derived | Full parse; slower, same result | Entry discarded and reparsed; cache requires mode 0700 or is disabled with a warning (`internal/local/local.go:345-348`) |
 | Evidence JSON (`collect` output file) | `collect` command | `compare` | Derived snapshot | `compare` fails: it never rescans (`cmd/tokenbadger/compare.go:22`) | Decode failure is an error; windows wider than the file are rejected (`internal/report/compare.go:316`) |
@@ -358,7 +393,7 @@ is the one session index. With it goes its worst property — a corrupt
 file loading as a silently empty index (`internal/quota/session_cache.go:57`)
 — which [§5.7](#57-h7--absence-of-evidence-and-evidence-of-absence-are-different-states-in-every-store) forbids as a class.
 
-Two ownership rules cut across the table:
+Three ownership rules cut across the table:
 
 - **Single writer is enforced, not advised.** At `a62c66b` no lock file,
   `flock`, or `O_EXCL` claim exists anywhere in the tree; the
@@ -379,6 +414,15 @@ Two ownership rules cut across the table:
   degradation named, as the telemetry scan cache already does
   (`internal/quota/telemetry_scan_cache.go:741-748`). "Read-only web
   tier" is a property of the process, not only of its HTTP verbs.
+- **Retention follows irreplaceability ([`OQ-ARCH1`](#decision-ledger)).**
+  Irreplaceable authoritative logs (`quota_telemetry.jsonl`,
+  `quota_edges.jsonl`, `tag_annotations.jsonl`) are kept unbounded;
+  `quota_probe_debug.jsonl` is the one log eligible for a retention window
+  and rotation. Any future rotation of an authoritative log produces an
+  archived, checksummed segment that Collect can still read rather than
+  deleting history. Derived caches carry no retention policy and may be
+  swept at any time. No rotation mechanism is built until `doctor`
+  measures growth demanding it.
 
 ### 3.4 One durable-root resolver
 
@@ -487,9 +531,11 @@ timing views, and the architecture keeps it in exactly that role:
   their own grain with their own fidelity limits; their totals are
   computed only under a verified field-containment rule or not at all —
   tokenbadger never guesses a formula for a total
-  (`docs/design/agy-token-accounting.md:29`). The undecided containment
-  claim in that design stays a warning on the evidence until it is
-  proven, per open principle [`OQ-ARCH2`](#OQ-ARCH2).
+  (`docs/design/agy-token-accounting.md:29`). Where producer field
+  semantics are unproven (such as AGY containment or uncalibrated
+  subscription capacity), numbers remain null with a named reason until
+  proven; estimates are permitted only where a derivation produces them
+  and the envelope names the basis ([`OQ-ARCH2`](#decision-ledger)).
 
 ### 4.3 The four pooling sites are violations
 
@@ -850,11 +896,14 @@ tree either commits or invites:
 ### 6.5 Legacy endpoints (answers A6)
 
 The retained-endpoint table in [§2](../reference/internal-cli.md#2-the-retained-endpoint-contract) is a
-record of what exists, not a compatibility promise; no owner ruling
-establishes external consumers who need versioned stability (open
-principle [`OQ-ARCH3`](#OQ-ARCH3)). Under PF, measurement-debugging *data and endpoints*
-are retained for agents while their web *panels* are gone. The endpoint
-inventory therefore resolves as follows:
+record of what exists, not a compatibility promise: compatibility is owed
+only to the owner's workflows and to agents reading current envelopes,
+with no versioned external legacy tier ([`OQ-ARCH3`](#decision-ledger)).
+Envelope schema changes are versioned in the schema itself rather than
+served side by side, and collected-evidence files are recollected across
+schema changes rather than migrated. Under PF, measurement-debugging *data
+and endpoints* are retained for agents while their web *panels* are gone.
+The endpoint inventory therefore resolves as follows:
 
 - **Story-surface endpoints** (`brief`, `projects`, `models`, `cache`,
   `coordination`, `sessions`, `tags`) are the contract. They are
@@ -924,13 +973,14 @@ rules:
 
 ### 7.2 The command surface
 
-The 23 subcommands at `a62c66b` (`cmd/tokenbadger/main.go:63-131`)
+The 27 subcommands at `4daecce` (`cmd/tokenbadger/main.go:63-147`)
 resolve onto the layers without remainder. Each command is either a layer
 entry point or a Serve projection, and there is one spelling per job:
 
 | Commands | Role in the architecture |
 | :--- | :--- |
-| `collect`, `sources`, `requests` | Collect entry points: evidence emission, source enumeration, request-row projection of one scan |
+| `collect`, `sources`, `requests`, `routes` | Collect entry points: evidence emission, source enumeration, request-row and route-health projections of one scan |
+| `spend`, `ledger`, `activity` | Persistent SQLite ledger (`internal/ledger`) and live read-only activity observation (`internal/activitycli`, [`sqlite-usage-ledger.md`](sqlite-usage-ledger.md)) |
 | `compare`, `performance`, `report`, `breakdown`, `insights` | Serve projections of Derive derivations (comparison/readiness, performance families, priced report, breakdown, insight events); none computes its own variant |
 | `brief`, `projects`, `models`, `cache`, `coordination`, `session` | CLI parity commands for the five surfaces plus the drill |
 | `openrouter fetch|sync|timing`, `agy ingest` | Collect source-fetch commands: the only writers of fetched evidence and AGY capture input respectively |
@@ -1058,7 +1108,8 @@ so the enumeration is mechanical:
 - **Diverged documents**: every tracked document whose normative claims
   this architecture supersedes is corrected or archived in the same
   campaign that lands the code — the price model's cost-summing
-  prohibition ([§4.4](#44-the-canonical-dollar)), the usage ledger's storage section ([§3.2](#32-is-the-persistent-ledger-still-the-target-no-answers-a3)), the
+  prohibition ([§4.4](#44-the-canonical-dollar)), the usage ledger's
+  storage section ([§3.2](#32-storage-architecture-ephemeral-collect-and-persistent-sqlite-ledger)), the
   mount-liveness and durable-directory instructions that contradict
   `AGENTS.md:96` and [§3.4](#34-one-durable-root-resolver), the transcript-cache version claims (the code
   is at v9, `internal/local/cache.go:43-44`), and `roadmap.md`'s shipped
@@ -1072,159 +1123,33 @@ under test 4 even where the conclusions they recorded are superseded.
 
 ---
 
-## 9. Open questions, as principles
-
-Five principles remain for the owner to rule on. Each is stated with the
-concrete decisions it settles and the provisional position this
-architecture builds under in the meantime (PA). Ruling on the principle
-answers its consequences without further questions.
-
-### 💬 [`OQ-ARCH1`](#OQ-ARCH1): Retention follows irreplaceability, not convenience
-
-<!-- vantage: question id=OQ-ARCH1 leaning="Keep telemetry, edges, and tags unbounded; give probe-debug a retention window; any rotated authoritative segment is archived and stays readable by Collect." -->
-
-**Do authoritative logs stay unbounded, with probe-debug the only log that rotates? Nothing in the tree rotates today, and probe-debug output alone is estimated at 25–75 MB/day.**
-
-_Leaning:_ Keep telemetry, edges, and tags unbounded; give probe-debug a retention window; any rotated authoritative segment is archived and stays readable by Collect.
-
-**Answer:**
-
-#### What the ruling settles
-
-- Consequence: telemetry, edges, and tags are kept unbounded (they are
-  small and irreplaceable); probe-debug is the one log eligible for a
-  retention window and rotation.
-- Consequence: any rotation of an authoritative log produces an archived,
-  checksummed segment that Collect can still read, rather than a deletion.
-- Consequence: derived caches carry no retention policy at all; any may be
-  swept at any time.
-
-> Provisional (PA): no rotation is built now; growth is measured by
-> `doctor` and reported, and rotation is designed when a measured size
-> demands it. Building nothing is reversible; deleting history is not.
-
-### 💬 [`OQ-ARCH2`](#OQ-ARCH2): When evidence is ambiguous, null the number or label the estimate
-
-<!-- vantage: question id=OQ-ARCH2 leaning="Null until proven, per the founding bias for fidelity over completeness. Estimates are permitted where a derivation, not a guess, produces them and the envelope carries the basis." -->
-
-**Where a producer's field semantics are unproven — token containment on a new source, subscription capacity before calibration — does the owner prefer a null until semantics are proven, or a labeled estimate whose basis is named?**
-
-_Leaning:_ Null until proven, per the founding bias for fidelity over completeness. Estimates are permitted where a derivation, not a guess, produces them and the envelope carries the basis.
-
-**Answer:**
-
-#### What the ruling settles
-
-- Consequence: AGY totals stay warnings, not numbers, until containment
-  is empirically settled (`docs/design/agy-token-accounting.md:13,125`
-  currently claims both).
-- Consequence: unmeasured subscription capacity keeps shadow cost null
-  (`capacity_unknown`) rather than pricing at a guessed utilization.
-- Consequence: reconstructed attribution across gaps ([§6.3](#63-attribution-and-calibration-live-in-derive)) is published
-  labeled, or withheld, by the same ruling.
-
-> Provisional (PA): null until proven, per the founding P1. Estimates are
-> permitted only where a derivation, not a guess, produces them and the
-> envelope carries the basis. This matches every honesty ruling to date.
-
-### 💬 [`OQ-ARCH3`](#OQ-ARCH3): The only consumers owed stability are the owner and agents
-
-<!-- vantage: question id=OQ-ARCH3 leaning="No external compatibility tier. If a real external consumer appears, it can be granted one at the envelope, which is the designed seam for exactly that." -->
-
-**Is compatibility owed only to the owner's workflows and to agents reading current envelopes, and not to hypothetical external consumers of legacy endpoints, flags, or schemas?**
-
-_Leaning:_ No external compatibility tier. If a real external consumer appears, it can be granted one at the envelope, which is the designed seam for exactly that.
-
-**Answer:**
-
-#### What the ruling settles
-
-- Consequence: [§6.5](#65-legacy-endpoints-answers-a6)'s endpoint deletions and [§8](#8-deletion-policy)'s spelling retirements
-  proceed on PF's two-release schedule without a versioned legacy tier.
-- Consequence: envelope schema changes are versioned and announced in the
-  schema itself, but old envelopes are not served side by side.
-- Consequence: collected-evidence files are recollected across schema
-  changes rather than migrated.
-
-> Provisional (PA): no external compatibility tier. If a real consumer
-> appears, it can be granted one at the envelope, which is the designed
-> seam for exactly that.
-
-### 💬 [`OQ-ARCH4`](#OQ-ARCH4): Benchmarks consume this project's evidence; they are not this project
-
-<!-- vantage: question id=OQ-ARCH4 leaning="Benchmarks are out of scope for the program boundary and in scope as evidence consumers. The boundary costs nothing to move later because the evidence contract is the interface either way." -->
-
-**Does evaluating models on constructed tasks stay outside the program boundary, reading tokenbadger's evidence exports, rather than being built into either program?**
-
-_Leaning:_ Benchmarks are out of scope for the program boundary and in scope as evidence consumers. The boundary costs nothing to move later because the evidence contract is the interface either way.
-
-**Answer:**
-
-#### What the ruling settles
-
-- Consequence: no benchmark harness, scorer, or index computation is built
-  into either program; the documents remain research, clearly statused.
-- Consequence: the role-index and ranking artifacts are consumers of
-  `collect` evidence, regenerated from it, never a second cost source.
-- Consequence: a future benchmark project gets its own repository and
-  consumes the evidence contract like any agent.
-
-> Provisional (PA): benchmarks are out of scope for the program boundary
-> ([§1.2](#12-what-this-project-is-not), D15) and in scope as evidence consumers. The boundary costs
-> nothing to move later because the evidence contract is the interface
-> either way.
-
-### 💬 [`OQ-ARCH5`](#OQ-ARCH5): The system is pull-only; urgency is shown, never pushed
-
-<!-- vantage: question id=OQ-ARCH5 leaning="Pull-only. A push channel, if ever wanted, is an agent consuming the Brief envelope, outside both programs." -->
-
-**Does tokenbadger answer only when asked — no notifications, no dispatched remediation, however story-worthy a quota unreset or stall cascade — with every finding a derivation its consumers poll?**
-
-_Leaning:_ Pull-only. A push channel, if ever wanted, is an agent consuming the Brief envelope, outside both programs.
-
-**Answer:**
-
-#### What the ruling settles
-
-- Consequence: S11 and S14 alerts are Brief events and `doctor` findings,
-  with freshness bounded by the recorder's poll and the scan snapshot,
-  never webhooks or dispatched remediation.
-- Consequence: the recorder's hysteresis ([§6.1](#61-what-the-recorder-records)) is tuned for record
-  correctness, not for alert latency.
-- Consequence: "last eight hours, what happened" remains a pull gesture
-  (S1); no digest or morning feature is built on top of it.
-
-> Provisional (PA): pull-only, consistent with the post-hoc founding
-> intent and the S1 ruling. A push channel, if ever wanted, is an agent
-> consuming the Brief envelope — outside both programs.
-
----
-
-## 10. Decision ledger
+## Decision ledger
 
 | ID | Date | Decision | Governs |
 | :--- | :--- | :--- | :--- |
-| D1 | 2026-11-01 | Tokenbadger is two programs — the post-hoc accounting program and the quota recorder — sharing one durable directory and a contract layer, with no cross-imports of internals. Answers A1 | [§1.3](#13-one-program-or-two-two-programs-answers-a1), [§2.2](#22-which-packages-own-the-layers-and-their-fates-answers-a4), [§6](#6-the-quotaaccounting-seam) |
-| D2 | 2026-11-01 | Provisional (PA): the two programs ship as one binary with disjoint subcommand trees until the import graph makes a split free; write authority and the dependency boundary are immediate | [§1.3](#13-one-program-or-two-two-programs-answers-a1) |
-| D3 | 2026-10-21 | Canonical cost is one blended dollar (actual metered + fully-loaded subscription shadow), always labeled and drillable; the price model's blanket no-summing prohibition is superseded in its narrowed form | [§4.4](#44-the-canonical-dollar) |
-| D4 | 2026-11-01 | One derivation layer: `internal/derive` computes every reported number; `internal/aggregate` and `internal/report` are retired as computing packages into it. Answers A4 | [§2.2](#22-which-packages-own-the-layers-and-their-fates-answers-a4), [§4.5](#45-what-happens-to-aggregate-derive-and-report) |
-| D5 | 2026-11-01 | One envelope is mandatory for every HTTP and CLI-JSON derivation result; no handler computes or hand-writes its own JSON. Answers A5 | [§2.3](#23-one-envelope-mandatory-answers-a5) |
-| D6 | 2026-11-01 | One durable-root resolver in `internal/config` with the five-step precedence of [§3.4](#34-one-durable-root-resolver); git probing, cwd candidates, and all alias spellings are deleted. Answers A2 (with [§3.3](#33-the-state-ownership-table)) | [§3.4](#34-one-durable-root-resolver) |
-| D7 | 2026-11-01 | Provisional (PA): the persistent SQLite ledger is retired as the target; ephemeral collect-and-derive over source stores is the storage architecture, and any future materialized store is derived state only. Answers A3 | [§3.2](#32-is-the-persistent-ledger-still-the-target-no-answers-a3) |
-| D8 | 2026-11-01 | The quota recorder takes an exclusive lock on the durable root; single-writer is enforced by mechanism, and the web tier writes only derived caches and runs no sync or probe | [§3.3](#33-the-state-ownership-table), [§6.4](#64-what-may-never-cross) |
-| D9 | 2026-11-01 | Grains are never pooled, for timing or for dollars; the four pooling sites of [§4.3](#43-the-four-pooling-sites-are-violations) are violations to remove with mixed-grain regression tests | [§4.1](#41-the-rule-stated-enforceably)–4.3 |
-| D10 | 2026-11-01 | One rate source: the pinned `internal/pricing` card table; the Python repricer and JSON card dumps cease to be pricing inputs | [§4.6](#46-one-rate-source) |
-| D11 | 2026-11-01 | Honesty invariants H1–H8 are schema rules on evidence types and the envelope; corruption is never presented as emptiness, and freshness is computed, never asserted | [§5](#5-honesty-invariants-as-schema-rules) |
-| D12 | 2026-11-01 | Edge token attribution and calibration are Derive derivations over the seam; the recorder records transitions only, and its session parser and cache are deleted | [§6.3](#63-attribution-and-calibration-live-in-derive) |
-| D13 | 2026-11-01 | Confirmation hysteresis completes classification at record time; unclassified decreases are never recorded as resets, and per-window steps are the canonical percent series. Answers the S14 mechanism | [§6.1](#61-what-the-recorder-records) |
-| D14 | 2026-11-01 | Legacy duplicate endpoints (`explore/*`, `performance/*`, legacy session aggregates) are deleted; quota diagnostic endpoints are retained read-only under the envelope per PF. Answers A6 | [§6.5](#65-legacy-endpoints-answers-a6) |
-| D15 | 2026-11-01 | Provisional (PA): benchmarks and indices are outside the program boundary and consume the evidence contract as external readers. Answers A7; principle at [`OQ-ARCH4`](#OQ-ARCH4) | [§1.2](#12-what-this-project-is-not), [§9](#9-open-questions-as-principles) |
-| D16 | 2026-11-01 | S11–S14 are assigned derivation owners and homes on the existing five surfaces and CLI; no new surface is created for them | [§7.3](#73-where-s11s14-live) |
-| D17 | 2026-11-01 | Deletion is the default disposition for diverged code under the four tests of [§8.1](#81-the-principle); irreplaceable evidence is archived, its mechanisms still deleted | [§8](#8-deletion-policy) |
-| D18 | 2026-11-01 | Provisional (PA) positions at [`OQ-ARCH1`](#OQ-ARCH1) (no rotation yet), [`OQ-ARCH2`](#OQ-ARCH2) (null until proven), [`OQ-ARCH3`](#OQ-ARCH3) (no external compatibility tier), and [`OQ-ARCH5`](#OQ-ARCH5) (pull-only) are in force until the owner rules on the principles | [§9](#9-open-questions-as-principles) |
+| D1 | 2026-11-01 | Tokenbadger is two programs — the post-hoc accounting program and the quota recorder — sharing one durable directory and a contract layer, with no cross-imports of internals (designer decision; owner may overturn). Answers A1 | [§1.3](#13-one-program-or-two-two-programs-answers-a1), [§2.2](#22-which-packages-own-the-layers-and-their-fates-answers-a4), [§6](#6-the-quotaaccounting-seam) |
+| D2 | 2026-11-01 | The two programs ship as one binary with disjoint subcommand trees until the import graph makes a split free; write authority and the dependency boundary are immediate (designer decision; owner may overturn) | [§1.3](#13-one-program-or-two-two-programs-answers-a1) |
+| D3 | 2026-10-21 | Canonical cost is one blended dollar (actual metered + fully-loaded subscription shadow), always labeled and drillable; the price model's blanket no-summing prohibition is superseded in its narrowed form (owner ruling, 2026-10-21, Principle 2 of [`web-experienced-user.md`](web-experienced-user.md)) | [§4.4](#44-the-canonical-dollar) |
+| D4 | 2026-11-01 | One derivation layer: `internal/derive` computes every reported number; `internal/aggregate` and `internal/report` are retired as computing packages into it (designer decision; owner may overturn). Answers A4 | [§2.2](#22-which-packages-own-the-layers-and-their-fates-answers-a4), [§4.5](#45-what-happens-to-aggregate-derive-and-report) |
+| D5 | 2026-11-01 | One envelope is mandatory for every HTTP and CLI-JSON derivation result; no handler computes or hand-writes its own JSON (designer decision; owner may overturn). Answers A5 | [§2.3](#23-one-envelope-mandatory-answers-a5) |
+| D6 | 2026-11-01 | One durable-root resolver in `internal/config` with the five-step precedence of [§3.4](#34-one-durable-root-resolver); git probing, cwd candidates, and all alias spellings are deleted (designer decision; owner may overturn). Answers A2 (with [§3.3](#33-the-state-ownership-table)) | [§3.4](#34-one-durable-root-resolver) |
+| D7 | 2026-12-07 | Reconciled against `4daecce`: the persistent SQLite usage ledger (`internal/ledger/`, `ledger.sqlite`, [`sqlite-usage-ledger.md`](sqlite-usage-ledger.md)) is live authoritative retained state for incremental per-file tracking, `spend`, and coordinator rollups, alongside ephemeral multi-store `collect`/derive (`internal/local/`); legacy `internal/usage` (`usage.sqlite`) is retired in Slice 3 ([`OQ-L4`](sqlite-usage-ledger.md#decision-ledger)) (designer decision; owner may overturn) | [§3.2](#32-storage-architecture-ephemeral-collect-and-persistent-sqlite-ledger), [§3.3](#33-the-state-ownership-table) |
+| D8 | 2026-11-01 | The quota recorder takes an exclusive lock on the durable root; single-writer is enforced by mechanism, and the web tier writes only derived caches and runs no sync or probe (designer decision; owner may overturn) | [§3.3](#33-the-state-ownership-table), [§6.4](#64-what-may-never-cross) |
+| D9 | 2026-11-01 | Grains are never pooled, for timing or for dollars; the four pooling sites of [§4.3](#43-the-four-pooling-sites-are-violations) are violations to remove with mixed-grain regression tests (designer decision; owner may overturn) | [§4.1](#41-the-rule-stated-enforceably)–4.3 |
+| D10 | 2026-11-01 | One rate source: the pinned `internal/pricing` card table (unifying `engines/bedrock-spend/` and `tools/pricing_index.py` under Roadmap P0 #2); `scripts/reprice.py` and JSON card dumps cease to be pricing inputs (designer decision; owner may overturn) | [§4.6](#46-one-rate-source) |
+| D11 | 2026-11-01 | Honesty invariants H1–H8 are schema rules on evidence types and the envelope; corruption is never presented as emptiness, and freshness is computed, never asserted (designer decision; owner may overturn) | [§5](#5-honesty-invariants-as-schema-rules) |
+| D12 | 2026-11-01 | Edge token attribution and calibration are Derive derivations over the seam; the recorder records transitions only, and its session parser and cache are deleted (designer decision; owner may overturn) | [§6.3](#63-attribution-and-calibration-live-in-derive) |
+| D13 | 2026-11-01 | Confirmation hysteresis completes classification at record time; unclassified decreases are never recorded as resets, and per-window steps are the canonical percent series (designer decision; owner may overturn). Answers the S14 mechanism | [§6.1](#61-what-the-recorder-records) |
+| D14 | 2026-11-01 | Legacy duplicate endpoints (`explore/*`, `performance/*`, legacy session aggregates) are deleted; quota diagnostic endpoints are retained read-only under the envelope per PF (designer decision; owner may overturn). Answers A6 | [§6.5](#65-legacy-endpoints-answers-a6) |
+| D15 | 2026-11-01 | Benchmarks and indices are outside the program boundary and consume the evidence contract as external readers (consistent with `docs/charter.md` Scope Boundaries; see [`OQ-ARCH4`](#decision-ledger)). Answers A7 | [§1.2](#12-what-this-project-is-not) |
+| D16 | 2026-11-01 | S11–S14 are assigned derivation owners and homes on the existing five surfaces and CLI; no new surface is created for them (designer decision; owner may overturn) | [§7.3](#73-where-s11s14-live) |
+| D17 | 2026-11-01 | Deletion is the default disposition for diverged code under the four tests of [§8.1](#81-the-principle); irreplaceable evidence is archived, its mechanisms still deleted (designer decision; owner may overturn) | [§8](#8-deletion-policy) |
+| OQ-ARCH1 | 2026-12-07 | Retention follows irreplaceability: keep `quota_telemetry.jsonl`, `quota_edges.jsonl`, and `tag_annotations.jsonl` unbounded; `quota_probe_debug.jsonl` is the one log eligible for a retention window and rotation; any rotated authoritative segment is archived checksummed and remains readable by Collect; derived caches may be swept at any time; build rotation only when `doctor` measures growth demanding it (designer decision; owner may overturn) | [§3.3](#33-the-state-ownership-table) |
+| OQ-ARCH2 | 2026-12-07 | When producer field semantics are unproven (e.g., AGY containment, uncalibrated subscription capacity), emit null with a named reason rather than a guess; estimates are permitted only where a derivation produces them and the envelope carries the basis (designer decision aligned with standing honesty invariants H1–H3 and `docs/charter.md`; owner may overturn) | [§4.2](#42-the-grain-model), [§5.1](#51-h1--null-is-a-value-with-a-reason-never-a-zero), [§5.3](#53-h3--observed-estimated-and-reconstructed-are-different-types-of-claim) |
+| OQ-ARCH3 | 2026-12-07 | Compatibility is owed only to the owner's workflows and to agents reading current envelopes, with no versioned external legacy tier; envelope schema changes are versioned in the schema itself and collected-evidence files are recollected across schema changes (designer decision; owner may overturn) | [§6.5](#65-legacy-endpoints-answers-a6), [§8](#8-deletion-policy) |
+| OQ-ARCH4 | 2026-12-07 | Benchmarks and model evaluations stay outside the program boundary and consume `collect` evidence exports externally; no benchmark harness or scorer is built into either program (designer decision aligned with `docs/charter.md` Scope Boundaries; owner may overturn) | [§1.2](#12-what-this-project-is-not) |
+| OQ-ARCH5 | 2026-12-07 | Tokenbadger is pull-only: no webhooks, notifications, or dispatched remediation; S11 and S14 alerts are Brief events and `doctor` findings, and any push channel is an external agent consuming the Brief envelope (designer decision aligned with post-hoc founding scope and S1; owner may overturn) | [§1.2](#12-what-this-project-is-not), [§7.3](#73-where-s11s14-live) |
 
-No open question stands without a ledger row: [`OQ-ARCH1`](#OQ-ARCH1), [`OQ-ARCH2`](#OQ-ARCH2),
-[`OQ-ARCH3`](#OQ-ARCH3), and [`OQ-ARCH5`](#OQ-ARCH5) are governed provisionally by D18, and [`OQ-ARCH4`](#OQ-ARCH4)
-by D15. The settled rulings PA–PF and the story, surface, and derivation
+The settled rulings PA–PF and the story, surface, and derivation
 decisions of [web-experienced-user](web-experienced-user.md) remain in
 force as recorded in its Decision Ledger and are not restated here.
