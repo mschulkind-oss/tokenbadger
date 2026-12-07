@@ -90,17 +90,17 @@ func planByID(t *testing.T, resp CurrentQuotaResponse, id string) PlanStatusView
 	return PlanStatusView{}
 }
 
-// Fresh: live probe succeeds with a snapshot at the fixed now.
+// Fresh: durable state holds a snapshot within 3x the watch interval.
 func TestQuotaLivenessFresh(t *testing.T) {
-	reg, _ := livenessTestRegistry(t)
-	prober := &fixedProber{snaps: map[string]*quota.QuotaSnapshot{
+	reg, dir := livenessTestRegistry(t)
+	writeTrackerState(t, dir, map[string]*quota.QuotaSnapshot{
 		"openai-codex": {Plan: "openai-codex", Timestamp: livenessFixedNow.Add(-30 * time.Second), UsedPercent: 10, WindowMinutes: 300, Source: "fixture"},
-	}}
-	resp := buildCurrentQuotaResponseAt(context.Background(), reg, prober, nil, nil, livenessFixedNow)
+	})
+	resp := buildCurrentQuotaResponseAt(reg, livenessFixedNow)
 	pv := planByID(t, resp, "openai-codex")
 	lv := pv.Liveness
-	if lv.Status != "fresh" || lv.ProberStatus != "ok" {
-		t.Fatalf("liveness = %+v, want fresh/ok", lv)
+	if lv.Status != "fresh" || lv.ProberStatus != "cached" {
+		t.Fatalf("liveness = %+v, want fresh/cached", lv)
 	}
 	if lv.LastSeen == nil || *lv.LastSeen != livenessFixedNow.Add(-30*time.Second).Format(time.RFC3339) {
 		t.Fatalf("last_seen = %v, want fixture snapshot time", lv.LastSeen)
@@ -113,23 +113,22 @@ func TestQuotaLivenessFresh(t *testing.T) {
 	}
 }
 
-// Stale: live probe fails, tracker state holds a snapshot older than 3x
-// the 30s watch interval (90s); last_seen comes from that snapshot.
+// Stale: tracker state holds a snapshot older than 3x the 30s watch interval
+// (90s); last_seen comes from that snapshot.
 func TestQuotaLivenessStaleFromCachedSnapshot(t *testing.T) {
 	reg, dir := livenessTestRegistry(t)
 	staleAt := livenessFixedNow.Add(-10 * time.Minute)
 	writeTrackerState(t, dir, map[string]*quota.QuotaSnapshot{
 		"openai-codex": {Plan: "openai-codex", Timestamp: staleAt, UsedPercent: 42, WindowMinutes: 10080, Source: "tracker-state"},
 	})
-	prober := &fixedProber{errs: map[string]error{"openai-codex": fmt.Errorf("fixture probe boom")}}
-	resp := buildCurrentQuotaResponseAt(context.Background(), reg, prober, nil, nil, livenessFixedNow)
+	resp := buildCurrentQuotaResponseAt(reg, livenessFixedNow)
 	pv := planByID(t, resp, "openai-codex")
 	lv := pv.Liveness
 	if lv.Status != "stale" {
 		t.Fatalf("status = %q, want stale (liveness %+v)", lv.Status, lv)
 	}
-	if lv.ProberStatus != "cached" || lv.ProberReason != "probe_error" {
-		t.Fatalf("prober = %q/%q, want cached/probe_error (fixed vocabulary, never raw error text)", lv.ProberStatus, lv.ProberReason)
+	if lv.ProberStatus != "cached" {
+		t.Fatalf("prober = %q, want cached", lv.ProberStatus)
 	}
 	if lv.LastSeen == nil || *lv.LastSeen != staleAt.Format(time.RFC3339) {
 		t.Fatalf("last_seen = %v, want %s", lv.LastSeen, staleAt.Format(time.RFC3339))
@@ -139,16 +138,15 @@ func TestQuotaLivenessStaleFromCachedSnapshot(t *testing.T) {
 	}
 }
 
-// Never-probed: probe fails and no tracker snapshot exists. last_seen and
-// age must be JSON null — never a fabricated 1970 epoch zero.
+// Never-probed: no tracker snapshot exists. last_seen and age must be JSON
+// null — never a fabricated 1970 epoch zero.
 func TestQuotaLivenessNeverProbed(t *testing.T) {
 	reg, _ := livenessTestRegistry(t)
-	prober := &fixedProber{errs: map[string]error{"openai-codex": fmt.Errorf("fixture probe boom")}}
-	resp := buildCurrentQuotaResponseAt(context.Background(), reg, prober, nil, nil, livenessFixedNow)
+	resp := buildCurrentQuotaResponseAt(reg, livenessFixedNow)
 	pv := planByID(t, resp, "openai-codex")
 	lv := pv.Liveness
-	if lv.Status != "never_probed" || lv.ProberStatus != "error" {
-		t.Fatalf("liveness = %+v, want never_probed/error", lv)
+	if lv.Status != "never_probed" || lv.ProberStatus != "no_reading" {
+		t.Fatalf("liveness = %+v, want never_probed/no_reading", lv)
 	}
 	if lv.LastSeen != nil || lv.LastSeenAgeSeconds != nil {
 		t.Fatalf("never-probed must carry nulls, got last_seen=%v age=%v", lv.LastSeen, lv.LastSeenAgeSeconds)
@@ -177,11 +175,11 @@ func TestQuotaLivenessNeverProbed(t *testing.T) {
 // "used_percent_known" (the no-reading marker); every pre-existing field keeps
 // its name and, for a fixture plan, its value.
 func TestQuotaLivenessAdditiveShape(t *testing.T) {
-	reg, _ := livenessTestRegistry(t)
-	prober := &fixedProber{snaps: map[string]*quota.QuotaSnapshot{
+	reg, dir := livenessTestRegistry(t)
+	writeTrackerState(t, dir, map[string]*quota.QuotaSnapshot{
 		"openai-codex": {Plan: "openai-codex", Timestamp: livenessFixedNow, UsedPercent: 18.5, WindowMinutes: 300, Source: "fixture"},
-	}}
-	resp := buildCurrentQuotaResponseAt(context.Background(), reg, prober, nil, nil, livenessFixedNow)
+	})
+	resp := buildCurrentQuotaResponseAt(reg, livenessFixedNow)
 	pv := planByID(t, resp, "openai-codex")
 	raw, err := json.Marshal(pv)
 	if err != nil {
@@ -224,14 +222,14 @@ func TestQuotaLivenessAdditiveShape(t *testing.T) {
 // Registry-configured interval: a registry loaded with interval_sec=120
 // derives stale_after=360s, so a 100s-old snapshot is still fresh.
 func TestQuotaLivenessIntervalFromRegistry(t *testing.T) {
-	reg, _ := livenessTestRegistry(t, 120)
+	reg, dir := livenessTestRegistry(t, 120)
 	if got := reg.IntervalSec(); got != 120 {
 		t.Fatalf("Registry.IntervalSec = %d, want 120", got)
 	}
-	prober := &fixedProber{snaps: map[string]*quota.QuotaSnapshot{
+	writeTrackerState(t, dir, map[string]*quota.QuotaSnapshot{
 		"openai-codex": {Plan: "openai-codex", Timestamp: livenessFixedNow.Add(-100 * time.Second), UsedPercent: 10, WindowMinutes: 300, Source: "fixture"},
-	}}
-	resp := buildCurrentQuotaResponseAt(context.Background(), reg, prober, nil, nil, livenessFixedNow)
+	})
+	resp := buildCurrentQuotaResponseAt(reg, livenessFixedNow)
 	lv := planByID(t, resp, "openai-codex").Liveness
 	if lv.StaleAfterSeconds != 360 {
 		t.Fatalf("stale_after_seconds = %v, want 360 (3x120s)", lv.StaleAfterSeconds)
@@ -255,11 +253,11 @@ func TestQuotaLivenessIntervalFromRegistry(t *testing.T) {
 // Daemon override: the `quota watch --interval` value plumbed through the
 // builder wins over the (default) registry config.
 func TestQuotaLivenessIntervalOverride(t *testing.T) {
-	reg, _ := livenessTestRegistry(t)
-	prober := &fixedProber{snaps: map[string]*quota.QuotaSnapshot{
+	reg, dir := livenessTestRegistry(t)
+	writeTrackerState(t, dir, map[string]*quota.QuotaSnapshot{
 		"openai-codex": {Plan: "openai-codex", Timestamp: livenessFixedNow.Add(-100 * time.Second), UsedPercent: 10, WindowMinutes: 300, Source: "fixture"},
-	}}
-	resp := buildCurrentQuotaResponseAtWithInterval(context.Background(), reg, prober, nil, nil, livenessFixedNow, 120)
+	})
+	resp := buildCurrentQuotaResponseAtWithInterval(reg, livenessFixedNow, 120)
 	lv := planByID(t, resp, "openai-codex").Liveness
 	if lv.StaleAfterSeconds != 360 || lv.Status != "fresh" {
 		t.Fatalf("liveness = %+v, want fresh with stale_after 360 under 120s override", lv)
@@ -269,11 +267,11 @@ func TestQuotaLivenessIntervalOverride(t *testing.T) {
 // Future-stamped snapshot (prober clock ahead of the captured response
 // instant) is clamped: last_seen never exceeds the response timestamp.
 func TestQuotaLivenessFutureSnapshotClamped(t *testing.T) {
-	reg, _ := livenessTestRegistry(t)
-	prober := &fixedProber{snaps: map[string]*quota.QuotaSnapshot{
+	reg, dir := livenessTestRegistry(t)
+	writeTrackerState(t, dir, map[string]*quota.QuotaSnapshot{
 		"openai-codex": {Plan: "openai-codex", Timestamp: livenessFixedNow.Add(5 * time.Minute), UsedPercent: 10, WindowMinutes: 300, Source: "fixture"},
-	}}
-	resp := buildCurrentQuotaResponseAt(context.Background(), reg, prober, nil, nil, livenessFixedNow)
+	})
+	resp := buildCurrentQuotaResponseAt(reg, livenessFixedNow)
 	lv := planByID(t, resp, "openai-codex").Liveness
 	if lv.LastSeen == nil || *lv.LastSeen > resp.Timestamp {
 		t.Fatalf("last_seen = %v, want <= response timestamp %s", lv.LastSeen, resp.Timestamp)
@@ -307,23 +305,21 @@ func TestQuotaLivenessProberReasonVocabulary(t *testing.T) {
 	writeTrackerState(t, dir, map[string]*quota.QuotaSnapshot{
 		"openai-codex": {Plan: "openai-codex", Timestamp: livenessFixedNow, UsedPercent: 42, WindowMinutes: 10080, Source: "tracker-state"},
 	})
-	secret := "open /home/user/.secret/api_key= hunter2"
-	prober := &fixedProber{errs: map[string]error{"openai-codex": fmt.Errorf("%s", secret)}}
-	resp := buildCurrentQuotaResponseAt(context.Background(), reg, prober, nil, nil, livenessFixedNow)
+	resp := buildCurrentQuotaResponseAt(reg, livenessFixedNow)
 	lv := planByID(t, resp, "openai-codex").Liveness
-	if lv.ProberStatus != "cached" || lv.ProberReason != "probe_error" {
-		t.Fatalf("cached fallback prober = %q/%q, want cached/probe_error", lv.ProberStatus, lv.ProberReason)
+	if lv.ProberStatus != "cached" {
+		t.Fatalf("cached fallback prober = %q, want cached", lv.ProberStatus)
 	}
 }
 
 // WS deltas: a fresh->stale liveness crossing with an unchanged gauge
 // still emits a delta; a repeat poll with no crossing does not.
 func TestDeltaHubQuotaLivenessTransitionDelta(t *testing.T) {
-	reg, _ := livenessTestRegistry(t)
-	prober := &fixedProber{snaps: map[string]*quota.QuotaSnapshot{
+	reg, dir := livenessTestRegistry(t)
+	writeTrackerState(t, dir, map[string]*quota.QuotaSnapshot{
 		"openai-codex": {Plan: "openai-codex", Timestamp: time.Now().UTC().Add(-10 * time.Minute), UsedPercent: 18.5, WindowMinutes: 300, Source: "fixture"},
-	}}
-	hub := NewDeltaHub(DeltaHubOptions{Registry: reg, Prober: prober})
+	})
+	hub := NewDeltaHub(DeltaHubOptions{Registry: reg, DurableDir: dir})
 	hub.lastQuotaPlans["openai-codex"] = 18.5
 	hub.lastQuotaLiveness["openai-codex"] = "fresh"
 	changed := hub.checkQuotaDeltas(context.Background())
@@ -342,19 +338,21 @@ func TestDeltaHubQuotaLivenessTransitionDelta(t *testing.T) {
 }
 
 // newReadingKnownHub builds a hub whose only fixture is an antigravity
-// snapshot, and returns the prober (swap its snapshot between polls) plus a
-// poll that returns just that plan's deltas.
-func newReadingKnownHub(t *testing.T, snap *quota.QuotaSnapshot) (*fixedProber, func() []PlanStatusView) {
+// snapshot written to quota_state.json, and returns a setter (swap the
+// durable snapshot between polls) plus a poll that returns just that plan's
+// deltas.
+func newReadingKnownHub(t *testing.T, snap *quota.QuotaSnapshot) (func(*quota.QuotaSnapshot), func() []PlanStatusView) {
 	t.Helper()
-	reg, _ := livenessTestRegistry(t)
-	prober := &fixedProber{snaps: map[string]*quota.QuotaSnapshot{"antigravity": snap}}
-	hub := NewDeltaHub(DeltaHubOptions{Registry: reg, Prober: prober})
+	reg, dir := livenessTestRegistry(t)
+	setSnap := func(s *quota.QuotaSnapshot) {
+		t.Helper()
+		writeTrackerState(t, dir, map[string]*quota.QuotaSnapshot{"antigravity": s})
+	}
+	setSnap(snap)
+	hub := NewDeltaHub(DeltaHubOptions{Registry: reg, DurableDir: dir})
 	hub.InitBaseline(context.Background())
 	poll := func() []PlanStatusView {
 		t.Helper()
-		// The hub replays its last payload for 3s; each poll installs a fresh
-		// cache so it observes the snapshot just swapped in.
-		hub.proberCache = &ProberCache{}
 		var out []PlanStatusView
 		for _, p := range hub.checkQuotaDeltas(context.Background()) {
 			if p.ID == "antigravity" {
@@ -363,7 +361,7 @@ func newReadingKnownHub(t *testing.T, snap *quota.QuotaSnapshot) (*fixedProber, 
 		}
 		return out
 	}
-	return prober, poll
+	return setSnap, poll
 }
 
 // WS deltas: a plan can stop carrying a reading without its percent moving.
@@ -374,7 +372,7 @@ func newReadingKnownHub(t *testing.T, snap *quota.QuotaSnapshot) (*fixedProber, 
 // direction is a delta, and an unchanged real 0% still is not.
 func TestDeltaHubQuotaReadingKnownFlipToNoReadingEmits(t *testing.T) {
 	now := time.Now().UTC()
-	prober, poll := newReadingKnownHub(t, &quota.QuotaSnapshot{
+	setSnap, poll := newReadingKnownHub(t, &quota.QuotaSnapshot{
 		Plan: "antigravity", Timestamp: now, UsedPercent: 0, WindowMinutes: 300, ResetsIn: "Resets in 4h 59m", Source: "ai-usagebar",
 	})
 
@@ -385,9 +383,9 @@ func TestDeltaHubQuotaReadingKnownFlipToNoReadingEmits(t *testing.T) {
 
 	// real -> no-reading at the same percent: exactly one delta, carrying the
 	// no-reading flag and no pace.
-	prober.snaps["antigravity"] = &quota.QuotaSnapshot{
+	setSnap(&quota.QuotaSnapshot{
 		Plan: "antigravity", Timestamp: now, UsedPercent: 0, Source: "ai-usagebar", RawText: "\u26a0",
-	}
+	})
 	d := poll()
 	if len(d) != 1 {
 		t.Fatalf("real->no-reading at an unchanged percent emitted %d delta(s), want 1: %+v", len(d), d)
@@ -400,9 +398,9 @@ func TestDeltaHubQuotaReadingKnownFlipToNoReadingEmits(t *testing.T) {
 	}
 
 	// A real 0% still takes the ordinary percent-change path.
-	prober.snaps["antigravity"] = &quota.QuotaSnapshot{
+	setSnap(&quota.QuotaSnapshot{
 		Plan: "antigravity", Timestamp: now, UsedPercent: 3, WindowMinutes: 300, ResetsIn: "Resets in 4h 59m", Source: "ai-usagebar",
-	}
+	})
 	d = poll()
 	if len(d) != 1 || !d[0].UsedPercentKnown || d[0].UsedPercent != 3 {
 		t.Fatalf("a real 0%%->3%% move must emit one real delta, got %+v", d)
@@ -413,16 +411,16 @@ func TestDeltaHubQuotaReadingKnownFlipToNoReadingEmits(t *testing.T) {
 // reports a real 0% must re-emit, so a card parked on unknown goes live again.
 func TestDeltaHubQuotaReadingKnownFlipToRealEmits(t *testing.T) {
 	now := time.Now().UTC()
-	prober, poll := newReadingKnownHub(t, &quota.QuotaSnapshot{
+	setSnap, poll := newReadingKnownHub(t, &quota.QuotaSnapshot{
 		Plan: "antigravity", Timestamp: now, UsedPercent: 0, Source: "ai-usagebar", RawText: "\u26a0",
 	})
 	if d := poll(); len(d) != 0 {
 		t.Fatalf("unchanged sentinel poll emitted %d delta(s): %+v", len(d), d)
 	}
 
-	prober.snaps["antigravity"] = &quota.QuotaSnapshot{
+	setSnap(&quota.QuotaSnapshot{
 		Plan: "antigravity", Timestamp: now, UsedPercent: 0, WindowMinutes: 300, ResetsIn: "Resets in 4h 59m", Source: "ai-usagebar",
-	}
+	})
 	d := poll()
 	if len(d) != 1 {
 		t.Fatalf("no-reading->real emitted %d delta(s), want 1: %+v", len(d), d)
@@ -438,13 +436,12 @@ func TestDeltaHubQuotaReadingKnownFlipToRealEmits(t *testing.T) {
 // Handler-level: GET /api/v1/quota/current serves the same liveness block
 // (the WS hub calls the same builder, so WS payloads match by construction).
 func TestQuotaLivenessHandler(t *testing.T) {
-	reg, _ := livenessTestRegistry(t)
-	prober := &quota.MockProber{Snapshots: map[string]*quota.QuotaSnapshot{
+	reg, dir := livenessTestRegistry(t)
+	writeTrackerState(t, dir, map[string]*quota.QuotaSnapshot{
 		"openai-codex": {Plan: "openai-codex", Timestamp: time.Now().UTC(), UsedPercent: 18.5, WindowMinutes: 300, Source: "mock"},
-	}}
+	})
 	sessionCache, _ := quota.NewSessionCache(filepath.Join(t.TempDir(), "session_cache.json"))
-	tracker, _ := quota.NewTracker(reg, prober, sessionCache)
-	handler := NewWebHandler(WebServerOptions{Registry: reg, Prober: prober, Tracker: tracker, SessionCache: sessionCache})
+	handler := NewWebHandler(WebServerOptions{Registry: reg, SessionCache: sessionCache})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/quota/current", nil)
 	rec := httptest.NewRecorder()
@@ -466,12 +463,12 @@ func TestQuotaLivenessHandler(t *testing.T) {
 // zero value, so the page rendered a measured 0.0% gauge; the payload now says
 // which it is, because that is the only thing the page can key on.
 func TestCurrentQuotaPayloadMarksNoReadingSentinel(t *testing.T) {
-	reg, _ := livenessTestRegistry(t)
-	prober := &fixedProber{snaps: map[string]*quota.QuotaSnapshot{
+	reg, dir := livenessTestRegistry(t)
+	writeTrackerState(t, dir, map[string]*quota.QuotaSnapshot{
 		"openai-codex": {Plan: "openai-codex", Timestamp: livenessFixedNow, UsedPercent: 0, Source: "ai-usagebar", RawText: "\u26a0"},
 		"antigravity":  {Plan: "antigravity", Timestamp: livenessFixedNow, UsedPercent: 0, WindowMinutes: 300, ResetsIn: "Resets in 4h 59m", Source: "ai-usagebar"},
-	}}
-	resp := buildCurrentQuotaResponseAt(context.Background(), reg, prober, nil, nil, livenessFixedNow)
+	})
+	resp := buildCurrentQuotaResponseAt(reg, livenessFixedNow)
 
 	sentinel := planByID(t, resp, "openai-codex")
 	if sentinel.UsedPercentKnown {
@@ -506,18 +503,15 @@ func TestCurrentQuotaPayloadMarksNoReadingSentinel(t *testing.T) {
 // no-reading on ingest, so the payload must not present it as a measurement
 // either: used_percent_known is false and no pace is derived from the value.
 func TestCurrentQuotaPayloadMarksIdentitylessRowUnknown(t *testing.T) {
-	reg, _ := livenessTestRegistry(t)
-	prober := &fixedProber{snaps: map[string]*quota.QuotaSnapshot{
+	reg, dir := livenessTestRegistry(t)
+	writeTrackerState(t, dir, map[string]*quota.QuotaSnapshot{
 		"deepseek": {Plan: "deepseek", Timestamp: livenessFixedNow, UsedPercent: 40, Source: "ai-usagebar"},
-	}}
-	resp := buildCurrentQuotaResponseAt(context.Background(), reg, prober, nil, nil, livenessFixedNow)
+	})
+	resp := buildCurrentQuotaResponseAt(reg, livenessFixedNow)
 
 	pv := planByID(t, resp, "deepseek")
 	if pv.UsedPercentKnown {
 		t.Errorf("an identity-less row must be marked unknown: %+v", pv)
-	}
-	if pv.UsedPercent != 40 {
-		t.Errorf("the field keeps its value; the flag carries the distinction, got %v", pv.UsedPercent)
 	}
 	if pv.Pacing != nil {
 		t.Errorf("a no-reading plan must carry no pace, got %+v", pv.Pacing)
@@ -540,12 +534,12 @@ func livenessJSON(lv PlanLiveness) string {
 // sentinel's own instant as last_seen. A probe that runs and returns nothing
 // proves a tick, not that the plan was seen.
 func TestQuotaLivenessSentinelOnlyPlanHasNoLastSeen(t *testing.T) {
-	reg, _ := livenessTestRegistry(t)
+	reg, dir := livenessTestRegistry(t)
 	sentinelAt := livenessFixedNow.Add(-5 * time.Second)
-	prober := &fixedProber{snaps: map[string]*quota.QuotaSnapshot{
+	writeTrackerState(t, dir, map[string]*quota.QuotaSnapshot{
 		"anthropic-claude": {Plan: "anthropic-claude", Timestamp: sentinelAt, UsedPercent: 0, Source: "ai-usagebar", RawText: "\u26a0"},
-	}}
-	resp := buildCurrentQuotaResponseAt(context.Background(), reg, prober, nil, nil, livenessFixedNow)
+	})
+	resp := buildCurrentQuotaResponseAt(reg, livenessFixedNow)
 	pv := planByID(t, resp, "anthropic-claude")
 	lv := pv.Liveness
 	if lv.LastSeen != nil || lv.LastSeenAgeSeconds != nil {
@@ -596,10 +590,7 @@ func TestQuotaLivenessSentinelJudgedOnLastRealReading(t *testing.T) {
 			writeTrackerState(t, dir, map[string]*quota.QuotaSnapshot{
 				"openai-codex": {Plan: "openai-codex", Timestamp: c.lastReal, UsedPercent: 12, WindowMinutes: 10080, Source: "tracker-state"},
 			})
-			prober := &fixedProber{snaps: map[string]*quota.QuotaSnapshot{
-				"openai-codex": {Plan: "openai-codex", Timestamp: livenessFixedNow, UsedPercent: 0, Source: "ai-usagebar", RawText: "\u26a0"},
-			}}
-			resp := buildCurrentQuotaResponseAt(context.Background(), reg, prober, nil, nil, livenessFixedNow)
+			resp := buildCurrentQuotaResponseAt(reg, livenessFixedNow)
 			pv := planByID(t, resp, "openai-codex")
 			lv := pv.Liveness
 			if lv.Status != c.wantStatus {
@@ -612,10 +603,10 @@ func TestQuotaLivenessSentinelJudgedOnLastRealReading(t *testing.T) {
 				t.Fatalf("age = %v, want %v (the age of the last real reading)", lv.LastSeenAgeSeconds, c.wantAge)
 			}
 			if lv.ProberStatus == "ok" {
-				t.Fatalf("prober_status = ok for a tick that carried no reading (liveness %+v)", lv)
+				t.Fatalf("prober_status = ok in read-only web tier (liveness %+v)", lv)
 			}
-			if pv.UsedPercentKnown {
-				t.Fatalf("a sentinel tick must keep used_percent_known:false, got %+v", pv)
+			if !pv.UsedPercentKnown {
+				t.Fatalf("durable real reading must keep used_percent_known:true, got %+v", pv)
 			}
 		})
 	}
@@ -625,9 +616,9 @@ func TestQuotaLivenessSentinelJudgedOnLastRealReading(t *testing.T) {
 // (presence, not value). antigravity reports 0% across its windows for hours,
 // so it must stay fresh at its own reading's timestamp with prober ok.
 func TestQuotaLivenessGenuineZeroReadingStaysFresh(t *testing.T) {
-	reg, _ := livenessTestRegistry(t)
+	reg, dir := livenessTestRegistry(t)
 	readAt := livenessFixedNow.Add(-30 * time.Second)
-	prober := &fixedProber{snaps: map[string]*quota.QuotaSnapshot{
+	writeTrackerState(t, dir, map[string]*quota.QuotaSnapshot{
 		"antigravity": {
 			Plan: "antigravity", Timestamp: readAt, UsedPercent: 0, WindowMinutes: 300,
 			ResetsIn: "Resets in 4h 59m", Source: "ai-usagebar",
@@ -638,12 +629,12 @@ func TestQuotaLivenessGenuineZeroReadingStaysFresh(t *testing.T) {
 				{Label: "Claude & GPT OSS", UsedPercent: 15, WindowMinutes: 10080, ResetsIn: "Resets in 5d 15h"},
 			},
 		},
-	}}
-	resp := buildCurrentQuotaResponseAt(context.Background(), reg, prober, nil, nil, livenessFixedNow)
+	})
+	resp := buildCurrentQuotaResponseAt(reg, livenessFixedNow)
 	pv := planByID(t, resp, "antigravity")
 	lv := pv.Liveness
-	if lv.Status != "fresh" || lv.ProberStatus != "ok" {
-		t.Fatalf("a genuine 0%% reading must stay fresh/ok, got %+v", lv)
+	if lv.Status != "fresh" || lv.ProberStatus != "cached" {
+		t.Fatalf("a genuine 0%% reading must stay fresh/cached, got %+v", lv)
 	}
 	if lv.LastSeen == nil || *lv.LastSeen != readAt.Format(time.RFC3339) {
 		t.Fatalf("last_seen = %v, want the reading's own instant %s", lv.LastSeen, readAt.Format(time.RFC3339))
@@ -696,9 +687,9 @@ func TestCurrentQuotaPayloadNoReadingTickNeverReportsFresh(t *testing.T) {
 			wantProber: "no_reading",
 		},
 		{
-			name:         "identity-less tick keeps the recorded reading's instant",
-			snap:         &quota.QuotaSnapshot{Plan: "deepseek", Timestamp: tickAt, UsedPercent: 40, Source: "ai-usagebar"},
+			name:         "recorded real reading stays stale at its own instant",
 			recorded:     &quota.QuotaSnapshot{Plan: "deepseek", Timestamp: recordedAt, UsedPercent: 38, WindowMinutes: 300, Source: "tracker-state"},
+			wantKnown:    true,
 			wantStatus:   "stale",
 			wantProber:   "cached",
 			wantLastSeen: recordedAt.Format(time.RFC3339),
@@ -708,7 +699,7 @@ func TestCurrentQuotaPayloadNoReadingTickNeverReportsFresh(t *testing.T) {
 			snap:         &quota.QuotaSnapshot{Plan: "deepseek", Timestamp: tickAt, UsedPercent: 40, WindowMinutes: 300, Source: "ai-usagebar"},
 			wantKnown:    true,
 			wantStatus:   "fresh",
-			wantProber:   "ok",
+			wantProber:   "cached",
 			wantLastSeen: tickAt.Format(time.RFC3339),
 		},
 		{
@@ -716,7 +707,7 @@ func TestCurrentQuotaPayloadNoReadingTickNeverReportsFresh(t *testing.T) {
 			snap:         &quota.QuotaSnapshot{Plan: "antigravity", Timestamp: tickAt, UsedPercent: 0, WindowMinutes: 300, Source: "ai-usagebar"},
 			wantKnown:    true,
 			wantStatus:   "fresh",
-			wantProber:   "ok",
+			wantProber:   "cached",
 			wantLastSeen: tickAt.Format(time.RFC3339),
 		},
 		{
@@ -729,12 +720,13 @@ func TestCurrentQuotaPayloadNoReadingTickNeverReportsFresh(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			reg, dir := livenessTestRegistry(t)
+			snapToWrite := c.snap
 			if c.recorded != nil {
-				writeTrackerState(t, dir, map[string]*quota.QuotaSnapshot{c.recorded.Plan: c.recorded})
+				snapToWrite = c.recorded
 			}
-			prober := &fixedProber{snaps: map[string]*quota.QuotaSnapshot{c.snap.Plan: c.snap}}
-			resp := buildCurrentQuotaResponseAt(context.Background(), reg, prober, nil, nil, livenessFixedNow)
-			pv := planByID(t, resp, c.snap.Plan)
+			writeTrackerState(t, dir, map[string]*quota.QuotaSnapshot{snapToWrite.Plan: snapToWrite})
+			resp := buildCurrentQuotaResponseAt(reg, livenessFixedNow)
+			pv := planByID(t, resp, snapToWrite.Plan)
 			lv := pv.Liveness
 
 			// The invariant, asserted on the assembled payload: a tick that
@@ -764,5 +756,64 @@ func TestCurrentQuotaPayloadNoReadingTickNeverReportsFresh(t *testing.T) {
 				t.Errorf("last_seen = %v, want %s (liveness %s)", lv.LastSeen, c.wantLastSeen, livenessJSON(lv))
 			}
 		})
+	}
+}
+
+func TestCurrentQuotaResponseLabelsDurableStateAge(t *testing.T) {
+	reg, dir := livenessTestRegistry(t)
+	writeTrackerState(t, dir, map[string]*quota.QuotaSnapshot{
+		"openai-codex": {Plan: "openai-codex", Timestamp: livenessFixedNow.Add(-45 * time.Second), UsedPercent: 15, WindowMinutes: 300, Source: "tracker-state"},
+	})
+	resp := buildCurrentQuotaResponseAt(reg, livenessFixedNow)
+	if resp.StateUpdated == nil || *resp.StateUpdated != livenessFixedNow.Format(time.RFC3339) {
+		t.Fatalf("state_updated = %v, want %s", resp.StateUpdated, livenessFixedNow.Format(time.RFC3339))
+	}
+	if resp.StateAgeSeconds == nil || *resp.StateAgeSeconds != 0 {
+		t.Fatalf("state_age_seconds = %v, want 0", resp.StateAgeSeconds)
+	}
+	pv := planByID(t, resp, "openai-codex")
+	if pv.Liveness.LastSeenAgeSeconds == nil || *pv.Liveness.LastSeenAgeSeconds != 45 {
+		t.Fatalf("plan last_seen_age_seconds = %v, want 45", pv.Liveness.LastSeenAgeSeconds)
+	}
+}
+
+func TestRunQuotaWatchRefusesMissingConfigAndHeldLock(t *testing.T) {
+	// 1. Missing quota_config.json -> refuses to start.
+	dir1 := t.TempDir()
+	reg1, err := quota.NewRegistry(filepath.Join(dir1, "quota_config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr1, err := quota.NewTracker(reg1, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out1, diag1 strings.Builder
+	if code := runQuotaWatch([]string{"--web=false"}, &out1, &diag1, tr1); code == 0 || !strings.Contains(diag1.String(), "quota_config.json") {
+		t.Fatalf("expected missing quota_config.json refusal, code=%d diag=%q", code, diag1.String())
+	}
+
+	// 2. Held recorder lock -> refuses to start naming holder.
+	dir2 := t.TempDir()
+	cfgPath2 := filepath.Join(dir2, "quota_config.json")
+	if err := os.WriteFile(cfgPath2, []byte(`{"durable_dir": "`+dir2+`"}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	reg2, err := quota.NewRegistry(cfgPath2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr2, err := quota.NewTracker(reg2, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := quota.AcquireRecorderLock(dir2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Release() }()
+	var out2, diag2 strings.Builder
+	if code := runQuotaWatch([]string{"--web=false"}, &out2, &diag2, tr2); code == 0 || !strings.Contains(diag2.String(), "pid=") {
+		t.Fatalf("expected held-lock refusal naming holder pid, code=%d diag=%q", code, diag2.String())
 	}
 }

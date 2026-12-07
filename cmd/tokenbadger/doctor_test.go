@@ -433,3 +433,37 @@ func TestDoctorCheckHostCredentialsProvenance(t *testing.T) {
 		}
 	})
 }
+
+func TestDoctorSurfacesCorruptStateMissingConfigAndGapWriteErrors(t *testing.T) {
+	dir := t.TempDir()
+
+	// Missing quota_config.json -> Plan Registry fails visibly.
+	if res := checkPlanRegistry(dir); res.RawCode != StatusFail || !strings.Contains(res.Details, "quota_config.json") {
+		t.Fatalf("expected StatusFail naming quota_config.json when missing, got %+v", res)
+	}
+
+	// Corrupt quota_config.json -> Plan Registry fails visibly.
+	if err := os.WriteFile(filepath.Join(dir, "quota_config.json"), []byte("{bad"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if res := checkPlanRegistry(dir); res.RawCode != StatusFail || !strings.Contains(res.Details, "quota_config.json") {
+		t.Fatalf("expected StatusFail naming quota_config.json when corrupt, got %+v", res)
+	}
+
+	// Corrupt quota_state.json -> Quota State fails visibly.
+	if err := os.WriteFile(filepath.Join(dir, "quota_state.json"), []byte("{bad"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if res := checkQuotaState(dir); res.RawCode != StatusFail || !strings.Contains(res.Details, "quota_state.json") {
+		t.Fatalf("expected StatusFail naming quota_state.json when corrupt, got %+v", res)
+	}
+
+	// Gap write error in latest tick_summary -> Quota Gaps fails visibly.
+	summaryLine := `{"timestamp":"2026-10-16T12:00:00Z","kind":"tick_summary","success":false,"gap_write_errors":["openai-codex: permission denied"]}` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "quota_probe_debug.jsonl"), []byte(summaryLine), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if res := checkQuotaGaps(dir); res.RawCode != StatusFail || !strings.Contains(res.Details, "gap_write_errors") {
+		t.Fatalf("expected StatusFail surfacing gap_write_errors, got %+v", res)
+	}
+}

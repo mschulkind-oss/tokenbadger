@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -108,21 +107,12 @@ func TestEdgesResponseKeepsExcludedPlanHistoryReadable(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reg, err := quota.NewRegistry(filepath.Join(dir, "quota_config.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	reg.SetDurableDir(dir)
-	tracker, err := quota.NewTracker(reg, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := tracker.SetDurableDir(dir); err != nil {
+	if _, err := quota.NewRegistry(filepath.Join(dir, "quota_config.json")); err != nil {
 		t.Fatal(err)
 	}
 	setAIUsageBarConfig(t, "[openai]\nenabled = true\n")
 
-	resp, err := buildEdgesResponse(tracker, "anthropic-claude", "", time.Time{}, 50, edgeAttributionLookup{})
+	resp, err := buildEdgesResponse(filepath.Join(dir, "quota_edges.jsonl"), "anthropic-claude", "", time.Time{}, 50, edgeAttributionLookup{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +231,7 @@ func TestCurrentQuotaResponseFailsShutWhenAllPlansExcluded(t *testing.T) {
 	reg, _ := livenessTestRegistry(t)
 	setAIUsageBarConfig(t, "[zai]\nenabled = true\n")
 
-	resp := buildCurrentQuotaResponseAt(context.Background(), reg, &fixedProber{}, nil, nil, livenessFixedNow)
+	resp := buildCurrentQuotaResponseAt(reg, livenessFixedNow)
 
 	if len(resp.Plans) != 0 {
 		t.Fatalf("plans = %+v, want none when every plan is excluded", resp.Plans)
@@ -251,12 +241,13 @@ func TestCurrentQuotaResponseFailsShutWhenAllPlansExcluded(t *testing.T) {
 // Control: a config that enables one vendor serves exactly that plan, so the
 // fail-shut change cannot widen into dropping collectable plans.
 func TestCurrentQuotaResponseKeepsCollectableTargets(t *testing.T) {
-	reg, _ := livenessTestRegistry(t)
+	reg, dir := livenessTestRegistry(t)
 	setAIUsageBarConfig(t, "[openai]\nenabled = true\n")
+	writeTrackerState(t, dir, map[string]*quota.QuotaSnapshot{
+		"openai-codex": {Plan: "openai-codex", Timestamp: livenessFixedNow, UsedPercent: 7, Source: "fixture", WindowMinutes: 300},
+	})
 
-	resp := buildCurrentQuotaResponseAt(context.Background(), reg, &fixedProber{snaps: map[string]*quota.QuotaSnapshot{
-		"openai-codex": {Plan: "openai-codex", Timestamp: livenessFixedNow, UsedPercent: 7, Source: "fixture"},
-	}}, nil, nil, livenessFixedNow)
+	resp := buildCurrentQuotaResponseAt(reg, livenessFixedNow)
 
 	if len(resp.Plans) != 1 || resp.Plans[0].ID != "openai-codex" {
 		t.Fatalf("plans = %+v, want only openai-codex", resp.Plans)
@@ -288,12 +279,13 @@ func TestRunQuotaStatusOmitsExcludedClauseWhenNothingExcluded(t *testing.T) {
 // excluded plans by design. Naming them lets the selector and legend mark a
 // historical-only plan instead of presenting it as live.
 func TestCurrentQuotaResponseNamesExcludedPlans(t *testing.T) {
-	reg, _ := livenessTestRegistry(t)
+	reg, dir := livenessTestRegistry(t)
 	setAIUsageBarConfig(t, "[openai]\nenabled = true\n")
+	writeTrackerState(t, dir, map[string]*quota.QuotaSnapshot{
+		"openai-codex": {Plan: "openai-codex", Timestamp: livenessFixedNow, UsedPercent: 7, Source: "fixture", WindowMinutes: 300},
+	})
 
-	resp := buildCurrentQuotaResponseAt(context.Background(), reg, &fixedProber{snaps: map[string]*quota.QuotaSnapshot{
-		"openai-codex": {Plan: "openai-codex", Timestamp: livenessFixedNow, UsedPercent: 7, Source: "fixture"},
-	}}, nil, nil, livenessFixedNow)
+	resp := buildCurrentQuotaResponseAt(reg, livenessFixedNow)
 
 	if len(resp.Plans) != 1 || resp.Plans[0].ID != "openai-codex" {
 		t.Fatalf("plans = %+v, want only openai-codex", resp.Plans)
@@ -310,7 +302,7 @@ func TestCurrentQuotaResponseExcludedPlansEmptyWhenNothingExcluded(t *testing.T)
 	reg, _ := livenessTestRegistry(t)
 	setAIUsageBarConfig(t, "")
 
-	resp := buildCurrentQuotaResponseAt(context.Background(), reg, &fixedProber{}, nil, nil, livenessFixedNow)
+	resp := buildCurrentQuotaResponseAt(reg, livenessFixedNow)
 
 	if len(resp.ExcludedPlans) != 0 {
 		t.Fatalf("excluded_plans = %v, want none for an unconfigured gate", resp.ExcludedPlans)

@@ -96,8 +96,9 @@ func buildDoctorReport(fix bool) DoctorReport {
 	results = append(results, checkTelemetryLogs(durableDir))
 	results = append(results, checkEdgeLogs(durableDir))
 	results = append(results, checkEdgesContinuity(durableDir))
+	results = append(results, checkQuotaState(durableDir))
+	results = append(results, checkQuotaGaps(durableDir))
 	results = append(results, checkQuotaContinuitySentinels(durableDir))
-	results = append(results, checkFabricatedResets(durableDir))
 	results = append(results, checkSessionProcessingCache(durableDir))
 	results = append(results, checkSessionRoots(durableDir))
 	results = append(results, checkPlanRegistry(durableDir))
@@ -142,7 +143,6 @@ type QuotaContinuityReport struct {
 func buildQuotaContinuityReport(durableDir string) QuotaContinuityReport {
 	results := []DoctorCheckResult{
 		checkEdgesContinuity(durableDir),
-		checkFabricatedResets(durableDir),
 		checkQuotaContinuitySentinels(durableDir),
 	}
 	passed, warned, failed := 0, 0, 0
@@ -726,7 +726,18 @@ func checkQuotaContinuitySentinels(durableDir string) DoctorCheckResult {
 	}
 
 	pending := 0
-	if state, err := quota.LoadTrackerState(durableDir); err == nil && state != nil {
+	if state, err := quota.LoadTrackerState(durableDir); err != nil {
+		if !os.IsNotExist(err) {
+			return DoctorCheckResult{
+				Category: "Storage & Logs",
+				Name:     name,
+				Status:   StatusFail.String(),
+				Details:  fmt.Sprintf("unable to read quota_state.json: %v", err),
+				Remedy:   "Inspect or repair corrupt quota_state.json; the recorder will not fall back to an empty state",
+				RawCode:  StatusFail,
+			}
+		}
+	} else if state != nil {
 		pending = len(state.PendingResets)
 	}
 
@@ -918,14 +929,152 @@ func countFilesUnder(files map[string]*quota.FileMetadata, root string) int {
 	return count
 }
 
+func checkQuotaState(durableDir string) DoctorCheckResult {
+	const name = "Quota State"
+	statePath := filepath.Join(durableDir, "quota_state.json")
+	state, err := quota.LoadTrackerState(durableDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return DoctorCheckResult{
+				Category: "Storage & Logs",
+				Name:     name,
+				Status:   StatusPass.String(),
+				Details:  "quota_state.json pending first daemon poll",
+				RawCode:  StatusPass,
+			}
+		}
+		return DoctorCheckResult{
+			Category: "Storage & Logs",
+			Name:     name,
+			Status:   StatusFail.String(),
+			Details:  fmt.Sprintf("corrupt or unreadable %s: %v", statePath, err),
+			Remedy:   "Repair or remove corrupt quota_state.json before restarting the quota recorder",
+			RawCode:  StatusFail,
+		}
+	}
+	return DoctorCheckResult{
+		Category: "Storage & Logs",
+		Name:     name,
+		Status:   StatusPass.String(),
+		Details:  fmt.Sprintf("quota_state.json valid (%d plan snapshots, updated %s)", len(state.LastSnapshots), state.Updated.UTC().Format(time.RFC3339)),
+		RawCode:  StatusPass,
+	}
+}
+
+func checkQuotaGaps(durableDir string) DoctorCheckResult {
+	const name = "Quota Gaps"
+	gapsPath := filepath.Join(durableDir, "quota_gaps.jsonl")
+	var validRows, corruptRows int
+	if f, err := os.Open(gapsPath); err != nil {
+		if !os.IsNotExist(err) {
+			return DoctorCheckResult{
+				Category: "Storage & Logs",
+				Name:     name,
+				Status:   StatusFail.String(),
+				Details:  fmt.Sprintf("unable to read %s: %v", gapsPath, err),
+				Remedy:   "Check file permissions on quota_gaps.jsonl",
+				RawCode:  StatusFail,
+			}
+		}
+	} else {
+		defer f.Close()
+		scanner := bufio.NewScanner(f)
+		scanner.Buffer(make([]byte, 1024*1024), 1024*1024)
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			if line == "" {
+				continue
+			}
+			var gap quota.CollectionGap
+			if err := json.Unmarshal([]byte(line), &gap); err != nil {
+				corruptRows++
+			} else {
+				validRows++
+			}
+		}
+		if err := scanner.Err(); err != nil {
+			return DoctorCheckResult{
+				Category: "Storage & Logs",
+				Name:     name,
+				Status:   StatusFail.String(),
+				Details:  fmt.Sprintf("error scanning %s: %v", gapsPath, err),
+				Remedy:   "Inspect quota_gaps.jsonl for I/O or line-length issues",
+				RawCode:  StatusFail,
+			}
+		}
+	}
+
+	// Surface gap/state write errors recorded in the newest tick_summary.
+	debugPath := filepath.Join(durableDir, "quota_probe_debug.jsonl")
+	if df, err := os.Open(debugPath); err == nil {
+		defer df.Close()
+		var lastSummary *quota.ProbeDebugRecord
+		scanner := bufio.NewScanner(df)
+		scanner.Buffer(make([]byte, 1024*1024), 1024*1024)
+		for scanner.Scan() {
+			var rec quota.ProbeDebugRecord
+			if err := json.Unmarshal(scanner.Bytes(), &rec); err == nil && rec.Kind == quota.ProbeDebugKindTickSummary {
+				r := rec
+				lastSummary = &r
+			}
+		}
+		if lastSummary != nil && (len(lastSummary.GapWriteErrors) > 0 || lastSummary.StateWriteError != "") {
+			var errs []string
+			if len(lastSummary.GapWriteErrors) > 0 {
+				errs = append(errs, "gap_write_errors: "+strings.Join(lastSummary.GapWriteErrors, "; "))
+			}
+			if lastSummary.StateWriteError != "" {
+				errs = append(errs, "state_write_error: "+lastSummary.StateWriteError)
+			}
+			return DoctorCheckResult{
+				Category: "Storage & Logs",
+				Name:     name,
+				Status:   StatusFail.String(),
+				Details:  fmt.Sprintf("latest tick summary recorded write error(s): %s", strings.Join(errs, " | ")),
+				Remedy:   "Check disk space and permissions in the durable directory",
+				RawCode:  StatusFail,
+			}
+		}
+	}
+
+	if corruptRows > 0 {
+		return DoctorCheckResult{
+			Category: "Storage & Logs",
+			Name:     name,
+			Status:   StatusWarn.String(),
+			Details:  fmt.Sprintf("%s has %d valid rows and %d corrupt rows", gapsPath, validRows, corruptRows),
+			Remedy:   "Inspect corrupt lines in quota_gaps.jsonl",
+			RawCode:  StatusWarn,
+		}
+	}
+	if validRows == 0 {
+		return DoctorCheckResult{
+			Category: "Storage & Logs",
+			Name:     name,
+			Status:   StatusPass.String(),
+			Details:  "quota_gaps.jsonl absent or empty (no recorded collection holes)",
+			RawCode:  StatusPass,
+		}
+	}
+	return DoctorCheckResult{
+		Category: "Storage & Logs",
+		Name:     name,
+		Status:   StatusPass.String(),
+		Details:  fmt.Sprintf("quota_gaps.jsonl valid (%d recorded collection-hole markers)", validRows),
+		RawCode:  StatusPass,
+	}
+}
+
 func checkPlanRegistry(durableDir string) DoctorCheckResult {
-	reg, err := quota.NewRegistry("")
+	configPath := filepath.Join(durableDir, "quota_config.json")
+	reg, err := quota.LoadRegistryStrict(configPath)
 	if err != nil {
 		return DoctorCheckResult{
 			Category: "Storage & Logs",
 			Name:     "Plan Registry",
 			Status:   StatusFail.String(),
-			Details:  fmt.Sprintf("error loading plans: %v", err),
+			Details:  fmt.Sprintf("error loading plans (%s): %v", configPath, err),
+			Remedy:   "Initialize or repair quota_config.json (e.g. via 'tokenbadger quota plans')",
 			RawCode:  StatusFail,
 		}
 	}

@@ -15,24 +15,20 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
 	"github.com/mschulkind-oss/tokenbadger/cmd/tokenbadger/web"
 	"github.com/mschulkind-oss/tokenbadger/internal/config"
-	"github.com/mschulkind-oss/tokenbadger/internal/provider"
 	"github.com/mschulkind-oss/tokenbadger/internal/quota"
 	"github.com/mschulkind-oss/tokenbadger/internal/tags"
 )
 
-// WebServerOptions configures the HTTP server and prober dependencies.
+// WebServerOptions configures the read-only HTTP server dependencies.
 type WebServerOptions struct {
 	Host         string
 	Port         int
 	Registry     *quota.Registry
-	Prober       quota.Prober
-	Tracker      *quota.Tracker
 	SessionCache *quota.SessionCache
 	Hub          *DeltaHub
 	// StaticDir serves dashboard assets from a disk directory instead of
@@ -260,8 +256,11 @@ type PlanStatusView struct {
 
 // CurrentQuotaResponse is the JSON model for GET /api/v1/quota/current.
 type CurrentQuotaResponse struct {
-	Timestamp string           `json:"timestamp"`
-	Plans     []PlanStatusView `json:"plans"`
+	Timestamp       string           `json:"timestamp"`
+	StateUpdated    *string          `json:"state_updated,omitempty"`
+	StateAgeSeconds *float64         `json:"state_age_seconds,omitempty"`
+	StateError      string           `json:"state_error,omitempty"`
+	Plans           []PlanStatusView `json:"plans"`
 	// ExcludedPlans names the known plans the ai-usagebar config excludes from
 	// collection (sorted, empty when nothing is excluded). Additive: contains
 	// no plan-quality data, so legacy consumers ignore it. Plans alone cannot
@@ -409,13 +408,6 @@ type InferenceSourcesResponse struct {
 	AIUsageBarPath string                   `json:"ai_usagebar_path,omitempty"`
 }
 
-// ProberCache debounces live prober queries to prevent process thrashing.
-type ProberCache struct {
-	mu           sync.Mutex
-	lastSnapshot *CurrentQuotaResponse
-	lastFetch    time.Time
-}
-
 // NewWebHandler configures and returns an http.Handler with all routes and security middleware.
 func NewWebHandler(opts WebServerOptions) http.Handler {
 	mux := http.NewServeMux()
@@ -424,29 +416,22 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 	if reg == nil {
 		reg, _ = quota.NewRegistry("")
 	}
-	prober := opts.Prober
-	if prober == nil {
-		prober = quota.NewDefaultProber(reg.WindowMinutes)
+	durableDir := ""
+	if reg != nil {
+		durableDir = reg.DurableDir()
 	}
+	edgesPath := filepath.Join(durableDir, "quota_edges.jsonl")
 	sessionIdx := opts.SessionCache
 	if sessionIdx == nil {
 		sessionIdx, _ = quota.NewSessionCache("")
 	}
-	tracker := opts.Tracker
-	if tracker == nil {
-		tracker, _ = quota.NewTracker(reg, prober, sessionIdx)
-	}
-
-	proberCache := &ProberCache{}
 
 	hub := opts.Hub
 	if hub == nil {
 		hub = NewDeltaHub(DeltaHubOptions{
 			Registry:         reg,
-			Prober:           prober,
-			Tracker:          tracker,
 			SessionCache:     sessionIdx,
-			DurableDir:       reg.DurableDir(),
+			DurableDir:       durableDir,
 			WatchIntervalSec: opts.WatchIntervalSec,
 		})
 	}
@@ -485,9 +470,7 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 	// GET /api/v1/quota/current
 	mux.HandleFunc("/api/v1/quota/current", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-		defer cancel()
-		resp := buildCurrentQuotaResponseWithInterval(ctx, reg, prober, tracker, proberCache, opts.WatchIntervalSec)
+		resp := buildCurrentQuotaResponseWithInterval(reg, opts.WatchIntervalSec)
 		_ = json.NewEncoder(w).Encode(resp)
 	})
 
@@ -512,7 +495,7 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 			}
 		}
 
-		resp, err := buildEdgesResponse(tracker, planFilter, stepType, sinceTime, limit, loadEdgeAttributionLookup(edgeAttributionPath))
+		resp, err := buildEdgesResponse(edgesPath, planFilter, stepType, sinceTime, limit, loadEdgeAttributionLookup(edgeAttributionPath))
 		if err != nil {
 			http.Error(w, fmt.Sprintf(`{"error":"failed to read edges: %v"}`, err), http.StatusInternalServerError)
 			return
@@ -525,7 +508,7 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 
 		planFilter := r.URL.Query().Get("plan")
-		edges, err := tracker.ReadEdges(0, planFilter)
+		edges, err := quota.ReadEdgesFile(edgesPath, 0, planFilter)
 		if err != nil {
 			http.Error(w, fmt.Sprintf(`{"error":"failed to read edges: %v"}`, err), http.StatusInternalServerError)
 			return
@@ -545,7 +528,7 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 		if planFilter == "" {
 			planFilter = "metamuse-coder"
 		}
-		edges, err := tracker.ReadEdges(0, planFilter)
+		edges, err := quota.ReadEdgesFile(edgesPath, 0, planFilter)
 		if err != nil {
 			http.Error(w, fmt.Sprintf(`{"error":"failed to read edges: %v"}`, err), http.StatusInternalServerError)
 			return
@@ -865,8 +848,8 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 		// then gets the complete summary, never a partial one). A failed warm
 		// is not fatal (the request path recomputes), and an unwritable cache
 		// dir degrades to an in-memory summary.
-		if opts.Tracker != nil {
-			quota.StartBackgroundTelemetryWarm(hubCtx, opts.Tracker.TelemetryLogPath())
+		if durableDir != "" {
+			quota.StartBackgroundTelemetryWarm(hubCtx, filepath.Join(durableDir, "quota_telemetry.jsonl"))
 		}
 		hub.onFirstClient = func() {
 			snapshotCache.RefreshNow()
@@ -935,15 +918,14 @@ func runWeb(args []string, out, diag io.Writer) int {
 		fmt.Fprintf(diag, "warning: registry init: %v\n", err)
 	}
 
-	prober := quota.NewDefaultProber(reg.WindowMinutes)
 	sessionIdx, err := quota.NewSessionCache("")
 	if err != nil {
 		fmt.Fprintf(diag, "warning: session cache init: %v\n", err)
 	}
 
-	tracker, err := quota.NewTracker(reg, prober, sessionIdx)
-	if err != nil {
-		fmt.Fprintf(diag, "warning: tracker init: %v\n", err)
+	durableDir := ""
+	if reg != nil {
+		durableDir = reg.DurableDir()
 	}
 
 	hubCtx, cancelHub := context.WithCancel(context.Background())
@@ -951,48 +933,26 @@ func runWeb(args []string, out, diag io.Writer) int {
 
 	hub := NewDeltaHub(DeltaHubOptions{
 		Registry:            reg,
-		Prober:              prober,
-		Tracker:             tracker,
 		SessionCache:        sessionIdx,
-		DurableDir:          reg.DurableDir(),
+		DurableDir:          durableDir,
 		RollupWindow:        500 * time.Millisecond,
-		EdgeAttributionPath: edgeAttributionReadPath(userCfg, reg.DurableDir()),
+		EdgeAttributionPath: edgeAttributionReadPath(userCfg, durableDir),
 	})
 	go hub.Run(hubCtx)
 
-	// Start continuous OpenRouter background sync if enabled. The dev
-	// server passes --no-autosync because SyncOpenRouter writes shared
-	// durable logs (openrouter_sync.json, generation records); a second
-	// parallel server must stay read-only toward shared state.
-	// NOTE: `tokenbadger web` starts no indexer or daemon process — only
-	// the registry/prober/session-cache/tracker objects above, the delta
-	// hub goroutine, the optional autosync loop, and the HTTP server below.
-	if !*noAutoSync && userCfg != nil && userCfg.OpenRouter.AutoSync {
-		interval := time.Duration(userCfg.OpenRouter.SyncIntervalMinutes) * time.Minute
-		if interval <= 0 {
-			interval = 15 * time.Minute
-		}
-		autoSyncer := provider.NewAutoSyncer(provider.SyncOptions{
-			DurableDir: reg.DurableDir(),
-			Reconcile:  userCfg.OpenRouter.ReconcileOnSync,
-		}, interval)
-		stopSyncer := autoSyncer.StartAutoLoop(context.Background())
-		defer stopSyncer()
-	}
+	_ = *noAutoSync // read-only web tier never runs provider autosync
 
 	handler := NewWebHandler(WebServerOptions{
 		Host:         *host,
 		Port:         *port,
 		Registry:     reg,
-		Prober:       prober,
-		Tracker:      tracker,
 		SessionCache: sessionIdx,
 		Hub:          hub,
 		StaticDir:    *staticDir,
 		DevMode:      *devMode,
 		// Config-driven (default <db_dir>/edge_attribution.json) so the
 		// read-time join matches where 'quota backfill' writes the artifact.
-		EdgeAttributionPath: edgeAttributionReadPath(userCfg, reg.DurableDir()),
+		EdgeAttributionPath: edgeAttributionReadPath(userCfg, durableDir),
 		TagsPath:            *tagsPathFlag,
 		// Eager snapshot warming: interactive Explore/Performance
 		// requests must never pay a ~26s cold scan (measured) when the
@@ -1046,8 +1006,8 @@ func runWeb(args []string, out, diag io.Writer) int {
 
 // buildCurrentQuotaResponseWithInterval is buildCurrentQuotaResponse with
 // an explicit daemon watch interval override (0 = registry config/default).
-func buildCurrentQuotaResponseWithInterval(ctx context.Context, reg *quota.Registry, prober quota.Prober, tracker *quota.Tracker, proberCache *ProberCache, watchIntervalSec int) CurrentQuotaResponse {
-	return buildCurrentQuotaResponseAtWithInterval(ctx, reg, prober, tracker, proberCache, time.Now().UTC(), watchIntervalSec)
+func buildCurrentQuotaResponseWithInterval(reg *quota.Registry, watchIntervalSec int) CurrentQuotaResponse {
+	return buildCurrentQuotaResponseAtWithInterval(reg, time.Now().UTC(), watchIntervalSec)
 }
 
 // buildCurrentQuotaResponseAt is buildCurrentQuotaResponse with an explicit
@@ -1055,21 +1015,12 @@ func buildCurrentQuotaResponseWithInterval(ctx context.Context, reg *quota.Regis
 // fixed clock instead of the wall clock. The HTTP handler and the WS hub
 // both go through buildCurrentQuotaResponse, so REST and WS payloads carry
 // identical liveness by construction.
-func buildCurrentQuotaResponseAt(ctx context.Context, reg *quota.Registry, prober quota.Prober, tracker *quota.Tracker, proberCache *ProberCache, now time.Time) CurrentQuotaResponse {
-	return buildCurrentQuotaResponseAtWithInterval(ctx, reg, prober, tracker, proberCache, now, 0)
+func buildCurrentQuotaResponseAt(reg *quota.Registry, now time.Time) CurrentQuotaResponse {
+	return buildCurrentQuotaResponseAtWithInterval(reg, now, 0)
 }
 
-func buildCurrentQuotaResponseAtWithInterval(ctx context.Context, reg *quota.Registry, prober quota.Prober, tracker *quota.Tracker, proberCache *ProberCache, now time.Time, watchIntervalSec int) CurrentQuotaResponse {
+func buildCurrentQuotaResponseAtWithInterval(reg *quota.Registry, now time.Time, watchIntervalSec int) CurrentQuotaResponse {
 	staleAfter := quotaLivenessStaleAfterFor(effectiveWatchInterval(reg, watchIntervalSec))
-	if proberCache != nil {
-		proberCache.mu.Lock()
-		if proberCache.lastSnapshot != nil && time.Since(proberCache.lastFetch) < 3*time.Second {
-			cached := *proberCache.lastSnapshot
-			proberCache.mu.Unlock()
-			return cached
-		}
-		proberCache.mu.Unlock()
-	}
 
 	var targets []*quota.Plan
 	if reg != nil {
@@ -1121,35 +1072,44 @@ func buildCurrentQuotaResponseAtWithInterval(ctx context.Context, reg *quota.Reg
 
 	var cachedState *quota.TrackerState
 	if reg != nil {
-		if st, err := quota.LoadTrackerState(reg.DurableDir()); err == nil && st != nil {
+		st, err := quota.LoadTrackerState(reg.DurableDir())
+		if err != nil {
+			if !os.IsNotExist(err) {
+				resp.StateError = err.Error()
+			}
+		} else if st != nil {
 			cachedState = st
+			if !st.Updated.IsZero() {
+				u := st.Updated.UTC().Format(time.RFC3339)
+				resp.StateUpdated = &u
+				age := now.Sub(st.Updated.UTC()).Seconds()
+				if age < 0 {
+					age = 0
+				}
+				resp.StateAgeSeconds = &age
+			}
 		}
 	}
 	// Collapse legacy aliases (muse-code/muse) onto the registered plan id so
-	// the fallback reads the freshest reading for the one subscription.
+	// the reader uses the freshest reading for the one subscription.
 	var cachedSnaps map[string]*quota.QuotaSnapshot
 	if cachedState != nil {
 		cachedSnaps = quota.CanonicalSnapshotMap(cachedState.LastSnapshots)
 	}
 
 	for _, p := range targets {
-		start := time.Now()
 		var snap *quota.QuotaSnapshot
 		var err error
-		if prober != nil {
-			snap, err = prober.Probe(ctx, p)
-		}
-		dur := time.Since(start).Seconds()
-
-		probeErr := err
-		fromCache := false
-		if (err != nil || snap == nil) && cachedSnaps != nil {
+		if cachedSnaps != nil {
 			if bestSnap, ok := cachedSnaps[p.ID]; ok && bestSnap != nil {
 				snap = bestSnap
-				err = nil
-				fromCache = true
 			}
 		}
+		if resp.StateError != "" && snap == nil {
+			err = fmt.Errorf("quota_state.json error: %s", resp.StateError)
+		}
+
+		fromCache := snap != nil
 
 		// One predicate decides whether this response measured a percent: the
 		// same IsQuotaReading the ingest funnel applies. A sentinel row or a
@@ -1159,20 +1119,14 @@ func buildCurrentQuotaResponseAtWithInterval(ctx context.Context, reg *quota.Reg
 
 		// Liveness is judged on the last REAL reading: planLiveness applies the
 		// same reading predicate to snap and to this fallback, so a no-reading
-		// tick keeps last_seen at the newest recorded reading, or reports
-		// never_probed when that fallback is not a reading either.
-		var lastReading *quota.QuotaSnapshot
-		if cachedSnaps != nil {
-			lastReading = cachedSnaps[p.ID]
-		}
-
+		// row keeps last_seen at the newest recorded reading, or reports
+		// never_probed when no reading is on record.
 		pv := PlanStatusView{
-			ID:                   p.ID,
-			Name:                 p.Name,
-			Vendor:               p.Vendor,
-			PlanType:             p.PlanType,
-			LastProbeDurationSec: dur,
-			Liveness:             planLiveness(now, snap, lastReading, probeErr, fromCache, staleAfter),
+			ID:       p.ID,
+			Name:     p.Name,
+			Vendor:   p.Vendor,
+			PlanType: p.PlanType,
+			Liveness: planLiveness(now, snap, snap, err, fromCache, staleAfter),
 		}
 
 		if p.ID == "openrouter" || p.PlanType == "credits" {
@@ -1250,13 +1204,6 @@ func buildCurrentQuotaResponseAtWithInterval(ctx context.Context, reg *quota.Reg
 		resp.Plans = append(resp.Plans, pv)
 	}
 
-	if proberCache != nil {
-		proberCache.mu.Lock()
-		proberCache.lastSnapshot = &resp
-		proberCache.lastFetch = time.Now()
-		proberCache.mu.Unlock()
-	}
-
 	return resp
 }
 
@@ -1324,14 +1271,14 @@ func formatEdgeItemResetsAt(e *quota.EdgeRecord) string {
 	return e.ResetsAt.Format(time.RFC3339)
 }
 
-// buildEdgesResponse compiles edges from tracker matching filter parameters.
+// buildEdgesResponse compiles edges from edgesLogPath matching filter parameters.
 // attr is the read-time reconstructed attribution join; a zero lookup disables it.
-func buildEdgesResponse(tracker *quota.Tracker, planFilter, stepType string, sinceTime time.Time, limit int, attr edgeAttributionLookup) (EdgesResponse, error) {
-	if tracker == nil {
+func buildEdgesResponse(edgesLogPath, planFilter, stepType string, sinceTime time.Time, limit int, attr edgeAttributionLookup) (EdgesResponse, error) {
+	if edgesLogPath == "" {
 		return EdgesResponse{}, nil
 	}
 
-	allEdges, err := tracker.ReadEdges(0, planFilter)
+	allEdges, err := quota.ReadEdgesFile(edgesLogPath, 0, planFilter)
 	if err != nil {
 		return EdgesResponse{}, err
 	}
@@ -1377,23 +1324,10 @@ func buildEdgesResponse(tracker *quota.Tracker, planFilter, stepType string, sin
 		Edges:              filtered,
 		AttributionWarning: attr.warning,
 	}
-	if tracker != nil {
-		// Health covers every known plan regardless of the plan filter;
-		// it reads durable evidence only, never probes. Read from the
-		// durable directory per request (like the quota endpoint and
-		// doctor): the web tier never Ticks, so the tracker's in-memory
-		// snapshot state is frozen at process start while the watch
-		// daemon keeps writing quota_state.json every ~30s. Serving the
-		// in-memory copy froze the Edges DATA badge (ITEM 12C) even
-		// though the 30s frontend poll fired and re-rendered.
-		resp.PlanHealth = quota.PlanHealthForDir(tracker.DurableDir(), time.Now().UTC())
+	if durableDir := filepath.Dir(edgesLogPath); durableDir != "" && durableDir != "." {
+		resp.PlanHealth = quota.PlanHealthForDir(durableDir, time.Now().UTC())
 		if planFilter != "" {
-			// Served from the shared telemetry scan cache (see
-			// quota.TelemetryScanCache): a cold read full-scans once and each
-			// 30s poll only reads appended bytes. The cache keys on the cleaned
-			// telemetry path, so this read and the PlanHealthForDir read above
-			// (which spells the same file with a "/" join) share one scan.
-			if series, err := quota.WindowSeriesForPlan(tracker.TelemetryLogPath(), planFilter, sinceTime, quota.MaxWindowSeriesPoints); err == nil {
+			if series, err := quota.WindowSeriesForPlan(filepath.Join(durableDir, "quota_telemetry.jsonl"), planFilter, sinceTime, quota.MaxWindowSeriesPoints); err == nil {
 				resp.Windows = series
 			}
 		}

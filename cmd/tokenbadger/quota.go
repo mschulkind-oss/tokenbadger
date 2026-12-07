@@ -415,6 +415,19 @@ func runQuotaWatch(args []string, out, diag io.Writer, tracker *quota.Tracker) i
 		return 1
 	}
 
+	if !tracker.Registry().ConfigExists() {
+		fmt.Fprintf(diag, "error: missing quota config %q: an unnamed plan set is a configuration error\n", tracker.Registry().ConfigPath())
+		return 1
+	}
+
+	if err := tracker.AcquireRecorderLock(); err != nil {
+		fmt.Fprintf(diag, "error acquiring quota recorder lock: %v\n", err)
+		return 1
+	}
+	defer func() {
+		_ = tracker.ReleaseRecorderLock()
+	}()
+
 	var webServer *http.Server
 	if *web && *port > 0 {
 		webAddr := fmt.Sprintf("%s:%d", *host, *port)
@@ -423,8 +436,6 @@ func runQuotaWatch(args []string, out, diag io.Writer, tracker *quota.Tracker) i
 			Port:             *port,
 			WatchIntervalSec: *interval,
 			Registry:         tracker.Registry(),
-			Prober:           tracker.Prober(),
-			Tracker:          tracker,
 			SessionCache:     tracker.SessionIndex(),
 		})
 		webServer = &http.Server{
@@ -567,6 +578,9 @@ func runQuotaWatch(args []string, out, diag io.Writer, tracker *quota.Tracker) i
 // stderr) and the resolved ai-usagebar config path, so a bad config.toml is
 // diagnosed in one line (the 2026-10-16 metamuse outage shape).
 func reportProbeFailures(diag io.Writer, sum quota.TickSummary) {
+	if len(sum.GapWriteErrors) > 0 {
+		fmt.Fprintf(diag, "⚠️  quota_gaps.jsonl write error(s): %s\n", strings.Join(sum.GapWriteErrors, "; "))
+	}
 	if sum.Failed == 0 {
 		return
 	}

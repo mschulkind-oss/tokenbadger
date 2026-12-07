@@ -51,13 +51,12 @@ func setupTestWebHandler(t *testing.T) http.Handler {
 
 	sessionCache, _ := quota.NewSessionCache(filepath.Join(tmpDir, "session_cache.json"))
 	tracker, _ := quota.NewTracker(reg, mockProber, sessionCache)
+	_, _ = tracker.Tick(context.Background())
 
 	return NewWebHandler(WebServerOptions{
 		Host:         "127.0.0.1",
 		Port:         8080,
 		Registry:     reg,
-		Prober:       mockProber,
-		Tracker:      tracker,
 		SessionCache: sessionCache,
 	})
 }
@@ -265,8 +264,6 @@ func TestEdgesEndpoint(t *testing.T) {
 
 	handler := NewWebHandler(WebServerOptions{
 		Registry: reg,
-		Prober:   mockProber,
-		Tracker:  tracker,
 	})
 
 	// Test All Edges
@@ -330,11 +327,7 @@ func TestEdgesEndpointCarriesGapRecovery(t *testing.T) {
 		t.Fatalf("write edges: %v", err)
 	}
 
-	tracker, err := quota.NewTracker(reg, &quota.MockProber{Snapshots: map[string]*quota.QuotaSnapshot{}}, nil)
-	if err != nil {
-		t.Fatalf("new tracker: %v", err)
-	}
-	handler := NewWebHandler(WebServerOptions{Registry: reg, Tracker: tracker})
+	handler := NewWebHandler(WebServerOptions{Registry: reg})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/quota/edges", nil)
 	rec := httptest.NewRecorder()
@@ -390,11 +383,7 @@ func TestEdgesEndpointSingleStepFilterExcludesBoundaries(t *testing.T) {
 		t.Fatalf("write edges: %v", err)
 	}
 
-	tracker, err := quota.NewTracker(reg, &quota.MockProber{Snapshots: map[string]*quota.QuotaSnapshot{}}, nil)
-	if err != nil {
-		t.Fatalf("new tracker: %v", err)
-	}
-	handler := NewWebHandler(WebServerOptions{Registry: reg, Tracker: tracker})
+	handler := NewWebHandler(WebServerOptions{Registry: reg})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/quota/edges?step_type=single_step", nil)
 	rec := httptest.NewRecorder()
@@ -698,10 +687,9 @@ func TestRepoExactMatchParam(t *testing.T) {
 
 	_ = os.WriteFile(filepath.Join(tmpDir, "config.json"), []byte(`{"durable_dir": "`+tmpDir+`"}`), 0644)
 	reg, _ := quota.NewRegistry(filepath.Join(tmpDir, "config.json"))
-	tracker, _ := quota.NewTracker(reg, &quota.MockProber{}, sc)
 	handler := NewWebHandler(WebServerOptions{
 		Host: "127.0.0.1", Port: 8080, Registry: reg,
-		Prober: &quota.MockProber{}, Tracker: tracker, SessionCache: sc,
+		SessionCache: sc,
 	})
 
 	looseReq := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/repo?repo=myrepo", nil)

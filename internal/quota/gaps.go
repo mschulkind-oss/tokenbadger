@@ -124,23 +124,29 @@ func TelemetryGapsFromLog(telemetryLog string, threshold time.Duration) ([]Colle
 // appendGap durably records one collection-hole marker in quota_gaps.jsonl.
 // LastSnapshots is untouched: markers describe missing evidence, never
 // stand in for a reading.
-func (t *Tracker) appendGap(gap CollectionGap) {
+func (t *Tracker) appendGap(gap CollectionGap) error {
 	if t.gapsLog == "" {
-		return
+		return nil
 	}
 	if gap.BuildVersion == "" {
 		gap.BuildVersion = buildinfo.Version()
 	}
 	data, err := json.Marshal(gap)
 	if err != nil {
-		return
+		return fmt.Errorf("marshal gap: %w", err)
 	}
 	f, err := os.OpenFile(t.gapsLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
 	if err != nil {
-		return
+		return fmt.Errorf("open %s: %w", t.gapsLog, err)
 	}
-	defer f.Close()
-	_, _ = f.Write(append(data, '\n'))
+	if _, err := f.Write(append(data, '\n')); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("write %s: %w", t.gapsLog, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close %s: %w", t.gapsLog, err)
+	}
+	return nil
 }
 
 // isStaleComparison reports whether the prev snapshot is too old to rule out
@@ -161,11 +167,11 @@ func (t *Tracker) isStaleComparison(prev, curr *QuotaSnapshot) bool {
 // flags by its age; with no prev at all (first poll after restart or
 // state-loss) the state file age decides, so a first-ever run against a fresh
 // state stays marker-free. No edge is created here either way.
-func (t *Tracker) flagStaleRestart(planID string, prev *QuotaSnapshot, curr time.Time) {
+func (t *Tracker) flagStaleRestart(planID string, prev *QuotaSnapshot, curr time.Time) error {
 	threshold := StaleThreshold(t.pollInterval)
 	if prev != nil && !prev.Timestamp.IsZero() && !curr.Before(prev.Timestamp) {
 		if age := curr.Sub(prev.Timestamp); age > threshold {
-			t.appendGap(CollectionGap{
+			return t.appendGap(CollectionGap{
 				Kind:      GapKindRestartStale,
 				Plan:      planID,
 				Reason:    fmt.Sprintf("prev snapshot age %.0fs exceeds 3x poll interval %.0fs; possibly-missed transition", age.Seconds(), threshold.Seconds()),
@@ -173,13 +179,13 @@ func (t *Tracker) flagStaleRestart(planID string, prev *QuotaSnapshot, curr time
 				GapSecs:   age.Seconds(),
 			})
 		}
-		return
+		return nil
 	}
 	if t.state == nil {
-		return
+		return nil
 	}
 	if age := curr.Sub(t.state.Updated); age > threshold {
-		t.appendGap(CollectionGap{
+		return t.appendGap(CollectionGap{
 			Kind:      GapKindRestartStale,
 			Plan:      planID,
 			Reason:    fmt.Sprintf("no prev snapshot; state age %.0fs exceeds 3x poll interval %.0fs; possibly-missed transition", age.Seconds(), threshold.Seconds()),
@@ -187,6 +193,7 @@ func (t *Tracker) flagStaleRestart(planID string, prev *QuotaSnapshot, curr time
 			GapSecs:   age.Seconds(),
 		})
 	}
+	return nil
 }
 
 // ReadGaps returns recorded collection-hole markers from quota_gaps.jsonl,

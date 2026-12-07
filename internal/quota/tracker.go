@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -50,7 +51,6 @@ type EdgeRecord struct {
 	DurationSecs  float64    `json:"duration_secs"`
 	WindowMinutes int        `json:"window_minutes,omitempty"`
 	ResetsAt      *time.Time `json:"resets_at,omitempty"`
-	ResetCredit   string     `json:"reset_credit,omitempty"`
 	// WindowRoll marks an edge whose quota window re-based between the two
 	// polls (a resets_at discontinuity beyond sliding-window drift): the source
 	// closed one window and opened another, so the delta is a redefinition, not
@@ -245,9 +245,9 @@ type Tracker struct {
 	stateFile    string
 	telemetryLog string
 	edgesLog     string
-	edgesTxt     string
 	gapsLog      string
 	sentinelsLog string
+	lock         *RecorderLock
 	// debugLog is the verbose per-probe debug log (quota_probe_debug.jsonl)
 	// in the same data dir; debugEnabled gates writing (default true).
 	debugLog           string
@@ -270,10 +270,11 @@ type Tracker struct {
 // so Total is Succeeded+Failed+that bucket and equals the same tick's
 // tick_summary plans_total.
 type TickSummary struct {
-	Total     int      `json:"total"`
-	Succeeded int      `json:"succeeded"`
-	Failed    int      `json:"failed"`
-	Failures  []string `json:"failures,omitempty"`
+	Total          int      `json:"total"`
+	Succeeded      int      `json:"succeeded"`
+	Failed         int      `json:"failed"`
+	Failures       []string `json:"failures,omitempty"`
+	GapWriteErrors []string `json:"gap_write_errors,omitempty"`
 }
 
 // LastTickSummary returns the most recent Tick's outcome; the zero value means
@@ -311,7 +312,6 @@ func NewTracker(reg *Registry, prober Prober, sessionIdx *SessionCache) (*Tracke
 		stateFile:          stateFile,
 		telemetryLog:       filepath.Join(durableDir, "quota_telemetry.jsonl"),
 		edgesLog:           filepath.Join(durableDir, "quota_edges.jsonl"),
-		edgesTxt:           filepath.Join(durableDir, "quota_edges.log"),
 		gapsLog:            filepath.Join(durableDir, "quota_gaps.jsonl"),
 		sentinelsLog:       filepath.Join(durableDir, ContinuitySentinelsFilename),
 		debugLog:           filepath.Join(durableDir, "quota_probe_debug.jsonl"),
@@ -326,8 +326,38 @@ func NewTracker(reg *Registry, prober Prober, sessionIdx *SessionCache) (*Tracke
 		},
 	}
 
-	_ = t.loadState()
+	if err := t.loadState(); err != nil && !os.IsNotExist(err) {
+		return nil, fmt.Errorf("failed to load quota state %s: %w", stateFile, err)
+	}
 	return t, nil
+}
+
+// AcquireRecorderLock acquires the exclusive advisory lockfile in the
+// tracker's durable root.
+func (t *Tracker) AcquireRecorderLock() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.lock != nil {
+		return nil
+	}
+	lock, err := AcquireRecorderLock(t.durableDir)
+	if err != nil {
+		return err
+	}
+	t.lock = lock
+	return nil
+}
+
+// ReleaseRecorderLock releases the tracker's exclusive advisory lockfile.
+func (t *Tracker) ReleaseRecorderLock() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.lock == nil {
+		return nil
+	}
+	err := t.lock.Release()
+	t.lock = nil
+	return err
 }
 
 func (t *Tracker) loadState() error {
@@ -365,7 +395,6 @@ func (t *Tracker) SetDurableDir(durableDir string) error {
 	t.stateFile = filepath.Join(durableDir, "quota_state.json")
 	t.telemetryLog = filepath.Join(durableDir, "quota_telemetry.jsonl")
 	t.edgesLog = filepath.Join(durableDir, "quota_edges.jsonl")
-	t.edgesTxt = filepath.Join(durableDir, "quota_edges.log")
 	t.gapsLog = filepath.Join(durableDir, "quota_gaps.jsonl")
 	t.sentinelsLog = filepath.Join(durableDir, ContinuitySentinelsFilename)
 	t.debugLog = filepath.Join(durableDir, "quota_probe_debug.jsonl")
@@ -376,7 +405,9 @@ func (t *Tracker) SetDurableDir(durableDir string) error {
 		Updated:       time.Now().UTC(),
 	}
 
-	_ = t.loadState()
+	if err := t.loadState(); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("failed to load quota state %s: %w", t.stateFile, err)
+	}
 	return nil
 }
 
@@ -410,7 +441,7 @@ func (t *Tracker) Tick(ctx context.Context) ([]*EdgeRecord, error) {
 	var newEdges []*EdgeRecord
 	handledPlans := make(map[string]bool)
 	var allOutcomes []PlanDebugOutcome
-	var telemErrs, edgeErrs, debugErrs []string
+	var telemErrs, edgeErrs, gapErrs, debugErrs []string
 	var probeFailures []string
 	plansSucceeded, plansFailed, plansNoReading := 0, 0, 0
 
@@ -477,11 +508,15 @@ func (t *Tracker) Tick(ctx context.Context) ([]*EdgeRecord, error) {
 
 		var stale bool
 		if !hasPrev || prev == nil {
-			t.flagStaleRestart(plan.ID, nil, snap.Timestamp)
+			if err := t.flagStaleRestart(plan.ID, nil, snap.Timestamp); err != nil {
+				gapErrs = append(gapErrs, plan.ID+": "+err.Error())
+			}
 		} else {
 			stale = t.isStaleComparison(prev, snap)
 			if stale {
-				t.flagStaleRestart(plan.ID, prev, snap.Timestamp)
+				if err := t.flagStaleRestart(plan.ID, prev, snap.Timestamp); err != nil {
+					gapErrs = append(gapErrs, plan.ID+": "+err.Error())
+				}
 			}
 		}
 		decision := EdgeDecisionFirst
@@ -617,22 +652,15 @@ func (t *Tracker) Tick(ctx context.Context) ([]*EdgeRecord, error) {
 		return out
 	}
 
-	resolvePlan := func(planID string) *Plan {
+	resolvePlan := func(planID string) (*Plan, bool) {
 		plan, ok := t.registry.Get(planID)
 		if !ok {
 			if p, okByVendor := t.registry.FindByVendor(planID); okByVendor {
-				plan = p
-			} else {
-				// Dynamic plan for newly discovered source from AI Usage Bar
-				plan = &Plan{
-					ID:      planID,
-					Name:    planID,
-					Vendor:  planID,
-					Enabled: true,
-				}
+				return p, true
 			}
+			return nil, false
 		}
-		return plan
+		return plan, true
 	}
 
 	// writeAttempt appends one probe debug record; a failure is collected
@@ -661,7 +689,23 @@ func (t *Tracker) Tick(ctx context.Context) ([]*EdgeRecord, error) {
 		var bulkOutcomes []PlanDebugOutcome
 		var bulkExcluded []string
 		for _, snap := range snaps {
-			plan := resolvePlan(snap.Plan)
+			plan, ok := resolvePlan(snap.Plan)
+			if !ok {
+				// Unknown probe vendor: record telemetry naming the unknown
+				// source without synthesizing a plan, creating edges, or
+				// updating LastSnapshots.
+				unknownSnap := *snap
+				if unknownSnap.Source == "" {
+					unknownSnap.Source = "unknown:" + snap.Plan
+				} else if !strings.Contains(unknownSnap.Source, snap.Plan) {
+					unknownSnap.Source = unknownSnap.Source + ":unknown:" + snap.Plan
+				}
+				if err := t.appendTelemetry(&unknownSnap); err != nil {
+					telemErrs = append(telemErrs, snap.Plan+": "+err.Error())
+				}
+				bulkExcluded = append(bulkExcluded, snap.Plan)
+				continue
+			}
 			if !IsPlanEnabledInAIUsageBar(plan.ID, plan.Vendor, aiUsageBarCfg) {
 				// The report named a vendor ai-usagebar does not enable: the
 				// tick collects nothing from it, and the attempt record names
@@ -699,12 +743,14 @@ func (t *Tracker) Tick(ctx context.Context) ([]*EdgeRecord, error) {
 			// A failed poll leaves no snapshot behind, so without a
 			// marker the hole is indistinguishable from a frozen
 			// source. Record the skip; LastSnapshots stays untouched.
-			t.appendGap(CollectionGap{
+			if err := t.appendGap(CollectionGap{
 				Kind:      GapKindTickSkip,
 				Plan:      plan.ID,
 				Reason:    fmt.Sprintf("probe failed: %s", errMsg),
 				Timestamp: time.Now().UTC(),
-			})
+			}); err != nil {
+				gapErrs = append(gapErrs, plan.ID+": "+err.Error())
+			}
 			plansFailed++
 			out := PlanDebugOutcome{Plan: plan.ID, Decision: EdgeDecisionProbeMiss}
 			allOutcomes = append(allOutcomes, out)
@@ -741,7 +787,7 @@ func (t *Tracker) Tick(ctx context.Context) ([]*EdgeRecord, error) {
 	// whose every probe failed is not a success even though Tick itself
 	// stays green by contract, and neither is one whose every probe returned
 	// a no-reading sentinel: it appended rows but measured nothing.
-	tickOK := (plansSucceeded > 0 || plansSucceeded+plansFailed+plansNoReading == 0) && len(telemErrs) == 0 && stateErr == ""
+	tickOK := (plansSucceeded > 0 || plansSucceeded+plansFailed+plansNoReading == 0) && len(telemErrs) == 0 && len(gapErrs) == 0 && stateErr == ""
 	writeAttempt(&ProbeDebugRecord{
 		Timestamp:            time.Now().UTC(),
 		Kind:                 ProbeDebugKindTickSummary,
@@ -755,15 +801,17 @@ func (t *Tracker) Tick(ctx context.Context) ([]*EdgeRecord, error) {
 		PlanOutcomes:         allOutcomes,
 		TelemetryWriteErrors: telemErrs,
 		EdgeWriteErrors:      edgeErrs,
+		GapWriteErrors:       gapErrs,
 		StateWriteError:      stateErr,
 		DebugWriteErrors:     debugErrs,
 	})
 
 	t.lastTick = &TickSummary{
-		Total:     plansSucceeded + plansFailed + plansNoReading,
-		Succeeded: plansSucceeded,
-		Failed:    plansFailed,
-		Failures:  probeFailures,
+		Total:          plansSucceeded + plansFailed + plansNoReading,
+		Succeeded:      plansSucceeded,
+		Failed:         plansFailed,
+		Failures:       probeFailures,
+		GapWriteErrors: gapErrs,
 	}
 
 	return newEdges, nil
@@ -934,7 +982,6 @@ func (t *Tracker) createEdge(plan *Plan, prev, curr *QuotaSnapshot, pinSwitched 
 		DurationSecs:   curr.Timestamp.Sub(prev.Timestamp).Seconds(),
 		WindowMinutes:  curr.WindowMinutes,
 		ResetsAt:       curr.ResetsAt,
-		ResetCredit:    curr.ResetCredit,
 		Source:         curr.Source,
 		WindowRoll:     windowRoll,
 		WindowSwitch:   windowSwitch,
@@ -1348,7 +1395,6 @@ func (t *Tracker) appendTelemetry(snap *QuotaSnapshot) error {
 }
 
 func (t *Tracker) appendEdge(edge *EdgeRecord) error {
-	// 1. Append JSONL
 	data, err := json.Marshal(edge)
 	if err != nil {
 		return err
@@ -1361,65 +1407,7 @@ func (t *Tracker) appendEdge(edge *EdgeRecord) error {
 		_ = f.Close()
 		return err
 	}
-	_ = f.Close()
-
-	// 2. Append human-readable text log
-	txtF, err := os.OpenFile(t.edgesTxt, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
-	if err != nil {
-		return err
-	}
-	defer txtF.Close()
-
-	resetTag := ""
-	if edge.IsReset {
-		resetTag = " [RESET]"
-	}
-
-	tokenStr := "no-tokens"
-	if edge.Tokens != nil {
-		tokenStr = fmt.Sprintf("in:%d out:%d cache:%d total:%d ($%.4f)",
-			edge.Tokens.UncachedInput,
-			edge.Tokens.Output,
-			edge.Tokens.CachedInput,
-			edge.Tokens.Total,
-			edge.Tokens.ListCost,
-		)
-	}
-
-	var line string
-	if edge.DeltaPercent != 0 {
-		line = fmt.Sprintf("[%s] %s%s: %.1f%% -> %.1f%% (Δ%+.1f%%) in %.1fs | %s\n",
-			edge.EndTime.Format("2006-01-02 15:04:05 UTC"),
-			edge.Plan,
-			resetTag,
-			edge.FromPercent,
-			edge.ToPercent,
-			edge.DeltaPercent,
-			edge.DurationSecs,
-			tokenStr,
-		)
-	} else if edge.FromBalanceUSD != nil && edge.ToBalanceUSD != nil && edge.DeltaUSD != nil {
-		line = fmt.Sprintf("[%s] %s%s: $%.2f -> $%.2f (Δ$%+.2f) in %.1fs | %s\n",
-			edge.EndTime.Format("2006-01-02 15:04:05 UTC"),
-			edge.Plan,
-			resetTag,
-			*edge.FromBalanceUSD,
-			*edge.ToBalanceUSD,
-			*edge.DeltaUSD,
-			edge.DurationSecs,
-			tokenStr,
-		)
-	} else {
-		line = fmt.Sprintf("[%s] %s%s: transition in %.1fs | %s\n",
-			edge.EndTime.Format("2006-01-02 15:04:05 UTC"),
-			edge.Plan,
-			resetTag,
-			edge.DurationSecs,
-			tokenStr,
-		)
-	}
-	_, err = txtF.WriteString(line)
-	return err
+	return f.Close()
 }
 
 // ReadEdges returns recorded edges from quota_edges.jsonl, newest first. Plan
@@ -1428,7 +1416,13 @@ func (t *Tracker) appendEdge(edge *EdgeRecord) error {
 // same-instant collision of two aliases is resolved deterministically (see
 // preferPlanID). The filter accepts any alias.
 func (t *Tracker) ReadEdges(limit int, planFilter string) ([]*EdgeRecord, error) {
-	f, err := os.Open(t.edgesLog)
+	return ReadEdgesFile(t.edgesLog, limit, planFilter)
+}
+
+// ReadEdgesFile reads recorded edges from edgesLogPath, newest first, without
+// requiring a Tracker instance.
+func ReadEdgesFile(edgesLogPath string, limit int, planFilter string) ([]*EdgeRecord, error) {
+	f, err := os.Open(edgesLogPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil

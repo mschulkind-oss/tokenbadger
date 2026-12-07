@@ -126,9 +126,10 @@ func DefaultPlans() map[string]*Plan {
 
 // Registry manages loaded plans with thread-safe updates and persistence.
 type Registry struct {
-	mu         sync.RWMutex
-	configPath string
-	config     *Config
+	mu           sync.RWMutex
+	configPath   string
+	configExists bool
+	config       *Config
 }
 
 // NewRegistry loads or initializes the plan registry from the specified config path.
@@ -147,10 +148,38 @@ func NewRegistry(configPath string) (*Registry, error) {
 	}
 
 	if err := reg.load(); err != nil && !os.IsNotExist(err) {
-		return nil, fmt.Errorf("failed to load quota config: %w", err)
+		return nil, fmt.Errorf("failed to load quota config %q: %w", configPath, err)
 	}
 
 	return reg, nil
+}
+
+// LoadRegistryStrict loads the plan registry from configPath and fails if the
+// file is missing or corrupt, naming configPath in the error.
+func LoadRegistryStrict(configPath string) (*Registry, error) {
+	reg, err := NewRegistry(configPath)
+	if err != nil {
+		return nil, err
+	}
+	if !reg.ConfigExists() {
+		return nil, fmt.Errorf("missing quota config %q: an unnamed plan set is a configuration error", reg.ConfigPath())
+	}
+	return reg, nil
+}
+
+// ConfigExists reports whether the registry was loaded from or saved to an
+// existing quota_config.json file on disk.
+func (r *Registry) ConfigExists() bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.configExists
+}
+
+// ConfigPath returns the path to the registry's quota_config.json file.
+func (r *Registry) ConfigPath() string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.configPath
 }
 
 // DefaultConfigPath returns the canonical path for quota configuration.
@@ -206,13 +235,14 @@ func (r *Registry) load() error {
 		}
 	}
 
+	r.configExists = true
 	return nil
 }
 
 // Save persists the current plan configuration to disk.
 func (r *Registry) Save() error {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
 
 	if err := os.MkdirAll(filepath.Dir(r.configPath), 0755); err != nil {
 		return err
@@ -228,7 +258,11 @@ func (r *Registry) Save() error {
 		return err
 	}
 
-	return os.Rename(tmpFile, r.configPath)
+	if err := os.Rename(tmpFile, r.configPath); err != nil {
+		return err
+	}
+	r.configExists = true
+	return nil
 }
 
 // Get returns a plan by ID, supporting common aliases like "muse" -> "metamuse-coder".

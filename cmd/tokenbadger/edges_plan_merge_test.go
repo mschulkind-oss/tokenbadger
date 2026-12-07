@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -63,7 +62,7 @@ func writeSplitIdentityFixture(t *testing.T) *quota.Tracker {
 // plans, a continuous telemetry series, and exactly one plan_health entry.
 func TestEdgesAPIMergesSplitPlanIdentity(t *testing.T) {
 	tracker := writeSplitIdentityFixture(t)
-	resp, err := buildEdgesResponse(tracker, "muse-code", "", time.Time{}, 50, edgeAttributionLookup{})
+	resp, err := buildEdgesResponse(tracker.EdgesLogPath(), "muse-code", "", time.Time{}, 50, edgeAttributionLookup{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +86,7 @@ func TestEdgesAPIMergesSplitPlanIdentity(t *testing.T) {
 	assertSingleMusePlanHealth(t, resp.PlanHealth)
 
 	// The registered id must select the identical merged view.
-	regResp, err := buildEdgesResponse(tracker, "metamuse-coder", "", time.Time{}, 50, edgeAttributionLookup{})
+	regResp, err := buildEdgesResponse(tracker.EdgesLogPath(), "metamuse-coder", "", time.Time{}, 50, edgeAttributionLookup{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +95,7 @@ func TestEdgesAPIMergesSplitPlanIdentity(t *testing.T) {
 	}
 
 	// Unfiltered: still one plan, never two.
-	all, err := buildEdgesResponse(tracker, "", "", time.Time{}, 50, edgeAttributionLookup{})
+	all, err := buildEdgesResponse(tracker.EdgesLogPath(), "", "", time.Time{}, 50, edgeAttributionLookup{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +154,7 @@ func TestCurrentQuotaFallbackUsesAliasSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp := buildCurrentQuotaResponseAtWithInterval(context.Background(), reg, &quota.MockProber{}, nil, nil, time.Now().UTC(), 0)
+	resp := buildCurrentQuotaResponseAtWithInterval(reg, time.Now().UTC(), 0)
 
 	var found bool
 	for _, p := range resp.Plans {

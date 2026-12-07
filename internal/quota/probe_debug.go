@@ -138,6 +138,7 @@ type ProbeDebugRecord struct {
 	EdgesRecorded        int      `json:"edges_recorded,omitempty"`
 	TelemetryWriteErrors []string `json:"telemetry_write_errors,omitempty"`
 	EdgeWriteErrors      []string `json:"edge_write_errors,omitempty"`
+	GapWriteErrors       []string `json:"gap_write_errors,omitempty"`
 	StateWriteError      string   `json:"state_write_error,omitempty"`
 	DebugWriteErrors     []string `json:"debug_write_errors,omitempty"`
 	BuildVersion         string   `json:"build_version,omitempty"`

@@ -69,21 +69,21 @@ func TestSubscribeQuotaFiltering(t *testing.T) {
 // unfiltered quota subscription receives the flipped plan, and that the
 // per-plan filter still narrows when a client asks for it.
 func TestQuotaDeltaUnfilteredSubscriptionDeliversUnchangedPercentFlip(t *testing.T) {
-	reg, _ := livenessTestRegistry(t)
+	reg, dir := livenessTestRegistry(t)
 	now := time.Now().UTC()
-	prober := &fixedProber{snaps: map[string]*quota.QuotaSnapshot{
+	writeTrackerState(t, dir, map[string]*quota.QuotaSnapshot{
 		"openai-codex": {Plan: "openai-codex", Timestamp: now, UsedPercent: 31.5, WindowMinutes: 10080, ResetsIn: "Resets in 3d", Source: "fixture"},
 		"antigravity":  {Plan: "antigravity", Timestamp: now, UsedPercent: 0, WindowMinutes: 300, ResetsIn: "Resets in 4h 59m", Source: "fixture"},
-	}}
-	hub := NewDeltaHub(DeltaHubOptions{Registry: reg, Prober: prober})
+	})
+	hub := NewDeltaHub(DeltaHubOptions{Registry: reg, DurableDir: dir})
 	hub.InitBaseline(context.Background())
 
 	// A real 0% becomes a no-reading tick at the same percent: the only
 	// signal is the payload's own used_percent_known flag.
-	prober.snaps["antigravity"] = &quota.QuotaSnapshot{
-		Plan: "antigravity", Timestamp: now, UsedPercent: 0, Source: "fixture", RawText: "\u26a0",
-	}
-	hub.proberCache = &ProberCache{}
+	writeTrackerState(t, dir, map[string]*quota.QuotaSnapshot{
+		"openai-codex": {Plan: "openai-codex", Timestamp: now, UsedPercent: 31.5, WindowMinutes: 10080, ResetsIn: "Resets in 3d", Source: "fixture"},
+		"antigravity":  {Plan: "antigravity", Timestamp: now, UsedPercent: 0, Source: "fixture", RawText: "\u26a0"},
+	})
 	flipped := hub.checkQuotaDeltas(context.Background())
 	if len(flipped) != 1 || flipped[0].ID != "antigravity" || flipped[0].UsedPercentKnown {
 		t.Fatalf("real->no-reading at an unchanged percent must emit one no-reading delta, got %+v", flipped)
@@ -368,15 +368,10 @@ func TestEdgeCursorTruncationReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	reg.SetDurableDir(tmpDir)
-	prober := quota.NewDefaultProber(reg.WindowMinutes)
 	sessionIdx, _ := quota.NewSessionCache(filepath.Join(tmpDir, "quota_session_cache.json"))
-	tracker, err := quota.NewTracker(reg, prober, sessionIdx)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	hub := NewDeltaHub(DeltaHubOptions{
-		Registry: reg, Prober: prober, Tracker: tracker,
+		Registry:     reg,
 		SessionCache: sessionIdx, DurableDir: tmpDir,
 	})
 	hub.InitBaseline(context.Background())

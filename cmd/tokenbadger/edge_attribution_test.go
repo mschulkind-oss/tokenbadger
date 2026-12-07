@@ -61,25 +61,14 @@ func newProvenanceTestEnv(t *testing.T, artifactPath string) provenanceTestEnv {
 	if err := os.WriteFile(filepath.Join(tmpDir, "quota_edges.jsonl"), []byte(provenanceTestEdges), 0644); err != nil {
 		t.Fatalf("write edge log: %v", err)
 	}
-	mockProber := &quota.MockProber{Snapshots: map[string]*quota.QuotaSnapshot{
-		"metamuse-coder": {Plan: "metamuse-coder", Timestamp: time.Now().UTC(), UsedPercent: 30.0},
-	}}
-	tracker, err := quota.NewTracker(reg, mockProber, nil)
-	if err != nil {
-		t.Fatalf("tracker: %v", err)
-	}
 	hub := NewDeltaHub(DeltaHubOptions{
 		Registry:            reg,
-		Prober:              mockProber,
-		Tracker:             tracker,
 		DurableDir:          tmpDir,
 		EdgeAttributionPath: artifactPath,
 	})
 	return provenanceTestEnv{
 		handler: NewWebHandler(WebServerOptions{
 			Registry:            reg,
-			Prober:              mockProber,
-			Tracker:             tracker,
 			Hub:                 hub,
 			EdgeAttributionPath: artifactPath,
 		}),

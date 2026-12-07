@@ -682,8 +682,6 @@ func forceSectionSub(sub *clientSubscription, section string) *clientSubscriptio
 // DeltaHubOptions configures the delta streaming engine.
 type DeltaHubOptions struct {
 	Registry     *quota.Registry
-	Prober       quota.Prober
-	Tracker      *quota.Tracker
 	SessionCache *quota.SessionCache
 	DurableDir   string
 	// EdgeAttributionPath is the derived edge attribution artifact read for
@@ -821,10 +819,9 @@ func markCoalesced(payload []byte) []byte {
 
 // DeltaHub manages client connections and delta calculation loops.
 type DeltaHub struct {
-	opts        DeltaHubOptions
-	proberCache *ProberCache
-	clients     map[*wsClient]struct{}
-	clientsMu   sync.RWMutex
+	opts      DeltaHubOptions
+	clients   map[*wsClient]struct{}
+	clientsMu sync.RWMutex
 	// onFirstClient fires once on the empty->nonempty client transition.
 	// Set once before serving; guarded by clientsMu.
 	onFirstClient func()
@@ -864,7 +861,6 @@ func NewDeltaHub(opts DeltaHubOptions) *DeltaHub {
 	opts.EdgeAttributionPath = resolveEdgeAttributionPath(opts.EdgeAttributionPath, nil, opts.DurableDir)
 	return &DeltaHub{
 		opts:              opts,
-		proberCache:       &ProberCache{},
 		clients:           make(map[*wsClient]struct{}),
 		lastQuotaPlans:    make(map[string]float64),
 		lastQuotaKnown:    make(map[string]bool),
@@ -876,21 +872,16 @@ func NewDeltaHub(opts DeltaHubOptions) *DeltaHub {
 func (h *DeltaHub) InitBaseline(ctx context.Context) {
 	// Initialize edges baseline
 	edgesFile := filepath.Join(h.opts.DurableDir, "quota_edges.jsonl")
-	if h.opts.Tracker != nil && h.opts.Tracker.EdgesLogPath() != "" {
-		edgesFile = h.opts.Tracker.EdgesLogPath()
-	}
 	if fi, err := os.Stat(edgesFile); err == nil {
 		h.mu.Lock()
 		h.lastEdgesSize = fi.Size()
 		h.lastEdgesFile = fi
-		if h.opts.Tracker != nil {
-			if edges, err := h.opts.Tracker.ReadEdges(0, ""); err == nil {
-				h.lastEdgeCount = len(edges)
-				// Same historical reconstruction as the REST path so
-				// live-pushed state labels pre-marker window rollovers.
-				quota.MarkWindowRolls(edges)
-				h.allEdgesCache = edges
-			}
+		if edges, err := quota.ReadEdgesFile(edgesFile, 0, ""); err == nil {
+			h.lastEdgeCount = len(edges)
+			// Same historical reconstruction as the REST path so
+			// live-pushed state labels pre-marker window rollovers.
+			quota.MarkWindowRolls(edges)
+			h.allEdgesCache = edges
 		}
 		h.mu.Unlock()
 	}
@@ -909,7 +900,7 @@ func (h *DeltaHub) InitBaseline(ctx context.Context) {
 
 	// Initialize quota plans baseline
 	if h.opts.Registry != nil {
-		qResp := buildCurrentQuotaResponseWithInterval(ctx, h.opts.Registry, h.opts.Prober, h.opts.Tracker, h.proberCache, h.opts.WatchIntervalSec)
+		qResp := buildCurrentQuotaResponseWithInterval(h.opts.Registry, h.opts.WatchIntervalSec)
 		h.mu.Lock()
 		for _, p := range qResp.Plans {
 			v := p.UsedPercent
@@ -1036,9 +1027,6 @@ func (h *DeltaHub) computeDeltas(ctx context.Context) *DeltaBundle {
 // checkEdgeDeltas scans newly appended edge records from quota_edges.jsonl.
 func (h *DeltaHub) checkEdgeDeltas() *EdgesDelta {
 	edgesFile := filepath.Join(h.opts.DurableDir, "quota_edges.jsonl")
-	if h.opts.Tracker != nil && h.opts.Tracker.EdgesLogPath() != "" {
-		edgesFile = h.opts.Tracker.EdgesLogPath()
-	}
 	fi, err := os.Stat(edgesFile)
 	if err != nil {
 		return nil
@@ -1219,7 +1207,7 @@ func (h *DeltaHub) checkQuotaDeltas(ctx context.Context) []PlanStatusView {
 		return nil
 	}
 
-	currentResp := buildCurrentQuotaResponseWithInterval(ctx, h.opts.Registry, h.opts.Prober, h.opts.Tracker, h.proberCache, h.opts.WatchIntervalSec)
+	currentResp := buildCurrentQuotaResponseWithInterval(h.opts.Registry, h.opts.WatchIntervalSec)
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -1252,8 +1240,9 @@ func (h *DeltaHub) checkQuotaDeltas(ctx context.Context) []PlanStatusView {
 
 // buildSnapshot compiles the complete full state response.
 func (h *DeltaHub) buildSnapshot(ctx context.Context) *FullSnapshot {
-	quotaResp := buildCurrentQuotaResponseWithInterval(ctx, h.opts.Registry, h.opts.Prober, h.opts.Tracker, h.proberCache, h.opts.WatchIntervalSec)
-	edgesResp, _ := buildEdgesResponse(h.opts.Tracker, "", "", time.Time{}, 50, loadEdgeAttributionLookup(h.opts.EdgeAttributionPath))
+	quotaResp := buildCurrentQuotaResponseWithInterval(h.opts.Registry, h.opts.WatchIntervalSec)
+	edgesFile := filepath.Join(h.opts.DurableDir, "quota_edges.jsonl")
+	edgesResp, _ := buildEdgesResponse(edgesFile, "", "", time.Time{}, 50, loadEdgeAttributionLookup(h.opts.EdgeAttributionPath))
 	var sessionsSummary *quota.SessionsSummary
 	if h.opts.SessionCache != nil {
 		sessionsSummary = h.opts.SessionCache.Summarize(quota.QueryFilter{})
@@ -1323,7 +1312,7 @@ func (h *DeltaHub) sendTo(c *wsClient, msg RollupDeltaMessage, hasEdges bool) {
 func (h *DeltaHub) buildSectionSnapshot(ctx context.Context, section string, sub *clientSubscription, resumeEdgeID int) *FullSnapshot {
 	switch section {
 	case "quota":
-		qResp := buildCurrentQuotaResponseWithInterval(ctx, h.opts.Registry, h.opts.Prober, h.opts.Tracker, h.proberCache, h.opts.WatchIntervalSec)
+		qResp := buildCurrentQuotaResponseWithInterval(h.opts.Registry, h.opts.WatchIntervalSec)
 		snap := &FullSnapshot{Quota: &qResp}
 		return projectSectionSnapshot(snap, section, allSub(sub))
 	case "edges":
@@ -1336,7 +1325,8 @@ func (h *DeltaHub) buildSectionSnapshot(ctx context.Context, section string, sub
 			// matches the REST slice instead of clobbering it.
 			limit = sub.edgeLimit
 		}
-		eResp, _ := buildEdgesResponse(h.opts.Tracker, plan, step, since, limit, loadEdgeAttributionLookup(h.opts.EdgeAttributionPath))
+		edgesFile := filepath.Join(h.opts.DurableDir, "quota_edges.jsonl")
+		eResp, _ := buildEdgesResponse(edgesFile, plan, step, since, limit, loadEdgeAttributionLookup(h.opts.EdgeAttributionPath))
 		items := eResp.Edges
 		if resumeEdgeID > 0 {
 			var kept []EdgeResponseItem

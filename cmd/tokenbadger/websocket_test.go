@@ -250,17 +250,10 @@ func TestDeltaHubEdgeDetectionAndRollup(t *testing.T) {
 		t.Fatalf("NewRegistry error: %v", err)
 	}
 	reg.SetDurableDir(tmpDir)
-	prober := quota.NewDefaultProber(reg.WindowMinutes)
 	sessionIdx, _ := quota.NewSessionCache(filepath.Join(tmpDir, "quota_session_cache.json"))
-	tracker, err := quota.NewTracker(reg, prober, sessionIdx)
-	if err != nil {
-		t.Fatalf("NewTracker error: %v", err)
-	}
 
 	hub := NewDeltaHub(DeltaHubOptions{
 		Registry:     reg,
-		Prober:       prober,
-		Tracker:      tracker,
 		SessionCache: sessionIdx,
 		DurableDir:   tmpDir,
 		RollupWindow: 100 * time.Millisecond,
@@ -423,16 +416,9 @@ func TestDeltaHubQuotaConsumedRecomputesRecordedRollAsBurn(t *testing.T) {
 		t.Fatalf("NewRegistry error: %v", err)
 	}
 	reg.SetDurableDir(tmpDir)
-	prober := quota.NewDefaultProber(reg.WindowMinutes)
 	sessionIdx, _ := quota.NewSessionCache(filepath.Join(tmpDir, "quota_session_cache.json"))
-	tracker, err := quota.NewTracker(reg, prober, sessionIdx)
-	if err != nil {
-		t.Fatalf("NewTracker error: %v", err)
-	}
 	hub := NewDeltaHub(DeltaHubOptions{
 		Registry:     reg,
-		Prober:       prober,
-		Tracker:      tracker,
 		SessionCache: sessionIdx,
 		DurableDir:   tmpDir,
 	})
@@ -516,11 +502,7 @@ func TestDeltaHubLivePushReDerivesRecordedRollMarker(t *testing.T) {
 		t.Fatalf("NewRegistry error: %v", err)
 	}
 	reg.SetDurableDir(tmpDir)
-	tracker, err := quota.NewTracker(reg, quota.NewDefaultProber(reg.WindowMinutes), nil)
-	if err != nil {
-		t.Fatalf("NewTracker error: %v", err)
-	}
-	hub := NewDeltaHub(DeltaHubOptions{DurableDir: tmpDir, Tracker: tracker})
+	hub := NewDeltaHub(DeltaHubOptions{DurableDir: tmpDir})
 	hub.InitBaseline(context.Background())
 
 	pushed := quota.EdgeRecord{Plan: "antigravity", EdgeID: "edge-antigravity-1792210671-0-to-12",

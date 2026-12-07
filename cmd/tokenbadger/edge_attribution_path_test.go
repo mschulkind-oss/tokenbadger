@@ -254,8 +254,6 @@ func TestBackfillDefaultArtifactReadByEdgesAPI(t *testing.T) {
 
 	handler := NewWebHandler(WebServerOptions{
 		Registry:     tracker.Registry(),
-		Prober:       &quota.MockProber{},
-		Tracker:      tracker,
 		SessionCache: tracker.SessionIndex(),
 	})
 	resp := fetchEdges(t, handler)
@@ -301,8 +299,6 @@ func TestBackfillToEdgesAPIEndToEndProvenancePayload(t *testing.T) {
 
 	handler := NewWebHandler(WebServerOptions{
 		Registry:     tracker.Registry(),
-		Prober:       &quota.MockProber{},
-		Tracker:      tracker,
 		SessionCache: tracker.SessionIndex(),
 	})
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/quota/edges?limit=10", nil)

@@ -52,7 +52,7 @@ func writeEdgesHealthFixture(t *testing.T) *quota.Tracker {
 
 func TestEdgesResponseCarriesPlanHealth(t *testing.T) {
 	tracker := writeEdgesHealthFixture(t)
-	resp, err := buildEdgesResponse(tracker, "", "", time.Time{}, 50, edgeAttributionLookup{})
+	resp, err := buildEdgesResponse(tracker.EdgesLogPath(), "", "", time.Time{}, 50, edgeAttributionLookup{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestEdgesResponseCarriesPlanHealth(t *testing.T) {
 
 func TestEdgesResponseSeriesTwoWindowPlan(t *testing.T) {
 	tracker := writeEdgesHealthFixture(t)
-	resp, err := buildEdgesResponse(tracker, "openai-codex", "", time.Time{}, 50, edgeAttributionLookup{})
+	resp, err := buildEdgesResponse(tracker.EdgesLogPath(), "openai-codex", "", time.Time{}, 50, edgeAttributionLookup{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestEdgesResponseSeriesTwoWindowPlan(t *testing.T) {
 
 func TestEdgesResponseSeriesSingleWindowExplicit(t *testing.T) {
 	tracker := writeEdgesHealthFixture(t)
-	resp, err := buildEdgesResponse(tracker, "metamuse-coder", "", time.Time{}, 50, edgeAttributionLookup{})
+	resp, err := buildEdgesResponse(tracker.EdgesLogPath(), "metamuse-coder", "", time.Time{}, 50, edgeAttributionLookup{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestEdgesResponseSeriesSingleWindowExplicit(t *testing.T) {
 
 func TestEdgesResponseSeriesEmptyWithoutPlanFilter(t *testing.T) {
 	tracker := writeEdgesHealthFixture(t)
-	resp, err := buildEdgesResponse(tracker, "", "", time.Time{}, 50, edgeAttributionLookup{})
+	resp, err := buildEdgesResponse(tracker.EdgesLogPath(), "", "", time.Time{}, 50, edgeAttributionLookup{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +174,7 @@ func TestEdgesResponsePlanHealthReflectsFreshDiskState(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "quota_telemetry.jsonl"), []byte(oldTel+newTel), 0644); err != nil {
 		t.Fatal(err)
 	}
-	resp, err := buildEdgesResponse(tracker, "", "", time.Time{}, 50, edgeAttributionLookup{})
+	resp, err := buildEdgesResponse(tracker.EdgesLogPath(), "", "", time.Time{}, 50, edgeAttributionLookup{})
 	if err != nil {
 		t.Fatal(err)
 	}
