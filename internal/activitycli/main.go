@@ -59,7 +59,7 @@ func parseOptions(args []string, output io.Writer) (options, error) {
 	flags.Var(&o.hosts, "allowed-host", "Additional exact HOST:PORT for an explicitly configured jail bind (repeatable)")
 	flags.StringVar(&o.listen, "listen", "127.0.0.1:8310", "Listen address; non-loopback requires --allow-non-loopback")
 	flags.StringVar(&o.assets, "assets", "", "Development asset directory override; default embeds web/dist, unbuilt checkout explains Vite fallback")
-	flags.StringVar(&o.profile, "profile", "", "Durable profile path")
+	flags.StringVar(&o.profile, "profile", "", "Durable profile name or path")
 	flags.StringVar(&o.historyDB, "history-db", "", "Deprecated: migrate to profile stateDir")
 	flags.BoolVar(&o.quotaDisabled, "quota-disabled", false, "Read retained quota only; no credentials or provider requests")
 	flags.BoolVar(&o.demo, "demo", false, "Serve only conspicuously synthetic in-memory observations; no source reads")

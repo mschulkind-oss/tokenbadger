@@ -28,7 +28,7 @@ func runQuota(args []string, stdout, stderr io.Writer, now func() time.Time, loa
 	var profilePath, format, from, to, window string
 	f := flag.NewFlagSet("tokenbadger activity quota series", flag.ContinueOnError)
 	f.SetOutput(stderr)
-	f.StringVar(&profilePath, "profile", "", "Durable profile path")
+	f.StringVar(&profilePath, "profile", "", "Durable profile name or path")
 	f.StringVar(&format, "format", "table", "table or json")
 	f.StringVar(&from, "from", "", "Inclusive RFC3339 instant")
 	f.StringVar(&to, "to", "", "Exclusive RFC3339 instant")

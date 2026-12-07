@@ -173,7 +173,7 @@ func runLedger(ctx context.Context, env ledgerEnv, args []string, stdout, stderr
 	}
 	f := flag.NewFlagSet("tokenbadger ledger "+command, flag.ContinueOnError)
 	f.SetOutput(stderr)
-	f.StringVar(&cf.profile, "profile", "", "Durable profile path")
+	f.StringVar(&cf.profile, "profile", "", "Durable profile name or path")
 	f.StringVar(&cf.format, "format", "table", "table or json")
 	f.DurationVar(&cf.timeout, "timeout", defaultTimeout, "Command deadline; 0 means none")
 	if wantFrom {

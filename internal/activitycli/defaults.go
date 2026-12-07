@@ -38,7 +38,7 @@ func applicationCommand(ctx context.Context, args []string, out io.Writer) (resu
 	var profile, workspace, source, zone, from, to, format string
 	var cached, force bool
 	var maxAge, timeout time.Duration
-	f.StringVar(&profile, "profile", "", "Profile path")
+	f.StringVar(&profile, "profile", "", "Profile name or path")
 	f.StringVar(&workspace, "workspace", "", "Workspace registration")
 	f.StringVar(&source, "source-root", "", "Activity-only registration")
 	f.StringVar(&zone, "timezone", "", "Report timezone")

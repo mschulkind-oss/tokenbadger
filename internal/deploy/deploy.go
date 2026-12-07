@@ -12,6 +12,8 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+
+	"github.com/mschulkind-oss/tokenbadger/internal/discovery"
 )
 
 const UnitName = "tokenbadger-activity.service"
@@ -123,7 +125,11 @@ func generateUnit(binary string, options Options, yoloPath string) (string, erro
 	}
 	args = append(args, binary, "activity", "serve")
 	if options.Profile != "" {
-		profile, err := filepath.Abs(options.Profile)
+		resolved, err := discovery.ResolveProfile(options.Profile)
+		if err != nil {
+			return "", err
+		}
+		profile, err := filepath.Abs(resolved.Path)
 		if err != nil {
 			return "", err
 		}

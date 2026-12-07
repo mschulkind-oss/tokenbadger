@@ -4,9 +4,11 @@ package discovery
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/mschulkind-oss/tokenbadger/internal/collector"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -35,7 +37,17 @@ type Profile struct {
 
 func DefaultPath() (string, error) {
 	d, e := os.UserConfigDir()
-	return filepath.Join(d, "tokenbadger", "profile.json"), e
+	if e != nil {
+		return "", e
+	}
+	return filepath.Join(d, "tokenbadger", "profile.json"), nil
+}
+func ProfilesDir() (string, error) {
+	d, e := os.UserConfigDir()
+	if e != nil {
+		return "", e
+	}
+	return filepath.Join(d, "tokenbadger", "profiles"), nil
 }
 func DefaultState() (string, error) {
 	d := os.Getenv("XDG_STATE_HOME")
@@ -51,19 +63,206 @@ func DefaultState() (string, error) {
 	}
 	return filepath.Join(d, "tokenbadger"), nil
 }
-func Load(path string) (Profile, error) {
-	p := Profile{Version: 1, Workspaces: []string{}, SourceRoots: []string{}, Timezone: DefaultTimezone}
-	d, e := DefaultState()
-	if e != nil {
-		return p, e
+
+// ValidateProfileName checks that name is a safe single-segment profile identifier.
+func ValidateProfileName(name string) error {
+	if name == "" {
+		return errors.New("profile name must not be empty")
 	}
-	p.StateDir = d
-	if path == "" {
-		path, e = DefaultPath()
-		if e != nil {
-			return p, e
+	if len(name) > 64 {
+		return errors.New("profile name too long")
+	}
+	if strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
+		return fmt.Errorf("invalid profile name %q", name)
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		isExtra := i > 0 && (c == '-' || c == '_' || c == '.')
+		if !isAlphaNum && !isExtra {
+			return fmt.Errorf("invalid profile name %q: unsafe character %q", name, c)
 		}
 	}
+	return nil
+}
+
+func NamedProfilePath(name string) (string, error) {
+	if err := ValidateProfileName(name); err != nil {
+		return "", err
+	}
+	dir, err := ProfilesDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, name+".json"), nil
+}
+
+func NamedProfileState(name string) (string, error) {
+	if err := ValidateProfileName(name); err != nil {
+		return "", err
+	}
+	base, err := DefaultState()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, "profiles", name), nil
+}
+
+type ResolvedProfile struct {
+	Name       string
+	Path       string
+	DefaultDir string
+	IsNamed    bool
+	IsDefault  bool
+}
+
+// ResolveProfile interprets spec as the default profile (empty), an explicit
+// file path (contains a path separator or ends in .json), or a named profile.
+func ResolveProfile(spec string) (ResolvedProfile, error) {
+	if spec == "" {
+		path, err := DefaultPath()
+		if err != nil {
+			return ResolvedProfile{}, err
+		}
+		stateDir, err := DefaultState()
+		if err != nil {
+			return ResolvedProfile{}, err
+		}
+		return ResolvedProfile{
+			Path:       path,
+			DefaultDir: stateDir,
+			IsDefault:  true,
+		}, nil
+	}
+	if strings.ContainsRune(spec, '/') || strings.HasSuffix(spec, ".json") {
+		stateDir, err := DefaultState()
+		if err != nil {
+			return ResolvedProfile{}, err
+		}
+		return ResolvedProfile{
+			Path:       spec,
+			DefaultDir: stateDir,
+		}, nil
+	}
+	if err := ValidateProfileName(spec); err != nil {
+		return ResolvedProfile{}, err
+	}
+	path, err := NamedProfilePath(spec)
+	if err != nil {
+		return ResolvedProfile{}, err
+	}
+	stateDir, err := NamedProfileState(spec)
+	if err != nil {
+		return ResolvedProfile{}, err
+	}
+	return ResolvedProfile{
+		Name:       spec,
+		Path:       path,
+		DefaultDir: stateDir,
+		IsNamed:    true,
+	}, nil
+}
+
+type ProfileInfo struct {
+	Name            string   `json:"name,omitempty"`
+	Default         bool     `json:"default,omitempty"`
+	Path            string   `json:"path"`
+	Exists          bool     `json:"exists"`
+	StateDir        string   `json:"stateDir,omitempty"`
+	Timezone        string   `json:"timezone,omitempty"`
+	Workspaces      []string `json:"workspaces,omitempty"`
+	SourceRoots     []string `json:"sourceRoots,omitempty"`
+	CollectionPaths []string `json:"collectionPaths,omitempty"`
+	Error           string   `json:"error,omitempty"`
+}
+
+func InspectProfile(spec string) (ProfileInfo, error) {
+	resolved, err := ResolveProfile(spec)
+	if err != nil {
+		return ProfileInfo{}, err
+	}
+	_, statErr := os.Lstat(resolved.Path)
+	info := ProfileInfo{
+		Name:    resolved.Name,
+		Default: resolved.IsDefault,
+		Path:    resolved.Path,
+		Exists:  statErr == nil,
+	}
+	p, loadErr := Load(spec)
+	if loadErr != nil {
+		info.Error = loadErr.Error()
+		info.StateDir = resolved.DefaultDir
+		return info, loadErr
+	}
+	info.StateDir = p.StateDir
+	info.Timezone = p.Timezone
+	info.Workspaces = append([]string(nil), p.Workspaces...)
+	info.SourceRoots = append([]string(nil), p.SourceRoots...)
+	info.CollectionPaths = append([]string(nil), p.CollectionPaths...)
+	return info, nil
+}
+
+func ListProfiles() ([]ProfileInfo, error) {
+	var out []ProfileInfo
+	defaultPath, err := DefaultPath()
+	if err == nil {
+		if _, statErr := os.Lstat(defaultPath); statErr == nil {
+			info, _ := InspectProfile("")
+			out = append(out, info)
+		}
+	}
+	profilesDir, err := ProfilesDir()
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(profilesDir)
+	if os.IsNotExist(err) {
+		return out, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var named []ProfileInfo
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		fileName := entry.Name()
+		if strings.HasPrefix(fileName, ".") || !strings.HasSuffix(fileName, ".json") {
+			continue
+		}
+		name := strings.TrimSuffix(fileName, ".json")
+		if err := ValidateProfileName(name); err != nil {
+			named = append(named, ProfileInfo{
+				Name:   name,
+				Path:   filepath.Join(profilesDir, fileName),
+				Exists: true,
+				Error:  err.Error(),
+			})
+			continue
+		}
+		info, _ := InspectProfile(name)
+		named = append(named, info)
+	}
+	sort.Slice(named, func(i, j int) bool {
+		return named[i].Name < named[j].Name
+	})
+	return append(out, named...), nil
+}
+
+func Load(path string) (Profile, error) {
+	resolved, e := ResolveProfile(path)
+	if e != nil {
+		return Profile{}, e
+	}
+	p := Profile{
+		Version:     1,
+		Workspaces:  []string{},
+		SourceRoots: []string{},
+		Timezone:    DefaultTimezone,
+		StateDir:    resolved.DefaultDir,
+	}
+	path = resolved.Path
 	if e = SafePath(path, false); e != nil {
 		return p, e
 	}
@@ -84,7 +283,7 @@ func Load(path string) (Profile, error) {
 		return p, errors.New("unsupported profile version")
 	}
 	if p.StateDir == "" {
-		p.StateDir = d
+		p.StateDir = resolved.DefaultDir
 	}
 	if !filepath.IsAbs(p.StateDir) {
 		return p, errors.New("stateDir must be absolute")
@@ -189,6 +388,11 @@ func Lock(dir string) (func(), error) {
 	return flockWriter(dir)
 }
 func Save(path string, p Profile) error {
+	resolved, e := ResolveProfile(path)
+	if e != nil {
+		return e
+	}
+	path = resolved.Path
 	if e := SafePath(path, false); e != nil {
 		return e
 	}

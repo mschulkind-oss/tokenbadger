@@ -136,8 +136,11 @@ func run(args []string, out, diag io.Writer, reader provider.Reader) int {
 	if len(args) > 0 && args[0] == "config" {
 		return runConfig(args[1:], out, diag)
 	}
+	if len(args) > 0 && args[0] == "profile" {
+		return runProfile(args[1:], out, diag)
+	}
 	if len(args) == 0 || args[0] != "report" {
-		fmt.Fprintln(diag, "usage: tokenbadger collect | compare | report | spend | ledger | activity | requests | sources | routes | quota | agy | session-cache | openrouter | web | config | tags | doctor | service | breakdown | projects | brief | models | cache | coordination | session | insights | performance")
+		fmt.Fprintln(diag, "usage: tokenbadger collect | compare | report | spend | ledger | activity | requests | sources | routes | quota | agy | session-cache | openrouter | web | config | profile | tags | doctor | service | breakdown | projects | brief | models | cache | coordination | session | insights | performance")
 		return 1
 	}
 	fs := flag.NewFlagSet("report", flag.ContinueOnError)

@@ -73,7 +73,7 @@ func runSpend(ctx context.Context, env ledgerEnv, args []string, stdout, stderr 
 	f.StringVar(&columns, "columns", spendDefaultColumns, "Comma-separated `list`; see Columns above")
 	f.StringVar(&timezone, "timezone", "", "IANA `zone` where days start, such as UTC; default the profile's")
 	f.StringVar(&color, "color", "auto", "`mode`: auto, always or never; auto colors a terminal unless NO_COLOR is set")
-	f.StringVar(&profilePath, "profile", "", "Durable profile `path`")
+	f.StringVar(&profilePath, "profile", "", "Durable profile `name-or-path`")
 	f.DurationVar(&timeout, "timeout", 10*time.Second, "Give up after this `duration`; 0 means never")
 	if err := f.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
