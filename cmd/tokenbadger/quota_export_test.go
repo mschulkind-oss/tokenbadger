@@ -381,3 +381,52 @@ func TestQuotaExportCLIDispatch(t *testing.T) {
 		t.Fatalf("quota export --help exit = %d, want 0 (%s)", code, diag.String())
 	}
 }
+
+func TestQuotaExportRunQuotaFastPath(t *testing.T) {
+	tmp := t.TempDir()
+	durable := filepath.Join(tmp, "durable")
+	if err := os.MkdirAll(durable, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", tmp)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "xdg"))
+	t.Setenv("TOKENBADGER_DB_DIR", durable)
+
+	now := time.Now().UTC().Truncate(time.Second)
+	reset := now.Add(2 * time.Hour)
+	writeExportStateFile(t, durable, quota.TrackerState{
+		Updated: now,
+		LastSnapshots: map[string]*quota.QuotaSnapshot{
+			"anthropic-claude": {
+				Plan:      "anthropic-claude",
+				Timestamp: now,
+				Source:    "native:anthropic",
+				Windows:   []quota.QuotaWindow{{Label: "Session (5h)", UsedPercent: 42, WindowMinutes: 300, ResetsAt: &reset}},
+			},
+		},
+	})
+
+	var out, diag bytes.Buffer
+	start := time.Now()
+	code := runQuota([]string{"export", "--json"}, &out, &diag)
+	elapsed := time.Since(start)
+	if code != 0 {
+		t.Fatalf("runQuota export exit = %d, want 0 (diag: %s)", code, diag.String())
+	}
+	if elapsed > 500*time.Millisecond {
+		t.Errorf("runQuota export took %v, expected fast-path (< 500ms)", elapsed)
+	}
+
+	var env QuotaExportEnvelope
+	if err := json.Unmarshal(out.Bytes(), &env); err != nil {
+		t.Fatalf("unmarshal: %v\n%s", err, out.String())
+	}
+	if env.SchemaVersion != 1 || len(env.Plans) == 0 {
+		t.Fatalf("unexpected export envelope: %+v", env)
+	}
+
+	// Verify fast-path did not acquire lock.
+	if _, err := os.Stat(filepath.Join(durable, "quota_recorder.lock")); !os.IsNotExist(err) {
+		t.Errorf("fast-path should not create quota_recorder.lock")
+	}
+}

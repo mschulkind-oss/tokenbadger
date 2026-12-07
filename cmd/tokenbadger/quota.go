@@ -33,13 +33,16 @@ func runQuota(args []string, out, diag io.Writer) int {
 	sub := args[0]
 	subArgs := args[1:]
 
-	if sub == "waybar" {
+	if sub == "waybar" || sub == "export" {
 		reg, err := quota.NewRegistry("")
 		if err != nil {
 			fmt.Fprintf(diag, "error loading quota registry: %v\n", err)
 			return 1
 		}
-		return runQuotaWaybar(subArgs, out, diag, reg)
+		if sub == "waybar" {
+			return runQuotaWaybar(subArgs, out, diag, reg)
+		}
+		return runQuotaExport(subArgs, out, diag, reg, nil)
 	}
 
 	reg, err := quota.NewRegistry("")
@@ -85,8 +88,6 @@ func runQuota(args []string, out, diag io.Writer) int {
 	switch sub {
 	case "status", "probe":
 		return runQuotaStatus(subArgs, out, diag, reg, prober)
-	case "export":
-		return runQuotaExport(subArgs, out, diag, reg, prober)
 	case "watch":
 		return runQuotaWatch(subArgs, out, diag, tracker)
 	case "edges":

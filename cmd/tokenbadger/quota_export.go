@@ -129,6 +129,9 @@ func runQuotaExportWithNow(args []string, out, diag io.Writer, reg *quota.Regist
 
 	plans := make([]QuotaExportPlan, 0, len(targetPlans))
 	if *liveFlag {
+		if prober == nil {
+			prober = quota.NewDefaultProberForRegistry(reg)
+		}
 		plans = probePlansForExport(targetPlans, prober, now)
 	} else {
 		for _, p := range targetPlans {
