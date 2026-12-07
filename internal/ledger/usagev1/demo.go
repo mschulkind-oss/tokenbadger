@@ -1,4 +1,4 @@
-package usage
+package usagev1
 
 import (
 	"fmt"

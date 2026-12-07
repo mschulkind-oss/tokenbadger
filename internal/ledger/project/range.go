@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger"
-	"github.com/mschulkind-oss/tokenbadger/internal/usage"
+	usage "github.com/mschulkind-oss/tokenbadger/internal/ledger/usagev1"
 )
 
 // ErrEmptyRange is returned when the range holds no whole minute.

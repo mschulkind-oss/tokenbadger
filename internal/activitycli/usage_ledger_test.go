@@ -15,8 +15,8 @@ import (
 
 	config "github.com/mschulkind-oss/tokenbadger/internal/discovery"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger"
+	usage "github.com/mschulkind-oss/tokenbadger/internal/ledger/usagev1"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/wire"
-	"github.com/mschulkind-oss/tokenbadger/internal/usage"
 )
 
 type failingUsage struct{ err error }

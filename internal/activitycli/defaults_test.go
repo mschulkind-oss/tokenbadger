@@ -40,7 +40,7 @@ func TestReportCommandDurableRestartAndCached(t *testing.T) {
 		}
 	}
 }
-func TestCacheMaintenanceAndBadReportAreNonDestructive(t *testing.T) {
+func TestBadReportIsNonDestructive(t *testing.T) {
 	t.Setenv("TOKENBADGER_ACTIVITY_ROOT", "")
 	dir := t.TempDir()
 	path := filepath.Join(dir, "profile.json")
@@ -48,7 +48,7 @@ func TestCacheMaintenanceAndBadReportAreNonDestructive(t *testing.T) {
 	if e := config.Save(path, p); e != nil {
 		t.Fatal(e)
 	}
-	for _, args := range [][]string{{"cache", "rebuild"}, {"report", "--cached"}, {"report", "--from", "2026-10-01T00:00:00Z"}, {"report", "--timezone", "invalid-zone"}, {"report", "--format", "invalid"}} {
+	for _, args := range [][]string{{"report", "--cached"}, {"report", "--from", "2026-10-01T00:00:00Z"}, {"report", "--timezone", "invalid-zone"}, {"report", "--format", "invalid"}} {
 		args = append(args, "--profile", path)
 		if e := applicationCommand(context.Background(), args, &bytes.Buffer{}); e == nil {
 			t.Fatal(args)
@@ -56,10 +56,5 @@ func TestCacheMaintenanceAndBadReportAreNonDestructive(t *testing.T) {
 	}
 	if _, e := os.Stat(filepath.Join(p.StateDir, "usage.sqlite")); !os.IsNotExist(e) {
 		t.Fatal("bad command created cache", e)
-	}
-}
-func TestDeprecatedHistoryDBRejected(t *testing.T) {
-	if e := run(context.Background(), []string{"--history-db", ":memory:"}); e == nil {
-		t.Fatal("alternate cache accepted")
 	}
 }

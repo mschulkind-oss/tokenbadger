@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/ledgertest"
-	"github.com/mschulkind-oss/tokenbadger/internal/usage"
+	usage "github.com/mschulkind-oss/tokenbadger/internal/ledger/usagev1"
 )
 
 func TestNormalServePublishesLedgerUsage(t *testing.T) {

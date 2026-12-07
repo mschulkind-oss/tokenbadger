@@ -1,4 +1,4 @@
-package usage
+package usagev1
 
 import (
 	"bytes"
@@ -58,7 +58,7 @@ func TestDemoContractAndFixtureParity(t *testing.T) {
 	}
 
 	// Compare against the frontend demo fixture generated at the exact same timestamp.
-	fixturePath := filepath.Join("..", "..", "frontend", "src", "test", "fixtures", "usage-demo.json")
+	fixturePath := filepath.Join("..", "..", "..", "frontend", "src", "test", "fixtures", "usage-demo.json")
 	fixtureBytes, err := os.ReadFile(fixturePath)
 	if err != nil {
 		t.Fatalf("read fixture %s: %v", fixturePath, err)

@@ -6,17 +6,13 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/mschulkind-oss/bedrock-spend/bridge"
-	"github.com/mschulkind-oss/tokenbadger/internal/collector"
-	"github.com/mschulkind-oss/tokenbadger/internal/diagnostics"
 	config "github.com/mschulkind-oss/tokenbadger/internal/discovery"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/price"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/project"
+	usage "github.com/mschulkind-oss/tokenbadger/internal/ledger/usagev1"
 	quota "github.com/mschulkind-oss/tokenbadger/internal/quota/activity"
-	"github.com/mschulkind-oss/tokenbadger/internal/usage"
 	"io"
-	"os"
 	"path/filepath"
 	"slices"
 	"time"
@@ -26,7 +22,7 @@ func applicationCommand(ctx context.Context, args []string, out io.Writer) (resu
 	command := args[0]
 	args = args[1:]
 	action := ""
-	if command == "inventory" || command == "cache" {
+	if command == "inventory" {
 		if len(args) == 0 {
 			return errors.New("subcommand required")
 		}
@@ -36,8 +32,8 @@ func applicationCommand(ctx context.Context, args []string, out io.Writer) (resu
 	f := flag.NewFlagSet(command, flag.ContinueOnError)
 	f.SetOutput(out)
 	var profile, workspace, source, zone, from, to, format string
-	var cached, force bool
-	var maxAge, timeout time.Duration
+	var cached bool
+	var timeout time.Duration
 	f.StringVar(&profile, "profile", "", "Profile name or path")
 	f.StringVar(&workspace, "workspace", "", "Workspace registration")
 	f.StringVar(&source, "source-root", "", "Activity-only registration")
@@ -46,8 +42,6 @@ func applicationCommand(ctx context.Context, args []string, out io.Writer) (resu
 	f.StringVar(&to, "to", "", "Exclusive RFC3339 instant")
 	f.StringVar(&format, "format", "human", "human or json")
 	f.BoolVar(&cached, "cached", false, "Deprecated compatibility flag: reports always read the committed ledger")
-	f.BoolVar(&force, "force", false, "Authorize explicit accounting maintenance")
-	f.DurationVar(&maxAge, "max-age", 30*time.Second, "Freshness target")
 	f.DurationVar(&timeout, "timeout", 2*time.Minute, "Foreground update deadline")
 	if e := f.Parse(args); e != nil {
 		return e
@@ -58,7 +52,7 @@ func applicationCommand(ctx context.Context, args []string, out io.Writer) (resu
 	if format != "human" && format != "json" {
 		return errors.New("format must be human or json")
 	}
-	if timeout <= 0 || maxAge < 0 {
+	if timeout <= 0 {
 		return errors.New("invalid duration")
 	}
 	if profile == "" {
@@ -79,7 +73,7 @@ func applicationCommand(ctx context.Context, args []string, out io.Writer) (resu
 	if e != nil {
 		return e
 	}
-	readOnly := command == "report" || command == "inventory" && action == "list" || command == "cache" && action == "status"
+	readOnly := command == "report" || command == "inventory" && action == "list"
 	preflight := p
 	// Prospective additive roots also constrain placement before any creating lock.
 	if command == "inventory" && action == "add" {
@@ -113,7 +107,6 @@ func applicationCommand(ctx context.Context, args []string, out io.Writer) (resu
 		return e
 	}
 	roots := inventorySnapshot.Roots
-	database := filepath.Join(p.StateDir, "usage.sqlite")
 	if command == "inventory" {
 		if action == "list" {
 			if format == "human" {
@@ -159,63 +152,6 @@ func applicationCommand(ctx context.Context, args []string, out io.Writer) (resu
 			return e
 		}
 		return config.Save(profile, p)
-	}
-	if command == "cache" {
-		if action == "rebuild" {
-			if !force {
-				return errors.New("cache rebuild requires --force")
-			}
-			unlock, err := config.Lock(p.StateDir)
-			if err != nil {
-				return err
-			}
-			defer unlock()
-			diagnosticLog, logErr := diagnostics.Open(p.StateDir, diagnostics.Limits{})
-			if logErr != nil {
-				fmt.Fprintln(os.Stderr, "durable diagnostic logging unavailable:", diagnostics.ErrorEvent("", logErr).ErrorClass)
-			}
-			defer diagnosticLog.Close()
-			_ = diagnosticLog.Emit(diagnostics.Event{Event: "rebuild.started"})
-			defer func() { _ = diagnosticLog.Emit(diagnostics.ErrorEvent("rebuild.finished", resultErr)) }()
-			job, cancel := context.WithTimeout(ctx, timeout)
-			defer cancel()
-			inventorySnapshot, err = p.Discover(job, inventorySnapshot)
-			if err != nil {
-				return err
-			}
-			if err = config.SaveDiscovery(p.StateDir, inventorySnapshot); err != nil {
-				return err
-			}
-			roots = inventorySnapshot.Roots
-			state, err := usage.Rebuild(job, roots, usage.Options{Database: database, OnTrace: diagnosticLog.Trace, Inventory: func() collector.DiscoverySnapshot { return inventorySnapshot.Clone() }})
-			if err != nil {
-				return err
-			}
-			projection := usage.CacheProjection(state, time.Now(), maxAge)
-			if format == "human" {
-				return writeCacheHuman(out, p, loc, projection, inventorySnapshot)
-			}
-			return json.NewEncoder(out).Encode(projection)
-		}
-		if action != "status" {
-			return errors.New("cache requires status or rebuild")
-		}
-		if e = config.SafePath(database, false); e != nil {
-			return e
-		}
-		state, e := usage.CacheStatus(ctx, roots, usage.Options{Database: database, Inventory: func() collector.DiscoverySnapshot { return inventorySnapshot.Clone() }})
-		if e != nil {
-			return e
-		}
-		stale := state.LastSuccessAt == nil || time.Since(*state.LastSuccessAt) > maxAge
-		if format == "human" {
-			projection := usage.CacheProjection(state, time.Now(), maxAge)
-			projection.Stale = stale || !state.Complete || state.Phase != "ready"
-			return writeCacheHuman(out, p, loc, projection, inventorySnapshot)
-		}
-		status := publicCache(state, stale)
-		status["discovery"] = publicDiscovery(inventorySnapshot)
-		return json.NewEncoder(out).Encode(status)
 	}
 	if command != "report" {
 		return errors.New("unknown command")
@@ -278,18 +214,6 @@ func applicationCommand(ctx context.Context, args []string, out io.Writer) (resu
 	}
 	fmt.Fprintf(out, "Quota: %s (retained observations only; sampling disabled)\n", retained.Status)
 	return nil
-}
-
-func publicCache(s bridge.UpdateState, stale bool) map[string]any {
-	if s.LastSuccessAt != nil && !stale {
-		stale = !s.Complete || s.Phase != "ready"
-	}
-	c := usage.CacheProjection(s, time.Now(), 30*time.Second)
-	c.Stale = stale || !s.Complete || s.Phase != "ready" || s.LastSuccessAt == nil
-	b, _ := json.Marshal(c)
-	m := map[string]any{}
-	_ = json.Unmarshal(b, &m)
-	return m
 }
 
 // ledgerReport reads the range from the existing ledger, read-only; it never creates or writes ledger state.

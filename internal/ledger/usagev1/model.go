@@ -1,9 +1,8 @@
-// Package usage projects selected local accounting evidence into a private-field-free API.
-package usage
+// Package usagev1 holds the shared usage v1 wire/snapshot types and constructors.
+package usagev1
 
 import "time"
 
-const maxSafeInteger int64 = 1<<53 - 1
 const CoverageNote = "Observed local usage only; never complete invoice or agent coverage. History is not liveness."
 const PricingScope = "Bedrock list estimates only; other providers' tokens remain visible but are excluded from this price estimate."
 

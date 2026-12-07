@@ -25,9 +25,9 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/buildinfo"
 	"github.com/mschulkind-oss/tokenbadger/internal/collector"
 	config "github.com/mschulkind-oss/tokenbadger/internal/discovery"
+	usage "github.com/mschulkind-oss/tokenbadger/internal/ledger/usagev1"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/wire"
 	"github.com/mschulkind-oss/tokenbadger/internal/server"
-	"github.com/mschulkind-oss/tokenbadger/internal/usage"
 	"github.com/mschulkind-oss/tokenbadger/web"
 	"path/filepath"
 )
@@ -45,7 +45,7 @@ func (r *repeated) Set(value string) error {
 
 type options struct {
 	workspaces, roots, hosts                       repeated
-	listen, assets, historyDB, profile             string
+	listen, assets, profile                        string
 	demo, allowNonLoopback, quotaDisabled, verbose bool
 	stale, terminal, rescan, discovery             time.Duration
 }
@@ -60,7 +60,6 @@ func parseOptions(args []string, output io.Writer) (options, error) {
 	flags.StringVar(&o.listen, "listen", "127.0.0.1:8310", "Listen address; non-loopback requires --allow-non-loopback")
 	flags.StringVar(&o.assets, "assets", "", "Development asset directory override; default embeds web/dist, unbuilt checkout explains Vite fallback")
 	flags.StringVar(&o.profile, "profile", "", "Durable profile name or path")
-	flags.StringVar(&o.historyDB, "history-db", "", "Deprecated: migrate to profile stateDir")
 	flags.BoolVar(&o.quotaDisabled, "quota-disabled", false, "Read retained quota only; no credentials or provider requests")
 	flags.BoolVar(&o.demo, "demo", false, "Serve only conspicuously synthetic in-memory observations; no source reads")
 	flags.BoolVar(&o.allowNonLoopback, "allow-non-loopback", false, "UNSAFE outside an isolated jail: explicitly permit non-loopback bind")
@@ -117,7 +116,7 @@ func run(ctx context.Context, args []string) (resultErr error) {
 			return quotaCommand(ctx, args[1:], os.Stdout, os.Stderr)
 		case "spend":
 			return spendCommand(ctx, args[1:], os.Stdout, os.Stderr)
-		case "report", "inventory", "cache":
+		case "report", "inventory":
 			return applicationCommand(ctx, args, os.Stdout)
 		case "serve":
 			args = args[1:]
@@ -126,9 +125,6 @@ func run(ctx context.Context, args []string) (resultErr error) {
 	o, err := parseOptions(args, os.Stderr)
 	if err != nil {
 		return err
-	}
-	if o.historyDB != "" {
-		return errors.New("--history-db is deprecated; set stateDir in --profile and migrate owned cache to stateDir/usage.sqlite")
 	}
 	profile, err := config.Load(o.profile)
 	if err != nil {

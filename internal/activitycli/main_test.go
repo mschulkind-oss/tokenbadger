@@ -22,11 +22,11 @@ func TestFlagsDefaultsRepeatedRootsAndSecurity(t *testing.T) {
 	if o, err = parseOptions([]string{"--discovery-interval", "1h"}, &bytes.Buffer{}); err != nil || o.discovery != time.Hour {
 		t.Fatal(o.discovery, err)
 	}
-	o, err = parseOptions([]string{"--workspace", "/one", "--workspace", "/two", "--source-root", "/exact", "--demo", "--assets", "/assets", "--history-db", "/owned/cache.sqlite"}, &bytes.Buffer{})
-	if err != nil || len(o.workspaces) != 2 || len(o.roots) != 1 || !o.demo || o.assets != "/assets" || o.historyDB != "/owned/cache.sqlite" {
+	o, err = parseOptions([]string{"--workspace", "/one", "--workspace", "/two", "--source-root", "/exact", "--demo", "--assets", "/assets"}, &bytes.Buffer{})
+	if err != nil || len(o.workspaces) != 2 || len(o.roots) != 1 || !o.demo || o.assets != "/assets" {
 		t.Fatal(o, err)
 	}
-	for _, args := range [][]string{{"--listen", "0.0.0.0:8310"}, {"--listen", "example.test:8310"}, {"--listen", "127.0.0.1:-1"}, {"--rescan-interval", "0s"}, {"--discovery-interval", "4s"}, {"--discovery-interval", "61m"}, {"--stale-after", "-1s"}, {"--terminal-retention", "-1s"}, {"--allowed-host", "*.evil:8310"}, {"--allowed-host", "user@localhost:8310"}, {"--allowed-host", "localhost:0"}, {"position"}} {
+	for _, args := range [][]string{{"--listen", "0.0.0.0:8310"}, {"--listen", "example.test:8310"}, {"--listen", "127.0.0.1:-1"}, {"--rescan-interval", "0s"}, {"--discovery-interval", "4s"}, {"--discovery-interval", "61m"}, {"--stale-after", "-1s"}, {"--terminal-retention", "-1s"}, {"--allowed-host", "*.evil:8310"}, {"--allowed-host", "user@localhost:8310"}, {"--allowed-host", "localhost:0"}, {"--history-db", "/owned/cache.sqlite"}, {"position"}} {
 		if _, err := parseOptions(args, &bytes.Buffer{}); err == nil {
 			t.Fatal("unsafe flags accepted", args)
 		}
@@ -36,7 +36,7 @@ func TestFlagsDefaultsRepeatedRootsAndSecurity(t *testing.T) {
 	}
 	var help bytes.Buffer
 	_, _ = parseOptions([]string{"--help"}, &help)
-	for _, flag := range []string{"workspace", "source-root", "demo", "listen", "stale-after", "terminal-retention", "rescan-interval", "discovery-interval", "assets", "allow-non-loopback", "allowed-host", "history-db"} {
+	for _, flag := range []string{"workspace", "source-root", "demo", "listen", "stale-after", "terminal-retention", "rescan-interval", "discovery-interval", "assets", "allow-non-loopback", "allowed-host"} {
 		if !strings.Contains(help.String(), "-"+flag) {
 			t.Fatal("undocumented flag", flag)
 		}

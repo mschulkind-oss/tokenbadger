@@ -18,7 +18,7 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/extract"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/ledgertest"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/price"
-	"github.com/mschulkind-oss/tokenbadger/internal/usage"
+	usage "github.com/mschulkind-oss/tokenbadger/internal/ledger/usagev1"
 )
 
 var update = flag.Bool("update", false, "rewrite the frontend golden file")

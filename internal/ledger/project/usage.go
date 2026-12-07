@@ -16,10 +16,10 @@ import (
 
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/price"
-	"github.com/mschulkind-oss/tokenbadger/internal/usage"
+	usage "github.com/mschulkind-oss/tokenbadger/internal/ledger/usagev1"
 )
 
-// PricingScope replaces usage.PricingScope: metered responses are priced at Bedrock list rates, provider recorded or not.
+// PricingScope replaces usagev1.PricingScope: metered responses are priced at Bedrock list rates, provider recorded or not.
 const PricingScope = "Bedrock list-price estimates for metered responses, including those with no recorded provider; never an invoice. Subscription responses, which the harness recorded as not going to Bedrock, are counted in tokens and reported separately; those sent to GitHub Copilot are estimated at Copilot's published rates there, never in this price."
 
 const (

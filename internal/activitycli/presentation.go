@@ -9,7 +9,7 @@ import (
 
 	"github.com/mschulkind-oss/tokenbadger/internal/collector"
 	config "github.com/mschulkind-oss/tokenbadger/internal/discovery"
-	"github.com/mschulkind-oss/tokenbadger/internal/usage"
+	usage "github.com/mschulkind-oss/tokenbadger/internal/ledger/usagev1"
 )
 
 func humanCacheTime(instant *time.Time, zone *time.Location) string {

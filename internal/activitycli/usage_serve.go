@@ -8,8 +8,8 @@ import (
 
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/project"
+	usage "github.com/mschulkind-oss/tokenbadger/internal/ledger/usagev1"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/wire"
-	"github.com/mschulkind-oss/tokenbadger/internal/usage"
 )
 
 const codeProjectionFailed = "usage-projection-failed"

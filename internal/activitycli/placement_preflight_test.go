@@ -41,7 +41,7 @@ func TestPlacementPreflightProspectiveInventoryRoot(t *testing.T) {
 
 func TestPlacementPreflightDoesNotCreateProducerState(t *testing.T) {
 	for _, kind := range []string{"native", "workspace", "collection"} {
-		for _, command := range []string{"serve", "report", "rebuild", "inventory", "cached-report", "status"} {
+		for _, command := range []string{"serve", "report", "inventory", "cached-report"} {
 			t.Run(kind+"/"+command, func(t *testing.T) {
 				home := t.TempDir()
 				t.Setenv("HOME", home)
@@ -75,14 +75,10 @@ func TestPlacementPreflightDoesNotCreateProducerState(t *testing.T) {
 					err = run(ctx, []string{"serve", "--profile", profile, "--listen", "127.0.0.1:0", "--quota-disabled"})
 				case "report":
 					err = applicationCommand(ctx, []string{"report", "--profile", profile, "--timeout", "100ms"}, &out)
-				case "rebuild":
-					err = applicationCommand(ctx, []string{"cache", "rebuild", "--force", "--profile", profile, "--timeout", "100ms"}, &out)
 				case "inventory":
 					err = applicationCommand(ctx, []string{"inventory", "add", "--workspace", home, "--profile", profile}, &out)
 				case "cached-report":
 					err = applicationCommand(ctx, []string{"report", "--cached", "--profile", profile}, &out)
-				case "status":
-					err = applicationCommand(ctx, []string{"cache", "status", "--profile", profile}, &out)
 				}
 				if err == nil {
 					t.Fatal("prohibited producer placement accepted")

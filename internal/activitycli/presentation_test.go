@@ -10,13 +10,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mschulkind-oss/bedrock-spend/bridge"
 	"github.com/mschulkind-oss/tokenbadger/internal/collector"
 	config "github.com/mschulkind-oss/tokenbadger/internal/discovery"
-	"github.com/mschulkind-oss/tokenbadger/internal/usage"
+	usage "github.com/mschulkind-oss/tokenbadger/internal/ledger/usagev1"
 )
 
-func TestInventoryAndCachePresentationFormats(t *testing.T) {
+func TestInventoryPresentationFormats(t *testing.T) {
 	dir := t.TempDir()
 	workspace := filepath.Join(dir, "workspace")
 	profile := filepath.Join(dir, "profile.json")
@@ -32,75 +31,47 @@ func TestInventoryAndCachePresentationFormats(t *testing.T) {
 	if err = config.SaveDiscovery(p.StateDir, inventory); err != nil {
 		t.Fatal(err)
 	}
-	database := filepath.Join(p.StateDir, "usage.sqlite")
-	engine, err := bridge.Open(context.Background(), database, bridge.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = engine.Close(); err != nil {
-		t.Fatal(err)
-	}
-	cacheBefore, err := os.ReadFile(database)
-	if err != nil {
-		t.Fatal(err)
-	}
 	before, err := os.ReadFile(filepath.Join(p.StateDir, "discovery.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, command := range []string{"inventory", "cache"} {
-		for _, format := range []string{"default", "human", "json"} {
-			t.Run(command+"/"+format, func(t *testing.T) {
-				action := "list"
-				if command == "cache" {
-					action = "status"
-				}
-				args := []string{command, action, "--profile", profile}
-				if format != "default" {
-					args = append(args, "--format", format)
-				}
-				var out bytes.Buffer
-				if err := applicationCommand(context.Background(), args, &out); err != nil {
+	for _, format := range []string{"default", "human", "json"} {
+		t.Run("inventory/"+format, func(t *testing.T) {
+			args := []string{"inventory", "list", "--profile", profile}
+			if format != "default" {
+				args = append(args, "--format", format)
+			}
+			var out bytes.Buffer
+			if err := applicationCommand(context.Background(), args, &out); err != nil {
+				t.Fatal(err)
+			}
+			if format == "json" {
+				var row map[string]any
+				if err := json.Unmarshal(out.Bytes(), &row); err != nil {
 					t.Fatal(err)
 				}
-				if format == "json" {
-					var row map[string]any
-					if err := json.Unmarshal(out.Bytes(), &row); err != nil {
-						t.Fatal(err)
-					}
-					if row["discovery"] == nil {
-						t.Fatal("JSON lost retained discovery", row)
-					}
-					return
+				if row["discovery"] == nil {
+					t.Fatal("JSON lost retained discovery", row)
 				}
-				if json.Valid(out.Bytes()) {
-					t.Fatal("human format emitted JSON", out.String())
+				return
+			}
+			if json.Valid(out.Bytes()) {
+				t.Fatal("human format emitted JSON", out.String())
+			}
+			for _, want := range []string{"Timezone: America/New_York", p.StateDir, "Discovery: partial", "discovery-partial: 1", workspace} {
+				if !strings.Contains(out.String(), want) {
+					t.Errorf("missing %q in %s", want, out.String())
 				}
-				for _, want := range []string{"Timezone: America/New_York", p.StateDir, "Discovery: partial", "discovery-partial: 1"} {
-					if !strings.Contains(out.String(), want) {
-						t.Errorf("missing %q in %s", want, out.String())
-					}
-				}
-				if command == "inventory" && !strings.Contains(out.String(), workspace) {
-					t.Fatal("human inventory lost workspace", out.String())
-				}
-				if command == "cache" && !strings.Contains(out.String(), "Last successful update: never") {
-					t.Fatal("absent success presented as success", out.String())
-				}
-			})
-		}
+			}
+		})
 	}
 	var override bytes.Buffer
-	if err := applicationCommand(context.Background(), []string{"cache", "status", "--profile", profile, "--timezone", "UTC"}, &override); err != nil || !strings.Contains(override.String(), "Timezone: UTC") {
+	if err := applicationCommand(context.Background(), []string{"inventory", "list", "--profile", profile, "--timezone", "UTC"}, &override); err != nil || !strings.Contains(override.String(), "Timezone: UTC") {
 		t.Fatal("timezone override", err, override.String())
 	}
 	after, err := os.ReadFile(filepath.Join(p.StateDir, "discovery.json"))
 	if err != nil || !bytes.Equal(before, after) {
 		t.Fatal("presentation rewrote discovery", err)
-	}
-	cacheAfter, err := os.ReadFile(database)
-	if err != nil || !bytes.Equal(cacheBefore, cacheAfter) {
-		t.Fatal("read-only presentation changed cache", err)
 	}
 }
 
@@ -146,24 +117,8 @@ func TestInventoryHumanPreservesAllRoots(t *testing.T) {
 	}
 }
 
-func TestCacheRebuildHumanFormat(t *testing.T) {
-	dir := t.TempDir()
-	profile := filepath.Join(dir, "profile.json")
-	p := config.Profile{Version: 1, StateDir: filepath.Join(dir, "state"), CollectionPaths: []string{}, NativeRoots: map[string][]string{}, Workspaces: []string{t.TempDir()}}
-	if err := config.Save(profile, p); err != nil {
-		t.Fatal(err)
-	}
-	var out bytes.Buffer
-	if err := applicationCommand(context.Background(), []string{"cache", "rebuild", "--force", "--profile", profile, "--timeout", "5s"}, &out); err != nil {
-		t.Fatal(err)
-	}
-	if json.Valid(out.Bytes()) || !strings.Contains(out.String(), "Cache: ready") {
-		t.Fatal("human rebuild emitted wrong format", out.String())
-	}
-}
-
 func TestInvalidFormatRejectedBeforeEffects(t *testing.T) {
-	for _, args := range [][]string{{"inventory", "list"}, {"inventory", "add", "--workspace", "/unused"}, {"cache", "status"}, {"cache", "rebuild", "--force"}, {"report"}} {
+	for _, args := range [][]string{{"inventory", "list"}, {"inventory", "add", "--workspace", "/unused"}, {"report"}} {
 		dir := t.TempDir()
 		profile := filepath.Join(dir, "profile.json")
 		state := filepath.Join(dir, "state")

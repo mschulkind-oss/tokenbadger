@@ -16,9 +16,9 @@ import (
 
 	"github.com/mschulkind-oss/tokenbadger/internal/activity"
 	"github.com/mschulkind-oss/tokenbadger/internal/buildinfo"
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger/usagev1"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/wire"
 	quota "github.com/mschulkind-oss/tokenbadger/internal/quota/activity"
-	"github.com/mschulkind-oss/tokenbadger/internal/usage"
 )
 
 const maxClients = 64
@@ -157,7 +157,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if h.config.UsageSnapshot != nil {
 			_, _ = w.Write(h.config.UsageSnapshot())
 		} else {
-			_ = json.NewEncoder(w).Encode(usage.Initial("live", "disabled"))
+			_ = json.NewEncoder(w).Encode(usagev1.Initial("live", "disabled"))
 		}
 	case "/api/process":
 		w.Header().Set("Content-Type", "application/json")

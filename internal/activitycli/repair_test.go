@@ -20,7 +20,7 @@ func TestRepairForcedRebuildCLI(t *testing.T) {
 	if out, e := ledgerCLI(t, "sync", "--profile", profile); e != nil {
 		t.Fatal(e, out)
 	}
-	for _, args := range [][]string{{"cache", "rebuild", "--force", "--format", "json"}, {"cache", "status", "--format", "json"}, {"report", "--cached", "--format", "json"}} {
+	for _, args := range [][]string{{"report", "--cached", "--format", "json"}} {
 		var out bytes.Buffer
 		args = append(args, "--profile", profile)
 		if e := applicationCommand(context.Background(), args, &out); e != nil {
