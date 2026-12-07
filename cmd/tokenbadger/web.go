@@ -22,6 +22,8 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/config"
 	"github.com/mschulkind-oss/tokenbadger/internal/derive"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
+	"github.com/mschulkind-oss/tokenbadger/internal/localfixture"
+	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
 	"github.com/mschulkind-oss/tokenbadger/internal/quota"
 	"github.com/mschulkind-oss/tokenbadger/internal/serve"
 	"github.com/mschulkind-oss/tokenbadger/internal/tags"
@@ -40,6 +42,12 @@ type WebServerOptions struct {
 	StaticDir string
 	// DevMode arms the hub's one-shot reload-on-connect for live-reload.
 	DevMode bool
+	// DemoMode serves deterministic synthetic data from localfixture.DemoResult
+	// without reading local agent stores, user tags, or personal state.
+	DemoMode bool
+	// Subscriptions overrides costSubscriptions when non-nil (used by DemoMode
+	// and tests).
+	Subscriptions func() []pricing.Subscription
 	// BackgroundRefresh eagerly rescans the evidence snapshots in the
 	// background so interactive requests never pay a cold full scan.
 	// Set only by the long-running web server path (runWeb), never by
@@ -394,7 +402,13 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 	snapshotCache := opts.SnapshotCache
 	if snapshotCache == nil {
 		snapshotCache = newExploreSnapshotCache(durableDir)
-		if opts.Observations != nil {
+		if opts.DemoMode {
+			demoAt := time.Now().UTC()
+			demoRes := localfixture.DemoResult(demoAt)
+			snapshotCache.scan = func(string) local.Result {
+				return demoRes
+			}
+		} else if opts.Observations != nil {
 			obs := opts.Observations
 			snapshotCache.scan = func(string) local.Result {
 				return local.Result{Observations: obs}
@@ -627,13 +641,33 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 		_ = json.NewEncoder(w).Encode(env)
 	})
 
-	tagsPath := tagsReadPath(opts.TagsPath, reg.DurableDir())
-	registerCostRoutes(mux, snapshotCache, tagsPath, costSubscriptions)
-	registerProjectRoutes(mux, snapshotCache, tagsPath, costSubscriptions)
-	registerBriefRoutes(mux, snapshotCache, tagsPath, filepath.Join(reg.DurableDir(), "openrouter_generations.jsonl"), costSubscriptions)
-	registerModelRoutes(mux, snapshotCache, tagsPath, filepath.Join(reg.DurableDir(), "openrouter_generations.jsonl"), costSubscriptions)
-	registerCacheRoutes(mux, snapshotCache, tagsPath, filepath.Join(reg.DurableDir(), "openrouter_generations.jsonl"), costSubscriptions)
-	registerDrillRoutes(mux, snapshotCache, tagsPath, costSubscriptions)
+	subsFn := opts.Subscriptions
+	if subsFn == nil {
+		if opts.DemoMode {
+			demoSubs := localfixture.DemoSubscriptions(time.Now().UTC())
+			subsFn = func() []pricing.Subscription { return demoSubs }
+		} else {
+			subsFn = costSubscriptions
+		}
+	}
+	tagsPath := ""
+	generationsPath := ""
+	if opts.DemoMode {
+		if opts.TagsPath != "" {
+			tagsPath = opts.TagsPath
+		} else {
+			tagsPath = filepath.Join(os.TempDir(), "tokenbadger-demo-tags-nonexistent.jsonl")
+		}
+	} else {
+		tagsPath = tagsReadPath(opts.TagsPath, reg.DurableDir())
+		generationsPath = filepath.Join(reg.DurableDir(), "openrouter_generations.jsonl")
+	}
+	registerCostRoutes(mux, snapshotCache, tagsPath, subsFn)
+	registerProjectRoutes(mux, snapshotCache, tagsPath, subsFn)
+	registerBriefRoutes(mux, snapshotCache, tagsPath, generationsPath, subsFn)
+	registerModelRoutes(mux, snapshotCache, tagsPath, generationsPath, subsFn)
+	registerCacheRoutes(mux, snapshotCache, tagsPath, generationsPath, subsFn)
+	registerDrillRoutes(mux, snapshotCache, tagsPath, subsFn)
 	registerTagsRoutes(mux, tagsPath)
 	if opts.BackgroundRefresh {
 		notify := func(oldUnits, newUnits int) { hub.BroadcastExploreUpdated() }
@@ -705,6 +739,7 @@ func runWeb(args []string, out, diag io.Writer) int {
 	host := fs.String("host", defaultHost, "server binding network host interface")
 	staticDir := fs.String("static-dir", "", "serve dashboard static assets from disk directory instead of embedded bundle (dev live-reload)")
 	devMode := fs.Bool("dev", false, "enable dev live-reload behavior (one-shot reload-on-connect)")
+	demoMode := fs.Bool("demo", false, "serve deterministic synthetic demo data (no local store scan or personal files read)")
 	noAutoSync := fs.Bool("no-autosync", false, "disable continuous OpenRouter background sync even when enabled in user config")
 	tagsPathFlag := fs.String("tags-path", "", "tag store read path (default: config tags.path, then <db_dir>/tag_annotations.jsonl); read-only, the server never writes tags")
 	if err := fs.Parse(args); err != nil {
@@ -728,6 +763,13 @@ func runWeb(args []string, out, diag io.Writer) int {
 	defer cancelHub()
 
 	snapshotCache := newExploreSnapshotCache(durableDir)
+	if *demoMode {
+		demoAt := time.Now().UTC()
+		demoRes := localfixture.DemoResult(demoAt)
+		snapshotCache.scan = func(string) local.Result {
+			return demoRes
+		}
+	}
 	hub := NewDeltaHub(DeltaHubOptions{
 		Registry:            reg,
 		SnapshotCache:       snapshotCache,
@@ -747,15 +789,16 @@ func runWeb(args []string, out, diag io.Writer) int {
 		Hub:           hub,
 		StaticDir:     *staticDir,
 		DevMode:       *devMode,
+		DemoMode:      *demoMode,
 		// Config-driven (default <db_dir>/edge_attribution.json) so the
 		// read-time join matches where 'quota backfill' writes the artifact.
 		EdgeAttributionPath: edgeAttributionReadPath(userCfg, durableDir),
 		TagsPath:            *tagsPathFlag,
 		// Eager snapshot warming: interactive Explore/Performance
 		// requests must never pay a ~26s cold scan (measured) when the
-		// ~0.3s warm aggregation is available. Test and one-shot
+		// ~0.3s warm aggregation is available. Test, demo, and one-shot
 		// callers leave this false.
-		BackgroundRefresh: true,
+		BackgroundRefresh: !*demoMode,
 	})
 
 	// Dev live-reload: poll the disk static dir for changes and push
@@ -771,6 +814,9 @@ func runWeb(args []string, out, diag io.Writer) int {
 	}
 
 	fmt.Fprintf(out, "🦡 tokenbadger web dashboard listening on http://%s\n", addr)
+	if *demoMode {
+		fmt.Fprintln(out, "   Mode: demo (synthetic data; no local stores read)")
+	}
 	fmt.Fprintln(out, "   Endpoints: /api/v1/brief, /api/v1/projects/summary, /api/v1/models, /api/v1/cache, /api/v1/coordination/rollups, /api/v1/sessions, /api/v1/costs/price, /api/v1/tags, /api/v1/quota/current, /api/v1/quota/edges, /api/v1/ws, /healthz")
 	fmt.Fprintln(out, "   Press Ctrl+C to stop.")
 

@@ -210,17 +210,25 @@ web port="":
     tokenbadger web {{ if port != "" { "--port " + port } else { "" } }}
 
 # Dev live-reload dashboard: SECOND parallel web instance (prod uses :8010)
-# with Go rebuild+restart and static-asset browser live-reload. Web only:
-# no indexer/daemon is involved (web starts none). Ctrl+C stops all.
-dev port="8099":
+# with Go rebuild+restart and static-asset browser live-reload.
+# Defaults to deterministic synthetic demo data (`just dev`); pass
+# `just dev 8099 live` to read real local agent stores. Ctrl+C stops all.
+dev port="8099" mode="demo":
     #!/usr/bin/env bash
     set -euo pipefail
     BIN=".yolo/durable/tokenbadger-dev"
     STATIC_DIR="cmd/tokenbadger/web/static"
+    DEMO_FLAG=""
+    if [ "{{mode}}" = "demo" ]; then
+        DEMO_FLAG="--demo"
+    elif [ "{{mode}}" != "live" ]; then
+        echo "usage: just dev [port] [demo|live]" >&2
+        exit 2
+    fi
     mkdir -p .yolo/durable
     go build -o "$BIN" ./cmd/tokenbadger
     start_srv() {
-        "$BIN" web --dev --static-dir "$STATIC_DIR" --port {{port}} --no-autosync &
+        "$BIN" web --dev $DEMO_FLAG --static-dir "$STATIC_DIR" --port {{port}} --no-autosync &
         SRV=$!
     }
     start_srv
@@ -253,6 +261,48 @@ dev port="8099":
                 echo "✗ build failed; restarting previous binary" >&2
             fi
             start_srv
-            echo "✓ dev server restarted on :{{port}}"
+            echo "✓ dev server restarted on :{{port}} ({{mode}})"
         fi
     done
+
+# Capture README hero screenshot from `tokenbadger web --demo` via shot-scraper
+screenshot-hero out="docs/assets/hero.png" port="18099":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    BIN=".yolo/durable/tokenbadger-dev"
+    mkdir -p .yolo/durable "$(dirname "{{out}}")"
+    go build -o "$BIN" ./cmd/tokenbadger
+    "$BIN" web --demo --host 127.0.0.1 --port {{port}} --no-autosync >/dev/null 2>&1 &
+    SRV=$!
+    cleanup() { kill "$SRV" 2>/dev/null || true; wait "$SRV" 2>/dev/null || true; }
+    trap cleanup EXIT INT TERM
+    for _ in $(seq 1 40); do
+        if curl -fsS "http://127.0.0.1:{{port}}/healthz" >/dev/null 2>&1; then break; fi
+        sleep 0.1
+    done
+    SHOT=(uvx shot-scraper)
+    if command -v shot-scraper >/dev/null 2>&1; then SHOT=(shot-scraper); fi
+    # On NixOS containers, Playwright's downloaded headless shell lacks FHS libs;
+    # shim PLAYWRIGHT_BROWSERS_PATH to the Nix-wrapped /bin/chromium when present.
+    if [ -z "${PLAYWRIGHT_BROWSERS_PATH:-}" ] && [ -x /bin/chromium ]; then
+        case "$(readlink -f /bin/chromium 2>/dev/null || true)" in
+            /nix/store/*)
+                REV_DIR="$(ls -d "${HOME}/.cache/ms-playwright"/chromium_headless_shell-* 2>/dev/null | head -n 1 || true)"
+                if [ -n "$REV_DIR" ]; then
+                    REV_NAME="$(basename "$REV_DIR")"
+                    PW_SHIM="$PWD/.yolo/durable/pw-browsers"
+                    mkdir -p "$PW_SHIM/$REV_NAME/chrome-headless-shell-linux64"
+                    ln -sf /bin/chromium "$PW_SHIM/$REV_NAME/chrome-headless-shell-linux64/chrome-headless-shell"
+                    export PLAYWRIGHT_BROWSERS_PATH="$PW_SHIM"
+                fi
+                ;;
+        esac
+    fi
+    "${SHOT[@]}" "http://127.0.0.1:{{port}}/#/brief?range=7d" \
+        -o "{{out}}" \
+        --width 1440 \
+        --height 1080 \
+        --retina \
+        --wait 800 \
+        --wait-for "document.querySelectorAll('#brief-body .brief-skeleton').length === 0 && document.querySelectorAll('#brief-body .brief-card').length >= 4"
+    echo "✓ Captured {{out}}"

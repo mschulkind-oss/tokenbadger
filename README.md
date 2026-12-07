@@ -2,6 +2,8 @@
 
 Post-hoc accounting, pricing, and spend optimization for LLM inference: several agents, several providers, several payment regimes, on one machine or on several. See [the charter](docs/charter.md) for the four pillars and scope boundaries.
 
+![TokenBadger Brief dashboard showing blended actual and subscription shadow cost, top projects, top sessions, peak concurrency sparkline, and ranked anomaly events](docs/assets/hero.png)
+
 ## Install
 
 ### Homebrew (recommended)
@@ -23,6 +25,17 @@ git clone https://github.com/mschulkind-oss/tokenbadger
 cd tokenbadger
 mise install
 just install
+```
+
+### Local dev with synthetic demo data
+
+Spin up the live-reload dashboard backed by deterministic synthetic data (no local agent stores or credentials read):
+
+```bash
+just dev                    # http://127.0.0.1:8099 with synthetic demo data
+just dev 8099 live          # http://127.0.0.1:8099 against real local stores
+tokenbadger web --demo      # standalone binary in demo mode
+just screenshot-hero        # regenerate docs/assets/hero.png via shot-scraper
 ```
 
 ## What this is
