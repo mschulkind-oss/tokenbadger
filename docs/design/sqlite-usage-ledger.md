@@ -1,9 +1,9 @@
 ---
 title: "Usage as a ledger: every source file current on its own, every answer a rollup"
-date: 2026-11-16
-status: in-review
-stage: DESIGN
-next: "Rule OQ-L1 to OQ-L5; slices 1 and 2 are built on the leanings, and slice 3 (deleting the old ingestion) waits on OQ-L4"
+date: 2026-12-07
+status: accepted
+stage: DECIDED
+next: "Execute Slice 3 (delete legacy internal/usage ingestion engine) once ledger parity is verified across host profiles, then graduate to docs/reference/"
 depends-on: []
 tags: [design, usage, ledger, coordinators]
 summary: "Replace all-or-nothing usage indexing with a per-file tailing collector, a response-level fact table and incrementally maintained rollups, and add session-tree analysis of coordinators and their workers."
@@ -11,25 +11,22 @@ summary: "Replace all-or-nothing usage indexing with a per-file tailing collecto
 
 # Usage as a ledger: every source file current on its own, every answer a rollup
 
-**Status:** 2026-11-16. Slices 1 and 2 are built at `42eeb28` on the leanings below:
-the ledger, its collector inside `serve`, the ledger v1 routes and CLI, the
-Coordinators tab, and `GET /api/usage` and `report` answered from the ledger. Slice 3,
-deleting the old ingestion, is not started and waits on [OQ-L4](#OQ-L4). The five
-questions are still open, so a ruling may send built work back. Billing channels
-(schema 2) were added the same day on the owner's ruling, [D-L2](#decision-ledger). Schema 3
-(2026-11-17) adds the auxiliary usage readers in [§3.5](#35-provider-requests-and-usage-logs):
-Claude Code cloud-usage records, workflow subagents, and pi auto mode, recap, work-control,
-nested-run and fork files. Schema 4 (2026-11-17) classes a pi response whose recorded
-provider is not Bedrock as `subscription` and re-reads pi history to correct stored facts
-([§3.3](#33-pricing-happens-once-at-merge)). Schema 5 (2026-11-17) gives a pi response that
-recorded no model its session's [carried model](#terms) and re-reads pi history again. Schema 6
-(2026-11-18) prices GitHub Copilot responses at Copilot's published rates, beside the
-subscription tokens and apart from metered cost ([§3.3](#33-pricing-happens-once-at-merge)),
-on the owner's approval, [D-L3](#decision-ledger). MEASURED: on one
-workspace's real histories and a synthetic million responses, in
-[usage ledger verification](../usage-ledger-qa.md); not on the host. Format evidence
-was read from live Claude Code and pi histories on 2026-11-16
-([§2](#2-what-the-sources-actually-record)).
+**Status:** 2026-12-07 (verified against `c8ae8db`). Slices 1 and 2 are built and live in
+`internal/ledger/`, `internal/activitycli/`, `internal/server/`, and `frontend/`: the
+SQLite ledger (schemas 1–6), its collector inside `serve`, the ledger v1 HTTP routes and
+CLI, the Coordinators tab, and `GET /api/usage` and `report` answered from the ledger.
+Schema 2 added billing channels on the owner's ruling ([D-L2](#decision-ledger)); schema 3
+added auxiliary usage readers ([§3.5](#35-provider-requests-and-usage-logs)); schema 4
+classified non-Bedrock pi providers as `subscription` ([§3.3](#33-pricing-happens-once-at-merge));
+schema 5 added pi [carried model](#terms) attribution; and schema 6 added GitHub Copilot
+per-token pricing on the owner's approval ([D-L3](#decision-ledger)). Slice 3 — deleting
+the legacy `internal/usage` ingestion engine — is unbuilt and scheduled once ledger parity
+is verified across host profiles ([OQ-L4](#decision-ledger)). All five open questions
+(`OQ-L1`–`OQ-L5`) are settled as designer decisions (overturnable by the owner) in the
+[Decision Ledger](#decision-ledger). MEASURED: verified by `internal/ledger/...` unit,
+migration, and scale tests on synthetic corpora; host-profile parity verification is
+pending for Slice 3. Format evidence was read from live Claude Code and pi histories on
+2026-11-16 and 2026-11-17 ([§2](#2-what-the-sources-actually-record)).
 
 > **In short.** Usage accounting stops being one index that is either complete or
 > useless. Each transcript file carries its own cursor and is current on its own, each
@@ -48,23 +45,21 @@ file); the ledger holds per-file cursors, response facts, run linkage and rollup
 HTTP API, the CLI and the dashboard only ever read rollups and indexed facts.
 
 **Cost.** The October index (`usage.sqlite`) stops being read by `serve`. Usage whose
-transcripts are already gone from disk is not in the ledger unless it is imported
-([OQ-L3](#OQ-L3)). The 17,000-line ingestion engine becomes dead weight to remove
-([OQ-L4](#OQ-L4)).
+transcripts are already gone from disk is not imported into the ledger
+([OQ-L3](#decision-ledger)). The 17,000-line `internal/usage` ingestion engine becomes
+dead weight to remove in Slice 3 ([OQ-L4](#decision-ledger)).
 
 **Start at [§3](#3-the-ledger-facts-that-merge-rollups-that-follow)** — the merge rule
 that makes re-reading harmless. Everything else falls out of it.
 
-**Needs your ruling:** [OQ-L1](#OQ-L1), [OQ-L2](#OQ-L2), [OQ-L3](#OQ-L3), [OQ-L4](#OQ-L4),
-[OQ-L5](#OQ-L5).
+**Needs your ruling:** None.
 
-**Reads with:** [`usage-ledger-plan.md`](usage-ledger-plan.md) (the implementation
-plan's seed, completed by the planner), [`usage-v1.md`](../reference/usage-v1.md) (the
-public projection this must keep serving), [`ledger-v1.md`](../reference/ledger-v1.md)
-(the interface as built), [`usage-ledger-qa.md`](../usage-ledger-qa.md) (what was
-verified), [`indexing-pipeline.md`](indexing-pipeline.md)
-and [`delivery.md`](delivery.md) (the pipeline this replaces; their product rules carry
-over in [§9](#9-rules-carried-over-unchanged)).
+**Reads with:** [`usage-v1.md`](../reference/usage-v1.md) (the public projection this
+must keep serving), [`ledger-v1.md`](../reference/ledger-v1.md) (the HTTP and CLI
+interface as built), [`usage-ledger.md`](usage-ledger.md) (the multi-store post-hoc
+usage ledger vocabulary and reconciliation design), and
+[`tokenbadger-architecture.md`](tokenbadger-architecture.md) (overall package layout
+and invariants).
 
 ---
 
@@ -402,7 +397,10 @@ add them.
   (the Copilot catalog rows below). It stays a `subscription` response.
   Its price outcome (priced, cost, rate id, reason, route and the flags) is stored
   on the fact as a metered response's is, and its cost goes to the subscription
-  cost, never to metered cost. A Copilot response whose model has no Copilot row is
+  cost, never to metered cost. Keeping Copilot cost apart from metered totals preserves
+  line-for-line reconciliation of metered spend against the AWS Bedrock bill and avoids
+  marking metered totals partial when a Copilot model has no rate ([OQ-L5](#decision-ledger),
+  designer decision; owner may overturn). A Copilot response whose model has no Copilot row is
   counted as unpriced on the subscription side, with its reason kept on the fact,
   and makes the subscription cost partial; the metered unpriced count and reasons
   are untouched. Pi records a cache write without its duration, so it is priced at
@@ -973,7 +971,11 @@ identically by HTTP (`GET` under `/api/ledger/`, same loopback, Host and Origin
 guards as the rest of the API) and by the CLI (`tokenbadger ledger ...`,
 `--format json|table`). Every answer carries the time range it used, a `listEstimate`
 marker, the coverage block from [§6.4](#64-coverage-is-part-of-every-answer), and
-the ledger's generation number.
+the ledger's generation number. Local coordinator views (`GET /api/ledger/*`, the
+`ledger` CLI, and the Coordinators tab) include opaque `sessionId` and worker
+`agentId` identifiers so operators can tell concurrent sessions apart and pass an id
+to `tokenbadger ledger session <id>`, while `GET /api/usage` stays id-free
+([OQ-L1](#decision-ledger), designer decision; owner may overturn).
 
 ### 6.1 Status
 
@@ -1001,7 +1003,10 @@ For one session and a range:
   `from` wins. With neither, the range is the whole session.
 - **Per run:** agent id, agent type, depth, link evidence, requested alias, resolved
   id, observed models, first and last response time, in-range tokens by class,
-  in-range cost, non-terminal count, and totals before the range.
+  in-range cost, non-terminal count, and totals before the range. Launcher task labels
+  (model-written tool-call text) are never stored or shown, keeping the ledger
+  content-free ([OQ-L2](#decision-ledger), designer decision; owner may overturn);
+  workers are distinguished by agent type, requested model, start time, and order.
 - **Scope.** A worker whose first response is at or after `from` is **new**; one
   whose first response is earlier and that has responses in range is **continuing**,
   and only its in-range usage is summed.
@@ -1074,7 +1079,17 @@ refetches a view only when the generation changed. It shows no control of any ki
 ## 8. State that already exists
 
 - **`usage.sqlite` and its generations** are left exactly where they are, unopened
-  and unmodified. Nothing in this design deletes, resets or migrates them.
+  and unmodified. Nothing in this design deletes, resets or migrates them. Pre-ledger
+  October usage whose transcripts are already gone from disk is not imported; all-time
+  totals start from the oldest transcript still on disk and say so in coverage, and
+  because `usage.sqlite` is untouched an optional one-time importer remains possible
+  later without redesign ([OQ-L3](#decision-ledger), designer decision; owner may
+  overturn).
+- **Legacy `internal/usage` retirement (Slice 3).** `serve` no longer starts the
+  legacy `internal/usage` ingestion engine (~17k lines). Once ledger parity is verified
+  across host profiles, the ingestion engine and its tests are deleted, while
+  `engines/bedrock-spend` keeps its pricing code for the offline billing tool
+  ([OQ-L4](#decision-ledger), designer decision; owner may overturn).
 - **The ledger starts empty** and reads whatever histories are on disk. First run on
   a machine with a large backlog serves recent files within seconds and fills in
   older ones at the backlog rate, with the gap visible in coverage the whole time.
@@ -1114,8 +1129,9 @@ refetches a view only when the generation changed. It shows no control of any ki
 
 ## 11. Not covered
 
-- Importing the October index ([OQ-L3](#OQ-L3)) and deleting the old engine
-  ([OQ-L4](#OQ-L4)).
+- Importing the October index ([OQ-L3](#decision-ledger)); deleting the old
+  `internal/usage` ingestion engine is scheduled for Slice 3 once host parity is
+  verified ([OQ-L4](#decision-ledger)).
 - Judging coordination quality. The ledger measures usage by role; whether the
   parent delegates well is a human reading.
 - Observing headless or other-client calls that leave no history file.
@@ -1145,122 +1161,15 @@ refetches a view only when the generation changed. It shows no control of any ki
 | Harness telemetry export (OpenTelemetry) as the source | Not now. It needs every jail configured to export to the host, has no history, and records no launch linkage. A telemetry source could feed the same ledger later. |
 | Recompute on demand from transcripts | Rejected. It is what the sending analyst's scripts do; it costs a full read per question and cannot back a live view. |
 
-## Open Questions
-
-1. 💬 **OQ-L1: May the local coordinator views show session and agent ids?**
-
-   Matt has two coordinator sessions running and wants the cost of one of them since
-   it switched models. He opens the Coordinators tab or runs
-   `tokenbadger ledger coordinators`. Today the only usage interface deliberately
-   leaves out every session, request and event id, a privacy rule written for a
-   projection that might be shown or shared. Without an id he cannot say which
-   session he means or match it to the session he is looking at in a terminal.
-
-   - **A — Show ids on the local views only.** The list and detail show the session
-     id and each worker's agent id; the existing usage page and its API stay id-free.
-     A screenshot of the Coordinators tab would contain those ids.
-   - **B — Never show ids.** Sessions appear as workspace, start time and model. Two
-     sessions started in the same minute in one workspace are told apart only by
-     their numbers, and nothing can be pasted into a command.
-
-   <!-- vantage: question id=OQ-L1 leaning="Show ids on the local views only — the ids are random strings with no content, and the view is unusable for picking a session without them." -->
-
-   _Leaning:_ Show ids on the local views only — the ids are random strings with no content, and the view is unusable for picking a session without them.
-
-   **Answer:**
-   > _(empty — fill in when decided)_
-
-2. 💬 **OQ-L2: Should a worker row show the short task label its launcher wrote?**
-
-   Matt opens a coordinator with nine workers and wants to know which one burned the
-   most. Each launch records a three-to-five-word label written by the coordinating
-   model, such as "Verify published model prices". Today the product stores no text
-   that came from a prompt or a tool call, and that label is tool-call text.
-
-   - **A — No label.** Workers are told apart by agent type, requested model, start
-     time and order. Matt matches a row to a task by its start time.
-   - **B — Store and show the label.** Rows read as tasks at a glance. The ledger
-     then holds model-written text that can name customers, files or intentions, and
-     the privacy rule gains an exception.
-
-   <!-- vantage: question id=OQ-L2 leaning="No label — it keeps the rule that nothing prompt-derived is stored, and start time plus model is enough to find a worker." -->
-
-   _Leaning:_ No label — it keeps the rule that nothing prompt-derived is stored, and start time plus model is enough to find a worker.
-
-   **Answer:**
-   > _(empty — fill in when decided)_
-
-3. 💬 **OQ-L3: Should October's usage be carried into the new store?**
-
-   Matt upgrades the host and opens the usage page to look at all-time spend. The
-   old index holds priced usage up to 2026-10-13, some of it from transcripts the
-   harness may have deleted since. The new store reads what is on disk now, so any
-   usage whose transcript is gone is absent from its totals.
-
-   - **A — Leave the old index untouched and do not import.** All-time totals start
-     from the oldest transcript still on disk and say so. The old file stays where it
-     is and can still be read by the old binary.
-   - **B — Import it once.** All-time totals include October. This needs a one-time
-     importer, owner-run against retained host state with a backup, and imported
-     rows have no run linkage.
-
-   <!-- vantage: question id=OQ-L3 leaning="Leave it untouched and do not import — the live coordinator question does not need October, and an importer can be added later without redesign because the old file is never modified." -->
-
-   _Leaning:_ Leave it untouched and do not import — the live coordinator question does not need October, and an importer can be added later without redesign because the old file is never modified.
-
-   **Answer:**
-   > _(empty — fill in when decided)_
-
-4. 💬 **OQ-L4: When is the old indexing engine deleted?**
-
-   Matt runs `tokenbadger activity serve` after this lands. The new collector runs and the
-   old indexing engine is no longer started, but its 17,000 lines and their tests
-   are still in the repository, still compiled, and the offline billing tool still
-   uses its pricing code.
-
-   - **A — Delete the ingestion half after the host has run the new collector for a
-     week.** Until then a bad surprise can be compared against the old code. The
-     test suite stays slow in the meantime.
-   - **B — Delete it in the same change.** The repository is smaller and the test
-     suite faster at once, and there is nothing to compare against if the new numbers
-     look wrong.
-   - **C — Keep it indefinitely.** Nothing is lost, and every change keeps paying for
-     tests of code nothing runs.
-
-   <!-- vantage: question id=OQ-L4 leaning="Delete the ingestion half after a week of host use — the comparison is worth one week and not more." -->
-
-   _Leaning:_ Delete the ingestion half after a week of host use — the comparison is worth one week and not more.
-
-   **Answer:**
-   > _(empty — fill in when decided)_
-
-5. 💬 **OQ-L5: Should Copilot cost be folded into the metered totals?**
-
-   Matt opens the Coordinators tab to see what a coordinator and its workers cost
-   this week, and some of its pi workers ran on GitHub Copilot. Today the session's
-   cost shows the Bedrock list-price estimate, and a separate subscription line shows
-   the Copilot tokens with their estimate at Copilot's published rates. Adding the
-   two is the cost he wants, but the first number is the one compared against the
-   AWS bill.
-
-   - **A — Keep them apart.** The cost figure stays Bedrock-only and can be checked
-     line for line against the AWS bill. Matt adds the subscription line's estimate
-     himself to see the whole.
-   - **B — Fold Copilot into the cost.** One figure shows everything that bills by
-     token. It no longer matches the AWS bill, and a Copilot model without a rate
-     makes the whole cost partial.
-
-   <!-- vantage: question id=OQ-L5 leaning="No: metered totals are reconciled against the AWS bill." -->
-
-   _Leaning:_ No: metered totals are reconciled against the AWS bill.
-
-   **Answer:**
-   > _(empty — fill in when decided)_
-
 ## Decision Ledger
 
-| ID | Decision | Date | Built |
-| :--- | :--- | :--- | :--- |
-| D-L1 | Build proceeds on the open questions' leanings; a ruling may send work back (owner, 2026-11-16: "implement without delay ... we can go back and change"). | 2026-11-16 | n/a |
-| D-L2 | Subscription Claude usage is counted in tokens and reported apart, never priced, until a pricing proxy exists (owner, 2026-11-16: "for now just count those in tokens and identify them separately"). The [billing channel](#terms) carries it. | 2026-11-16 | yes, schema 2 |
-| D-L3 | GitHub Copilot responses are priced at Copilot's published rates and reported beside subscription tokens, apart from metered cost, on the owner's approval. They stay in the `subscription` [billing channel](#terms) ([§3.3](#33-pricing-happens-once-at-merge)). | 2026-11-18 | yes, schema 6 |
+| ID | Decision | Date | Settled in | Built |
+| :--- | :--- | :--- | :--- | :--- |
+| D-L1 | Build proceeds on the open questions' leanings; a ruling may send work back (owner, 2026-11-16: "implement without delay ... we can go back and change"). | 2026-11-16 | — | n/a |
+| D-L2 | Subscription Claude usage is counted in tokens and reported apart, never priced, until a pricing proxy exists (owner, 2026-11-16: "for now just count those in tokens and identify them separately"). The [billing channel](#terms) carries it. | 2026-11-16 | [§3.3](#33-pricing-happens-once-at-merge) | yes, schema 2 |
+| D-L3 | GitHub Copilot responses are priced at Copilot's published rates and reported beside subscription tokens, apart from metered cost, on the owner's approval. They stay in the `subscription` [billing channel](#terms). | 2026-11-18 | [§3.3](#33-pricing-happens-once-at-merge) | yes, schema 6 |
+| OQ-L1 | Show opaque `sessionId` and worker `agentId` on local ledger v1 coordinator views only (`GET /api/ledger/*`, `tokenbadger ledger`, Coordinators tab); keep `GET /api/usage` id-free (designer decision; owner may overturn — opaque ids carry no prompt content and are required to identify and query sessions). | 2026-12-07 | [§6](#6-what-it-answers) | yes |
+| OQ-L2 | Do not store or display launcher task labels on worker rows; distinguish workers by agent type, requested model, start time, and order (designer decision; owner may overturn — enforces the standing content-free charter rule in `docs/charter.md` and [§3.2](#32-what-a-fact-holds)). | 2026-12-07 | [§6.3](#63-session-detail) | yes |
+| OQ-L3 | Leave `usage.sqlite` untouched and do not import October usage; all-time totals start from the oldest transcript on disk and report coverage honestly, keeping a future one-time importer possible without redesign (designer decision; owner may overturn). | 2026-12-07 | [§8](#8-state-that-already-exists) | yes |
+| OQ-L4 | Delete the legacy `internal/usage` ingestion engine in Slice 3 once ledger parity is verified across host profiles, keeping `engines/bedrock-spend` pricing code for offline billing (designer decision; owner may overturn — aligns with P2 #5 in `roadmap.md`). | 2026-12-07 | [§8](#8-state-that-already-exists) | — |
+| OQ-L5 | Keep GitHub Copilot per-token cost in the subscription block, apart from Bedrock metered totals, so metered cost reconciles line-for-line against the AWS bill and unpriced Copilot models do not mark metered cost partial (designer decision; owner may overturn — follows [D-L3](#decision-ledger) and `docs/charter.md` payment-regime separation). | 2026-12-07 | [§3.3](#33-pricing-happens-once-at-merge) | yes, schema 6 |

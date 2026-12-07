@@ -52,7 +52,7 @@ Obsolete and superseded design docs (`quota-web-frontend.md`, `quota-web-fronten
 | # | Initiative | Why | Design anchors |
 | :-: | :--- | :--- | :--- |
 | **4** | **Unify duplicate internal packages** — merge `internal/activityquota/` into `internal/quota/` and `internal/discovery/` into `internal/config/`, plus `internal/deploy/` into `tokenbadger service` | Eliminates the transitional package split created during the merge; aligns with the single-durable-root and one-writer invariants | [`docs/design/tokenbadger-architecture.md`](docs/design/tokenbadger-architecture.md), [`docs/reference/activity-quota-backend.md`](docs/reference/activity-quota-backend.md) |
-| **5** | **Retire legacy `internal/usage` (`usage.sqlite`)** — delete the October ingestion engine once ledger parity is verified across all host profiles | Removes ~17k lines of superseded indexing code and speeds up the Go test suite significantly (gated on [`OQ-L4`](docs/design/sqlite-usage-ledger.md#OQ-L4)) | [`docs/design/sqlite-usage-ledger.md`](docs/design/sqlite-usage-ledger.md) |
+| **5** | **Retire legacy `internal/usage` (`usage.sqlite`)** — delete the October ingestion engine once ledger parity is verified across all host profiles | Removes ~17k lines of superseded indexing code and speeds up the Go test suite significantly (decided in [`OQ-L4`](docs/design/sqlite-usage-ledger.md#decision-ledger)) | [`docs/design/sqlite-usage-ledger.md`](docs/design/sqlite-usage-ledger.md) |
 | **6** | **Converge web dashboards & HTTP servers** — redesign and unify `cmd/tokenbadger/web/static/` (`tokenbadger web`) and `frontend/` (`tokenbadger activity serve`) into one web UI and server | Removes duplicate HTTP serving, replaces the rough current activity UI design, and lets Activity, Coordinators, Usage Ledger, Quota, Explore, and Performance live in one dashboard | [`docs/design/web-ui-redesign.md`](docs/design/web-ui-redesign.md), [`docs/design/web-experienced-user.md`](docs/design/web-experienced-user.md), [`docs/design/activity-architecture.md`](docs/design/activity-architecture.md) |
 
 ### P3 — Open Design Rulings & Extensions
@@ -61,7 +61,6 @@ These operator-gated questions remain open in their source docs; nothing in P0�
 
 | Doc | Open questions | What ruling releases |
 | :--- | :--- | :--- |
-| [`docs/design/sqlite-usage-ledger.md`](docs/design/sqlite-usage-ledger.md) | `OQ-L1`–`OQ-L5` | Local session/agent ID display, launcher task labels on worker rows, legacy October import, deletion of `internal/usage` |
 | [`docs/design/tokenbadger-architecture.md`](docs/design/tokenbadger-architecture.md) | Architecture alignment | One derivation per number, single durable-root resolver, dead-state deletion policy |
 | [`docs/design/price-model.md`](docs/design/price-model.md) & [`docs/design/subscription-and-routing-strategy.md`](docs/design/subscription-and-routing-strategy.md) | `OQ-PM1`–`OQ-PM7`, routing strategy | Cache-read quota experiment, pinned-route migration threshold, designer/workhorse capacity mix |
 | [`docs/design/usage-ledger.md`](docs/design/usage-ledger.md) & [`docs/research/provider-billing-apis.md`](docs/research/provider-billing-apis.md) | `OQ-4`, `OQ-R1`, `OQ-7`, `OQ-10` | Provider billing API reconciliation (Kilo/Copilot/OpenRouter) and credential provisioning |

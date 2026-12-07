@@ -27,7 +27,7 @@ establish agent liveness.
 
 The code that produces this shape is the ledger projection, in
 `internal/ledger/project`; its design is in
-[usage ledger section 6.6](../design/usage-ledger.md#66-the-public-usage-projection).
+[usage ledger section 6.6](../design/sqlite-usage-ledger.md#66-the-public-usage-projection).
 
 ## What is counted
 
@@ -75,7 +75,7 @@ Each window contains `start`, `end`, optional `date`, `observed`, `pricing`,
 ### Billing channels
 
 A *billing channel* (a term coined in the
-[usage ledger design](../design/usage-ledger.md#terms)) says how a response is paid
+[usage ledger design](../design/sqlite-usage-ledger.md#terms)) says how a response is paid
 for, as far as its record shows. `metered` responses are priced at Bedrock list
 rates. `subscription` responses are responses the harness recorded as going to a
 provider other than Bedrock: Claude Code responses with no Bedrock evidence, usually
@@ -146,7 +146,7 @@ and unpriced response counts, and allowlisted reason counts.
 
 A response with no recorded route is priced at the `global` route and counted under
 `ledger-route-assumed`; the price may be off if the real route costs differently
-(see [design section 3.3](../design/usage-ledger.md#33-pricing-happens-once-at-merge)).
+(see [design section 3.3](../design/sqlite-usage-ledger.md#33-pricing-happens-once-at-merge)).
 
 Group labels:
 
