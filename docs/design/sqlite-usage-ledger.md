@@ -3,7 +3,7 @@ title: "Usage as a ledger: every source file current on its own, every answer a 
 date: 2026-12-07
 status: accepted
 stage: DECIDED
-next: "Execute Slice 3 (delete legacy internal/usage ingestion engine) once ledger parity is verified across host profiles, then graduate to docs/reference/"
+next: "Execute Slice 3 per sqlite-usage-ledger-plan.md (delete legacy internal/usage ingestion engine) once ledger parity is verified across host profiles, then graduate to docs/reference/"
 depends-on: []
 tags: [design, usage, ledger, coordinators]
 summary: "Replace all-or-nothing usage indexing with a per-file tailing collector, a response-level fact table and incrementally maintained rollups, and add session-tree analysis of coordinators and their workers."
@@ -54,7 +54,9 @@ that makes re-reading harmless. Everything else falls out of it.
 
 **Needs your ruling:** None.
 
-**Reads with:** [`usage-v1.md`](../reference/usage-v1.md) (the public projection this
+**Reads with:** [`sqlite-usage-ledger-plan.md`](sqlite-usage-ledger-plan.md) (Slice 3
+retirement plan for the legacy `internal/usage` ingestion engine),
+[`usage-v1.md`](../reference/usage-v1.md) (the public projection this
 must keep serving), [`ledger-v1.md`](../reference/ledger-v1.md) (the HTTP and CLI
 interface as built), [`usage-ledger.md`](usage-ledger.md) (the multi-store post-hoc
 usage ledger vocabulary and reconciliation design), and
