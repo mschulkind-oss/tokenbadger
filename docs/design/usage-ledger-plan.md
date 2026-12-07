@@ -107,16 +107,16 @@ Scope:
 - **Criteria:**
   - **c1:** `docs/design/usage-ledger.md` is updated to `stage: BUILT` with `OQ-4` and `OQ-6` marked `yes` in the Decision Ledger and Status updated to reflect shipped `internal/reconcile`, `reconciliation_findings`, `fact_price_history`, and multi-machine `ledger export`/`merge`.
   - **c2:** `roadmap.md` reflects P1 #3 (`ledger export`/`merge`) status accurately.
-  - **c3:** `just check-doc-anchors` and `just check-ci` pass.
+  - **c3:** `just check-ci` passes, and `python3 scripts/check-doc-anchors.py` reports zero failures for `docs/design/usage-ledger.md`, `docs/design/usage-ledger-plan.md`, and `roadmap.md` (pre-existing anchor failures in unrelated docs are out of scope for this task).
 
 Scope:
 - Update `docs/design/usage-ledger.md` frontmatter (`stage: BUILT`, updated `next:` pointing to graduation to `docs/reference/`), Status paragraph, and Decision Ledger rows `OQ-4` and `OQ-6`.
 - Update `roadmap.md` to record shipped multi-machine ledger export/merge where appropriate.
-- Run `just check-doc-anchors` and `just check-ci`.
+- Run `just check-ci` and verify `python3 scripts/check-doc-anchors.py` reports zero failures for `docs/design/usage-ledger.md`, `docs/design/usage-ledger-plan.md`, and `roadmap.md` (do not block on or edit unrelated docs with pre-existing anchor drift).
 
 ## Verification
 
 - `go test -timeout 60s ./internal/reconcile/...`
 - `go test -timeout 120s ./internal/ledger/... ./internal/report/... ./internal/activitycli/...`
-- `just check-doc-anchors`
+- `python3 scripts/check-doc-anchors.py` reports zero failures for `docs/design/usage-ledger.md`, `docs/design/usage-ledger-plan.md`, and `roadmap.md`
 - `just check-ci` (at landing / Task `s4`)
