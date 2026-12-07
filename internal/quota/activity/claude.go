@@ -18,7 +18,10 @@ import (
 	"time"
 )
 
-const claudeEndpoint = "https://api.anthropic.com/api/oauth/usage"
+// ClaudeEndpoint is the official Anthropic OAuth usage endpoint.
+const ClaudeEndpoint = "https://api.anthropic.com/api/oauth/usage"
+
+const claudeEndpoint = ClaudeEndpoint
 const maxProviderBody = 64 << 10
 const maxWindows = 64
 const maxIgnoredKeys = 32
@@ -60,9 +63,53 @@ func newClaudeClient(timeout time.Duration) *http.Client {
 	return &http.Client{Transport: tr, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 func doClaude(ctx context.Context, token string, now time.Time, client httpDoer) (providerResponse, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, claudeEndpoint, nil)
+	resp, _, err := doClaudeEndpoint(ctx, claudeEndpoint, token, now, client)
+	return resp, err
+}
+
+// ClaudeUsageResponse is the parsed result of polling the Claude OAuth usage endpoint.
+type ClaudeUsageResponse struct {
+	Status     int
+	RetryAfter *float64
+	Windows    []Window
+	Extra      *ExtraUsage
+	RawBody    []byte
+}
+
+// FetchClaudeUsage polls endpoint (defaulting to ClaudeEndpoint when empty)
+// using client, enforces the 64 KiB 2xx body cap without reading non-2xx
+// error bodies, and parses all quota windows.
+func FetchClaudeUsage(ctx context.Context, endpoint, token string, now time.Time, client *http.Client) (ClaudeUsageResponse, error) {
+	if endpoint == "" {
+		endpoint = ClaudeEndpoint
+	}
+	if client == nil {
+		client = newClaudeClient(10 * time.Second)
+		defer client.CloseIdleConnections()
+	}
+	pr, raw, err := doClaudeEndpoint(ctx, endpoint, token, now, client)
+	return ClaudeUsageResponse{
+		Status:     pr.status,
+		RetryAfter: pr.retryAfter,
+		Windows:    pr.result.windows,
+		Extra:      pr.result.extra,
+		RawBody:    raw,
+	}, err
+}
+
+// ParseClaudeUsage parses a raw Claude OAuth usage JSON payload into quota windows.
+func ParseClaudeUsage(data []byte) ([]Window, *ExtraUsage, error) {
+	res, err := parseClaude(data)
 	if err != nil {
-		return providerResponse{}, err
+		return nil, nil, err
+	}
+	return res.windows, res.extra, nil
+}
+
+func doClaudeEndpoint(ctx context.Context, endpoint, token string, now time.Time, client httpDoer) (providerResponse, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return providerResponse{}, nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("anthropic-beta", "oauth-2025-04-20")
@@ -70,23 +117,23 @@ func doClaude(ctx context.Context, token string, now time.Time, client httpDoer)
 	req.Header.Set("User-Agent", "tokenbadger-quota/1")
 	resp, err := client.Do(req)
 	if err != nil {
-		return providerResponse{}, err
+		return providerResponse{}, nil, err
 	}
 	defer resp.Body.Close()
 	out := providerResponse{status: resp.StatusCode, retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), now)}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return out, nil
+		return out, nil, nil
 	} // Never consume provider error bodies.
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxProviderBody+1))
 	if err != nil || len(data) > maxProviderBody {
-		return out, errInvalidProviderResponse
+		return out, nil, errInvalidProviderResponse
 	}
 	result, err := parseClaude(data)
 	if err != nil {
-		return out, errInvalidProviderResponse
+		return out, nil, errInvalidProviderResponse
 	}
 	out.result = result
-	return out, nil
+	return out, data, nil
 }
 
 func parseRetryAfter(value string, now time.Time) *float64 {

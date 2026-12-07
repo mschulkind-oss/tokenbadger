@@ -1,0 +1,594 @@
+package quota
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/mschulkind-oss/tokenbadger/internal/quota/activity"
+)
+
+func TestNativeProber_AnthropicClaude_EnvAndWindows(t *testing.T) {
+	var gotAuth, gotBeta string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotBeta = r.Header.Get("anthropic-beta")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"five_hour": {"utilization": 18.5, "resets_at": "2026-12-07T22:00:00Z"},
+			"seven_day": {"utilization": 64.0, "resets_at": "2026-12-10T00:00:00Z"},
+			"seven_day_sonnet": {"utilization": 22.0, "resets_at": "2026-12-10T00:00:00Z"},
+			"seven_day_opus": {"utilization": 91.0, "resets_at": "2026-12-10T00:00:00Z"}
+		}`))
+	}))
+	defer srv.Close()
+
+	p := NewNativeProber(nil)
+	p.AnthropicUsageURL = srv.URL
+	p.envLookup = func(k string) string {
+		if k == "ANTHROPIC_OAUTH_TOKEN" {
+			return "tok-anthropic-123"
+		}
+		return ""
+	}
+
+	snap, err := p.Probe(context.Background(), &Plan{ID: "anthropic-claude", Vendor: "anthropic"})
+	if err != nil {
+		t.Fatalf("Probe(anthropic-claude): %v", err)
+	}
+	if gotAuth != "Bearer tok-anthropic-123" {
+		t.Errorf("Authorization = %q, want Bearer tok-anthropic-123", gotAuth)
+	}
+	if gotBeta != "oauth-2025-04-20" {
+		t.Errorf("anthropic-beta = %q, want oauth-2025-04-20", gotBeta)
+	}
+	if snap.Source != "native:anthropic" {
+		t.Errorf("Source = %q, want native:anthropic", snap.Source)
+	}
+	if len(snap.Windows) != 4 {
+		t.Fatalf("len(Windows) = %d, want 4: %+v", len(snap.Windows), snap.Windows)
+	}
+	// Headline should match 300m Session (5h).
+	if snap.UsedPercent != 18.5 || snap.WindowMinutes != 300 || snap.HeadlineWindowLabel != "Session (5h)" {
+		t.Errorf("headline = %v%%/%dm/%q, want 18.5%%/300m/Session (5h)", snap.UsedPercent, snap.WindowMinutes, snap.HeadlineWindowLabel)
+	}
+	if snap.ResetsAt == nil || snap.ResetsAt.Format(time.RFC3339) != "2026-12-07T22:00:00Z" {
+		t.Errorf("ResetsAt = %v, want 2026-12-07T22:00:00Z", snap.ResetsAt)
+	}
+	// Binding window should be seven_day_opus (91.0%).
+	if snap.BindingWindow == nil || snap.BindingWindow.UsedPercent != 91.0 || snap.BindingWindow.WindowMinutes != 10080 {
+		t.Errorf("BindingWindow = %+v, want 91.0%%/10080m", snap.BindingWindow)
+	}
+}
+
+func TestNativeProber_AnthropicClaude_ReadOnlyCredentialsFallback(t *testing.T) {
+	home := t.TempDir()
+	claudeDir := filepath.Join(home, ".claude")
+	if err := os.MkdirAll(claudeDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	credPath := filepath.Join(claudeDir, ".credentials.json")
+	if err := os.WriteFile(credPath, []byte(`{"claudeAiOauth":{"accessToken":"ro-file-tok-abc","expiresAt":4102444800}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		_, _ = w.Write([]byte(`{"five_hour":{"utilization":12.0,"resets_at":"2026-12-07T22:00:00Z"}}`))
+	}))
+	defer srv.Close()
+
+	p := NewNativeProber(nil)
+	p.AnthropicUsageURL = srv.URL
+	p.envLookup = func(string) string { return "" }
+	p.claudeOpts = activity.Options{HomeDir: home, ClaudeConfigDir: claudeDir}
+
+	snap, err := p.Probe(context.Background(), &Plan{ID: "anthropic-claude", Vendor: "anthropic"})
+	if err != nil {
+		t.Fatalf("Probe(anthropic-claude fallback): %v", err)
+	}
+	if gotAuth != "Bearer ro-file-tok-abc" {
+		t.Errorf("Authorization = %q, want Bearer ro-file-tok-abc", gotAuth)
+	}
+	if snap.Source != "native:anthropic" || snap.UsedPercent != 12.0 {
+		t.Errorf("snap = %+v, want source=native:anthropic used=12.0", snap)
+	}
+}
+
+func TestNativeProber_OpenRouter(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/credits":
+			_, _ = w.Write([]byte(`{"data":{"total_credits":100.0,"total_usage":25.5}}`))
+		case "/api/v1/key":
+			_, _ = w.Write([]byte(`{"data":{"usage":25.5,"limit":100.0,"limit_remaining":74.5}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	p := NewNativeProber(nil)
+	p.OpenRouterBaseURL = srv.URL
+	p.envLookup = func(k string) string {
+		if k == "OPENROUTER_API_KEY" {
+			return "or-key-123"
+		}
+		return ""
+	}
+
+	snap, err := p.Probe(context.Background(), &Plan{ID: "openrouter", Vendor: "openrouter"})
+	if err != nil {
+		t.Fatalf("Probe(openrouter): %v", err)
+	}
+	if snap.Source != "native:openrouter" {
+		t.Errorf("Source = %q, want native:openrouter", snap.Source)
+	}
+	if snap.Currency != "USD" {
+		t.Errorf("Currency = %q, want USD", snap.Currency)
+	}
+	if snap.BalanceUSD == nil || *snap.BalanceUSD != 74.5 {
+		t.Errorf("BalanceUSD = %v, want 74.5", snap.BalanceUSD)
+	}
+	if snap.UsedUSD == nil || *snap.UsedUSD != 25.5 {
+		t.Errorf("UsedUSD = %v, want 25.5", snap.UsedUSD)
+	}
+	if snap.LimitUSD == nil || *snap.LimitUSD != 100.0 {
+		t.Errorf("LimitUSD = %v, want 100.0", snap.LimitUSD)
+	}
+	if snap.UsedPercent != 25.5 {
+		t.Errorf("UsedPercent = %v, want 25.5", snap.UsedPercent)
+	}
+}
+
+func TestNativeProber_OpenRouter_UnlimitedNoPercent(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/credits":
+			http.Error(w, "forbidden", http.StatusForbidden)
+		case "/api/v1/key":
+			_, _ = w.Write([]byte(`{"data":{"usage":12.25,"limit":null,"limit_remaining":null}}`))
+		}
+	}))
+	defer srv.Close()
+
+	p := NewNativeProber(nil)
+	p.OpenRouterBaseURL = srv.URL
+	p.envLookup = func(k string) string {
+		if k == "OPENROUTER_API_KEY" {
+			return "or-key-123"
+		}
+		return ""
+	}
+
+	snap, err := p.Probe(context.Background(), &Plan{ID: "openrouter", Vendor: "openrouter"})
+	if err != nil {
+		t.Fatalf("Probe(openrouter unlimited): %v", err)
+	}
+	if snap.UsedUSD == nil || *snap.UsedUSD != 12.25 {
+		t.Errorf("UsedUSD = %v, want 12.25", snap.UsedUSD)
+	}
+	if len(snap.Windows) != 1 || !snap.Windows[0].NoPercent {
+		t.Errorf("Windows = %+v, want single NoPercent=true window", snap.Windows)
+	}
+	if snap.BindingWindow != nil {
+		t.Errorf("BindingWindow = %+v, want nil for NoPercent plan", snap.BindingWindow)
+	}
+}
+
+func TestNativeProber_DeepSeek(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/user/balance" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer ds-key-xyz" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{
+			"is_available": true,
+			"balance_infos": [
+				{"currency": "CNY", "total_balance": "10.00"},
+				{"currency": "USD", "total_balance": "42.75", "granted_balance": "0.00", "topped_up_balance": "42.75"}
+			]
+		}`))
+	}))
+	defer srv.Close()
+
+	p := NewNativeProber(nil)
+	p.DeepSeekBaseURL = srv.URL
+	p.envLookup = func(k string) string {
+		if k == "DEEPSEEK_API_KEY" {
+			return "ds-key-xyz"
+		}
+		return ""
+	}
+
+	snap, err := p.Probe(context.Background(), &Plan{ID: "deepseek", Vendor: "deepseek"})
+	if err != nil {
+		t.Fatalf("Probe(deepseek): %v", err)
+	}
+	if snap.Source != "native:deepseek" {
+		t.Errorf("Source = %q, want native:deepseek", snap.Source)
+	}
+	if snap.Currency != "USD" || snap.BalanceUSD == nil || *snap.BalanceUSD != 42.75 {
+		t.Errorf("balance = %v %q, want 42.75 USD", snap.BalanceUSD, snap.Currency)
+	}
+	if len(snap.Windows) != 1 || !snap.Windows[0].NoPercent {
+		t.Errorf("Windows = %+v, want NoPercent=true", snap.Windows)
+	}
+}
+
+func TestNativeProber_MetamuseCoder(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer mm-key-999" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{
+			"plan_type": "mimo-coder",
+			"five_hour": {"used_percent": 33.5, "resets_at": "2026-12-07T23:00:00Z"},
+			"seven_day": {"used_percent": 71.0, "resets_at": "2026-12-12T00:00:00Z"}
+		}`))
+	}))
+	defer srv.Close()
+
+	p := NewNativeProber(nil)
+	p.MetamuseUsageURL = srv.URL
+	p.envLookup = func(k string) string {
+		if k == "METAMUSE_API_KEY" {
+			return "mm-key-999"
+		}
+		return ""
+	}
+
+	snap, err := p.Probe(context.Background(), &Plan{ID: "metamuse-coder", Vendor: "metamuse"})
+	if err != nil {
+		t.Fatalf("Probe(metamuse-coder): %v", err)
+	}
+	if snap.Source != "native:metamuse" {
+		t.Errorf("Source = %q, want native:metamuse", snap.Source)
+	}
+	if snap.PlanType != "mimo-coder" {
+		t.Errorf("PlanType = %q, want mimo-coder", snap.PlanType)
+	}
+	if snap.UsedPercent != 33.5 || snap.WindowMinutes != 300 {
+		t.Errorf("headline = %v%%/%dm, want 33.5%%/300m", snap.UsedPercent, snap.WindowMinutes)
+	}
+	if snap.BindingWindow == nil || snap.BindingWindow.UsedPercent != 71.0 || snap.BindingWindow.WindowMinutes != 10080 {
+		t.Errorf("BindingWindow = %+v, want 71.0%%/10080m", snap.BindingWindow)
+	}
+}
+
+func TestNativeProber_Antigravity_JSONLFixture(t *testing.T) {
+	fixturePath := filepath.Join(t.TempDir(), "agy-statusline.jsonl")
+	lines := strings.Join([]string{
+		`{"received_at":"2026-12-07T19:00:00Z","payload":{"model":{"id":"gemini-2.5-pro"},"plan_tier":"Pro","quota":{"Gemini":{"remaining_fraction":0.80,"reset_time":"2026-12-08T00:00:00Z","reset_in_seconds":18000}}}}`,
+		`{"received_at":"2026-12-07T19:05:00Z","payload":{"model":{"id":"gemini-2.5-pro"},"plan_tier":"Pro","quota":{"Gemini":{"remaining_fraction":0.65,"reset_time":"2026-12-08T00:00:00Z","reset_in_seconds":17700},"Weekly":{"remaining_fraction":0.25,"reset_time":"2026-12-14T00:00:00Z","reset_in_seconds":604800}}}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(fixturePath, []byte(lines), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	p := NewNativeProber(nil)
+	p.envLookup = func(k string) string {
+		if k == "AGY_QUOTA_PATH" {
+			return fixturePath
+		}
+		return ""
+	}
+
+	snap, err := p.Probe(context.Background(), &Plan{ID: "antigravity", Vendor: "antigravity"})
+	if err != nil {
+		t.Fatalf("Probe(antigravity): %v", err)
+	}
+	if snap.Source != "native:antigravity" {
+		t.Errorf("Source = %q, want native:antigravity", snap.Source)
+	}
+	if snap.PlanType != "Pro" {
+		t.Errorf("PlanType = %q, want Pro", snap.PlanType)
+	}
+	if len(snap.Windows) != 2 {
+		t.Fatalf("len(Windows) = %d, want 2: %+v", len(snap.Windows), snap.Windows)
+	}
+	// Latest Gemini remaining_fraction = 0.65 -> 35% used, 300m
+	if snap.UsedPercent < 34.99 || snap.UsedPercent > 35.01 || snap.WindowMinutes != 300 {
+		t.Errorf("headline = %v%%/%dm, want ~35%%/300m", snap.UsedPercent, snap.WindowMinutes)
+	}
+	// Binding should be Weekly (remaining 0.25 -> 75% used, 10080m)
+	if snap.BindingWindow == nil || snap.BindingWindow.UsedPercent < 74.99 || snap.BindingWindow.UsedPercent > 75.01 || snap.BindingWindow.WindowMinutes != 10080 {
+		t.Errorf("BindingWindow = %+v, want ~75%%/10080m", snap.BindingWindow)
+	}
+}
+
+func TestNativeProber_OpenAICodex(t *testing.T) {
+	var gotAuth, gotAcct string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotAcct = r.Header.Get("ChatGPT-Account-Id")
+		_, _ = w.Write([]byte(`{
+			"plan_type": "pro",
+			"rate_limit": {
+				"primary_window": {"used_percent": 15.0, "limit_window_seconds": 18000, "reset_at": 1796688000},
+				"secondary_window": {"used_percent": 82.0, "limit_window_seconds": 604800, "reset_at": 1797206400}
+			},
+			"code_review_rate_limit": {
+				"primary_window": {"used_percent": 5.0, "limit_window_seconds": 604800, "reset_after_seconds": 300000}
+			},
+			"credits": {"has_credits": true, "unlimited": false, "balance": "19.50"}
+		}`))
+	}))
+	defer srv.Close()
+
+	p := NewNativeProber(nil)
+	p.OpenAICodexUsageURL = srv.URL
+	p.envLookup = func(k string) string {
+		switch k {
+		case "OPENAI_CODEX_ACCESS_TOKEN":
+			return "codex-tok-555"
+		case "OPENAI_CODEX_ACCOUNT_ID":
+			return "acct-abc"
+		}
+		return ""
+	}
+
+	snap, err := p.Probe(context.Background(), &Plan{ID: "openai-codex", Vendor: "openai"})
+	if err != nil {
+		t.Fatalf("Probe(openai-codex): %v", err)
+	}
+	if gotAuth != "Bearer codex-tok-555" || gotAcct != "acct-abc" {
+		t.Errorf("headers auth=%q acct=%q", gotAuth, gotAcct)
+	}
+	if snap.Source != "native:openai" {
+		t.Errorf("Source = %q, want native:openai", snap.Source)
+	}
+	if snap.PlanType != "pro" {
+		t.Errorf("PlanType = %q, want pro", snap.PlanType)
+	}
+	if snap.UsedPercent != 15.0 || snap.WindowMinutes != 300 {
+		t.Errorf("headline = %v%%/%dm, want 15%%/300m", snap.UsedPercent, snap.WindowMinutes)
+	}
+	if snap.BindingWindow == nil || snap.BindingWindow.UsedPercent != 82.0 || snap.BindingWindow.WindowMinutes != 10080 {
+		t.Errorf("BindingWindow = %+v, want 82%%/10080m", snap.BindingWindow)
+	}
+	if snap.BalanceUSD == nil || *snap.BalanceUSD != 19.50 || snap.Currency != "USD" {
+		t.Errorf("balance = %v %q, want 19.50 USD", snap.BalanceUSD, snap.Currency)
+	}
+}
+
+func TestNativeProber_MissingCredentialsReturnUnavailableNeverZero(t *testing.T) {
+	emptyHome := t.TempDir()
+	plans := []struct {
+		id     string
+		vendor string
+	}{
+		{"anthropic-claude", "anthropic"},
+		{"openrouter", "openrouter"},
+		{"deepseek", "deepseek"},
+		{"metamuse-coder", "metamuse"},
+		{"antigravity", "antigravity"},
+		{"openai-codex", "openai"},
+	}
+
+	for _, tc := range plans {
+		t.Run(tc.id, func(t *testing.T) {
+			p := NewNativeProber(nil)
+			p.envLookup = func(string) string { return "" }
+			p.claudeOpts = activity.Options{HomeDir: emptyHome, ClaudeConfigDir: filepath.Join(emptyHome, ".claude")}
+
+			snap, err := p.Probe(context.Background(), &Plan{ID: tc.id, Vendor: tc.vendor})
+			if snap != nil {
+				t.Fatalf("expected nil snapshot when credentials/telemetry missing, got %+v", snap)
+			}
+			if !errors.Is(err, ErrUnavailable) {
+				t.Fatalf("expected errors.Is(err, ErrUnavailable), got %v", err)
+			}
+		})
+	}
+}
+
+func TestNativeProber_ProbeAll_ConcurrentEnabledRegistryPlans(t *testing.T) {
+	var inFlight atomic.Int32
+	var maxInFlight atomic.Int32
+	recordInFlight := func() func() {
+		cur := inFlight.Add(1)
+		for {
+			prev := maxInFlight.Load()
+			if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+		return func() { inFlight.Add(-1) }
+	}
+
+	anthropicSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer recordInFlight()()
+		_, _ = w.Write([]byte(`{"five_hour":{"utilization":10.0,"resets_at":"2026-12-07T22:00:00Z"}}`))
+	}))
+	defer anthropicSrv.Close()
+
+	openrouterSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer recordInFlight()()
+		switch r.URL.Path {
+		case "/api/v1/credits":
+			_, _ = w.Write([]byte(`{"data":{"total_credits":50.0,"total_usage":5.0}}`))
+		case "/api/v1/key":
+			_, _ = w.Write([]byte(`{"data":{"usage":5.0,"limit":50.0,"limit_remaining":45.0}}`))
+		}
+	}))
+	defer openrouterSrv.Close()
+
+	deepseekSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer recordInFlight()()
+		_, _ = w.Write([]byte(`{"is_available":true,"balance_infos":[{"currency":"USD","total_balance":"11.00"}]}`))
+	}))
+	defer deepseekSrv.Close()
+
+	metamuseSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer recordInFlight()()
+		_, _ = w.Write([]byte(`{"used_percent":20.0}`))
+	}))
+	defer metamuseSrv.Close()
+
+	codexSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer recordInFlight()()
+		_, _ = w.Write([]byte(`{"rate_limit":{"primary_window":{"used_percent":30.0,"limit_window_seconds":18000}}}`))
+	}))
+	defer codexSrv.Close()
+
+	agyFixture := filepath.Join(t.TempDir(), "agy.jsonl")
+	if err := os.WriteFile(agyFixture, []byte(`{"received_at":"2026-12-07T19:00:00Z","payload":{"model":{"id":"gemini-2.5-pro"},"quota":{"Gemini":{"remaining_fraction":0.5,"reset_in_seconds":3600}}}}`+"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	reg, err := NewRegistry(filepath.Join(t.TempDir(), "quota_config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Disable one plan (deepseek) to verify ProbeAll respects Registry.EnabledPlans().
+	if err := reg.SetEnabled("deepseek", false); err != nil {
+		t.Fatal(err)
+	}
+
+	p := NewNativeProberWithRegistry(reg)
+	p.AnthropicUsageURL = anthropicSrv.URL
+	p.OpenRouterBaseURL = openrouterSrv.URL
+	p.DeepSeekBaseURL = deepseekSrv.URL
+	p.MetamuseUsageURL = metamuseSrv.URL
+	p.OpenAICodexUsageURL = codexSrv.URL
+	p.envLookup = func(k string) string {
+		switch k {
+		case "ANTHROPIC_OAUTH_TOKEN":
+			return "t1"
+		case "OPENROUTER_API_KEY":
+			return "t2"
+		case "DEEPSEEK_API_KEY":
+			return "t3"
+		case "METAMUSE_API_KEY":
+			return "t4"
+		case "AGY_QUOTA_PATH":
+			return agyFixture
+		case "OPENAI_CODEX_ACCESS_TOKEN":
+			return "t5"
+		}
+		return ""
+	}
+
+	snaps, err := p.ProbeAll(context.Background())
+	if err != nil {
+		t.Fatalf("ProbeAll: %v", err)
+	}
+	if len(snaps) != 5 {
+		t.Fatalf("len(snaps) = %d, want 5 (deepseek disabled)", len(snaps))
+	}
+	if maxInFlight.Load() < 2 {
+		t.Errorf("maxInFlight = %d, expected concurrent execution (>= 2)", maxInFlight.Load())
+	}
+
+	// Verify canonical plan-ID order and native:<vendor> source.
+	wantOrder := []struct {
+		plan   string
+		source string
+	}{
+		{"anthropic-claude", "native:anthropic"},
+		{"antigravity", "native:antigravity"},
+		{"metamuse-coder", "native:metamuse"},
+		{"openai-codex", "native:openai"},
+		{"openrouter", "native:openrouter"},
+	}
+	for i, w := range wantOrder {
+		if snaps[i].Plan != w.plan || snaps[i].Source != w.source {
+			t.Errorf("snaps[%d] = (%q, %q), want (%q, %q)", i, snaps[i].Plan, snaps[i].Source, w.plan, w.source)
+		}
+	}
+}
+
+func TestNativeProber_HTTPHygiene_NoRedirectsAndBackoff(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := hits.Add(1)
+		if n == 1 {
+			http.Redirect(w, r, "https://example.com/leak", http.StatusFound)
+			return
+		}
+		w.Header().Set("Retry-After", "120")
+		http.Error(w, "rate limited", http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+
+	now := time.Date(2026, 12, 7, 20, 0, 0, 0, time.UTC)
+	p := NewNativeProber(nil)
+	p.DeepSeekBaseURL = srv.URL
+	p.now = func() time.Time { return now }
+	p.envLookup = func(k string) string {
+		if k == "DEEPSEEK_API_KEY" {
+			return "ds-key"
+		}
+		return ""
+	}
+
+	// 1. Redirect is not followed; returns 302 failure.
+	_, err := p.Probe(context.Background(), &Plan{ID: "deepseek", Vendor: "deepseek"})
+	if err == nil {
+		t.Fatal("expected error on 302 redirect")
+	}
+
+	// Advance past initial 60s backoff -> hit 429 with Retry-After: 120.
+	now = now.Add(61 * time.Second)
+	_, err = p.Probe(context.Background(), &Plan{ID: "deepseek", Vendor: "deepseek"})
+	if err == nil {
+		t.Fatal("expected error on 429")
+	}
+
+	// Within 120s backoff window: Probe returns UnavailableError without hitting server.
+	hitsBefore := hits.Load()
+	now = now.Add(30 * time.Second)
+	_, err = p.Probe(context.Background(), &Plan{ID: "deepseek", Vendor: "deepseek"})
+	if !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("expected ErrUnavailable during backoff, got %v", err)
+	}
+	if hits.Load() != hitsBefore {
+		t.Errorf("server was hit during backoff window (%d -> %d)", hitsBefore, hits.Load())
+	}
+}
+
+func TestNewDefaultProber_IncludesNativeProber(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"is_available":true,"balance_infos":[{"currency":"USD","total_balance":"7.50"}]}`))
+	}))
+	defer srv.Close()
+
+	cp := NewDefaultProber(nil)
+	if len(cp.probers) == 0 {
+		t.Fatal("NewDefaultProber returned empty probers")
+	}
+	np, ok := cp.probers[0].(*NativeProber)
+	if !ok {
+		t.Fatalf("expected first prober in NewDefaultProber to be *NativeProber, got %T", cp.probers[0])
+	}
+	np.DeepSeekBaseURL = srv.URL
+	np.envLookup = func(k string) string {
+		if k == "DEEPSEEK_API_KEY" {
+			return "ds-key"
+		}
+		return ""
+	}
+
+	snap, err := cp.Probe(context.Background(), &Plan{ID: "deepseek", Vendor: "deepseek"})
+	if err != nil {
+		t.Fatalf("NewDefaultProber.Probe(deepseek): %v", err)
+	}
+	if snap.Source != "native:deepseek" || snap.BalanceUSD == nil || *snap.BalanceUSD != 7.50 {
+		t.Errorf("snap = %+v, want source=native:deepseek balance=7.50", snap)
+	}
+}

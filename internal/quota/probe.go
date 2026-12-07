@@ -121,13 +121,15 @@ type CompositeProber struct {
 	probers []Prober
 }
 
-// NewDefaultProber returns a CompositeProber with AIUsageBarProber as the sole
-// system probe. resolveWindow supplies each plan's effective configured window
-// in minutes for headline selection (typically Registry.WindowMinutes); nil
-// falls back to the built-in DefaultPlans windows.
+// NewDefaultProber returns a CompositeProber backed by NativeProber (primary)
+// and AIUsageBarProber (fallback until Slice 2). resolveWindow supplies each
+// plan's effective configured window in minutes for headline selection
+// (typically Registry.WindowMinutes); nil falls back to the built-in
+// DefaultPlans windows.
 func NewDefaultProber(resolveWindow WindowResolver) *CompositeProber {
 	return &CompositeProber{
 		probers: []Prober{
+			NewNativeProber(resolveWindow),
 			&AIUsageBarProber{resolveWindow: resolveWindow},
 		},
 	}
@@ -135,18 +137,21 @@ func NewDefaultProber(resolveWindow WindowResolver) *CompositeProber {
 
 // Probe attempts probing across registered backends in order.
 func (c *CompositeProber) Probe(ctx context.Context, plan *Plan) (*QuotaSnapshot, error) {
-	var errs []string
+	var errs []error
 	for _, p := range c.probers {
 		snap, err := p.Probe(ctx, plan)
 		if err == nil && snap != nil {
 			return snap, nil
 		}
 		if err != nil && !errors.Is(err, ErrUnsupportedPlan) && !errors.Is(err, ErrToolNotFound) {
-			errs = append(errs, err.Error())
+			errs = append(errs, err)
 		}
 	}
-	if len(errs) > 0 {
-		return nil, fmt.Errorf("probe failed: %s", strings.Join(errs, "; "))
+	if len(errs) == 1 {
+		return nil, errs[0]
+	}
+	if len(errs) > 1 {
+		return nil, errors.Join(errs...)
 	}
 	return nil, fmt.Errorf("no suitable probe found for plan %s", plan.ID)
 }
@@ -156,9 +161,18 @@ func (c *CompositeProber) Probe(ctx context.Context, plan *Plan) (*QuotaSnapshot
 // wrapping plain AllProbers with measured timing otherwise.
 func (c *CompositeProber) ProbeAllWithDebug(ctx context.Context) ([]*QuotaSnapshot, *BulkProbeDebug, error) {
 	var errs []string
+	var lastDbg *BulkProbeDebug
 	for _, p := range c.probers {
 		if dp, ok := p.(DetailedAllProber); ok {
-			return dp.ProbeAllWithDebug(ctx)
+			snaps, dbg, err := dp.ProbeAllWithDebug(ctx)
+			if err == nil && len(snaps) > 0 {
+				return snaps, dbg, nil
+			}
+			lastDbg = dbg
+			if err != nil && !errors.Is(err, ErrUnsupportedPlan) && !errors.Is(err, ErrToolNotFound) {
+				errs = append(errs, err.Error())
+			}
+			continue
 		}
 		if ap, ok := p.(AllProber); ok {
 			start := time.Now()
@@ -172,12 +186,14 @@ func (c *CompositeProber) ProbeAllWithDebug(ctx context.Context) ([]*QuotaSnapsh
 				return snaps, dbg, nil
 			}
 			if err != nil && !errors.Is(err, ErrUnsupportedPlan) && !errors.Is(err, ErrToolNotFound) {
-				dbg.Error = err.Error()
-				return nil, dbg, err
+				errs = append(errs, err.Error())
 			}
 		}
 	}
 	if len(errs) > 0 {
+		if lastDbg != nil {
+			return nil, lastDbg, errors.New(lastDbg.Error)
+		}
 		return nil, &BulkProbeDebug{Success: false, Error: strings.Join(errs, "; ")}, fmt.Errorf("probe all failed: %s", strings.Join(errs, "; "))
 	}
 	return nil, &BulkProbeDebug{Success: false, Error: "no suitable prober supports ProbeAll"}, errors.New("no suitable prober supports ProbeAll")

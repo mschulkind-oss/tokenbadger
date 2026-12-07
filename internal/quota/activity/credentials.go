@@ -73,6 +73,32 @@ func discover(options Options) ([]credentialSource, []Diagnostic) {
 	return candidates, diagnostics
 }
 
+// ReadClaudeCredentials discovers local Claude OAuth credentials in read-only
+// mode without ever refreshing tokens. It returns the first valid access token
+// found, or an empty string and a status reason ("credentials_missing",
+// "credentials_expired", or "credentials_invalid").
+func ReadClaudeCredentials(options Options, now time.Time) (string, string) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	home := options.HomeDir
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	sources, _ := discover(options)
+	lastStatus := "credentials_missing"
+	for _, src := range sources {
+		tok, status := readCredential(src, home, options.WorkspaceRoots, now)
+		if status == "ok" && tok != "" {
+			return tok, "ok"
+		}
+		if status != "credentials_missing" {
+			lastStatus = status
+		}
+	}
+	return "", lastStatus
+}
+
 func readCredential(src credentialSource, home string, roots []string, now time.Time) (string, string) {
 	resolved, err := filepath.EvalSymlinks(src.path)
 	if err != nil {

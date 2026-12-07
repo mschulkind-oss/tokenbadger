@@ -1,0 +1,1297 @@
+package quota
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mschulkind-oss/tokenbadger/internal/agy"
+	"github.com/mschulkind-oss/tokenbadger/internal/quota/activity"
+)
+
+const (
+	nativePerVendorTimeout = 10 * time.Second
+	nativeProbeAllTimeout  = 15 * time.Second
+	nativeMaxBodyBytes     = 64 << 10
+	nativeMaxConcurrency   = 6
+	nativeBaseBackoff      = 60 * time.Second
+	nativeMaxBackoff       = 900 * time.Second
+)
+
+// ErrUnavailable indicates a native vendor collector cannot probe because
+// credentials or local telemetry are missing or unconfigured.
+var ErrUnavailable = errors.New("quota source unavailable")
+
+// UnavailableError is a structured error returned when a native vendor
+// collector has no credentials or local telemetry.
+type UnavailableError struct {
+	PlanID string
+	Vendor string
+	Reason string
+}
+
+func (e *UnavailableError) Error() string {
+	return fmt.Sprintf("plan %s (vendor %s) unavailable: %s", e.PlanID, e.Vendor, e.Reason)
+}
+
+func (e *UnavailableError) Is(target error) bool {
+	return target == ErrUnavailable
+}
+
+type vendorBackoff struct {
+	nextAttemptAt  time.Time
+	currentBackoff time.Duration
+	lastReason     string
+	lastWas429     bool
+	consecutive2xx int
+}
+
+// NativeProber probes all 6 tracked LLM quota vendors directly from host
+// credentials (process environment, plus read-only Claude OAuth discovery)
+// and local Antigravity telemetry without invoking ai-usagebar.
+type NativeProber struct {
+	resolveWindow WindowResolver
+	registry      *Registry
+	client        *http.Client
+	envLookup     func(string) string
+	metaResolver  *MetaAuthResolver
+	claudeOpts    activity.Options
+	now           func() time.Time
+
+	// Optional endpoint/path overrides for testing.
+	AnthropicUsageURL   string
+	OpenRouterBaseURL   string
+	DeepSeekBaseURL     string
+	MetamuseUsageURL    string
+	OpenAICodexUsageURL string
+	AgyQuotaPath        string
+
+	DisableBackoff bool
+
+	mu      sync.Mutex
+	backoff map[string]*vendorBackoff
+}
+
+// NewNativeProber constructs a NativeProber with bounded HTTP hygiene (no
+// redirects, 10s per-vendor timeout, TLS 1.2+) and read-only env credential lookup.
+func NewNativeProber(resolveWindow WindowResolver) *NativeProber {
+	return &NativeProber{
+		resolveWindow: resolveWindow,
+		client:        newNativeHTTPClient(nativePerVendorTimeout),
+		envLookup:     os.Getenv,
+		now:           time.Now,
+		backoff:       make(map[string]*vendorBackoff),
+	}
+}
+
+// NewNativeProberWithRegistry constructs a NativeProber bound to a Registry so
+// ProbeAll probes only Registry.EnabledPlans().
+func NewNativeProberWithRegistry(reg *Registry) *NativeProber {
+	var rw WindowResolver
+	if reg != nil {
+		rw = reg.WindowMinutes
+	}
+	p := NewNativeProber(rw)
+	p.registry = reg
+	return p
+}
+
+func newNativeHTTPClient(timeout time.Duration) *http.Client {
+	tr := &http.Transport{
+		Proxy: nil,
+		DialContext: (&net.Dialer{
+			Timeout:   timeout,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12},
+		ForceAttemptHTTP2: true,
+	}
+	return &http.Client{
+		Transport: tr,
+		Timeout:   timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+func (n *NativeProber) getenv(key string) string {
+	if n.envLookup != nil {
+		return n.envLookup(key)
+	}
+	return os.Getenv(key)
+}
+
+func (n *NativeProber) currentTime() time.Time {
+	if n.now != nil {
+		return n.now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (n *NativeProber) httpClient() *http.Client {
+	if n.client != nil {
+		return n.client
+	}
+	return newNativeHTTPClient(nativePerVendorTimeout)
+}
+
+func (n *NativeProber) metaAuthResolver() *MetaAuthResolver {
+	if n.metaResolver != nil {
+		return n.metaResolver
+	}
+	r := NewDefaultMetaAuthResolver()
+	if n.envLookup != nil {
+		r.EnvLookup = n.envLookup
+	}
+	return r
+}
+
+// ResetBackoff clears all in-memory per-vendor backoff state.
+func (n *NativeProber) ResetBackoff() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.backoff = make(map[string]*vendorBackoff)
+}
+
+func (n *NativeProber) checkBackoff(vendor string, now time.Time) (time.Time, string, bool) {
+	if n.DisableBackoff {
+		return time.Time{}, "", false
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	b := n.backoff[vendor]
+	if b == nil || !now.Before(b.nextAttemptAt) {
+		return time.Time{}, "", false
+	}
+	return b.nextAttemptAt, b.lastReason, true
+}
+
+func (n *NativeProber) recordSuccess(vendor string) {
+	if n.DisableBackoff {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	b := n.backoff[vendor]
+	if b == nil {
+		return
+	}
+	if b.lastWas429 {
+		b.consecutive2xx++
+		if b.consecutive2xx >= 3 {
+			b.currentBackoff /= 2
+			b.consecutive2xx = 0
+			if b.currentBackoff < nativeBaseBackoff {
+				delete(n.backoff, vendor)
+				return
+			}
+		}
+		return
+	}
+	delete(n.backoff, vendor)
+}
+
+func (n *NativeProber) recordMissingCredentials(vendor string, now time.Time, reason string) {
+	if n.DisableBackoff {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.backoff[vendor] = &vendorBackoff{
+		nextAttemptAt:  now.Add(nativeMaxBackoff),
+		currentBackoff: nativeMaxBackoff,
+		lastReason:     reason,
+	}
+}
+
+func (n *NativeProber) recordFailure(vendor string, now time.Time, status int, retryAfter *float64, reason string) {
+	if n.DisableBackoff {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	b := n.backoff[vendor]
+	if b == nil {
+		b = &vendorBackoff{}
+		n.backoff[vendor] = b
+	}
+	next := b.currentBackoff * 2
+	if next < nativeBaseBackoff {
+		next = nativeBaseBackoff
+	}
+	if next > nativeMaxBackoff {
+		next = nativeMaxBackoff
+	}
+	if retryAfter != nil && *retryAfter > 0 {
+		ra := time.Duration(*retryAfter * float64(time.Second))
+		if ra > next {
+			next = ra
+		}
+		if next > nativeMaxBackoff {
+			next = nativeMaxBackoff
+		}
+	}
+	b.currentBackoff = next
+	b.nextAttemptAt = now.Add(next)
+	b.lastReason = reason
+	b.lastWas429 = status == http.StatusTooManyRequests
+	b.consecutive2xx = 0
+}
+
+// ProbeAll probes all enabled plans in Registry (or DefaultPlans if no Registry
+// is attached) concurrently with bounded concurrency (maxConcurrency = 6) and
+// returns snapshots in canonical plan-ID order.
+func (n *NativeProber) ProbeAll(ctx context.Context) ([]*QuotaSnapshot, error) {
+	plans := n.enabledPlans()
+	if len(plans) == 0 {
+		return nil, &UnavailableError{Reason: "no enabled plans"}
+	}
+
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, nativeProbeAllTimeout)
+		defer cancel()
+	}
+
+	type outcome struct {
+		snap *QuotaSnapshot
+		err  error
+	}
+	results := make([]outcome, len(plans))
+	sem := make(chan struct{}, nativeMaxConcurrency)
+	var wg sync.WaitGroup
+
+	for i, p := range plans {
+		wg.Add(1)
+		go func(idx int, plan *Plan) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				results[idx] = outcome{err: ctx.Err()}
+				return
+			}
+			snap, err := n.Probe(ctx, plan)
+			results[idx] = outcome{snap: snap, err: err}
+		}(i, p)
+	}
+	wg.Wait()
+
+	var snaps []*QuotaSnapshot
+	var errs []error
+	for _, r := range results {
+		if r.err == nil && r.snap != nil {
+			snaps = append(snaps, r.snap)
+		} else if r.err != nil {
+			errs = append(errs, r.err)
+		}
+	}
+	if len(snaps) > 0 {
+		return snaps, nil
+	}
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+	return nil, &UnavailableError{Reason: "all enabled plans returned empty"}
+}
+
+func (n *NativeProber) enabledPlans() []*Plan {
+	if n.registry != nil {
+		return n.registry.EnabledPlans()
+	}
+	var out []*Plan
+	for _, p := range DefaultPlans() {
+		if p != nil && p.Enabled {
+			out = append(out, p)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// Probe queries a single plan using its native vendor collector.
+func (n *NativeProber) Probe(ctx context.Context, plan *Plan) (*QuotaSnapshot, error) {
+	if plan == nil {
+		return nil, ErrUnsupportedPlan
+	}
+	planID := NormalizePlanID(plan.ID)
+	vendor := canonicalVendorForPlan(planID, plan.Vendor)
+	if vendor == "" {
+		return nil, ErrUnsupportedPlan
+	}
+
+	now := n.currentTime()
+	if until, reason, backedOff := n.checkBackoff(vendor, now); backedOff {
+		return nil, &UnavailableError{
+			PlanID: planID,
+			Vendor: vendor,
+			Reason: fmt.Sprintf("backed off until %s (%s)", until.Format(time.RFC3339), reason),
+		}
+	}
+
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, nativePerVendorTimeout)
+		defer cancel()
+	}
+
+	start := time.Now()
+	var (
+		snap *QuotaSnapshot
+		err  error
+	)
+	switch planID {
+	case "anthropic-claude":
+		snap, err = n.probeAnthropic(ctx, planID, now)
+	case "openrouter":
+		snap, err = n.probeOpenRouter(ctx, planID, now)
+	case "deepseek":
+		snap, err = n.probeDeepSeek(ctx, planID, now)
+	case "metamuse-coder":
+		snap, err = n.probeMetamuse(ctx, planID, now)
+	case "antigravity":
+		snap, err = n.probeAntigravity(planID, now)
+	case "openai-codex":
+		snap, err = n.probeOpenAICodex(ctx, planID, now)
+	default:
+		return nil, ErrUnsupportedPlan
+	}
+
+	if err != nil {
+		return nil, err
+	}
+	snap.DurationSecs = time.Since(start).Seconds()
+	snap.Source = "native:" + vendor
+	if len(snap.Windows) > 0 {
+		applyHeadlineWindow(snap, planID, n.resolveWindow)
+		snap.BindingWindow, _ = SelectBindingWindow(snap.Windows)
+	}
+	return snap, nil
+}
+
+func canonicalVendorForPlan(planID, vendor string) string {
+	switch planID {
+	case "anthropic-claude":
+		return "anthropic"
+	case "openrouter":
+		return "openrouter"
+	case "deepseek":
+		return "deepseek"
+	case "metamuse-coder":
+		return "metamuse"
+	case "antigravity":
+		return "antigravity"
+	case "openai-codex":
+		return "openai"
+	default:
+		switch strings.ToLower(vendor) {
+		case "anthropic", "openrouter", "deepseek", "metamuse", "antigravity", "openai":
+			return strings.ToLower(vendor)
+		default:
+			return ""
+		}
+	}
+}
+
+func configuredWindowMinutes(planID string, resolveWindow WindowResolver) int {
+	if resolveWindow != nil {
+		if m := resolveWindow(planID); m > 0 {
+			return m
+		}
+	}
+	return builtinWindowMinutes(planID)
+}
+
+func applyHeadlineWindow(snap *QuotaSnapshot, planID string, resolveWindow WindowResolver) {
+	if snap == nil || len(snap.Windows) == 0 {
+		return
+	}
+	idx, rule := chooseHeadlineWindow(snap.Windows, configuredWindowMinutes(planID, resolveWindow))
+	if idx < 0 || idx >= len(snap.Windows) {
+		return
+	}
+	w := snap.Windows[idx]
+	snap.UsedPercent = w.UsedPercent
+	snap.WindowMinutes = w.WindowMinutes
+	snap.ResetsAt = w.ResetsAt
+	snap.ResetsIn = w.ResetsIn
+	snap.HeadlineWindowLabel = w.Label
+	snap.HeadlineWindowRule = rule
+}
+
+// ---------------------------------------------------------------------------
+// 1. Anthropic Claude (anthropic-claude)
+// ---------------------------------------------------------------------------
+
+func (n *NativeProber) resolveAnthropicToken(now time.Time) (string, string) {
+	for _, key := range []string{"ANTHROPIC_OAUTH_TOKEN", "CLAUDE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"} {
+		if tok := strings.TrimSpace(n.getenv(key)); tok != "" {
+			return tok, "env:" + key
+		}
+	}
+	tok, status := activity.ReadClaudeCredentials(n.claudeOpts, now)
+	if status == "ok" && tok != "" {
+		return tok, "credentials_file"
+	}
+	if status == "" {
+		status = "credentials_missing"
+	}
+	return "", status
+}
+
+func (n *NativeProber) probeAnthropic(ctx context.Context, planID string, now time.Time) (*QuotaSnapshot, error) {
+	token, credStatus := n.resolveAnthropicToken(now)
+	if token == "" {
+		n.recordMissingCredentials("anthropic", now, credStatus)
+		return nil, &UnavailableError{PlanID: planID, Vendor: "anthropic", Reason: credStatus}
+	}
+
+	endpoint := n.AnthropicUsageURL
+	if endpoint == "" {
+		endpoint = activity.ClaudeEndpoint
+	}
+	resp, err := activity.FetchClaudeUsage(ctx, endpoint, token, now, n.httpClient())
+	if err != nil {
+		n.recordFailure("anthropic", now, resp.Status, resp.RetryAfter, err.Error())
+		return nil, err
+	}
+	if resp.Status < 200 || resp.Status >= 300 {
+		reason := fmt.Sprintf("http %d", resp.Status)
+		n.recordFailure("anthropic", now, resp.Status, resp.RetryAfter, reason)
+		if resp.Status == http.StatusUnauthorized || resp.Status == http.StatusForbidden {
+			return nil, &UnavailableError{PlanID: planID, Vendor: "anthropic", Reason: reason}
+		}
+		return nil, fmt.Errorf("anthropic usage %s", reason)
+	}
+
+	snap, err := parseAnthropicWindows(planID, now, resp.Windows, resp.RawBody)
+	if err != nil {
+		n.recordFailure("anthropic", now, resp.Status, nil, err.Error())
+		return nil, err
+	}
+	n.recordSuccess("anthropic")
+	return snap, nil
+}
+
+func parseAnthropicWindows(planID string, now time.Time, actWindows []activity.Window, rawBody []byte) (*QuotaSnapshot, error) {
+	if len(actWindows) == 0 {
+		return nil, errors.New("anthropic usage response contained no windows")
+	}
+	windows := make([]QuotaWindow, 0, len(actWindows))
+	for _, aw := range actWindows {
+		label, winMin := mapAnthropicWindowMeta(aw.ID, aw.Label)
+		qw := QuotaWindow{
+			Label:         label,
+			WindowMinutes: winMin,
+			ResetsAt:      aw.ResetsAt,
+		}
+		if aw.UtilizationPercent != nil {
+			qw.UsedPercent = *aw.UtilizationPercent
+		} else {
+			qw.NoPercent = true
+		}
+		windows = append(windows, qw)
+	}
+	if !anyWindowReportsPercent(windows) {
+		return nil, errors.New("anthropic usage response contained no percent readings")
+	}
+	return &QuotaSnapshot{
+		Plan:       planID,
+		Timestamp:  now,
+		Windows:    windows,
+		RawPayload: truncateRawPayload(string(rawBody)),
+	}, nil
+}
+
+func mapAnthropicWindowMeta(id, fallbackLabel string) (string, int) {
+	switch id {
+	case "five_hour":
+		return "Session (5h)", 300
+	case "seven_day":
+		return "Weekly (7d)", 10080
+	default:
+		winMin := 0
+		if strings.HasPrefix(id, "five_hour") {
+			winMin = 300
+		} else if strings.HasPrefix(id, "seven_day") {
+			winMin = 10080
+		}
+		label := fallbackLabel
+		if label == "" {
+			label = id
+		}
+		return label, winMin
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 2. OpenRouter (openrouter)
+// ---------------------------------------------------------------------------
+
+func (n *NativeProber) probeOpenRouter(ctx context.Context, planID string, now time.Time) (*QuotaSnapshot, error) {
+	apiKey := strings.TrimSpace(n.getenv("OPENROUTER_API_KEY"))
+	mgmtKey := strings.TrimSpace(n.getenv("OPENROUTER_MANAGEMENT_KEY"))
+	if apiKey == "" && mgmtKey == "" {
+		n.recordMissingCredentials("openrouter", now, "missing OPENROUTER_API_KEY / OPENROUTER_MANAGEMENT_KEY")
+		return nil, &UnavailableError{PlanID: planID, Vendor: "openrouter", Reason: "missing OPENROUTER_API_KEY / OPENROUTER_MANAGEMENT_KEY"}
+	}
+
+	base := strings.TrimRight(n.OpenRouterBaseURL, "/")
+	if base == "" {
+		base = "https://openrouter.ai"
+	}
+
+	creditsKey := mgmtKey
+	if creditsKey == "" {
+		creditsKey = apiKey
+	}
+	keyToken := apiKey
+	if keyToken == "" {
+		keyToken = mgmtKey
+	}
+
+	var creditsBody, keyBody []byte
+	var creditsStatus, keyStatus int
+	var creditsRetry, keyRetry *float64
+	var creditsErr, keyErr error
+
+	creditsBody, creditsStatus, creditsRetry, creditsErr = n.doGet(ctx, base+"/api/v1/credits", creditsKey, nil)
+	keyBody, keyStatus, keyRetry, keyErr = n.doGet(ctx, base+"/api/v1/key", keyToken, nil)
+
+	snap, parseErr := parseOpenRouter(planID, now, creditsBody, keyBody)
+	if parseErr != nil {
+		status := creditsStatus
+		retry := creditsRetry
+		if status == 0 || (keyStatus >= 400 && status < 400) {
+			status = keyStatus
+			retry = keyRetry
+		}
+		reason := parseErr.Error()
+		if creditsErr != nil {
+			reason = creditsErr.Error()
+		} else if keyErr != nil {
+			reason = keyErr.Error()
+		}
+		n.recordFailure("openrouter", now, status, retry, reason)
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			return nil, &UnavailableError{PlanID: planID, Vendor: "openrouter", Reason: fmt.Sprintf("http %d", status)}
+		}
+		return nil, fmt.Errorf("openrouter probe failed: %s", reason)
+	}
+
+	n.recordSuccess("openrouter")
+	return snap, nil
+}
+
+func parseOpenRouter(planID string, now time.Time, creditsBody, keyBody []byte) (*QuotaSnapshot, error) {
+	var totalCredits, totalUsage, keyUsage, keyLimit, keyRemaining *float64
+
+	if len(creditsBody) > 0 {
+		var resp struct {
+			Data *struct {
+				TotalCredits *float64 `json:"total_credits"`
+				TotalUsage   *float64 `json:"total_usage"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(creditsBody, &resp); err == nil && resp.Data != nil {
+			totalCredits = resp.Data.TotalCredits
+			totalUsage = resp.Data.TotalUsage
+		}
+	}
+
+	if len(keyBody) > 0 {
+		var resp struct {
+			Data *struct {
+				Usage          *float64 `json:"usage"`
+				Limit          *float64 `json:"limit"`
+				LimitRemaining *float64 `json:"limit_remaining"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(keyBody, &resp); err == nil && resp.Data != nil {
+			keyUsage = resp.Data.Usage
+			keyLimit = resp.Data.Limit
+			keyRemaining = resp.Data.LimitRemaining
+		}
+	}
+
+	snap := &QuotaSnapshot{
+		Plan:      planID,
+		Timestamp: now,
+		Currency:  "USD",
+	}
+
+	if totalCredits != nil {
+		snap.LimitUSD = totalCredits
+	} else if keyLimit != nil {
+		snap.LimitUSD = keyLimit
+	}
+
+	if totalUsage != nil {
+		snap.UsedUSD = totalUsage
+	} else if keyUsage != nil {
+		snap.UsedUSD = keyUsage
+	}
+
+	if totalCredits != nil && totalUsage != nil {
+		bal := *totalCredits - *totalUsage
+		snap.BalanceUSD = &bal
+	} else if keyRemaining != nil {
+		snap.BalanceUSD = keyRemaining
+	}
+
+	if snap.BalanceUSD == nil && snap.UsedUSD == nil && snap.LimitUSD == nil {
+		return nil, errors.New("no openrouter credit or key data")
+	}
+
+	if snap.LimitUSD != nil && *snap.LimitUSD > 0 && snap.UsedUSD != nil {
+		pct := (*snap.UsedUSD / *snap.LimitUSD) * 100.0
+		if pct < 0 {
+			pct = 0
+		}
+		snap.Windows = []QuotaWindow{{Label: "Credits", UsedPercent: pct}}
+	} else {
+		snap.Windows = []QuotaWindow{{Label: "Credits", NoPercent: true}}
+	}
+
+	switch {
+	case len(creditsBody) > 0:
+		snap.RawPayload = truncateRawPayload(string(creditsBody))
+	case len(keyBody) > 0:
+		snap.RawPayload = truncateRawPayload(string(keyBody))
+	}
+	return snap, nil
+}
+
+// ---------------------------------------------------------------------------
+// 3. DeepSeek (deepseek)
+// ---------------------------------------------------------------------------
+
+func (n *NativeProber) probeDeepSeek(ctx context.Context, planID string, now time.Time) (*QuotaSnapshot, error) {
+	apiKey := strings.TrimSpace(n.getenv("DEEPSEEK_API_KEY"))
+	if apiKey == "" {
+		n.recordMissingCredentials("deepseek", now, "missing DEEPSEEK_API_KEY")
+		return nil, &UnavailableError{PlanID: planID, Vendor: "deepseek", Reason: "missing DEEPSEEK_API_KEY"}
+	}
+
+	base := strings.TrimRight(n.DeepSeekBaseURL, "/")
+	if base == "" {
+		base = "https://api.deepseek.com"
+	}
+
+	body, status, retryAfter, err := n.doGet(ctx, base+"/user/balance", apiKey, nil)
+	if err != nil {
+		n.recordFailure("deepseek", now, status, retryAfter, err.Error())
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			return nil, &UnavailableError{PlanID: planID, Vendor: "deepseek", Reason: fmt.Sprintf("http %d", status)}
+		}
+		return nil, err
+	}
+
+	snap, err := parseDeepSeekQuota(planID, now, body)
+	if err != nil {
+		n.recordFailure("deepseek", now, status, nil, err.Error())
+		return nil, err
+	}
+	n.recordSuccess("deepseek")
+	return snap, nil
+}
+
+func parseDeepSeekQuota(planID string, now time.Time, body []byte) (*QuotaSnapshot, error) {
+	var resp struct {
+		IsAvailable  bool `json:"is_available"`
+		BalanceInfos []struct {
+			Currency        string          `json:"currency"`
+			TotalBalance    json.RawMessage `json:"total_balance"`
+			GrantedBalance  json.RawMessage `json:"granted_balance"`
+			ToppedUpBalance json.RawMessage `json:"topped_up_balance"`
+		} `json:"balance_infos"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return nil, fmt.Errorf("invalid deepseek balance json: %w", err)
+	}
+	if len(resp.BalanceInfos) == 0 {
+		return nil, errors.New("deepseek balance_infos empty")
+	}
+
+	chosen := resp.BalanceInfos[0]
+	for _, info := range resp.BalanceInfos {
+		if strings.EqualFold(info.Currency, "USD") {
+			chosen = info
+			break
+		}
+	}
+	bal, err := parseFlexibleFloat(chosen.TotalBalance)
+	if err != nil {
+		return nil, fmt.Errorf("invalid deepseek total_balance: %w", err)
+	}
+	cur := chosen.Currency
+	if cur == "" {
+		cur = "USD"
+	}
+
+	return &QuotaSnapshot{
+		Plan:       planID,
+		Timestamp:  now,
+		BalanceUSD: &bal,
+		Currency:   cur,
+		Windows:    []QuotaWindow{{Label: "Balance", NoPercent: true}},
+		RawPayload: truncateRawPayload(string(body)),
+	}, nil
+}
+
+// ---------------------------------------------------------------------------
+// 4. Meta Muse Coder (metamuse-coder)
+// ---------------------------------------------------------------------------
+
+func (n *NativeProber) probeMetamuse(ctx context.Context, planID string, now time.Time) (*QuotaSnapshot, error) {
+	auth, err := n.metaAuthResolver().Resolve()
+	if err != nil {
+		n.recordMissingCredentials("metamuse", now, err.Error())
+		return nil, &UnavailableError{PlanID: planID, Vendor: "metamuse", Reason: err.Error()}
+	}
+
+	endpoint := n.MetamuseUsageURL
+	if endpoint == "" {
+		endpoint = strings.TrimSpace(n.getenv("METAMUSE_API_URL"))
+	}
+	if endpoint == "" {
+		endpoint = "https://api.metamuse.ai/v1/user/quota"
+	}
+
+	body, status, retryAfter, err := n.doGet(ctx, endpoint, auth.Token, nil)
+	if err != nil {
+		n.recordFailure("metamuse", now, status, retryAfter, err.Error())
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			return nil, &UnavailableError{PlanID: planID, Vendor: "metamuse", Reason: fmt.Sprintf("http %d", status)}
+		}
+		return nil, err
+	}
+
+	snap, err := parseMetamuse(planID, now, body)
+	if err != nil {
+		n.recordFailure("metamuse", now, status, nil, err.Error())
+		return nil, err
+	}
+	n.recordSuccess("metamuse")
+	return snap, nil
+}
+
+func parseMetamuse(planID string, now time.Time, body []byte) (*QuotaSnapshot, error) {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, fmt.Errorf("invalid metamuse quota json: %w", err)
+	}
+
+	// Unwrap {"data": {...}} if present.
+	if dataRaw, ok := raw["data"]; ok {
+		var inner map[string]json.RawMessage
+		if json.Unmarshal(dataRaw, &inner) == nil && len(inner) > 0 {
+			raw = inner
+		}
+	}
+
+	snap := &QuotaSnapshot{
+		Plan:       planID,
+		Timestamp:  now,
+		RawPayload: truncateRawPayload(string(body)),
+	}
+
+	if pt := stringFromMap(raw, "plan_type", "plan", "tier"); pt != "" {
+		snap.PlanType = pt
+	}
+
+	var windows []QuotaWindow
+
+	// Check explicit windows/metrics arrays.
+	for _, arrayKey := range []string{"windows", "metrics"} {
+		if arrRaw, ok := raw[arrayKey]; ok {
+			var items []map[string]json.RawMessage
+			if json.Unmarshal(arrRaw, &items) == nil {
+				for _, item := range items {
+					if w, ok := parseGenericWindow(item); ok {
+						windows = append(windows, w)
+					}
+				}
+			}
+		}
+	}
+
+	// Check named window objects.
+	for _, named := range []struct {
+		key     string
+		label   string
+		minutes int
+	}{
+		{"five_hour", "Session (5h)", 300},
+		{"session", "Session (5h)", 300},
+		{"seven_day", "Weekly (7d)", 10080},
+		{"weekly", "Weekly (7d)", 10080},
+	} {
+		if objRaw, ok := raw[named.key]; ok {
+			var obj map[string]json.RawMessage
+			if json.Unmarshal(objRaw, &obj) == nil && len(obj) > 0 {
+				if w, ok := parseGenericWindow(obj); ok {
+					if w.Label == "" {
+						w.Label = named.label
+					}
+					if w.WindowMinutes == 0 {
+						w.WindowMinutes = named.minutes
+					}
+					windows = append(windows, w)
+				}
+			}
+		}
+	}
+
+	// Top-level percent fallback.
+	if len(windows) == 0 {
+		if w, ok := parseGenericWindow(raw); ok {
+			if w.Label == "" {
+				w.Label = "Session (5h)"
+			}
+			if w.WindowMinutes == 0 {
+				w.WindowMinutes = 300
+			}
+			windows = append(windows, w)
+		}
+	}
+
+	if bal, ok := floatFromMap(raw, "balance_usd", "balance"); ok {
+		snap.BalanceUSD = &bal
+		snap.Currency = "USD"
+	}
+	if used, ok := floatFromMap(raw, "used_usd"); ok {
+		snap.UsedUSD = &used
+		snap.Currency = "USD"
+	}
+	if lim, ok := floatFromMap(raw, "limit_usd"); ok {
+		snap.LimitUSD = &lim
+		snap.Currency = "USD"
+	}
+
+	if len(windows) == 0 && snap.BalanceUSD == nil && snap.UsedUSD == nil && snap.LimitUSD == nil {
+		return nil, errors.New("metamuse quota response contained no recognized quota fields")
+	}
+
+	snap.Windows = windows
+	return snap, nil
+}
+
+// ---------------------------------------------------------------------------
+// 5. Antigravity (antigravity)
+// ---------------------------------------------------------------------------
+
+func (n *NativeProber) resolveAgyQuotaPath() string {
+	if n.AgyQuotaPath != "" {
+		return n.AgyQuotaPath
+	}
+	if p := strings.TrimSpace(n.getenv("AGY_QUOTA_PATH")); p != "" {
+		return p
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		candidate := filepath.Join(home, ".local", "share", "tokenbadger", "agy-statusline.jsonl")
+		if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func (n *NativeProber) probeAntigravity(planID string, now time.Time) (*QuotaSnapshot, error) {
+	path := n.resolveAgyQuotaPath()
+	if path == "" {
+		reason := "missing AGY_QUOTA_PATH / local antigravity statusline telemetry"
+		n.recordMissingCredentials("antigravity", now, reason)
+		return nil, &UnavailableError{PlanID: planID, Vendor: "antigravity", Reason: reason}
+	}
+
+	f, err := os.Open(path)
+	if err != nil {
+		reason := fmt.Sprintf("open antigravity telemetry %q: %v", path, err)
+		if os.IsNotExist(err) {
+			n.recordMissingCredentials("antigravity", now, reason)
+			return nil, &UnavailableError{PlanID: planID, Vendor: "antigravity", Reason: reason}
+		}
+		n.recordFailure("antigravity", now, 0, nil, reason)
+		return nil, fmt.Errorf("antigravity telemetry unavailable: %w", err)
+	}
+	defer f.Close()
+
+	res := agy.Ingest(io.LimitReader(f, 8<<20))
+	snap, err := parseAntigravityResult(planID, now, res)
+	if err != nil {
+		n.recordMissingCredentials("antigravity", now, err.Error())
+		return nil, &UnavailableError{PlanID: planID, Vendor: "antigravity", Reason: err.Error()}
+	}
+	n.recordSuccess("antigravity")
+	return snap, nil
+}
+
+func parseAntigravityResult(planID string, now time.Time, res agy.Result) (*QuotaSnapshot, error) {
+	type edgeKey struct {
+		modelID string
+		bucket  string
+		window  string
+	}
+	latest := make(map[edgeKey]agy.QuotaEdge)
+	var planTier string
+	for _, e := range res.QuotaEdges {
+		if e.RemainingFraction == nil {
+			continue
+		}
+		k := edgeKey{modelID: e.ModelID, bucket: e.Bucket, window: e.Window}
+		latest[k] = e
+		if e.PlanTier != "" {
+			planTier = e.PlanTier
+		}
+	}
+	if len(latest) == 0 {
+		return nil, errors.New("no antigravity quota observations in telemetry")
+	}
+
+	windows := make([]QuotaWindow, 0, len(latest))
+	for _, e := range latest {
+		usedPct := (1.0 - *e.RemainingFraction) * 100.0
+		if usedPct < 0 {
+			usedPct = 0
+		} else if usedPct > 100 {
+			usedPct = 100
+		}
+		winMin := 0
+		switch e.Window {
+		case "5h":
+			winMin = 300
+		case "weekly":
+			winMin = 10080
+		}
+		var label string
+		switch {
+		case e.Bucket != "" && e.ModelID != "":
+			label = fmt.Sprintf("%s (%s)", e.Bucket, e.ModelID)
+		case e.Bucket != "":
+			label = e.Bucket
+		case e.ModelID != "":
+			label = e.ModelID
+		default:
+			label = "Quota"
+		}
+		resetsAt := e.ResetTime
+		if resetsAt == nil && e.ResetInSeconds != nil && e.ObservedAt != nil {
+			t := e.ObservedAt.Add(time.Duration(*e.ResetInSeconds * float64(time.Second))).UTC()
+			resetsAt = &t
+		}
+		windows = append(windows, QuotaWindow{
+			Label:         label,
+			UsedPercent:   usedPct,
+			WindowMinutes: winMin,
+			ResetsAt:      resetsAt,
+		})
+	}
+
+	sort.Slice(windows, func(i, j int) bool {
+		if windows[i].WindowMinutes != windows[j].WindowMinutes {
+			return windows[i].WindowMinutes < windows[j].WindowMinutes
+		}
+		return windows[i].Label < windows[j].Label
+	})
+
+	return &QuotaSnapshot{
+		Plan:      planID,
+		Timestamp: now,
+		PlanType:  planTier,
+		Windows:   windows,
+	}, nil
+}
+
+// ---------------------------------------------------------------------------
+// 6. OpenAI Codex (openai-codex)
+// ---------------------------------------------------------------------------
+
+func (n *NativeProber) probeOpenAICodex(ctx context.Context, planID string, now time.Time) (*QuotaSnapshot, error) {
+	token := strings.TrimSpace(n.getenv("OPENAI_CODEX_ACCESS_TOKEN"))
+	if token == "" {
+		token = strings.TrimSpace(n.getenv("CODEX_ACCESS_TOKEN"))
+	}
+	if token == "" {
+		n.recordMissingCredentials("openai", now, "missing OPENAI_CODEX_ACCESS_TOKEN / CODEX_ACCESS_TOKEN")
+		return nil, &UnavailableError{PlanID: planID, Vendor: "openai", Reason: "missing OPENAI_CODEX_ACCESS_TOKEN / CODEX_ACCESS_TOKEN"}
+	}
+
+	endpoint := n.OpenAICodexUsageURL
+	if endpoint == "" {
+		endpoint = strings.TrimSpace(n.getenv("OPENAI_CODEX_USAGE_URL"))
+	}
+	if endpoint == "" {
+		endpoint = "https://chatgpt.com/backend-api/wham/usage"
+	}
+
+	var extraHeaders map[string]string
+	if acctID := strings.TrimSpace(n.getenv("OPENAI_CODEX_ACCOUNT_ID")); acctID != "" {
+		extraHeaders = map[string]string{"ChatGPT-Account-Id": acctID}
+	}
+
+	body, status, retryAfter, err := n.doGet(ctx, endpoint, token, extraHeaders)
+	if err != nil {
+		n.recordFailure("openai", now, status, retryAfter, err.Error())
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			return nil, &UnavailableError{PlanID: planID, Vendor: "openai", Reason: fmt.Sprintf("http %d", status)}
+		}
+		return nil, err
+	}
+
+	snap, err := parseOpenAICodex(planID, now, body)
+	if err != nil {
+		n.recordFailure("openai", now, status, nil, err.Error())
+		return nil, err
+	}
+	n.recordSuccess("openai")
+	return snap, nil
+}
+
+type codexRateWindow struct {
+	UsedPercent        *float64        `json:"used_percent"`
+	LimitWindowSeconds *int            `json:"limit_window_seconds"`
+	ResetAfterSeconds  *float64        `json:"reset_after_seconds"`
+	ResetAt            json.RawMessage `json:"reset_at"`
+}
+
+func parseOpenAICodex(planID string, now time.Time, body []byte) (*QuotaSnapshot, error) {
+	var resp struct {
+		PlanType  string `json:"plan_type"`
+		RateLimit *struct {
+			PrimaryWindow   *codexRateWindow `json:"primary_window"`
+			SecondaryWindow *codexRateWindow `json:"secondary_window"`
+		} `json:"rate_limit"`
+		CodeReviewRateLimit *struct {
+			PrimaryWindow *codexRateWindow `json:"primary_window"`
+		} `json:"code_review_rate_limit"`
+		Credits *struct {
+			HasCredits bool            `json:"has_credits"`
+			Unlimited  bool            `json:"unlimited"`
+			Balance    json.RawMessage `json:"balance"`
+		} `json:"credits"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return nil, fmt.Errorf("invalid openai-codex usage json: %w", err)
+	}
+
+	var windows []QuotaWindow
+	if resp.RateLimit != nil {
+		if w, ok := convertCodexWindow(resp.RateLimit.PrimaryWindow, "Session (5h)", now); ok {
+			windows = append(windows, w)
+		}
+		if w, ok := convertCodexWindow(resp.RateLimit.SecondaryWindow, "Weekly (7d)", now); ok {
+			windows = append(windows, w)
+		}
+	}
+	if resp.CodeReviewRateLimit != nil {
+		if w, ok := convertCodexWindow(resp.CodeReviewRateLimit.PrimaryWindow, "Code Review", now); ok {
+			windows = append(windows, w)
+		}
+	}
+
+	var balPtr *float64
+	var currency string
+	if resp.Credits != nil && len(resp.Credits.Balance) > 0 && string(resp.Credits.Balance) != "null" {
+		if bal, err := parseFlexibleFloat(resp.Credits.Balance); err == nil {
+			balPtr = &bal
+			currency = "USD"
+		}
+	}
+
+	if len(windows) == 0 && balPtr == nil {
+		return nil, errors.New("openai-codex usage response contained no windows or balance")
+	}
+
+	return &QuotaSnapshot{
+		Plan:       planID,
+		Timestamp:  now,
+		PlanType:   resp.PlanType,
+		Windows:    windows,
+		BalanceUSD: balPtr,
+		Currency:   currency,
+		RawPayload: truncateRawPayload(string(body)),
+	}, nil
+}
+
+func convertCodexWindow(cw *codexRateWindow, defaultLabel string, now time.Time) (QuotaWindow, bool) {
+	if cw == nil || cw.UsedPercent == nil {
+		return QuotaWindow{}, false
+	}
+	winMin := 0
+	if cw.LimitWindowSeconds != nil && *cw.LimitWindowSeconds > 0 {
+		winMin = *cw.LimitWindowSeconds / 60
+	}
+	label := defaultLabel
+	if label == "Session (5h)" && winMin == 10080 {
+		label = "Weekly (7d)"
+	}
+	var resetsAt *time.Time
+	if len(cw.ResetAt) > 0 && string(cw.ResetAt) != "null" {
+		if ts, ok := parseFlexibleTime(cw.ResetAt); ok {
+			resetsAt = &ts
+		}
+	} else if cw.ResetAfterSeconds != nil && *cw.ResetAfterSeconds >= 0 {
+		t := now.Add(time.Duration(*cw.ResetAfterSeconds * float64(time.Second))).UTC()
+		resetsAt = &t
+	}
+	return QuotaWindow{
+		Label:         label,
+		UsedPercent:   *cw.UsedPercent,
+		WindowMinutes: winMin,
+		ResetsAt:      resetsAt,
+	}, true
+}
+
+// ---------------------------------------------------------------------------
+// Shared HTTP & JSON helpers
+// ---------------------------------------------------------------------------
+
+func (n *NativeProber) doGet(ctx context.Context, endpoint, bearerToken string, extraHeaders map[string]string) ([]byte, int, *float64, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+bearerToken)
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "tokenbadger-quota/1")
+	for k, v := range extraHeaders {
+		req.Header.Set(k, v)
+	}
+
+	resp, err := n.httpClient().Do(req)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	defer resp.Body.Close()
+
+	retryAfter := parseHTTPRetryAfter(resp.Header.Get("Retry-After"), n.currentTime())
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		// Never read or persist non-2xx error bodies.
+		return nil, resp.StatusCode, retryAfter, fmt.Errorf("http %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, nativeMaxBodyBytes+1))
+	if err != nil {
+		return nil, resp.StatusCode, retryAfter, err
+	}
+	if len(body) > nativeMaxBodyBytes {
+		return nil, resp.StatusCode, retryAfter, fmt.Errorf("response body exceeded %d bytes", nativeMaxBodyBytes)
+	}
+	return body, resp.StatusCode, retryAfter, nil
+}
+
+func parseHTTPRetryAfter(value string, now time.Time) *float64 {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil
+	}
+	if secs, err := strconv.ParseFloat(value, 64); err == nil && secs >= 0 {
+		return &secs
+	}
+	if t, err := http.ParseTime(value); err == nil {
+		secs := t.Sub(now).Seconds()
+		if secs < 0 {
+			secs = 0
+		}
+		return &secs
+	}
+	return nil
+}
+
+func parseFlexibleFloat(raw json.RawMessage) (float64, error) {
+	if len(raw) == 0 {
+		return 0, errors.New("empty")
+	}
+	var f float64
+	if err := json.Unmarshal(raw, &f); err == nil {
+		return f, nil
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return strconv.ParseFloat(strings.TrimSpace(s), 64)
+	}
+	return 0, errors.New("not numeric")
+}
+
+func parseFlexibleTime(raw json.RawMessage) (time.Time, bool) {
+	var unix float64
+	if err := json.Unmarshal(raw, &unix); err == nil && unix > 0 {
+		if unix > 1e12 {
+			unix /= 1000
+		}
+		sec := int64(unix)
+		nsec := int64((unix - float64(sec)) * 1e9)
+		return time.Unix(sec, nsec).UTC(), true
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil && s != "" {
+		for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+			if t, err := time.Parse(layout, s); err == nil {
+				return t.UTC(), true
+			}
+		}
+	}
+	return time.Time{}, false
+}
+
+func stringFromMap(m map[string]json.RawMessage, keys ...string) string {
+	for _, k := range keys {
+		if raw, ok := m[k]; ok {
+			var s string
+			if json.Unmarshal(raw, &s) == nil && s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+func floatFromMap(m map[string]json.RawMessage, keys ...string) (float64, bool) {
+	for _, k := range keys {
+		if raw, ok := m[k]; ok && string(raw) != "null" {
+			if f, err := parseFlexibleFloat(raw); err == nil {
+				return f, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func parseGenericWindow(m map[string]json.RawMessage) (QuotaWindow, bool) {
+	pct, ok := floatFromMap(m, "used_percent", "percent", "utilization")
+	if !ok {
+		return QuotaWindow{}, false
+	}
+	w := QuotaWindow{
+		Label:       stringFromMap(m, "label", "name"),
+		UsedPercent: pct,
+	}
+	if wm, ok := floatFromMap(m, "window_minutes"); ok && wm > 0 {
+		w.WindowMinutes = int(wm)
+	} else if ws, ok := floatFromMap(m, "window_secs", "limit_window_seconds"); ok && ws > 0 {
+		w.WindowMinutes = int(ws / 60)
+	}
+	if raw, ok := m["resets_at"]; ok && string(raw) != "null" {
+		if t, ok := parseFlexibleTime(raw); ok {
+			w.ResetsAt = &t
+		}
+	}
+	return w, true
+}
