@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+	"time"
 )
 
 // migrateChannels upgrades schema 1 to 2 in one transaction: it adds the billing channel, moves the
@@ -231,6 +232,80 @@ func (s *Store) migrateSubscriptionPrices(ctx context.Context) error {
 			if _, err := tx.ExecContext(ctx, q); err != nil {
 				return false, err
 			}
+		}
+		_, err := bumpGeneration(ctx, tx)
+		return true, err
+	})
+}
+
+// migrateReconciliationAndPriceHistory upgrades schema 6 to 7 in one transaction: it creates
+// fact_price_history and reconciliation_findings, and backfills initial fact_price_history rows
+// from existing facts so historical revisions are retained on upgrade.
+func (s *Store) migrateReconciliationAndPriceHistory(ctx context.Context) error {
+	return s.write(ctx, func(tx *sql.Tx) (bool, error) {
+		var version int64
+		if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+			return false, err
+		}
+		if version != 6 {
+			return false, nil
+		}
+		nowMS := time.Now().UnixMilli()
+		stmts := []string{
+			`CREATE TABLE IF NOT EXISTS fact_price_history (
+  id                INTEGER PRIMARY KEY,
+  fact_id           INTEGER NOT NULL REFERENCES facts (id) ON DELETE CASCADE,
+  catalog_revision  TEXT NOT NULL,
+  priced            INTEGER NOT NULL,
+  cost_pico         INTEGER NOT NULL DEFAULT 0,
+  reason            TEXT,
+  rate_id           TEXT,
+  route             TEXT NOT NULL DEFAULT '',
+  route_assumed     INTEGER NOT NULL DEFAULT 0,
+  duration_inferred INTEGER NOT NULL DEFAULT 0,
+  long_context      INTEGER NOT NULL DEFAULT 0,
+  recorded_at_ms    INTEGER NOT NULL,
+  UNIQUE (fact_id, catalog_revision)
+) STRICT`,
+			`CREATE INDEX IF NOT EXISTS fact_price_history_fact ON fact_price_history (fact_id, recorded_at_ms, id)`,
+			`CREATE TABLE IF NOT EXISTS reconciliation_findings (
+  id                  INTEGER PRIMARY KEY,
+  provider            TEXT NOT NULL,
+  day                 TEXT NOT NULL DEFAULT '',
+  model               TEXT NOT NULL DEFAULT '',
+  reason_class        TEXT NOT NULL,
+  observed_tokens     INTEGER,
+  billed_tokens       INTEGER,
+  token_drift         INTEGER,
+  observed_shadow_usd REAL,
+  billed_cost_usd     REAL,
+  cost_drift_usd      REAL,
+  drift_ratio         REAL,
+  detail              TEXT NOT NULL DEFAULT '',
+  recorded_at_ms      INTEGER NOT NULL
+) STRICT`,
+			`CREATE UNIQUE INDEX IF NOT EXISTS reconciliation_findings_no_api
+  ON reconciliation_findings (provider)
+  WHERE reason_class = 'no_provider_api'`,
+			`CREATE INDEX IF NOT EXISTS reconciliation_findings_lookup
+  ON reconciliation_findings (provider, day, model, reason_class)`,
+		}
+		for _, q := range stmts {
+			if _, err := tx.ExecContext(ctx, q); err != nil {
+				return false, err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO fact_price_history (
+  fact_id, catalog_revision, priced, cost_pico, reason, rate_id,
+  route, route_assumed, duration_inferred, long_context, recorded_at_ms
+)
+SELECT id, catalog_revision, priced, cost_pico, reason, rate_id,
+  route, route_assumed, duration_inferred, long_context, ?
+FROM facts`, nowMS); err != nil {
+			return false, err
+		}
+		if _, err := tx.ExecContext(ctx, `PRAGMA user_version = 7`); err != nil {
+			return false, err
 		}
 		_, err := bumpGeneration(ctx, tx)
 		return true, err

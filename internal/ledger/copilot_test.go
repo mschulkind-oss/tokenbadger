@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -217,15 +218,16 @@ func TestMigrateV5PricesCopilotFacts(t *testing.T) {
 		t.Fatal("reader opened a schema 5 ledger")
 	}
 	s = openAt(t, dir, embedded(t))
-	if got := q1(t, s, `PRAGMA user_version`); got != "6" {
+	if got := q1(t, s, `PRAGMA user_version`); got != fmt.Sprint(SchemaVersion) {
 		t.Errorf("user_version %s", got)
 	}
 	if got := rows(t, s.db, `SELECT response_id, catalog_revision FROM facts WHERE catalog_revision != ?`, s.cat.Revision()); !reflect.DeepEqual(got,
 		[]string{"p:c1|" + staleRevision, "p:c2|" + staleRevision, "p:cx|" + staleRevision}) {
 		t.Errorf("facts sent to reprice %v", got)
 	}
-	if gen(t, s) != g+1 {
-		t.Errorf("generation %d, want %d", gen(t, s), g+1)
+	// 5 to 6 and 6 to 7 each bump the generation once.
+	if gen(t, s) != g+2 {
+		t.Errorf("generation %d, want %d", gen(t, s), g+2)
 	}
 	// Before the reprice the rollups already agree with the stored facts: three unpriced Copilot responses.
 	checkFold(t, s)

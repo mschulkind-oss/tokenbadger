@@ -1,5 +1,5 @@
 PRAGMA application_id = 1279543122; -- 0x4C444752
-PRAGMA user_version = 6;
+PRAGMA user_version = 7;
 
 CREATE TABLE meta (
   key   TEXT PRIMARY KEY,   -- generation, catalog_revision, last_commit_ms, created_ms, catalog_models:<revision>, backup_v<N>
@@ -248,3 +248,44 @@ CREATE INDEX requests_fact ON requests (fact_id);
 CREATE INDEX requests_unresolved ON requests (harness, session, held, at_ms) WHERE twin = 0;
 CREATE INDEX facts_legacy ON facts (run_id, at_ms)
   WHERE harness = 'claude' AND request_named = 0 AND substr(response_id, 1, 8) != 'request:';
+
+-- Append-only derived price history per (fact_id, catalog_revision) (schema 7, OQ-6).
+CREATE TABLE fact_price_history (
+  id                INTEGER PRIMARY KEY,
+  fact_id           INTEGER NOT NULL REFERENCES facts (id) ON DELETE CASCADE,
+  catalog_revision  TEXT NOT NULL,
+  priced            INTEGER NOT NULL,
+  cost_pico         INTEGER NOT NULL DEFAULT 0,
+  reason            TEXT,
+  rate_id           TEXT,
+  route             TEXT NOT NULL DEFAULT '',
+  route_assumed     INTEGER NOT NULL DEFAULT 0,
+  duration_inferred INTEGER NOT NULL DEFAULT 0,
+  long_context      INTEGER NOT NULL DEFAULT 0,
+  recorded_at_ms    INTEGER NOT NULL,
+  UNIQUE (fact_id, catalog_revision)
+) STRICT;
+CREATE INDEX fact_price_history_fact ON fact_price_history (fact_id, recorded_at_ms, id);
+
+-- Persisted provider reconciliation findings (schema 7, OQ-4).
+CREATE TABLE reconciliation_findings (
+  id                  INTEGER PRIMARY KEY,
+  provider            TEXT NOT NULL,
+  day                 TEXT NOT NULL DEFAULT '',
+  model               TEXT NOT NULL DEFAULT '',
+  reason_class        TEXT NOT NULL,
+  observed_tokens     INTEGER,
+  billed_tokens       INTEGER,
+  token_drift         INTEGER,
+  observed_shadow_usd REAL,
+  billed_cost_usd     REAL,
+  cost_drift_usd      REAL,
+  drift_ratio         REAL,
+  detail              TEXT NOT NULL DEFAULT '',
+  recorded_at_ms      INTEGER NOT NULL
+) STRICT;
+CREATE UNIQUE INDEX reconciliation_findings_no_api
+  ON reconciliation_findings (provider)
+  WHERE reason_class = 'no_provider_api';
+CREATE INDEX reconciliation_findings_lookup
+  ON reconciliation_findings (provider, day, model, reason_class);

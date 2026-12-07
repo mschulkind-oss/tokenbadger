@@ -121,7 +121,7 @@ func Open(ctx context.Context, stateDir string, cat *price.Catalog) (*Store, err
 		return nil, err
 	}
 	upgrade := !h.fresh() && h.version < SchemaVersion
-	if upgrade && (h.version < 1 || h.version > 5) {
+	if upgrade && (h.version < 1 || h.version > 6) {
 		return nil, refuseOlder(path, h.version)
 	}
 	db, err := sql.Open("sqlite", dsn(path, writerQuery))
@@ -156,6 +156,9 @@ func Open(ctx context.Context, stateDir string, cat *price.Catalog) (*Store, err
 			return fail(coded(ErrMigration, err))
 		}
 		if err := s.migrateSubscriptionPrices(ctx); err != nil {
+			return fail(coded(ErrMigration, err))
+		}
+		if err := s.migrateReconciliationAndPriceHistory(ctx); err != nil {
 			return fail(coded(ErrMigration, err))
 		}
 	}

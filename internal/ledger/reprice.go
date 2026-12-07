@@ -53,6 +53,9 @@ func (s *Store) Reprice(ctx context.Context, limit int) (left int64, err error) 
 			if _, err := a.exec(updateFactQ, append(nf.args(), old.id)...); err != nil {
 				return false, err
 			}
+			if err := a.recordPriceHistory(&nf); err != nil {
+				return false, err
+			}
 			if oc, nc := contribOf(&old), contribOf(&nf); oc != nc {
 				a.addContrib(oc, -1)
 				a.addContrib(nc, 1)

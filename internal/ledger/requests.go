@@ -152,8 +152,9 @@ func foldRecord(nf *fact, q *request) {
 // writeFact reprices a changed fact, stores it and moves its rollup contribution.
 func (a *applier) writeFact(old *fact, exists bool, nf *fact) error {
 	nf.unknown = nf.unknownCounter()
-	if !exists || nf.sel.model != old.sel.model || nf.sel.wire != old.sel.wire || nf.sel.tier != old.sel.tier ||
-		nf.tok != old.tok || nf.at != old.at || channelOf(nf.harness, nf.bedrock, nf.otherProvider) != old.channel {
+	repriced := !exists || nf.sel.model != old.sel.model || nf.sel.wire != old.sel.wire || nf.sel.tier != old.sel.tier ||
+		nf.tok != old.tok || nf.at != old.at || channelOf(nf.harness, nf.bedrock, nf.otherProvider) != old.channel
+	if repriced {
 		nf.reprice(a.cat)
 	}
 	if exists && *nf == *old {
@@ -170,6 +171,11 @@ func (a *applier) writeFact(old *fact, exists bool, nf *fact) error {
 			return err
 		}
 		if err := row.Scan(&nf.id); err != nil {
+			return err
+		}
+	}
+	if repriced {
+		if err := a.recordPriceHistory(nf); err != nil {
 			return err
 		}
 	}
@@ -199,6 +205,9 @@ func (a *applier) dropFact(id int64) error {
 	a.bounds[f.runID] = true
 	a.facts++
 	if _, err := a.exec(`DELETE FROM response_claims WHERE fact_id = ?`, id); err != nil {
+		return err
+	}
+	if _, err := a.exec(`DELETE FROM fact_price_history WHERE fact_id = ?`, id); err != nil {
 		return err
 	}
 	_, err = a.exec(`DELETE FROM facts WHERE id = ?`, id)

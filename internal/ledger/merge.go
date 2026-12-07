@@ -351,6 +351,28 @@ var (
 	updateFactQ = `UPDATE facts SET (` + factValueCols + `) = (` + strings.TrimSuffix(strings.Repeat("?, ", 33), ", ") + `) WHERE id = ?`
 )
 
+const upsertPriceHistoryQ = `INSERT INTO fact_price_history (
+  fact_id, catalog_revision, priced, cost_pico, reason, rate_id,
+  route, route_assumed, duration_inferred, long_context, recorded_at_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (fact_id, catalog_revision) DO UPDATE SET
+  priced = excluded.priced,
+  cost_pico = excluded.cost_pico,
+  reason = excluded.reason,
+  rate_id = excluded.rate_id,
+  route = excluded.route,
+  route_assumed = excluded.route_assumed,
+  duration_inferred = excluded.duration_inferred,
+  long_context = excluded.long_context,
+  recorded_at_ms = excluded.recorded_at_ms`
+
+func (a *applier) recordPriceHistory(f *fact) error {
+	_, err := a.exec(upsertPriceHistoryQ,
+		f.id, f.revision, b2i(f.priced), f.cost, nullStr(f.reason), nullStr(f.rateID),
+		f.route, b2i(f.routeAssumed), b2i(f.inferred), b2i(f.longContext), time.Now().UnixMilli())
+	return err
+}
+
 // Contribution value positions, in rollupCols order; responses counts both channels, the next
 // thirteen metered responses only, the sub ones subscription responses only, and model-inferred both channels.
 // The sub cost, priced and unpriced positions count only the subscription facts of a per-token provider.

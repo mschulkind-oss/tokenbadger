@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -384,7 +385,7 @@ func TestMigrateV4ResetsPiCursors(t *testing.T) {
 		t.Fatal("reader opened a schema 4 ledger")
 	}
 	s = openAt(t, dir, embedded(t))
-	if got := q1(t, s, `PRAGMA user_version`); got != "6" {
+	if got := q1(t, s, `PRAGMA user_version`); got != fmt.Sprint(SchemaVersion) {
 		t.Errorf("user_version %s", got)
 	}
 	got := rows(t, s.db, `SELECT path, consumed, state, head_len, skip_malformed, carried_model FROM files`)
@@ -392,8 +393,8 @@ func TestMigrateV4ResetsPiCursors(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("cursors %v", got)
 	}
-	// 4 to 5 and then 5 to 6 each bump the generation once.
-	if after := snap(t, s); !reflect.DeepEqual(after, before) || gen(t, s) != g+2 {
+	// 4 to 5, 5 to 6, and 6 to 7 each bump the generation once.
+	if after := snap(t, s); !reflect.DeepEqual(after, before) || gen(t, s) != g+3 {
 		t.Errorf("the migration changed facts or rollups, or did not bump the generation once each")
 	}
 	checkFold(t, s)
@@ -425,7 +426,7 @@ func TestMigrateV3ResetsPiCursors(t *testing.T) {
 		t.Fatal("reader opened a schema 3 ledger")
 	}
 	s = openAt(t, dir, embedded(t))
-	if got := q1(t, s, `PRAGMA user_version`); got != "6" {
+	if got := q1(t, s, `PRAGMA user_version`); got != fmt.Sprint(SchemaVersion) {
 		t.Errorf("user_version %s", got)
 	}
 	got := rows(t, s.db, `SELECT path, consumed, state, head_len, skip_malformed FROM files`)
@@ -433,8 +434,8 @@ func TestMigrateV3ResetsPiCursors(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("cursors %v", got)
 	}
-	// 3 to 4, 4 to 5 and 5 to 6 each bump the generation once.
-	if after := snap(t, s); !reflect.DeepEqual(after, before) || gen(t, s) != g+3 {
+	// 3 to 4, 4 to 5, 5 to 6, and 6 to 7 each bump the generation once.
+	if after := snap(t, s); !reflect.DeepEqual(after, before) || gen(t, s) != g+4 {
 		t.Errorf("the migrations changed facts or rollups, or did not bump the generation once each")
 	}
 	checkFold(t, s)
