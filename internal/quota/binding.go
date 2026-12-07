@@ -1,10 +1,14 @@
 package quota
 
+import "math"
+
+const bindingUsedPercentEpsilon = 1e-9
+
 // SelectBindingWindow selects the quota window that is actually gating the
 // user: the window with the highest UsedPercent among windows that carry a
-// percent measurement (!NoPercent). Ties on UsedPercent are broken by longest
-// WindowMinutes (e.g., Weekly 7d at 100% gates the user longer than Session 5h
-// at 100%), then by latest ResetsAt (with a non-nil ResetsAt beating nil).
+// percent measurement (!NoPercent). Ties on UsedPercent (within 1e-9) are
+// broken by longest positive WindowMinutes (0 sorts after positive durations),
+// then by latest non-nil ResetsAt, then by lexicographically smallest Label.
 //
 // Returns (nil, false) when windows is empty or no window reports a percent.
 func SelectBindingWindow(windows []QuotaWindow) (*QuotaWindow, bool) {
@@ -27,16 +31,24 @@ func SelectBindingWindow(windows []QuotaWindow) (*QuotaWindow, bool) {
 }
 
 func isBetterBindingWindow(cand, best QuotaWindow) bool {
-	if cand.UsedPercent != best.UsedPercent {
+	if math.Abs(cand.UsedPercent-best.UsedPercent) > bindingUsedPercentEpsilon {
 		return cand.UsedPercent > best.UsedPercent
+	}
+	candPos := cand.WindowMinutes > 0
+	bestPos := best.WindowMinutes > 0
+	if candPos != bestPos {
+		return candPos
 	}
 	if cand.WindowMinutes != best.WindowMinutes {
 		return cand.WindowMinutes > best.WindowMinutes
 	}
-	if cand.ResetsAt != nil && best.ResetsAt != nil {
+	if (cand.ResetsAt != nil) != (best.ResetsAt != nil) {
+		return cand.ResetsAt != nil
+	}
+	if cand.ResetsAt != nil && !cand.ResetsAt.Equal(*best.ResetsAt) {
 		return cand.ResetsAt.After(*best.ResetsAt)
 	}
-	return cand.ResetsAt != nil && best.ResetsAt == nil
+	return cand.Label < best.Label
 }
 
 // Binding returns the binding window for this snapshot. When BindingWindow is
