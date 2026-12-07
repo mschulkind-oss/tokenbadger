@@ -88,6 +88,9 @@ func TestModelsConstants(t *testing.T) {
 	if MinOutputTokens != 1_000 {
 		t.Fatalf("MinOutputTokens = %d, want the PD floor 1000", MinOutputTokens)
 	}
+	if CompactionColdPrefillFloor != 100_000 {
+		t.Fatalf("CompactionColdPrefillFloor = %d, want the PD floor 100000", CompactionColdPrefillFloor)
+	}
 }
 
 func TestS11Constants(t *testing.T) {

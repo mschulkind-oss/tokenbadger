@@ -53,6 +53,11 @@ const (
 	// (50% or greater drop from baseline short-context p50) flags decode
 	// bandwidth degradation under context depth (design §7.2 S11).
 	DecodeCollapseRatio = 0.5
+
+	// CompactionColdPrefillFloor is the PD cold-prefill floor (design §6.2, S13):
+	// uncached input tokens on a sudden cached_tokens == 0 turn following warm
+	// context must reach this floor to trigger compaction_prefix_break.
+	CompactionColdPrefillFloor int64 = 100_000
 )
 
 // GrainDefaultRule names the design's rule, not a grain: the most-populated

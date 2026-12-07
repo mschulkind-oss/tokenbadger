@@ -203,12 +203,14 @@ func SessionDetail(res local.Result, f Filter, key, grain string, card *pricing.
 		header.Grain = grainOf(rows)
 	}
 
+	breaks, byIndex := detectSessionCompactionBreaks(rows, header.Grain, f, nil)
 	out := SessionPayload{
-		Header:            header,
-		Requests:          requestRows(rows, header.Grain),
-		Lanes:             lanes,
-		UnattributedLanes: unattributed,
-		WorkflowRuns:      sessionRuns(res, f, key, card, subs),
+		Header:                 header,
+		Requests:               requestRows(rows, header.Grain, byIndex),
+		CompactionPrefixBreaks: breaks,
+		Lanes:                  lanes,
+		UnattributedLanes:      unattributed,
+		WorkflowRuns:           sessionRuns(res, f, key, card, subs),
 	}
 	for _, r := range out.Requests {
 		if r.QueueStall {
@@ -230,12 +232,13 @@ func (p SessionPayload) EvidenceGrain() string { return p.Header.Grain }
 // belong to. No prompt, response, transcript or path field is read or
 // carried.
 type SessionPayload struct {
-	Header            SessionHeader `json:"header"`
-	Requests          []RequestRow  `json:"requests"`
-	Lanes             []SessionLane `json:"lanes"`
-	UnattributedLanes []SessionLane `json:"unattributed_lanes"`
-	WorkflowRuns      []SessionRun  `json:"workflow_runs"`
-	QueueStalls       int           `json:"queue_stalls,omitempty"`
+	Header                 SessionHeader                `json:"header"`
+	Requests               []RequestRow                 `json:"requests"`
+	CompactionPrefixBreaks []CompactionPrefixBreakEvent `json:"compaction_prefix_breaks"`
+	Lanes                  []SessionLane                `json:"lanes"`
+	UnattributedLanes      []SessionLane                `json:"unattributed_lanes"`
+	WorkflowRuns           []SessionRun                 `json:"workflow_runs"`
+	QueueStalls            int                          `json:"queue_stalls,omitempty"`
 
 	matched int
 }
@@ -259,19 +262,23 @@ type SessionHeader struct {
 // without a timing field for that grain carries TimingNAReason and prints
 // `timing n/a (grain)`.
 type RequestRow struct {
-	Time           string   `json:"time"`
-	Model          string   `json:"model"`
-	Provider       string   `json:"provider"`
-	Tokens         *int64   `json:"tokens"`
-	PromptTokens   *int64   `json:"prompt_tokens,omitempty"`
-	CacheRead      *int64   `json:"cache_read"`
-	CompletedMS    *float64 `json:"completed_ms"`
-	TTFTMS         *float64 `json:"ttft_ms,omitempty"`
-	DecodeMS       *float64 `json:"decode_ms,omitempty"`
-	DecodeRateTokS *float64 `json:"decode_rate_tok_s,omitempty"`
-	QueueStall     bool     `json:"queue_stall,omitempty"`
-	Grain          string   `json:"grain"`
-	TimingNAReason string   `json:"timing_na_reason,omitempty"`
+	Time                     string   `json:"time"`
+	Model                    string   `json:"model"`
+	Provider                 string   `json:"provider"`
+	Tokens                   *int64   `json:"tokens"`
+	PromptTokens             *int64   `json:"prompt_tokens,omitempty"`
+	CacheRead                *int64   `json:"cache_read"`
+	CompletedMS              *float64 `json:"completed_ms"`
+	TTFTMS                   *float64 `json:"ttft_ms,omitempty"`
+	DecodeMS                 *float64 `json:"decode_ms,omitempty"`
+	DecodeRateTokS           *float64 `json:"decode_rate_tok_s,omitempty"`
+	QueueStall               bool     `json:"queue_stall,omitempty"`
+	Grain                    string   `json:"grain"`
+	TimingNAReason           string   `json:"timing_na_reason,omitempty"`
+	CompactionPrefixBreak    bool     `json:"compaction_prefix_break,omitempty"`
+	CompactionClassification string   `json:"compaction_classification,omitempty"`
+	ColdPrefillTokens        *int64   `json:"cold_prefill_tokens,omitempty"`
+	CompactionLatencyCostMS  *float64 `json:"compaction_latency_cost_ms,omitempty"`
 }
 
 // SessionLane is one workflow agent under the session. Attributed is the
@@ -384,12 +391,10 @@ func sessionRuns(res local.Result, f Filter, key string, card *pricing.Card, sub
 // requestRows is the per-request timeline: one row per additive observation,
 // labelled with its own grain. A non-empty grain keeps only that grain's
 // rows; the others are a different timing boundary, not a longer list.
-func requestRows(rows []local.Observation, grain string) []RequestRow {
-	out := make([]RequestRow, 0, len(rows))
-	for _, o := range rows {
-		if grain != "" && o.Grain != "" && o.Grain != grain {
-			continue
-		}
+func requestRows(rows []local.Observation, grain string, breaksByIndex map[int]CompactionPrefixBreakEvent) []RequestRow {
+	ordered := filterAndSortSessionRows(rows, grain)
+	out := make([]RequestRow, 0, len(ordered))
+	for i, o := range ordered {
 		row := RequestRow{
 			Time:         o.Time.UTC().Format(time.RFC3339),
 			Model:        o.Model,
@@ -418,14 +423,15 @@ func requestRows(rows []local.Observation, grain string) []RequestRow {
 		if row.CompletedMS == nil {
 			row.TimingNAReason = TimingNAGrain
 		}
+		if b, ok := breaksByIndex[i]; ok {
+			cold := b.ColdPrefillTokens
+			row.CompactionPrefixBreak = true
+			row.CompactionClassification = b.Classification
+			row.ColdPrefillTokens = &cold
+			row.CompactionLatencyCostMS = b.LatencyCostMS
+		}
 		out = append(out, row)
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].Time == out[j].Time {
-			return out[i].Model < out[j].Model
-		}
-		return out[i].Time < out[j].Time
-	})
 	return out
 }
 

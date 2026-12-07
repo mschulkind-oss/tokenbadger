@@ -12,12 +12,13 @@ import (
 // eventRank is the design's ordering across types; within a type rows are
 // newest first, ties by larger multiple/drop.
 var eventRank = map[string]int{
-	EventCostAnomaly:      0,
-	EventCacheDrop:        1,
-	EventQueueStall:       2,
-	EventNewProviderFirst: 3,
-	EventMultiProvider:    4,
-	EventTagCreated:       5,
+	EventCostAnomaly:           0,
+	EventCacheDrop:             1,
+	EventQueueStall:            2,
+	EventNewProviderFirst:      3,
+	EventMultiProvider:         4,
+	EventTagCreated:            5,
+	EventCompactionPrefixBreak: 6,
 }
 
 // briefEvents computes the closed taxonomy from the inputs named in the
@@ -64,6 +65,9 @@ func briefEvents(b BriefPayload, res local.Result, rows []local.Observation, in 
 	// multi_provider_session: observation provider evidence.
 	events = append(events, multiProviderEvents(rows, f, in)...)
 
+	// compaction_prefix_break: architectural prefix breaks above the PD cold-prefill floor.
+	events = append(events, compactionPrefixBreakEvents(rows, f, in)...)
+
 	// tag_created: a current tag created inside the window.
 	for _, tag := range in.Tags {
 		if tag.CreatedAt.IsZero() || !within(tag.CreatedAt, f) {
@@ -99,6 +103,8 @@ func magnitude(e BriefEvent) float64 {
 		return *e.DropPoints
 	case e.TTFTMS != nil && QueueStallTTFTMS > 0:
 		return *e.TTFTMS / QueueStallTTFTMS
+	case e.ColdPrefillTokens != nil:
+		return float64(*e.ColdPrefillTokens)
 	}
 	return 0
 }
@@ -198,9 +204,54 @@ func eventOmissions(rows []local.Observation, in BriefInputs) []BriefOmission {
 		}
 	}
 	if !hasSession {
-		out = append(out, BriefOmission{Type: EventMultiProvider, Reason: OmitNoSessionKeys})
+		out = append(out,
+			BriefOmission{Type: EventMultiProvider, Reason: OmitNoSessionKeys},
+			BriefOmission{Type: EventCompactionPrefixBreak, Reason: OmitNoSessionKeys},
+		)
 	}
 	return out
+}
+
+func compactionPrefixBreakEvents(rows []local.Observation, f Filter, in BriefInputs) []BriefEvent {
+	breaks := detectCompactionPrefixBreaks(rows, f, in.TagSlugs)
+	out := make([]BriefEvent, 0, len(breaks))
+	for _, b := range breaks {
+		coldTokens := b.ColdPrefillTokens
+		text := fmt.Sprintf("Compaction prefix break: %dk cold prefill on %s (architectural prefix break, not provider invalidation).",
+			coldTokens/1000, b.Model)
+		if b.LatencyCostMS != nil && *b.LatencyCostMS > 0 {
+			text = fmt.Sprintf("Compaction prefix break: %dk cold prefill (+%ss vs warm) on %s (architectural prefix break).",
+				coldTokens/1000, trimFloat(*b.LatencyCostMS/1000), b.Model)
+		}
+		out = append(out, BriefEvent{
+			Type:              EventCompactionPrefixBreak,
+			Key:               b.SessionKey + "|" + b.Time,
+			Time:              b.Time,
+			Source:            SourceObservationsCompaction,
+			Provider:          b.Provider,
+			Model:             b.Model,
+			SessionKey:        b.SessionKey,
+			Classification:    b.Classification,
+			ColdPrefillTokens: &coldTokens,
+			LatencyCostMS:     b.LatencyCostMS,
+			Text:              text,
+			Link:              sessionDetailLink(b.SessionKey, f, in.TagSlugs),
+		})
+	}
+	return out
+}
+
+func sessionDetailLink(sessionKey string, f Filter, tags []string) string {
+	scope := uistate.Scope{
+		Range:     uistate.RangeCustom,
+		Since:     f.Since,
+		AsOf:      f.AsOf,
+		Projects:  f.Projects,
+		Models:    f.Models,
+		Providers: f.Providers,
+		Tags:      tags,
+	}
+	return uistate.EncodeHash(uistate.Route{Page: "sessions", Key: sessionKey}, scope)
 }
 
 // briefLink builds the owning surface's page hash pinned to this window and

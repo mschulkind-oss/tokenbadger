@@ -39,11 +39,12 @@ func Cache(res local.Result, f Filter, card *pricing.Card, subs []pricing.Subscr
 	}
 	trend.Bands = CacheBands(in.Tags, f)
 	return CachePayload{
-		CacheTrendPayload: trend,
-		Savings:           CacheSavings(rows, card, subs),
-		Flapping:          flapping,
-		Sources:           panelSources(in.Sources),
-		matched:           len(rows),
+		CacheTrendPayload:      trend,
+		Savings:                CacheSavings(rows, card, subs),
+		Flapping:               flapping,
+		CompactionPrefixBreaks: detectCompactionPrefixBreaks(rows, f, in.TagSlugs),
+		Sources:                panelSources(in.Sources),
+		matched:                len(rows),
 	}
 }
 
@@ -107,9 +108,10 @@ type FlappingStats struct {
 // CachePayload is the wire shape. Each field has exactly one producer.
 type CachePayload struct {
 	CacheTrendPayload
-	Savings  SavingsPayload         `json:"savings"`
-	Flapping FlappingPayload        `json:"flapping"`
-	Sources  map[string]PanelSource `json:"sources"`
+	Savings                SavingsPayload               `json:"savings"`
+	Flapping               FlappingPayload              `json:"flapping"`
+	CompactionPrefixBreaks []CompactionPrefixBreakEvent `json:"compaction_prefix_breaks"`
+	Sources                map[string]PanelSource       `json:"sources"`
 
 	matched int
 }
@@ -559,6 +561,161 @@ func coldHeavy(rows []local.Observation, f Filter, tagSlugs []string) ColdHeavyP
 	return out
 }
 
+// ClassificationArchitecturalPrefixBreak classifies S13 compaction cold-prefill
+// spikes as architectural prefix breaks (e.g. prompt template reformatting),
+// distinct from provider cache invalidation / flapping (S13 Decision Ledger).
+const ClassificationArchitecturalPrefixBreak = "architectural_prefix_break"
+
+// CompactionPrefixBreakEvent is one S13 compaction cold-prefill event:
+// sudden cached_tokens == 0 on a context-swollen turn on the same provider
+// following warm cached context, classified as an architectural prefix break
+// rather than provider cache invalidation.
+type CompactionPrefixBreakEvent struct {
+	SessionKey         string   `json:"session_key"`
+	Time               string   `json:"time"`
+	Provider           string   `json:"provider"`
+	Model              string   `json:"model"`
+	Grain              string   `json:"grain"`
+	Classification     string   `json:"classification"`
+	ColdPrefillTokens  int64    `json:"cold_prefill_tokens"`
+	PriorCachedTokens  int64    `json:"prior_cached_tokens"`
+	ReasoningTokens    *int64   `json:"reasoning_tokens,omitempty"`
+	ColdPrefillMS      *float64 `json:"cold_prefill_ms,omitempty"`
+	WarmContinuationMS *float64 `json:"warm_continuation_ms,omitempty"`
+	LatencyCostMS      *float64 `json:"latency_cost_ms,omitempty"`
+	Link               string   `json:"link,omitempty"`
+}
+
+// detectCompactionPrefixBreaks scans each keyed session's chronologically
+// ordered request series (on its single primary grain, never pooling grains)
+// for S13 compaction prefix breaks.
+func detectCompactionPrefixBreaks(rows []local.Observation, f Filter, tagSlugs []string) []CompactionPrefixBreakEvent {
+	bySession := map[string][]local.Observation{}
+	keys := []string{}
+	for _, o := range rows {
+		if o.Session == "" {
+			continue
+		}
+		if _, ok := bySession[o.Session]; !ok {
+			keys = append(keys, o.Session)
+		}
+		bySession[o.Session] = append(bySession[o.Session], o)
+	}
+	out := []CompactionPrefixBreakEvent{}
+	for _, raw := range keys {
+		sessRows := bySession[raw]
+		grain := grainOf(sessRows)
+		events, _ := detectSessionCompactionBreaks(sessRows, grain, f, tagSlugs)
+		out = append(out, events...)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Time != out[j].Time {
+			return out[i].Time > out[j].Time
+		}
+		if out[i].ColdPrefillTokens != out[j].ColdPrefillTokens {
+			return out[i].ColdPrefillTokens > out[j].ColdPrefillTokens
+		}
+		return out[i].SessionKey < out[j].SessionKey
+	})
+	return out
+}
+
+// filterAndSortSessionRows filters a session's observations to one grain and
+// sorts them chronologically with deterministic tie-breaking. Both
+// detectSessionCompactionBreaks and requestRows use this exact ordering so
+// turn indices match 1-to-1.
+func filterAndSortSessionRows(rows []local.Observation, grain string) []local.Observation {
+	filtered := make([]local.Observation, 0, len(rows))
+	for _, o := range rows {
+		if grain != "" && o.Grain != "" && o.Grain != grain {
+			continue
+		}
+		filtered = append(filtered, o)
+	}
+	sort.SliceStable(filtered, func(i, j int) bool {
+		if filtered[i].Time.Equal(filtered[j].Time) {
+			return filtered[i].Model < filtered[j].Model
+		}
+		return filtered[i].Time.Before(filtered[j].Time)
+	})
+	return filtered
+}
+
+// detectSessionCompactionBreaks detects S13 compaction prefix breaks on a
+// single session's observations filtered to one grain. It returns the ordered
+// list of events and a map keyed by index in the filtered-and-sorted slice.
+func detectSessionCompactionBreaks(sessRows []local.Observation, grain string, f Filter, tagSlugs []string) ([]CompactionPrefixBreakEvent, map[int]CompactionPrefixBreakEvent) {
+	ordered := filterAndSortSessionRows(sessRows, grain)
+	events := []CompactionPrefixBreakEvent{}
+	byIndex := map[int]CompactionPrefixBreakEvent{}
+	for i := 1; i < len(ordered); i++ {
+		prev := ordered[i-1]
+		cur := ordered[i]
+		// Provider switch is provider cache invalidation / flapping, never an
+		// architectural compaction prefix break (S13 Decision Ledger).
+		if prev.Provider != cur.Provider {
+			continue
+		}
+		// Preceding turn must have warm cached context.
+		if prev.Tokens.CacheRead.Value == nil || *prev.Tokens.CacheRead.Value <= 0 {
+			continue
+		}
+		// Current turn must be a sudden cached_tokens == 0 (never coerce nil).
+		if cur.Tokens.CacheRead.Value == nil || *cur.Tokens.CacheRead.Value != 0 {
+			continue
+		}
+		// Current turn must be context-swollen at or above the PD cold-prefill floor.
+		if cur.Tokens.Input.Value == nil || *cur.Tokens.Input.Value < CompactionColdPrefillFloor {
+			continue
+		}
+
+		coldTokens := *cur.Tokens.Input.Value
+		priorCached := *prev.Tokens.CacheRead.Value
+		coldMS := requestCompletedMS(cur)
+		var warmMS *float64
+		for j := i + 1; j < len(ordered); j++ {
+			next := ordered[j]
+			if next.Provider != cur.Provider {
+				continue
+			}
+			if next.Tokens.CacheRead.Value != nil && *next.Tokens.CacheRead.Value > 0 {
+				warmMS = requestCompletedMS(next)
+				break
+			}
+		}
+		var latencyCostMS *float64
+		if coldMS != nil && warmMS != nil {
+			cost := *coldMS - *warmMS
+			latencyCostMS = &cost
+		}
+
+		sKey := HashedSessionKey(cur.Session)
+		var link string
+		if sKey != "" && !f.Since.IsZero() && !f.AsOf.IsZero() {
+			link = sessionDetailLink(sKey, f, tagSlugs)
+		}
+		ev := CompactionPrefixBreakEvent{
+			SessionKey:         sKey,
+			Time:               formatInstant(cur.Time),
+			Provider:           cur.Provider,
+			Model:              cur.Model,
+			Grain:              cur.Grain,
+			Classification:     ClassificationArchitecturalPrefixBreak,
+			ColdPrefillTokens:  coldTokens,
+			PriorCachedTokens:  priorCached,
+			ReasoningTokens:    cur.Tokens.Reasoning.Value,
+			ColdPrefillMS:      coldMS,
+			WarmContinuationMS: warmMS,
+			LatencyCostMS:      latencyCostMS,
+			Link:               link,
+		}
+		events = append(events, ev)
+		byIndex[i] = ev
+	}
+	return events, byIndex
+}
+
+// sortedKeys returns a sorted slice of map keys.
 func sortedKeys(set map[string]struct{}) []string {
 	out := make([]string, 0, len(set))
 	for k := range set {

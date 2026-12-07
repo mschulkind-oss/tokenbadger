@@ -430,3 +430,59 @@ func TestCacheFailoverTraps(t *testing.T) {
 		t.Fatalf("first trap timing = ttft %v decode %v, want 140000 / 5000", first.TTFTMS, first.DecodeMS)
 	}
 }
+
+func TestCacheCompactionPrefixBreakSeparateFromFlapping(t *testing.T) {
+	turnRow := func(ts, sess, prov string, inTok, outTok, cacheRead int64, turnMS float64) local.Observation {
+		r := row(ts, "alpha", sess, prov, marketModel, inTok, outTok, cacheRead)
+		r.Grain = "sdk"
+		r.Performance = &local.Performance{TurnMS: &turnMS}
+		return r
+	}
+	res := local.Result{Observations: []local.Observation{
+		// Same-provider compaction prefix break: warm -> 540k cold prefill -> warm continuation.
+		turnRow("2026-10-10T01:00:00Z", "s-compact", marketRoute, 10_000, 500, 500_000, 4_000),
+		turnRow("2026-10-10T01:10:00Z", "s-compact", marketRoute, 540_000, 3_000, 0, 610_000),
+		turnRow("2026-10-10T01:12:00Z", "s-compact", marketRoute, 4_000, 500, 120_000, 5_000),
+		// Provider flapping session: provider switch causes cached_tokens == 0.
+		// Must NOT be classified as compaction prefix break.
+		turnRow("2026-10-10T02:00:00Z", "s-flap", marketRoute, 10_000, 500, 300_000, 3_000),
+		turnRow("2026-10-10T02:05:00Z", "s-flap", "deepseek", 320_000, 1_500, 0, 40_000),
+	}}
+	card := streamlakeCard(t)
+	in := CacheInputs{
+		Upstream: true,
+		Flapping: FlappingStats{Sessions: 2, SessionsMulti: 1, Switches: 1, SwitchesPerSession: 0.5},
+	}
+	got := Cache(res, cacheWindow(), &card, nil, in)
+
+	// Flapping remains strictly the provider-switching count.
+	if got.Flapping.SessionsMultiProvider != 1 || got.Flapping.SwitchesLowerBound != 1 {
+		t.Fatalf("flapping = %+v, want 1 multi-provider session / 1 switch", got.Flapping)
+	}
+	// Compaction prefix breaks are listed separately and classified as architectural_prefix_break.
+	if len(got.CompactionPrefixBreaks) != 1 {
+		t.Fatalf("compaction_prefix_breaks = %d, want 1: %+v", len(got.CompactionPrefixBreaks), got.CompactionPrefixBreaks)
+	}
+	ev := got.CompactionPrefixBreaks[0]
+	if ev.SessionKey != HashedSessionKey("s-compact") {
+		t.Fatalf("session_key = %q, want %q", ev.SessionKey, HashedSessionKey("s-compact"))
+	}
+	if ev.Classification != ClassificationArchitecturalPrefixBreak {
+		t.Fatalf("classification = %q, want %q", ev.Classification, ClassificationArchitecturalPrefixBreak)
+	}
+	if ev.ColdPrefillTokens != 540_000 || ev.PriorCachedTokens != 500_000 {
+		t.Fatalf("tokens = cold %d / prior %d, want 540000 / 500000", ev.ColdPrefillTokens, ev.PriorCachedTokens)
+	}
+	if ev.ColdPrefillMS == nil || *ev.ColdPrefillMS != 610_000 {
+		t.Fatalf("cold_prefill_ms = %v, want 610000", ev.ColdPrefillMS)
+	}
+	if ev.WarmContinuationMS == nil || *ev.WarmContinuationMS != 5_000 {
+		t.Fatalf("warm_continuation_ms = %v, want 5000", ev.WarmContinuationMS)
+	}
+	if ev.LatencyCostMS == nil || *ev.LatencyCostMS != 605_000 {
+		t.Fatalf("latency_cost_ms = %v, want 605000", ev.LatencyCostMS)
+	}
+	if !strings.Contains(ev.Link, "#/sessions/"+HashedSessionKey("s-compact")) {
+		t.Fatalf("link = %q, want session detail link", ev.Link)
+	}
+}

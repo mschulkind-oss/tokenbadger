@@ -400,3 +400,61 @@ func TestSessionDetailTTFTVsDecode(t *testing.T) {
 		t.Fatalf("req1.QueueStall = true, want false")
 	}
 }
+
+func TestSessionDetailCompactionPrefixBreakFlagsTimeline(t *testing.T) {
+	c := card(t)
+	turnRow := func(ts, sess, prov string, inTok, outTok, cacheRead int64, turnMS float64) local.Observation {
+		r := row(ts, "alpha", sess, prov, marketModel, inTok, outTok, cacheRead)
+		r.Grain = "sdk"
+		r.Performance = &local.Performance{TurnMS: &turnMS}
+		return r
+	}
+	res := local.Result{Observations: []local.Observation{
+		turnRow("2026-10-10T00:10:00Z", "sess-comp", marketRoute, 5_000, 500, 450_000, 3_000),
+		turnRow("2026-10-10T00:20:00Z", "sess-comp", marketRoute, 480_000, 2_000, 0, 540_000),
+		turnRow("2026-10-10T00:22:00Z", "sess-comp", marketRoute, 3_000, 400, 110_000, 4_000),
+		// Provider-switch session must NOT flag compaction prefix break.
+		turnRow("2026-10-10T00:10:00Z", "sess-flap", marketRoute, 5_000, 500, 450_000, 3_000),
+		turnRow("2026-10-10T00:20:00Z", "sess-flap", "deepseek", 480_000, 2_000, 0, 45_000),
+	}}
+
+	detail, err := SessionDetail(res, coordWindow(), SessionKey("sess-comp"), "", &c, nil)
+	if err != nil {
+		t.Fatalf("SessionDetail(sess-comp): %v", err)
+	}
+	if len(detail.CompactionPrefixBreaks) != 1 {
+		t.Fatalf("compaction_prefix_breaks = %d, want 1: %+v", len(detail.CompactionPrefixBreaks), detail.CompactionPrefixBreaks)
+	}
+	if len(detail.Requests) != 3 {
+		t.Fatalf("requests = %d, want 3", len(detail.Requests))
+	}
+	if detail.Requests[0].CompactionPrefixBreak || detail.Requests[2].CompactionPrefixBreak {
+		t.Fatalf("warm turns should not be flagged: %+v", detail.Requests)
+	}
+	flagged := detail.Requests[1]
+	if !flagged.CompactionPrefixBreak {
+		t.Fatalf("request[1] compaction_prefix_break = false, want true")
+	}
+	if flagged.CompactionClassification != ClassificationArchitecturalPrefixBreak {
+		t.Fatalf("classification = %q, want %q", flagged.CompactionClassification, ClassificationArchitecturalPrefixBreak)
+	}
+	if flagged.ColdPrefillTokens == nil || *flagged.ColdPrefillTokens != 480_000 {
+		t.Fatalf("cold_prefill_tokens = %v, want 480000", flagged.ColdPrefillTokens)
+	}
+	if flagged.CompactionLatencyCostMS == nil || *flagged.CompactionLatencyCostMS != 536_000 {
+		t.Fatalf("compaction_latency_cost_ms = %v, want 536000", flagged.CompactionLatencyCostMS)
+	}
+
+	flapDetail, err := SessionDetail(res, coordWindow(), SessionKey("sess-flap"), "", &c, nil)
+	if err != nil {
+		t.Fatalf("SessionDetail(sess-flap): %v", err)
+	}
+	if len(flapDetail.CompactionPrefixBreaks) != 0 {
+		t.Fatalf("provider switch misclassified as compaction: %+v", flapDetail.CompactionPrefixBreaks)
+	}
+	for i, r := range flapDetail.Requests {
+		if r.CompactionPrefixBreak {
+			t.Fatalf("flap request[%d] unexpectedly flagged as compaction_prefix_break", i)
+		}
+	}
+}

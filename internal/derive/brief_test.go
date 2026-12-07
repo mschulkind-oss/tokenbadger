@@ -902,3 +902,52 @@ func TestBriefQueueStallEvents(t *testing.T) {
 		}
 	}
 }
+
+func TestBriefCompactionPrefixBreakEvent(t *testing.T) {
+	c := card(t)
+	f := briefWindowBounds()
+	turnRow := func(ts, sess, prov string, inTok, outTok, cacheRead int64, turnMS float64) local.Observation {
+		r := row(ts, "alpha", sess, prov, marketModel, inTok, outTok, cacheRead)
+		r.Grain = "sdk"
+		r.Performance = &local.Performance{TurnMS: &turnMS}
+		return r
+	}
+	res := local.Result{Observations: []local.Observation{
+		// Session 1: warm context -> compaction prefix break above PD floor -> warm continuation.
+		turnRow("2026-10-11T17:00:00Z", "s-compact", marketRoute, 5_000, 500, 400_000, 4_000),
+		turnRow("2026-10-11T17:10:00Z", "s-compact", marketRoute, 540_000, 2_000, 0, 600_000),
+		turnRow("2026-10-11T17:12:00Z", "s-compact", marketRoute, 2_000, 400, 120_000, 5_000),
+		// Session 2: below PD cold-prefill floor -> no brief event.
+		turnRow("2026-10-11T17:20:00Z", "s-small", marketRoute, 5_000, 500, 80_000, 2_000),
+		turnRow("2026-10-11T17:25:00Z", "s-small", marketRoute, CompactionColdPrefillFloor-1, 500, 0, 10_000),
+		// Session 3: provider switch (flapping) -> must NOT emit compaction_prefix_break.
+		turnRow("2026-10-11T17:30:00Z", "s-flap", marketRoute, 5_000, 500, 300_000, 3_000),
+		turnRow("2026-10-11T17:35:00Z", "s-flap", "deepseek", 310_000, 1_000, 0, 50_000),
+	}}
+	b := Brief(res, f, &c, nil, BriefInputs{})
+	var got []BriefEvent
+	for _, e := range b.Events {
+		if e.Type == EventCompactionPrefixBreak {
+			got = append(got, e)
+		}
+	}
+	if len(got) != 1 {
+		t.Fatalf("compaction_prefix_break events = %d, want 1: %+v", len(got), got)
+	}
+	ev := got[0]
+	if ev.SessionKey != HashedSessionKey("s-compact") {
+		t.Fatalf("session_key = %q, want %q", ev.SessionKey, HashedSessionKey("s-compact"))
+	}
+	if ev.Classification != ClassificationArchitecturalPrefixBreak {
+		t.Fatalf("classification = %q, want %q", ev.Classification, ClassificationArchitecturalPrefixBreak)
+	}
+	if ev.ColdPrefillTokens == nil || *ev.ColdPrefillTokens != 540_000 {
+		t.Fatalf("cold_prefill_tokens = %v, want 540000", ev.ColdPrefillTokens)
+	}
+	if ev.LatencyCostMS == nil || *ev.LatencyCostMS != 595_000 {
+		t.Fatalf("latency_cost_ms = %v, want 595000 (600000 - 5000)", ev.LatencyCostMS)
+	}
+	if !strings.Contains(ev.Link, "#/sessions/"+HashedSessionKey("s-compact")) {
+		t.Fatalf("link = %q, want deep link to session detail", ev.Link)
+	}
+}

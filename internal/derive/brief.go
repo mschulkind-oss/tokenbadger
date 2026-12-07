@@ -144,21 +144,23 @@ const SessionIntervalSource = "session_intervals_v1"
 
 // Event type names, the closed taxonomy (design Events feed).
 const (
-	EventCostAnomaly      = "cost_anomaly"
-	EventCacheDrop        = "cache_drop"
-	EventQueueStall       = "queue_stall"
-	EventNewProviderFirst = "new_provider_first_seen"
-	EventMultiProvider    = "multi_provider_session"
-	EventTagCreated       = "tag_created"
+	EventCostAnomaly           = "cost_anomaly"
+	EventCacheDrop             = "cache_drop"
+	EventQueueStall            = "queue_stall"
+	EventNewProviderFirst      = "new_provider_first_seen"
+	EventMultiProvider         = "multi_provider_session"
+	EventTagCreated            = "tag_created"
+	EventCompactionPrefixBreak = "compaction_prefix_break"
 )
 
 // Event source labels: every row says which evidence produced it.
 const (
-	SourceWindowRollup         = "window_rollup"
-	SourceGenerationsLogDay    = "generations_log_day"
-	SourceObservationsProvider = "observations_provider"
-	SourceTimingObservations   = "timing_observations"
-	SourceTagStore             = "tag_store"
+	SourceWindowRollup           = "window_rollup"
+	SourceGenerationsLogDay      = "generations_log_day"
+	SourceObservationsProvider   = "observations_provider"
+	SourceObservationsCompaction = "observations_compaction"
+	SourceTimingObservations     = "timing_observations"
+	SourceTagStore               = "tag_store"
 )
 
 // Omission reasons name why a taxonomy type could not be computed.
@@ -274,23 +276,26 @@ type PeakConcurrency struct {
 // BriefEvent is one feed row. Time is RFC3339, or a date for day-precision
 // types; the row says which through DayPrecision.
 type BriefEvent struct {
-	Type         string   `json:"type"`
-	Key          string   `json:"key"`
-	Time         string   `json:"time"`
-	DayPrecision bool     `json:"day_precision,omitempty"`
-	Source       string   `json:"source"`
-	Text         string   `json:"text"`
-	Link         string   `json:"link"`
-	Multiple     *float64 `json:"multiple,omitempty"`
-	DropPoints   *float64 `json:"drop_points,omitempty"`
-	TTFTMS       *float64 `json:"ttft_ms,omitempty"`
-	DecodeMS     *float64 `json:"decode_ms,omitempty"`
-	StallCount   int      `json:"stall_count,omitempty"`
-	Grain        string   `json:"grain,omitempty"`
-	Provider     string   `json:"provider,omitempty"`
-	Model        string   `json:"model,omitempty"`
-	SessionKey   string   `json:"session_key,omitempty"`
-	Tag          string   `json:"tag,omitempty"`
+	Type              string   `json:"type"`
+	Key               string   `json:"key"`
+	Time              string   `json:"time"`
+	DayPrecision      bool     `json:"day_precision,omitempty"`
+	Source            string   `json:"source"`
+	Text              string   `json:"text"`
+	Link              string   `json:"link"`
+	Multiple          *float64 `json:"multiple,omitempty"`
+	DropPoints        *float64 `json:"drop_points,omitempty"`
+	TTFTMS            *float64 `json:"ttft_ms,omitempty"`
+	DecodeMS          *float64 `json:"decode_ms,omitempty"`
+	StallCount        int      `json:"stall_count,omitempty"`
+	Grain             string   `json:"grain,omitempty"`
+	Provider          string   `json:"provider,omitempty"`
+	Model             string   `json:"model,omitempty"`
+	SessionKey        string   `json:"session_key,omitempty"`
+	Tag               string   `json:"tag,omitempty"`
+	Classification    string   `json:"classification,omitempty"`
+	ColdPrefillTokens *int64   `json:"cold_prefill_tokens,omitempty"`
+	LatencyCostMS     *float64 `json:"latency_cost_ms,omitempty"`
 }
 
 // BriefOmission names a taxonomy type this run could not compute.
