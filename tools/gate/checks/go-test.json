@@ -1,0 +1,23 @@
+{
+  "id": "go-test",
+  "label": "Full Go test suite",
+  "command": [
+    "go",
+    "test",
+    "-p",
+    "1",
+    "./cmd/...",
+    "./internal/...",
+    "./web/..."
+  ],
+  "scope": "tree",
+  "tier": "heavy",
+  "timeout_ms": 300000,
+  "reads": [
+    "cmd/",
+    "internal/",
+    "web/",
+    "go.mod",
+    "go.sum"
+  ]
+}

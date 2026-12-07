@@ -1,0 +1,17 @@
+{
+  "id": "gofmt",
+  "label": "Go formatting (gofmt)",
+  "command": [
+    "sh",
+    "-c",
+    "out=$(gofmt -l cmd internal web); test -z \"$out\" || (printf '%s\\n' \"$out\"; exit 1)"
+  ],
+  "scope": "tree",
+  "tier": "fast",
+  "budget_ms": 5000,
+  "reads": [
+    "cmd/",
+    "internal/",
+    "web/"
+  ]
+}

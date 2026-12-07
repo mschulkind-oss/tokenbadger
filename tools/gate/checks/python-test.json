@@ -1,0 +1,19 @@
+{
+  "id": "python-test",
+  "label": "Python verification suite",
+  "command": [
+    "python3",
+    "-m",
+    "pytest",
+    "-q",
+    "tests"
+  ],
+  "scope": "tree",
+  "tier": "heavy",
+  "timeout_ms": 120000,
+  "reads": [
+    "tools/",
+    "tests/",
+    "engines/"
+  ]
+}

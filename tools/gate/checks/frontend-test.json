@@ -1,0 +1,16 @@
+{
+  "id": "frontend-test",
+  "label": "Frontend Vitest suite",
+  "command": [
+    "npm",
+    "--prefix",
+    "frontend",
+    "test"
+  ],
+  "scope": "tree",
+  "tier": "heavy",
+  "timeout_ms": 120000,
+  "reads": [
+    "frontend/"
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "id": "go-affected",
+  "label": "Affected Go package tests",
+  "command": [
+    "sh",
+    "-c",
+    "exec tillr-gate go-affected --shared-verdicts --base \"$1\" --head \"$2\"",
+    "_"
+  ],
+  "scope": "change",
+  "tier": "heavy",
+  "timeout_ms": 180000,
+  "reads": [
+    "cmd/",
+    "internal/",
+    "web/",
+    "go.mod",
+    "go.sum"
+  ]
+}

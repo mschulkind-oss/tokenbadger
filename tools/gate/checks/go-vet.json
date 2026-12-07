@@ -1,0 +1,21 @@
+{
+  "id": "go-vet",
+  "label": "Go vet",
+  "command": [
+    "go",
+    "vet",
+    "./cmd/...",
+    "./internal/...",
+    "./web/..."
+  ],
+  "scope": "tree",
+  "tier": "fast",
+  "budget_ms": 15000,
+  "reads": [
+    "cmd/",
+    "internal/",
+    "web/",
+    "go.mod",
+    "go.sum"
+  ]
+}

@@ -2,6 +2,9 @@
 yolo-jail.local.jsonc
 yolo-jail.local.toml
 
+# Local tillr drain store & lane worktrees
+.tillr/
+
 # Local toolchains and caches
 .venv/
 node_modules/

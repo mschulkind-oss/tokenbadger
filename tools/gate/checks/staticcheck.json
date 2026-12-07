@@ -1,0 +1,20 @@
+{
+  "id": "staticcheck",
+  "label": "Go staticcheck",
+  "command": [
+    "staticcheck",
+    "./cmd/...",
+    "./internal/...",
+    "./web/..."
+  ],
+  "scope": "tree",
+  "tier": "fast",
+  "budget_ms": 20000,
+  "reads": [
+    "cmd/",
+    "internal/",
+    "web/",
+    "go.mod",
+    "go.sum"
+  ]
+}
