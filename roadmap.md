@@ -61,7 +61,7 @@ These operator-gated questions remain open in their source docs; nothing in P0�
 
 | Doc | Open questions | What ruling releases |
 | :--- | :--- | :--- |
-| [`docs/design/price-model.md`](docs/design/price-model.md) & [`docs/design/subscription-and-routing-strategy.md`](docs/design/subscription-and-routing-strategy.md) | `OQ-PM1`–`OQ-PM7`, routing strategy | Cache-read quota experiment, pinned-route migration threshold, designer/workhorse capacity mix |
+| [`docs/design/subscription-and-routing-strategy.md`](docs/design/subscription-and-routing-strategy.md) | Routing strategy | Designer/workhorse capacity mix and workhorse qualification protocol ([`price-model.md`](docs/design/price-model.md#18-decision-ledger) settled at `DECIDED`) |
 | [`docs/design/usage-ledger.md`](docs/design/usage-ledger.md) & [`docs/research/provider-billing-apis.md`](docs/research/provider-billing-apis.md) | `OQ-4`, `OQ-R1`, `OQ-7`, `OQ-10` | Provider billing API reconciliation (Kilo/Copilot/OpenRouter) and credential provisioning |
 | [`docs/design/pi-capture-contract.md`](docs/design/pi-capture-contract.md) | `OQ-PI1`–`OQ-PI3` | Pi-side capture of provider-reported cache split, allowlisted headers, and credential fingerprints |
 | [`docs/design/agy-token-accounting.md`](docs/design/agy-token-accounting.md) | `OQ-AGY1`–`OQ-AGY2` | Model attribution fallback and unmetered session handling for AGY totals |

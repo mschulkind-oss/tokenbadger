@@ -1,6 +1,9 @@
 ---
 title: "A token mix and a rate card are all a price needs — and a null is never a zero"
-status: in-review
+date: 2026-12-07
+status: accepted
+stage: DECIDED
+next: "Unify internal/pricing, internal/ledger/price, internal/ledger/quotaweights, and tools/pricing_index.py into one Go pricing layer (Roadmap P0 #2), add peak/holiday/fee card support and verdict/experiment surfaces, then graduate to docs/reference/"
 tags: [design, pricing, cost, capacity, subscription, repricer]
 summary: "The repricer as the project's core primitive: a per-request token mix plus a versioned rate card in, a priced workload out; a subscription capacity model at 100% utilization; base-plus-spill routing; and the three senses of cost — actual, shadow, amortized — kept strictly separate."
 vantage:
@@ -9,7 +12,7 @@ vantage:
 
 # A token mix and a rate card are all a price needs — and a null is never a zero
 
-**Status:** DESIGN, 2026-09-21. Nothing built. Rates, limits and corpus facts verified 2026-09-21.
+**Status:** 2026-12-07 (verified against `573d565`). Partially built: the pure repricer, null-never-zero semantics, pinned metered cards, `fee ÷ capacity` subscription shadow model, and R0 blended-dollar formula are live in `internal/pricing/`; exact pico-dollar Bedrock and Copilot catalog pricing is live in `internal/ledger/price/`; empirically fitted Claude quota weights are embedded in `internal/ledger/quotaweights/` (via `tools/pricing_index.py`); and quota window/edge tracking and cache-lifetime analysis are live in `internal/quota/`. Unbuilt work remains: unifying the separate pricing layers into one Go pricing layer (Roadmap P0 #2), adding peak/holiday calendars, separate `fees` lines, and `price_gap` persistence to `internal/pricing/`, the opt-in cache-quota matched-pair experiment harness ([§6.2](#62-the-test)), the base-plus-spill greedy allocator ([§7](#7-base-plus-spill)), the human recorded-verdict CLI/hook ([§9](#9-the-recorded-verdict)), and the work-deployment metadata-only collector ([§10.3](#103-the-privacy-constraint-and-the-metadata-only-fallback)). All seven open questions ([OQ-PM1](#18-decision-ledger)–[OQ-PM7](#18-decision-ledger)) are settled as designer decisions (overturnable by the owner) in the [Decision Ledger](#18-decision-ledger). Original rates, limits, and corpus facts were verified 2026-09-21 (with subsequent routing-era updates recorded in [provider-routing-eras](../reference/provider-routing-eras.md)).
 
 > **In short.** The repricer is a pure function from a per-request token mix and a versioned rate card to what that exact workload would have cost on a named provider. Every other number this project produces — a subscription's effective rate, a base-plus-spill routing rule, the three senses of cost — is derived from it, and its one non-negotiable rule is that an unavailable token field makes the price **null**, never zero.
 
@@ -21,9 +24,9 @@ vantage:
 
 **Start at [§3](#3-the-repricer)** — the repricer. The capacity model, the routing rule and the cost semantics all fall out of it.
 
-**Needs your ruling:** [OQ-PM1](#OQ-PM1), [OQ-PM2](#OQ-PM2), [OQ-PM3](#OQ-PM3), [OQ-PM4](#OQ-PM4), [OQ-PM5](#OQ-PM5), [OQ-PM6](#OQ-PM6), [OQ-PM7](#OQ-PM7).
+**Needs your ruling:** None.
 
-**Reads with:** [usage-ledger](usage-ledger.md) (the event contract this prices; its fields and fidelity labels are assumed here, not redefined) and [the SQLite usage ledger](sqlite-usage-ledger.md), [rate-limit-capacity](../research/rate-limit-capacity.md) (the measurement method behind [§5](#5-the-capacity-model-at-100-utilization) — referenced, not restated), [rate-cards](../reference/rate-cards.md) (the data half of [§4](#4-the-rate-card) — the rows and their provenance), [provider-cost-comparison](../research/provider-cost-comparison.md) (the Kilo-vs-OpenRouter card comparison), [provider-billing-apis](../research/provider-billing-apis.md) (the work-deployment surfaces), [data-sufficiency](../research/data-sufficiency.md) (what the corpus can and cannot price).
+**Reads with:** [usage-ledger](usage-ledger.md) (the event contract this prices; its fields and fidelity labels are assumed here, not redefined), [the SQLite usage ledger](sqlite-usage-ledger.md), [rate-limit-capacity](../research/rate-limit-capacity.md) (the measurement method behind [§5](#5-the-capacity-model-at-100-utilization) — referenced, not restated), [rate-cards](../reference/rate-cards.md) (the data half of [§4](#4-the-rate-card) — the rows and their provenance), [personal-pricing-index](../reference/personal-pricing-index.md) (the workload-anchored MPI built on this model), [provider-routing-eras](../reference/provider-routing-eras.md) (subsequent pinned-route eras), [provider-cost-comparison](../research/provider-cost-comparison.md) (the Kilo-vs-OpenRouter card comparison), [provider-billing-apis](../research/provider-billing-apis.md) (the work-deployment surfaces), [data-sufficiency](../research/data-sufficiency.md) (what the corpus can and cannot price).
 
 **Scope note.** This doc is the pricing half of the pair. The ledger records what happened; this doc turns what happened into a price. It does not restate the event contract, the dedupe identity, or the storage decision — those live in [usage-ledger](usage-ledger.md).
 
@@ -49,7 +52,7 @@ Two things constrain all four and are stated once, here:
 | :--- | :--- |
 | A single blended $/M headline | It hides the field mix, and the field mix is the lever: at the measured 97.4% cache-hit rate the input side is nearly free and output and fresh input dominate. One blended rate is exactly the number that cannot answer a routing question. |
 | A single "total cost" column | The three cost kinds answer different questions ([§8](#8-what-cost-means-per-regime)). Summing them produces a number that is neither a bill nor a comparison. |
-| Live enforcement, budget gates, in-path steering | Post-hoc advice is the goal; a repricer reads history. The wire-bridge's own contract forbids in-path recording ([environment](../reference/environment.md)). |
+| Live enforcement, budget gates, in-path steering | Post-hoc advice is the goal; a repricer reads history. The wire-bridge's own contract forbids in-path recording (2026-09-21 environment inventory). |
 | Deriving quality from rework, corrections, retries or diff churn | Rejected by user ruling: the signal is not recoverable from a vibe-coding workflow. Quality is a recorded human verdict ([§9](#9-the-recorded-verdict)). |
 | A per-request dollar where the provider exposes none | Kilo returns `cost_microdollars` per response but the wire-bridge drops it, and no read-back exists ([data-sufficiency §2.2](../research/data-sufficiency.md#22-needs-more-logging-or-a-local-change)). The per-event dollar is null there by construction, not by omission. |
 | Measuring utilization | The ruled quantity is **capacity** — what one window holds — not how full it currently is ([§5](#5-the-capacity-model-at-100-utilization)). |
@@ -95,7 +98,7 @@ with the resolution rules:
 **The load-bearing rule.** If any field with `billed(c, f) = true` has `fidelity = unavailable` on the event, `cost_event` is **undefined — null** — not a partial sum. The reason is recorded (`field_unavailable` with the field name). A partial sum presented as an event price is the confidently-wrong counterfactual this project exists to prevent: an event whose `input_tokens` reads `0` with fidelity `unavailable` (the bridge→Kilo Claude path) would otherwise price as if the prompt were free.
 
 > [!WARNING]
-> The trap is a **zero value with `unavailable` fidelity**. Claude's transcripts on the bridge path carry `input_tokens: 0` and `cache_read_input_tokens: 0` with a schema that is intact and values that are not ([corpus-inventory §3.1](../reference/corpus-inventory.md#31-claude-code)). The repricer must branch on fidelity, never on the value. A genuine `observed` zero prices normally; an `unavailable` zero makes the price null. Any implementation that tests `value == 0` instead of `fidelity == unavailable` is wrong in a way that compiles and passes a smoke test.
+> The trap is a **zero value with `unavailable` fidelity**. Claude's transcripts on the bridge path carry `input_tokens: 0` and `cache_read_input_tokens: 0` with a schema that is intact and values that are not (2026-09-21 corpus inventory). The repricer must branch on fidelity, never on the value. A genuine `observed` zero prices normally; an `unavailable` zero makes the price null. Any implementation that tests `value == 0` instead of `fidelity == unavailable` is wrong in a way that compiles and passes a smoke test.
 
 ### 3.3 The output
 
@@ -205,7 +208,7 @@ Two namespaces, never mixed:
 
 The measured comparison already has a worked example: the same 24-hour workload costs $8.88 on Kilo's flat card and $4.44 on OpenRouter off-peak, where the OpenRouter figure holds the Kilo-measured cache-hit rate **equal by assumption** rather than by measuring `h` on that host ([repricing-method §4.4](../research/repricing-method.md#44-a-hit-rate-is-a-workload-property-not-a-provider-constant)); the hit rate moves the absolute dollars by 12× while leaving the ranking unchanged at equal time-of-day ([provider-cost-comparison](../research/provider-cost-comparison.md); Kilo rates read from the [`/models` API](https://api.kilo.ai/api/gateway/models) and OpenRouter from [`/models`](https://openrouter.ai/api/v1/models), both checked 2026-09-21).
 
-The Kilo side of that comparison has since hardened from a fitted estimate to a measured fact. On the ten days whose token mix is consistent with the card, recomputing `0.30·uncached_input + 1.20·output + 0.006·cache_read` from the day totals reproduces Kilo's reported `total_cost` **to four decimal places** (total $60.4771 recomputed vs $60.4771 reported), and the cache-hit share solved from those days is 97.9% / 97.7% / 97.3% for 2026-09-19/20/21 — independently confirming the 97.4% measured locally. So the Kilo card and the Kilo hit rate are both measured, and **the OpenRouter hit rate is the quantity the first experiment must measure** ([OQ-PM6](#OQ-PM6)); the measured comparison is in [provider-cost-comparison](../research/provider-cost-comparison.md), not restated here.
+The Kilo side of that comparison has since hardened from a fitted estimate to a measured fact. On the ten days whose token mix is consistent with the card, recomputing `0.30·uncached_input + 1.20·output + 0.006·cache_read` from the day totals reproduces Kilo's reported `total_cost` **to four decimal places** (total $60.4771 recomputed vs $60.4771 reported), and the cache-hit share solved from those days is 97.9% / 97.7% / 97.3% for 2026-09-19/20/21 — independently confirming the 97.4% measured locally. So the Kilo card and the Kilo hit rate are both measured; **default-route migration is evidence-gated, not schedule-gated**: a route becomes the default only after a pinned rehost measures its cache hit rate at or above break-even (≈89.5% vs. Kilo) and its all-in, fee-inclusive cost beats the incumbent on the same window, reporting a comparison rather than a recommendation until then ([OQ-PM6](#18-decision-ledger), designer decision; owner may overturn). On the personal corpus that threshold was subsequently cleared in Era 2 (2026-10-07, StreamLake-pinned OpenRouter at 97.7%–98.2% cache hit) and Era 3 (2026-10-29, Morph-first `:floor` — see [provider-routing-eras](../reference/provider-routing-eras.md)); the measured Kilo-vs-OpenRouter comparison is in [provider-cost-comparison](../research/provider-cost-comparison.md), not restated here.
 
 ### 4.4 Pinning is a precondition of the saving
 
@@ -274,6 +277,8 @@ Three consequences that must be stated, because each is a place a plausible impl
 - **Capacity is per window and per model.** A capacity measured on one model mix does not transfer to another mix; every capacity carries the mix it was measured at. Reporting one capacity for a subscription across all models is a category error.
 - **`fee / capacity` is a counterfactual rate, not spend.** At 100% utilization it is the *floor* cost per token. At any utilization below 100% the realized cost per token is higher (`fee / actual_consumption`). The user asked for the floor, so the ledger reports the floor — labelled as a counterfactual, never as a bill.
 - **Unmeasured capacity ⇒ null amortized cost.** Today, no subscription publishes its window capacity ([rate-limit-capacity §1](../research/rate-limit-capacity.md#1-what-the-providers-publish-and-what-they-withhold)); the one store with a window *level* is Codex's rollout `rate_limits`, which bounds a 7-day window from below at 94% of a ~721M-token traversal ([rate-limit-capacity §4.1](../research/rate-limit-capacity.md#41-what-the-corpus-already-bounds-without-any-new-instrumentation)). Where there is no measurement, `amortized_rate` is **null**, never a placeholder rate and never `fee / (observed tokens)`.
+- **Pool topology: per account pool, defaulting to one pool per distinct credential.** Capacity is modeled per account pool, defaulting to one pool per distinct credential until the operator declares shared-account aliases in config; confirmed shared credentials are merged into one pool and reported explicitly as shared ([OQ-PM5](#18-decision-ledger), designer decision; owner may overturn).
+- **Project amortization is an `estimated` allocation, never a bill.** Fleet-level capacity and amortized rate are the canonical account/window truth. Per-project amortization allocates window capacity by observed quota-weight share per window, labelled `estimated` with coverage, never presented as actual spend, and `null` wherever capacity is unmeasured ([OQ-PM3](#18-decision-ledger), designer decision; owner may overturn).
 
 ### 5.2 Why window shape matters at the same total
 
@@ -307,6 +312,8 @@ The model must carry both, because the routing advice inverts between them and t
 The test is a **matched-pair experiment on a window-state channel**, specified in full at [rate-limit-capacity §5](../research/rate-limit-capacity.md#5-the-cache-question-as-a-designed-experiment): read the provider's own consumption fraction `s` immediately before and after each request; run Arm A (warm read: same prompt twice in one session, `cache_read ≈ P`, `cache_write ≈ 0`), Arm B (cold write: same prompt in a fresh session, `cache_read ≈ 0`, `cache_write ≈ P`), and Arm C (output control: same warm prefix, vary output length); repeat at two or three prompt sizes to separate a per-request constant from a per-token term. Hold model, endpoint, system prompt, context length, tool payload, effort, service tier, account and window constant, and let nothing else share the window.
 
 The result is read as a set of weights `a[cache_read]`, `a[input]`, `a[output]`, `a[cache_write]` with fit uncertainty, or as `unmeasured`. A single pair is a detection, not a weight. The decisive observable: if `Δs` for a warm read is zero while a fresh-input request of the same size moves `s`, cache reads are free against the window (Branch B).
+
+**Execution and spend bounds.** The experiment harness runs only as an explicit, on-demand command targeting one operator-selected isolated account that exposes a per-request window-state channel — never automatically and never on a timer ([OQ-PM1](#18-decision-ledger), designer decision; owner may overturn). Each run is capped at **one window on one isolated account and at most 36 matched requests by default** (configurable via an explicit flag, hard ceiling one window), aborting immediately on any window contamination from outside traffic or unexpected quota jump; a full-window burn is treated as a failed/aborted experiment rather than an expected cost ([OQ-PM7](#18-decision-ledger), designer decision; owner may overturn).
 
 > [!IMPORTANT]
 > Until this test is run, no routing recommendation may be presented as settled. The design **models both branches**, and any advice derived from a branch carries the branch as an assumption. This is the one place where the honest output is "it depends on an experiment we have not run".
@@ -381,7 +388,7 @@ Three distinct quantities, three different questions, three columns that never m
 
 **The three are never summed.** A row in a report carries at most one cost kind plus its coverage and its grain; a total that adds an actual to a shadow is a defect, because it adds a bill to a counterfactual.
 
-**Ground the subscription case in the corpus.** The historical volume is overwhelmingly **subscription** usage: the Claude families (Opus, Sonnet, Haiku, Fable), Codex's `gpt-5.x`, and Antigravity's Gemini all produce `cost_actual = null` by regime ([corpus-inventory §2.2](../reference/corpus-inventory.md#22-what-each-store-yields), [data-sufficiency §1.1](../research/data-sufficiency.md#11-coverage-matrix)). Metered and marketplace traffic (GLM via z.ai, DeepSeek via Kilo, Cerebras) is a small share, and the one provider-reported dollar total reachable today is Kilo's account-per-day meter — provider-reported, account grain, not per model and not per request ([data-sufficiency §3.2](../research/data-sufficiency.md#32-what-can-actually-validate-it--and-what-cannot)). So for most events `actual` is null, and `shadow` is the only number that makes the regimes comparable at all. That is not a limitation to apologize for; it is the reason shadow cost exists.
+**Ground the subscription case in the corpus.** The historical volume is overwhelmingly **subscription** usage: the Claude families (Opus, Sonnet, Haiku, Fable), Codex's `gpt-5.x`, and Antigravity's Gemini all produce `cost_actual = null` by regime (2026-09-21 corpus inventory, [data-sufficiency §1.1](../research/data-sufficiency.md#11-coverage-matrix)). Metered and marketplace traffic (GLM via z.ai, DeepSeek via Kilo, Cerebras) is a small share, and the one provider-reported dollar total reachable today is Kilo's account-per-day meter — provider-reported, account grain, not per model and not per request ([data-sufficiency §3.2](../research/data-sufficiency.md#32-what-can-actually-validate-it--and-what-cannot)). So for most events `actual` is null, and `shadow` is the only number that makes the regimes comparable at all. That is not a limitation to apologize for; it is the reason shadow cost exists.
 
 > [!NOTE]
 > Shadow is an estimate, never an invoice. The Kilo card is a list rate, and on the ten days whose token mix is consistent with it the account-day meter reproduces the card identity to four decimal places, so the card is **validated** at account grain — while the per-record dollar remains a shadow, and validation is not a settled charge. The same is true of every card in [§4](#4-the-rate-card).
@@ -395,7 +402,7 @@ Rework and correction are **rejected** as derived quality metrics: the user vibe
 Coarse enough to actually happen, and nothing more:
 
 - **One verdict per unit of work** — a session or a workflow run — not per request and not per token.
-- **Three levels**, one keystroke, no mandatory field: `keep` | `redo` | `discard`. A three-level scale is the smallest that distinguishes "use again", "same task, different approach" and "abandon".
+- **Three levels**, one keystroke, no mandatory field: `keep` | `redo` | `discard`. A three-level scale is the smallest that distinguishes "use again", "same task, different approach" and "abandon" ([OQ-PM4](#18-decision-ledger), designer decision; owner may overturn).
 - **Non-blocking and optional.** The verdict is written at the end of a unit of work through a CLI command or hook; a unit with no verdict simply has no verdict. Missing is not `discard`.
 - **Recorded as ground truth, not inference.** The record carries `verdict_source = human`, `verdict_at`, `verdict_scale_version`, and the session or run id. The ledger **never** derives a verdict from behavior — rework, retries, edit churn, or cost are behavioral facts, never quality.
 
@@ -426,7 +433,7 @@ The price model serves two environments with different regimes and different pri
 ### 10.1 Personal (this machine)
 
 - **Regimes present:** subscription (Claude, Codex, Antigravity, Copilot), metered (z.ai GLM, Cerebras), marketplace (Kilo/DeepSeek), local (qwen, no marginal dollars).
-- **Sources:** the agent transcripts and stores already on disk, read post-hoc and read-only ([corpus-inventory](../reference/corpus-inventory.md)).
+- **Sources:** the agent transcripts and stores already on disk, read post-hoc and read-only (2026-09-21 corpus inventory; [data-sufficiency](../research/data-sufficiency.md)).
 - **Cost columns:** `actual` null for subscription and for per-request metered; `shadow` from the observed-route cards; `amortized` from measured capacity where it exists, else null. The Kilo account-day meter is `provider-reported` at account grain.
 - **Attribution:** the containing jail path names the project for every agent; a repository field exists only in Copilot ([data-sufficiency §4.1](../research/data-sufficiency.md#41-attributable-to-a-project)).
 
@@ -439,7 +446,7 @@ Everything is metered, so `actual` dollars exist — but only at the grain a pro
 
 ### 10.3 The privacy constraint and the metadata-only fallback
 
-The work deployment may **forbid reading transcripts** — they carry source code, tool arguments, file paths, and possibly customer data, and per-user attribution is functionally per-employee measurement. The fallback is a **metadata-only collector**:
+The work deployment is **metadata-only by construction** ([OQ-PM2](#18-decision-ledger), designer decision; owner may overturn): corporate machines may forbid reading transcripts — which carry source code, tool arguments, file paths, and possibly customer data — and per-user transcript inspection is functionally per-employee measurement. The work collector therefore reads only metadata:
 
 - Call the provider Admin usage and cost APIs and store only **aggregates**: provider, UTC day, model, workspace/project/key/user id, tokens where reported, dollars, and coverage.
 - Use OTel **metrics** for token and cost counters; the GenAI semantic conventions mark content attributes as opt-in and they are not emitted by default.
@@ -454,7 +461,7 @@ The cost of the fallback is grain: per-request token mix is often unobtainable a
 | Alternative | Verdict |
 | :--- | :--- |
 | **A single blended $/M per provider** (the shape the Kilo handoff used) | **Rejected.** It hides the field mix, and the mix is the lever: at 97.4% hit rate the same workload costs 12× more at 0% than at 97.4%, and a blended rate cannot express that. The handoff's `$0.02553/M` is a correct *result* for one mix, not a usable *rate*. |
-| **Trust Claude's `cost-state` as the price** | **Rejected.** `hasUnknownModelCost: true` on 36 of 280 records, an implied $25.00/Mtok, and an output count unreconcilable with the transcript. It is `estimated` with unknown provenance, never `actual = known` ([corpus-inventory §3.1](../reference/corpus-inventory.md#31-claude-code)). |
+| **Trust Claude's `cost-state` as the price** | **Rejected.** `hasUnknownModelCost: true` on 36 of 280 records, an implied $25.00/Mtok, and an output count unreconcilable with the transcript. It is `estimated` with unknown provenance, never `actual = known` (2026-09-21 corpus inventory). |
 | **Hard-code a rate into the event at ingest** | **Rejected.** A card is versioned and separate; baking a rate into an immutable event makes repricing impossible and hides the source. |
 | **Report one "total cost" summing actual + shadow + amortized** | **Rejected.** It adds a bill to a counterfactual to a ratio. |
 | **Measure utilization instead of capacity** | **Rejected by user ruling.** Utilization is what the provider shows; capacity is what the fee buys, and it is the number the routing rule needs. |
@@ -501,10 +508,10 @@ The cost of the fallback is grain: per-request token mix is often unobtainable a
 1. **The repricer as a pure function and the rate-card schema**, with `billed`/`unbilled` per field, per-row effective windows, peak windows, and mandatory source and date. This is the only thing expensive to change later.
 2. **The observed-route card set**, sourced and dated, plus the `price_gap` queue. This is what makes shadow cost non-null for the models the corpus actually used.
 3. **The capacity skeleton with `unmeasured` as the default**, plus a reader for the one window-state series on disk (Codex rollout `rate_limits`). One real bound beats a schema of placeholders.
-4. **The cache-quota experiment harness** — a window-state capture plus the matched-pair arms of [§6.2](#62-the-test). It spends quota, so it is gated on [OQ-PM1](#OQ-PM1).
+4. **The cache-quota experiment harness** — a window-state capture plus the matched-pair arms of [§6.2](#62-the-test), run strictly on demand with the one-window / 36-request default cap ([OQ-PM1](#18-decision-ledger), [OQ-PM7](#18-decision-ledger)).
 5. **Base-plus-spill allocation** as the greedy value-density fill of [§7.1](#71-the-split-and-the-decision-variable), with the branch as a stated input.
 6. **The verdict capture** ([§9.1](#91-the-minimum-viable-capture)), because it is the only quality signal and it is cheap.
-7. **The work-deployment metadata-only collector** ([§10.3](#103-the-privacy-constraint-and-the-metadata-only-fallback)), gated on [OQ-PM2](#OQ-PM2).
+7. **The work-deployment metadata-only collector** ([§10.3](#103-the-privacy-constraint-and-the-metadata-only-fallback), [OQ-PM2](#18-decision-ledger)).
 
 The repricer in step 1 is first because every later step consumes it; steps 2–3 are the minimum that makes a report meaningful; steps 4–7 are the three derivations and the work path.
 
@@ -525,7 +532,7 @@ Each of these is a question an implementer must answer to write the code; each i
 | **Two providers serving the same workload in one window** | Three distinct cases, each handled: (a) one *response* served via a fallback attempt ⇒ one `dedupe_key`, a `served_by` list, priced on the provider that actually served it; a charged fallback attempt that produced its own response is its own event; (b) the same *workload definition* run twice on two providers (an experiment arm) ⇒ two distinct event sets, two prices, compared by the repricer and never merged; (c) base-plus-spill ⇒ a workload unit is either base or spill, never both. |
 | **The trigger and idempotency of a measurement run** | Pricing: on demand plus an optional 15-minute timer ([§13](#13-one-writer-and-triggers)). Capacity/experiment: on demand only. Idempotent by `(workload_id, card_version)`; the derived store is append-only, so a re-run cannot inflate a total. |
 | **Degenerate inputs** | Empty workload ⇒ null, reason `empty`. An event with no timestamp ⇒ rejected to the ledger's quarantine, not defaulted to now. A workload of one event prices as one event. A card with zero rows is invalid. |
-| **Defaults with units** | Pricing timer 15 minutes (`0` disables). Window lengths: 5-hour = 300 minutes, 7-day = 10,080 minutes. Rates USD per 1,000,000 tokens. Peak windows carry a timezone and a holiday calendar (DeepSeek's are UTC). Capacity result staleness: a capacity carries the UTC date it was measured and is not reused across a provider re-weighting. |
+| **Defaults with units** | Pricing timer 15 minutes (`0` disables). Window lengths: 5-hour = 300 minutes, 7-day = 10,080 minutes. Rates USD per 1,000,000 tokens. Peak windows carry a timezone and a holiday calendar (DeepSeek's are UTC). Cache-quota experiment cap: 36 matched requests default, 1 window hard ceiling ([OQ-PM7](#18-decision-ledger)). Capacity result staleness: a capacity carries the UTC date it was measured and is not reused across a provider re-weighting. |
 | **State that already exists** | The historical corpus is backfilled; observed-route cards are added with `effective_from` set to the model's first observed use so retroactive shadow cost resolves; every affected workload is recomputed and the prior derivation retained by `card_version`. |
 | **One writer, named** | See [§13](#13-one-writer-and-triggers): the card editor writes cards, the pricing job writes derived prices, the human writes verdicts, the measurement job writes capacity results. No report writes. |
 | **Forbidden behavior** | Never coalesce a null to `0`; never price on the requested model when the served model is known and differs; never apply a peak rate outside its window; never sum actual + shadow + amortized; never infer quality from behavior; never read prompt or completion content to price an event. |
@@ -550,111 +557,44 @@ Observable outcomes a human can check against the running system. None are test 
 
 ## 17. Open Questions
 
-1. 💬 **OQ-PM1: Do we run the cache-read quota experiment, and on which subscription account?**
-
-   This is the single highest-leverage unknown in the price model: it decides whether a 97.4% hit rate multiplies capacity or merely cheapens the input line, and therefore whether cache-heavy work is the best or the worst thing to put on a subscription ([§6](#6-does-a-cache-read-consume-quota)). The test in [rate-limit-capacity §5](../research/rate-limit-capacity.md#5-the-cache-question-as-a-designed-experiment) spends quota and needs an account isolated enough that no other consumer moves the window state. It is a user decision because it spends the user's allowance and mutates an account.
-
-   <!-- vantage: oq id=OQ-PM1 leaning="Yes, run it — on one isolated subscription account, starting with whichever provider exposes a per-request window-state channel, because the answer flips the routing rule and nothing else in the price model is as consequential." -->
-
-   _Leaning:_ Run it, on one isolated account, because the routing rule depends on it.
-
-   **Answer:**
-   > _(empty — fill in when decided)_
-
-2. 💬 **OQ-PM2: Does the work deployment read local transcripts, or is it metadata-only by construction?**
-
-   At work everything is metered, so provider Admin APIs give real dollars — but only at day × model × workspace/project/key grain. Reading transcripts would recover per-request token mix and finer attribution at the cost of a large privacy surface (source code, tool arguments, possibly customer data) and, functionally, per-employee activity measurement. The metadata-only fallback ([§10.3](#103-the-privacy-constraint-and-the-metadata-only-fallback)) avoids that at a coarser grain. This is the employer's and the user's call, not the design's.
-
-   <!-- vantage: oq id=OQ-PM2 leaning="Metadata-only — provider Admin APIs and OTel counters, no transcript reading, accept day-grain and the coverage hit; per-request token mix at work is a nice-to-have that does not justify reading content on a corporate machine." -->
-
-   _Leaning:_ Metadata-only; the grain is the price of not reading content at work.
-
-   **Answer:**
-   > _(empty — fill in when decided)_
-
-3. 💬 **OQ-PM3: Is subscription capacity amortized to projects, or reported fleet-level only?**
-
-   A flat fee buys one pool shared by every session, jail and project on the account. Allocating it to projects requires a rule (observed token share, quota-weight share, or a flat split) and produces per-project numbers that are **estimated allocations, not bills**. Reporting fleet-level only is honest but loses the project attribution Goal 1 asks for. The choice changes what the project-level report means.
-
-   <!-- vantage: oq id=OQ-PM3 leaning="Amortize by observed quota-weight share per window, labelled estimated with coverage, and never present an allocated figure as actual spend — it gives per-project comparability without pretending the fee was split by the provider." -->
-
-   _Leaning:_ Allocate by observed quota-weight share, labelled estimated, with coverage.
-
-   **Answer:**
-   > _(empty — fill in when decided)_
-
-4. 💬 🤷 **OQ-PM4: What is the recorded-verdict capture — how many levels, and what triggers it?**
-
-   Quality is the user's own judgement, so the scale is the user's own preference. The design's minimum is three levels (`keep`/`redo`/`discard`), one keystroke, at the end of a session or workflow run ([§9.1](#91-the-minimum-viable-capture)). A finer scale may carry more signal; it may also go unused, which is the failure the coarseness is meant to prevent.
-
-   <!-- vantage: oq id=OQ-PM4 leaning="Three levels at end of session or run — the coarsest scale that distinguishes reuse, retry and abandon, and the one most likely to actually be recorded." -->
-
-   _Leaning:_ Three levels; pure preference on the exact wording and trigger.
-
-   **Answer:**
-   > _(empty — fill in when decided)_
-
-5. 💬 **OQ-PM5: Do we model capacity per credential or per account — and which credentials share an account?**
-
-   A subscription window is per **account**, not per jail, agent or credential file. If two of the machine's homes are logged into the same Claude or ChatGPT account, they share one window and any per-project amortization computed per credential is wrong. The design needs the user's account topology: which credentials are the same account. The choice decides the capacity key and whether cross-jail consumption must be summed before a window can be priced.
-
-   <!-- vantage: oq id=OQ-PM5 leaning="Treat every distinct credential as its own pool until the user confirms which share an account; where two do share one, measure and price them as a single pool and report the sharing explicitly." -->
-
-   _Leaning:_ One pool per credential until confirmed otherwise; merge confirmed shared accounts into one pool.
-
-   **Answer:**
-   > _(empty — fill in when decided)_
-
-6. 💬 **OQ-PM6: Do we migrate the default route, and at what evidence threshold?**
-
-   The schedule comparison makes OpenRouter the cheaper card on paper — off-peak it is about half of Kilo, and after purchase tax it still wins — but the saving is conditional on cache locality, and an unpinned rehost can scatter prefixes and collapse the hit rate ([§4.4](#44-pinning-is-a-precondition-of-the-saving)). The break-even is ≈89.5%: below it, OpenRouter off-peak loses to Kilo at 97.4% ([provider-cost-comparison](../research/provider-cost-comparison.md)). The named first experiment is a **pinned rehost plus a measured cache hit rate** on the same prompt sequence. This decides whether the repricer's output is a comparison or a migration recommendation, and whether the default card changes — the same decision the ledger states as [OQ-8](usage-ledger.md#OQ-8), and the two should be ruled together.
-
-   <!-- vantage: oq id=OQ-PM6 leaning="Migrate only after a pinned rehost measures the cache hit rate at or above the ≈89.5% break-even and the all-in (fee-inclusive) cost beats Kilo's on the same window; until then keep Kilo as the default and report the comparison, never a recommendation." -->
-
-   _Leaning:_ Migrate on evidence, not on the schedule — a pinned rehost plus a measured `h` at or above break-even, all-in. Kilo stays the default until then.
-
-   **Answer:**
-   > _(empty — fill in when decided)_
-
-7. 💬 **OQ-PM7: How much quota spend is acceptable for the cache-quota experiment ([OQ-PM1](#OQ-PM1))?**
-
-   The experiment spends the isolated account's allowance and mutates its window state, which is why [OQ-PM1](#OQ-PM1) is gated rather than merely undecided. The test needs a **detection, not a weight**: matched pairs at two or three prompt sizes ([§6.2](#62-the-test)), which is tens of requests, not a day's traffic. A cap is a user decision because the allowance is the user's, and it decides whether the harness may run unattended and how it bounds itself.
-
-   <!-- vantage: oq id=OQ-PM7 leaning="Cap the run at one window on one isolated account and a few dozen matched pairs, with an abort on any window contamination; treat a full-window burn as a failed experiment rather than a cost of running it." -->
-
-   _Leaning:_ One window's capacity at most, tens of matched requests, abort on contamination.
-
-   **Answer:**
-   > _(empty — fill in when decided)_
+None — all seven questions ([OQ-PM1](#18-decision-ledger)–[OQ-PM7](#18-decision-ledger)) are settled as designer decisions (overturnable by the owner) and compacted into the [Decision Ledger](#18-decision-ledger).
 
 ## 18. Decision Ledger
 
-The ledger is append-only and is the compaction target for the questions above. Rows that compact a question carry that question's id. Two kinds of entry sit here: **operator rulings**, recorded by the operator before any question was opened (named `RULING-N`), and **design decisions** that follow from them and are recorded here for traceability (named `DESIGN-N`) — a design decision is the document's own, not the operator's, and is not presented as a ruling.
+The ledger is append-only and is the compaction target for the questions above. Rows that compact a question carry that question's id. Two kinds of entry sit here: **operator rulings**, recorded by the operator before any question was opened (named `RULING-N`), and **design decisions** that follow from them or settle an open question (named `DESIGN-N` / `OQ-PMN`) — a designer decision is the document's own, not an owner ruling, and the owner may overturn it.
 
 | ID | Ruling / Decision | Date | Settled in | Built |
 | :--- | :--- | :--- | :--- | :--- |
-| RULING-1 | All cost figures assume **100% utilization**: **capacity**, not utilization, is the quantity of interest. | 2026-09-21 | [§5](#5-the-capacity-model-at-100-utilization) | — |
+| RULING-1 | All cost figures assume **100% utilization**: **capacity**, not utilization, is the quantity of interest. | 2026-09-21 | [§5](#5-the-capacity-model-at-100-utilization) | `internal/pricing/capacity.go` |
 | RULING-3 | **Rework and correction are rejected** as derived quality metrics; quality is a **recorded human verdict** ([§9](#9-the-recorded-verdict)). | 2026-09-21 | [§9](#9-the-recorded-verdict) | — |
-| RULING-5 | Optimization is **advice, never in-path enforcement**. | 2026-09-21 | [§2](#2-non-goals), [§7](#7-base-plus-spill) | — |
-| RULING-6 | **"I do not need to reconcile exactly"** — coverage and attribution breadth matter more than penny-exact reconciliation, so a partial price with coverage is a legal output. (Operator ruling; recorded at the user's own words in [usage-by-repo](../reference/usage-by-repo.md).) | 2026-09-21 | [§3.3](#33-the-output), [§8](#8-what-cost-means-per-regime) | — |
-| RULING-7 | **GLM is dropped** when the operator's subscription lapses on 2026-09-30; no GLM route is retained as a default or a candidate. The z.ai rows stay in [rate-cards](../reference/rate-cards.md) as historical comparators. (Operator ruling, 2026-09-21.) | 2026-09-21 | [§4.3](#43-which-cards-exist-in-v1) | — |
-| DESIGN-1 | **Tokens are the primitive** (design decision, not an operator ruling): `cost = Σ(tokens × rate)`, so an accurate token mix is the input to every price question, including for providers not yet used. | 2026-09-21 | [§1](#1-what-this-decides), [§3](#3-the-repricer) | — |
-| DESIGN-2 | Scope includes the **work environment**, where everything is metered at API prices (design decision, not an operator ruling; whether the work deployment reads transcripts or is metadata-only remains open under [OQ-PM2](#OQ-PM2)). | 2026-09-21 | [§10](#10-the-two-deployments) | — |
+| RULING-5 | Optimization is **advice, never in-path enforcement**. | 2026-09-21 | [§2](#2-non-goals), [§7](#7-base-plus-spill) | yes |
+| RULING-6 | **"I do not need to reconcile exactly"** — coverage and attribution breadth matter more than penny-exact reconciliation, so a partial price with coverage is a legal output. (Operator ruling; recorded at the user's own words in the 2026-09-21 usage-by-repo audit.) | 2026-09-21 | [§3.3](#33-the-output), [§8](#8-what-cost-means-per-regime) | `internal/pricing/price.go`, `internal/ledger/price/` |
+| RULING-7 | **GLM is dropped** when the operator's subscription lapses on 2026-09-30; no GLM route is retained as a default or a candidate. The z.ai rows stay in [rate-cards](../reference/rate-cards.md) as historical comparators. (Operator ruling, 2026-09-21.) | 2026-09-21 | [§4.3](#43-which-cards-exist-in-v1) | yes |
+| DESIGN-1 | **Tokens are the primitive** (designer decision; owner may overturn): `cost = Σ(tokens × rate)`, so an accurate token mix is the input to every price question, including for providers not yet used. | 2026-09-21 | [§1](#1-what-this-decides), [§3](#3-the-repricer) | `internal/pricing/`, `internal/ledger/price/` |
+| DESIGN-2 | Scope includes the **work environment**, where everything is metered at API prices (designer decision; owner may overturn; metadata-only collection settled under [OQ-PM2](#18-decision-ledger)). | 2026-09-21 | [§10](#10-the-two-deployments) | — |
+| OQ-PM1 | **Cache-read quota experiment is on-demand opt-in** on one operator-selected isolated account with a window-state channel, never automatic or timer-driven; until run, both branches remain modelled explicitly (designer decision; owner may overturn). | 2026-12-07 | [§6.2](#62-the-test), [§14](#14-what-i-would-build-in-order) | — |
+| OQ-PM2 | **Work deployment is metadata-only by construction** — provider Admin APIs and OTel counters, no local transcript reading, accepting day/workspace grain and reporting two-dimensional coverage (designer decision; owner may overturn). | 2026-12-07 | [§10.3](#103-the-privacy-constraint-and-the-metadata-only-fallback), [§14](#14-what-i-would-build-in-order) | — |
+| OQ-PM3 | **Project amortization is an `estimated` allocation** by observed quota-weight share per window, reported with coverage alongside canonical fleet-level capacity, never presented as actual spend, and `null` where capacity is unmeasured (designer decision; owner may overturn). | 2026-12-07 | [§5.1](#51-the-arithmetic) | — |
+| OQ-PM4 | **Recorded-verdict capture uses three levels** (`keep` \| `redo` \| `discard`), optional and non-blocking, captured via CLI/hook at end of session or workflow run; missing is never coalesced to `discard` (designer decision; owner may overturn). | 2026-12-07 | [§9.1](#91-the-minimum-viable-capture) | — |
+| OQ-PM5 | **Capacity is modeled per account pool**, defaulting to one pool per distinct credential until shared-account aliases are declared in config; confirmed shared credentials are merged into one pool and reported explicitly as shared (designer decision; owner may overturn). | 2026-12-07 | [§5.1](#51-the-arithmetic) | `internal/pricing/capacity.go` (per-route config) |
+| OQ-PM6 | **Default-route migration is evidence-gated**: migrate only after a pinned rehost measures cache hit rate at or above break-even (≈89.5% vs. Kilo) and all-in, fee-inclusive cost beats the incumbent on the same window; report comparisons without recommendations until then (designer decision; owner may overturn; threshold subsequently met on the personal corpus in Era 2/3, see [provider-routing-eras](../reference/provider-routing-eras.md)). | 2026-12-07 | [§4.3](#43-which-cards-exist-in-v1) | `internal/pricing/card.go` |
+| OQ-PM7 | **Cache-quota experiment spend cap**: at most one window on one isolated account and 36 matched requests by default (hard ceiling: one window), aborting immediately on window contamination or unexpected quota jumps; a full-window burn is treated as a failed run (designer decision; owner may overturn). | 2026-12-07 | [§6.2](#62-the-test), [§15](#15-holes-closed-by-name) | — |
 
 ## 19. Evidence index
 
-Every rate, limit or corpus fact above comes from one of these, checked 2026-09-21.
+Every rate, limit or corpus fact above comes from one of these, checked 2026-09-21 (with routing-era updates through 2026-10-29).
 
 | Source | What it supplies |
 | :--- | :--- |
 | [usage-ledger](usage-ledger.md) | The event contract, the fidelity vocabulary, the null rule, coverage on aggregates, dedupe identity, one-writer discipline. |
 | [rate-limit-capacity](../research/rate-limit-capacity.md) | The capacity measurement method ([§3](../research/rate-limit-capacity.md#3-the-measurement-method)), the cache-quota experiment ([§5](../research/rate-limit-capacity.md#5-the-cache-question-as-a-designed-experiment)), window shape and the Codex window-state series. |
 | [rate-cards](../reference/rate-cards.md) | The card rows and their provenance — the data half of [§4](#4-the-rate-card). |
+| [provider-routing-eras](../reference/provider-routing-eras.md) | Era 2 (StreamLake-pinned, 2026-10-07) and Era 3 (Morph-first `:floor`, 2026-10-29) cache-hit measurements and routing configuration history. |
 | [provider-cost-comparison](../research/provider-cost-comparison.md) | The Kilo and OpenRouter cards, the measured hit rate, the 12× hit-rate sensitivity, the $10-vs-$110 input-line swing, the ≈89.5% break-even, the peak/off-peak asymmetry, and the fee comparison. |
 | [data-sufficiency](../research/data-sufficiency.md) | What the corpus can price, the coverage matrix, the account-day Kilo meter, and the peak-vs-off-peak measurement. |
 | [provider-billing-apis](../research/provider-billing-apis.md) | The reconciliation matrix and the work-deployment Admin-API surfaces and grains. |
-| [corpus-inventory](../reference/corpus-inventory.md) | Per-store schemas, the Claude zeroed-input trap, the dedupe rules, the subscription/metered split. |
-| [environment](../reference/environment.md) | Credential topology, billing regimes, the wire-bridge constraint. |
+| 2026-09-21 corpus inventory *(pre-open-source reference)* | Per-store schemas, the Claude zeroed-input trap, the dedupe rules, the subscription/metered split. |
+| 2026-09-21 environment inventory *(pre-open-source reference)* | Credential topology, billing regimes, the wire-bridge constraint. |
 | [Kilo gateway `/models`](https://api.kilo.ai/api/gateway/models) | Kilo's published card for `deepseek/deepseek-v4.1-flash`: input $0.300, output $1.200, cache read $0.006, cache write unbilled. |
 | [DeepSeek pricing](https://api-docs.deepseek.com/quick_start/pricing) | The off-peak/peak card and the peak UTC windows that Kilo's flat rate equals. |
 | [Anthropic pricing](https://platform.claude.com/docs/en/about-claude/pricing) | API cache ratios (0.1× read, 1.25×/2× write) used as the price-weighting prior. |
