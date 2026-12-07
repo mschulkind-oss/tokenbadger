@@ -44,10 +44,10 @@ func (r *repeated) Set(value string) error {
 }
 
 type options struct {
-	workspaces, roots, hosts              repeated
-	listen, assets, historyDB, profile    string
-	demo, allowNonLoopback, quotaDisabled bool
-	stale, terminal, rescan, discovery    time.Duration
+	workspaces, roots, hosts                       repeated
+	listen, assets, historyDB, profile             string
+	demo, allowNonLoopback, quotaDisabled, verbose bool
+	stale, terminal, rescan, discovery             time.Duration
 }
 
 func parseOptions(args []string, output io.Writer) (options, error) {
@@ -64,6 +64,7 @@ func parseOptions(args []string, output io.Writer) (options, error) {
 	flags.BoolVar(&o.quotaDisabled, "quota-disabled", false, "Read retained quota only; no credentials or provider requests")
 	flags.BoolVar(&o.demo, "demo", false, "Serve only conspicuously synthetic in-memory observations; no source reads")
 	flags.BoolVar(&o.allowNonLoopback, "allow-non-loopback", false, "UNSAFE outside an isolated jail: explicitly permit non-loopback bind")
+	flags.BoolVar(&o.verbose, "verbose", false, "Enable verbose metadata-only operational logging (also configurable via profile.json verbose:true)")
 	flags.DurationVar(&o.stale, "stale-after", 15*time.Second, "Observation staleness threshold (not agent death)")
 	flags.DurationVar(&o.terminal, "terminal-retention", 5*time.Minute, "Retain terminal observations for this view window; preserve active descendants")
 	flags.DurationVar(&o.rescan, "rescan-interval", 2*time.Second, "Bounded periodic rescan, in addition to fsnotify")
@@ -132,6 +133,10 @@ func run(ctx context.Context, args []string) (resultErr error) {
 	profile, err := config.Load(o.profile)
 	if err != nil {
 		return err
+	}
+	verbose := o.verbose || profile.Verbose
+	if verbose {
+		log.Printf("verbose: startup stateDir=%s timezone=%s collections=%d workspaces=%d quotaEnabled=%t", profile.StateDir, profile.Timezone, len(profile.CollectionPaths), len(profile.Workspaces), !o.quotaDisabled)
 	}
 	var diagnosticLog *diagnostics.Logger
 	if !o.demo {
@@ -205,6 +210,9 @@ func run(ctx context.Context, args []string) (resultErr error) {
 		reader, phase, stopLedger := startLedger(ctx, profile.StateDir, holdErr, discovery.Inventory)
 		defer stopLedger()
 		_ = diagnosticLog.Emit(diagnostics.Event{Event: "ledger-open", Phase: phase})
+		if verbose {
+			log.Printf("verbose: ledger opened phase=%s roots=%d", phase, len(discovery.Inventory().Roots))
+		}
 		ledgerReader = reader
 		if profile.Timezone != "Local" {
 			ledgerZone = profile.Timezone
@@ -267,7 +275,11 @@ func run(ctx context.Context, args []string) (resultErr error) {
 		b, _ := json.Marshal(recorder.Snapshot(time.Now().UTC()))
 		return b
 	}
-	httpServer := &http.Server{Handler: server.Handler(hub, server.Config{Hosts: hosts, Origins: origins, Assets: assets, UsageSnapshot: usageJSON, ProcessSnapshot: processJSON, QuotaSnapshot: quotaSnapshot, QuotaHistory: quotaHistory, Ledger: ledgerReader, LedgerZone: ledgerZone}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
+	handler := server.Handler(hub, server.Config{Hosts: hosts, Origins: origins, Assets: assets, UsageSnapshot: usageJSON, ProcessSnapshot: processJSON, QuotaSnapshot: quotaSnapshot, QuotaHistory: quotaHistory, Ledger: ledgerReader, LedgerZone: ledgerZone})
+	if verbose {
+		handler = verboseHTTPMiddleware(handler, log.Printf)
+	}
+	httpServer := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
 	updates := make(chan error, 1)
 	go func() {
 		if c != nil {
@@ -314,6 +326,20 @@ func run(ctx context.Context, args []string) (resultErr error) {
 					event.Progress = &diagnostics.Progress{Phase: c.Phase, Complete: c.Complete, FilesCompleted: c.FilesCompleted, FilesPending: c.FilesPending, BytesCommitted: c.BytesCommitted}
 				}
 				_ = diagnosticLog.Emit(event)
+				if verbose {
+					var phase string
+					var filesDone, filesPending int64
+					if event.Progress != nil {
+						phase = event.Progress.Phase
+						filesDone = event.Progress.FilesCompleted
+						filesPending = event.Progress.FilesPending
+					}
+					var rssMB float64
+					if event.Process != nil && event.Process.RSSBytes != nil {
+						rssMB = float64(*event.Process.RSSBytes) / (1024 * 1024)
+					}
+					log.Printf("verbose: heartbeat ledger_phase=%s files_done=%d files_pending=%d quota=%s rss_mb=%.1f", phase, filesDone, filesPending, quotaState.Status, rssMB)
+				}
 			}
 		}
 	}()
@@ -386,4 +412,35 @@ func heartbeatProcess(r *procstat.Recorder, now time.Time) *diagnostics.Process 
 		p.CPUPercent, p.ReadBytes, p.WriteBytes = last.CPUPercent, last.ReadBytes, last.WriteBytes
 	}
 	return p
+}
+
+type statusResponseWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusResponseWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusResponseWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *statusResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func verboseHTTPMiddleware(next http.Handler, logf func(string, ...any)) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		sw := &statusResponseWriter{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(sw, r)
+		if strings.HasPrefix(r.URL.Path, "/api/") || sw.status >= 400 {
+			logf("verbose: http %s %s status=%d dur=%s", r.Method, r.URL.Path, sw.status, time.Since(start).Round(time.Millisecond))
+		}
+	})
 }

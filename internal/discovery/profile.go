@@ -30,6 +30,7 @@ type Profile struct {
 	DiscoveryMaxDepth int      `json:"discoveryMaxDepth,omitempty"`
 
 	QuotaLabels map[string]string `json:"quotaLabels,omitempty"`
+	Verbose     bool              `json:"verbose,omitempty"`
 }
 
 func DefaultPath() (string, error) {

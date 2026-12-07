@@ -205,7 +205,7 @@ func watchSpendToday(ctx context.Context, env ledgerEnv, p config.Profile, zone 
 			if ctx.Err() != nil {
 				return nil
 			}
-			fmt.Fprintf(&raw, "spend today: %v\n", err)
+			fmt.Fprintf(&raw, "%v\n", err)
 		}
 		var frame bytes.Buffer
 		frame.WriteString("\x1b[H")
