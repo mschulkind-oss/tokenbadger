@@ -3,7 +3,7 @@ title: "A usage ledger that can tell a zero from an unknown"
 date: 2026-12-07
 status: accepted
 stage: DECIDED
-next: "Reconcile callable provider billing APIs (§8) and lift the v1 single-machine boundary (Roadmap P1 #3), then graduate to docs/reference/"
+next: "Execute usage-ledger-plan.md (general provider reconciliation §8 and append-only derived price history §5.3/§9), then graduate to docs/reference/"
 tags: [design, usage, cost, observability, post-hoc]
 summary: "A post-hoc usage ledger and cost-optimization base for LLM inference across this machine's agent homes: a normalized event carrying per-field fidelity, nullable actual and shadow cost, an explicit dedupe identity, and provider reconciliation."
 vantage:
@@ -38,7 +38,7 @@ evidence was verified across this machine's agent homes on 2026-09-21 ([§14](#1
 
 **Needs your ruling:** None.
 
-**Reads with:** the persistent [SQLite usage ledger design](sqlite-usage-ledger.md), [`tokenbadger-architecture.md`](tokenbadger-architecture.md) (overall package layout and invariants), [`../reference/usage-report.md`](../reference/usage-report.md) (read-only offline collector and report reference), and [data sufficiency](../research/data-sufficiency.md) (what the corpus can and cannot answer).
+**Reads with:** [`usage-ledger-plan.md`](usage-ledger-plan.md) (execution plan for general provider reconciliation and derived price-history auditability), the persistent [SQLite usage ledger design](sqlite-usage-ledger.md), [`tokenbadger-architecture.md`](tokenbadger-architecture.md) (overall package layout and invariants), [`../reference/usage-report.md`](../reference/usage-report.md) (read-only offline collector and report reference), and [data sufficiency](../research/data-sufficiency.md) (what the corpus can and cannot answer).
 
 ---
 
