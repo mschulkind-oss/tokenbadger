@@ -2,8 +2,8 @@
 title: "Native Quota Source of Truth (Drop ai-usagebar, Feed Waybar & Sidescope)"
 date: 2026-12-07
 status: accepted
-stage: DECIDED
-next: "Implement Slices 1–5 (s1–s5) against internal/quota/ and cmd/tokenbadger/"
+stage: BUILT
+next: "Shipped — Slices 1–5 landed; graduate to docs/reference/ when convenient"
 depends-on: [../reference/tokenbadger-architecture.md, ../reference/activity-quota-backend.md]
 tags: [design, quota, waybar, sidescope, collectors, yolo, credentials]
 summary: "Replace ai-usagebar with native collectors for all 6 tracked vendors driven by tokenbadger's own quota plans registry, add binding-window semantics, a state-backed Waybar command, and a versioned v1 all-plans JSON contract for Sidescope."
@@ -13,7 +13,7 @@ vantage:
 
 # Native Quota Source of Truth
 
-**Status:** 2026-12-07 (verified against `3826da5`). Unbuilt; design settled with zero open questions. Owner direction from `TOKENBADGER-4-replace-ai-usagebar-quota-source` (`3826da5`) sets the core mandate and 5-slice contract (`s1`–`s5`); supplementary engineering decisions ([OQ-NQ1](#decision-ledger)–[OQ-NQ4](#decision-ledger)) are recorded as designer decisions (overturnable by the owner) in the [Decision Ledger](#decision-ledger).
+**Status:** 2026-12-07 (Slices 1–5 built through `bd46d71`). Built; all 5 slices (`s1`–`s5`) are implemented across `internal/quota/` and `cmd/tokenbadger/` (`NativeProber` and 6 native vendor collectors, `ai-usagebar` removal + `doctor`/`service` updates, deterministic `SelectBindingWindow`, state-backed `tokenbadger quota waybar`, and `tokenbadger quota export --json` v1). Owner direction from `TOKENBADGER-4-replace-ai-usagebar-quota-source` (`3826da5`) set the core mandate and 5-slice contract; supplementary engineering decisions ([OQ-NQ1](#decision-ledger)–[OQ-NQ4](#decision-ledger)) are recorded as designer decisions (overturnable by the owner) in the [Decision Ledger](#decision-ledger).
 
 **Owner decision (`TOKENBADGER-4-replace-ai-usagebar-quota-source`, 2026-12-07):** Invert the legacy dependency on `ai-usagebar`. `tokenbadger` is the single source of truth for LLM quota and usage across CLI, Waybar, and Sidescope. Drop `ai-usagebar` completely (binary, config file, and `AIUsageBarProber`).
 
@@ -143,7 +143,7 @@ Core mandate (`TOKENBADGER-4`) and the 5-slice API surface (`s1`–`s5`) were es
 
 | ID | Ruling / Decision | Date | Settled in | Built |
 | :--- | :--- | :--- | :--- | :--- |
-| OQ-NQ1 | **Designer decision (overturnable by owner):** Enforce uniform HTTP hygiene across all native collectors: `http.ErrUseLastResponse` (no redirects), `64 KiB` 2xx body cap, non-2xx body discard, `10s` per-vendor / `15s` tick timeouts, auth header redaction in `quota_probe_debug.jsonl`, and shared Claude fetcher logic with `internal/quota/activity/claude.go`. Tier-1 structural fix. | 2026-12-07 | [§1 P5](#1-architecture-and-standing-constraints), [Slice 1](#slice-1--native-vendor-collectors--nativeprober-s1) | — |
-| OQ-NQ2 | **Designer decision (overturnable by owner):** In-memory per-vendor backoff on `NativeProber` (`Retry-After` or exponential `60s`–`900s`, immediate `900s` on missing credentials, reset on 2xx after `5xx`/transport or step-down after `3` consecutive 2xx after `429`) with bounded concurrency `maxConcurrency = 6` and canonical-order ingestion under `Tracker.mu`. Tier-1 structural fix. | 2026-12-07 | [§3 Concurrency, Backoff, and Failure Isolation](#3-concurrency-backoff-and-failure-isolation) | — |
-| OQ-NQ3 | **Designer decision (overturnable by owner):** Add lexicographical `Label` ascending as final tie-breaker in `SelectBindingWindow` (after `UsedPercent` desc, `WindowMinutes` desc, `ResetsAt` desc) and sort `quota export --json` `plans` by canonical `id` ascending for deterministic output. Tier-1 structural fix. | 2026-12-07 | [Slice 3](#slice-3--binding-window-semantics-s3), [Slice 5](#slice-5--stable-all-plans-json-v1-contract-for-sidescope--web-ui-url-s5) | — |
-| OQ-NQ4 | **Designer decision (overturnable by owner):** Default `--yolo-host` to `true` in `tokenbadger quota service install` (safe because `ExecStart` falls back to direct `exec` when `yolo` is absent) and report per-vendor env/`yolo` provenance for all six vendors in `tokenbadger doctor`. Tier-1 structural fix. | 2026-12-07 | [Slice 2](#slice-2--remove-ai-usagebar-dependency-everywhere-s2) | — |
+| OQ-NQ1 | **Designer decision (overturnable by owner):** Enforce uniform HTTP hygiene across all native collectors: `http.ErrUseLastResponse` (no redirects), `64 KiB` 2xx body cap, non-2xx body discard, `10s` per-vendor / `15s` tick timeouts, auth header redaction in `quota_probe_debug.jsonl`, and shared Claude fetcher logic with `internal/quota/activity/claude.go`. Tier-1 structural fix. | 2026-12-07 | [§1 P5](#1-architecture-and-standing-constraints), [Slice 1](#slice-1--native-vendor-collectors--nativeprober-s1) | yes |
+| OQ-NQ2 | **Designer decision (overturnable by owner):** In-memory per-vendor backoff on `NativeProber` (`Retry-After` or exponential `60s`–`900s`, immediate `900s` on missing credentials, reset on 2xx after `5xx`/transport or step-down after `3` consecutive 2xx after `429`) with bounded concurrency `maxConcurrency = 6` and canonical-order ingestion under `Tracker.mu`. Tier-1 structural fix. | 2026-12-07 | [§3 Concurrency, Backoff, and Failure Isolation](#3-concurrency-backoff-and-failure-isolation) | yes |
+| OQ-NQ3 | **Designer decision (overturnable by owner):** Add lexicographical `Label` ascending as final tie-breaker in `SelectBindingWindow` (after `UsedPercent` desc, `WindowMinutes` desc, `ResetsAt` desc) and sort `quota export --json` `plans` by canonical `id` ascending for deterministic output. Tier-1 structural fix. | 2026-12-07 | [Slice 3](#slice-3--binding-window-semantics-s3), [Slice 5](#slice-5--stable-all-plans-json-v1-contract-for-sidescope--web-ui-url-s5) | yes |
+| OQ-NQ4 | **Designer decision (overturnable by owner):** Default `--yolo-host` to `true` in `tokenbadger quota service install` (safe because `ExecStart` falls back to direct `exec` when `yolo` is absent) and report per-vendor env/`yolo` provenance for all six vendors in `tokenbadger doctor`. Tier-1 structural fix. | 2026-12-07 | [Slice 2](#slice-2--remove-ai-usagebar-dependency-everywhere-s2) | yes |
