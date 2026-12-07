@@ -2,8 +2,8 @@
 title: "A usage ledger that can tell a zero from an unknown"
 date: 2026-12-07
 status: accepted
-stage: DECIDED
-next: "Execute usage-ledger-plan.md (general provider reconciliation §8 and append-only derived price history §5.3/§9), then graduate to docs/reference/"
+stage: BUILT
+next: "Graduate to docs/reference/"
 tags: [design, usage, cost, observability, post-hoc]
 summary: "A post-hoc usage ledger and cost-optimization base for LLM inference across this machine's agent homes: a normalized event carrying per-field fidelity, nullable actual and shadow cost, an explicit dedupe identity, and provider reconciliation."
 vantage:
@@ -12,19 +12,19 @@ vantage:
 
 # A usage ledger that can tell a zero from an unknown
 
-**Status:** 2026-12-07 (reconciled against `37d362d`). Partially built: the event model,
-null-vs-zero fidelity, identity rule, multi-store adapters (Claude, Codex, pi, Copilot,
-Gemini/Antigravity, OpenCode, Muse), and aggregate coverage vocabulary ship in
-`internal/local/`, `internal/aggregate/`, and `internal/pricing/`, read-only through
-`cmd/tokenbadger/collect.go`. The persistent single-writer SQLite usage ledger (`ledger.sqlite`,
-backed by `modernc.org/sqlite`) ships in `internal/ledger/`; see
-[`sqlite-usage-ledger.md`](sqlite-usage-ledger.md) and
-[`../reference/ledger-v1.md`](../reference/ledger-v1.md). General provider reconciliation
-(`reconciliation_findings` in [§8](#8-reconciliation)) remains unbuilt outside the offline
-Bedrock CUR2 backtest (`engines/bedrock-spend/`) and OpenRouter generation join. All nine
-open questions ([`OQ-1`](#decision-ledger), [`OQ-2`](#decision-ledger), [`OQ-4`](#decision-ledger)–[`OQ-10`](#decision-ledger)) are settled as designer decisions
-(overturnable by the owner) in the [Decision Ledger](#decision-ledger). Original corpus
-evidence was verified across this machine's agent homes on 2026-09-21 ([§14](#14-evidence-index)).
+**Status:** 2026-12-07 (reconciled against `dd1b2c6`). Built: the event model, null-vs-zero fidelity,
+identity rule, multi-store adapters (Claude, Codex, pi, Copilot, Gemini/Antigravity, OpenCode, Muse),
+and aggregate coverage vocabulary ship in `internal/local/`, `internal/aggregate/`, and
+`internal/pricing/` via `cmd/tokenbadger/collect.go`. The persistent single-writer SQLite usage
+ledger (`ledger.sqlite`, `modernc.org/sqlite`) ships in `internal/ledger/` with append-only
+`fact_price_history`, `reconciliation_findings`, and multi-machine `ledger export`/`merge`
+(`internal/activitycli/ledger.go`); see [`sqlite-usage-ledger.md`](sqlite-usage-ledger.md) and
+[`../reference/ledger-v1.md`](../reference/ledger-v1.md). General `(provider, UTC day, model)`
+reconciliation ships in `internal/reconcile/`, wired into `internal/report/` (`report`) and
+`tokenbadger ledger reconcile`, alongside the offline Bedrock CUR2 backtest (`engines/bedrock-spend/`)
+and OpenRouter generation join. All nine open questions ([`OQ-1`](#decision-ledger), [`OQ-2`](#decision-ledger),
+[`OQ-4`](#decision-ledger)–[`OQ-10`](#decision-ledger)) are settled and built in the [Decision Ledger](#decision-ledger).
+Original corpus evidence was verified across this machine's agent homes on 2026-09-21 ([§14](#14-evidence-index)).
 
 > **In short.** Every usage event carries a value *and* a fidelity for each token field, because in this environment a missing count and a genuine zero are written identically — so the ledger's first property is that it never silently turns an unknown into a zero, in the event, in a price lookup, or in an aggregate.
 
@@ -450,9 +450,9 @@ The ledger is append-only and is the compaction target for settled questions: wh
 | OQ-3 | In-scope corpus is every agent home on this machine — all ~45 project jails plus the host's own agent homes — backfilled in full. Cross-machine (a second computer) stays out of scope for v1 (tracked as Roadmap P1 #3). | 2026-09-21 | [§3](#3-what-exists-today), [§7.2](#72-incremental-and-idempotent-cursors) | yes |
 | OQ-1 | Build as an open-source local toolkit (`tokenbadger`) serving personal and professional workflows first, with strict content-free privacy defaults and public-project packaging (designer decision reconciled with unified repo and `docs/charter.md`; owner may overturn). | 2026-12-07 | [§1](#1-goal) | yes |
 | OQ-2 | Persistent v1 ledger lives in a single-writer SQLite database in WAL mode (`ledger.sqlite`, `modernc.org/sqlite`), carrying uniqueness and transaction guarantees for dedupe and cursors while keeping the event contract storage-neutral for ephemeral `collect` runs (designer decision reconciled with shipped `internal/ledger/` and [`sqlite-usage-ledger.md`](sqlite-usage-ledger.md); owner may overturn). | 2026-12-07 | [§9](#9-storage-and-one-writer) | yes |
-| OQ-4 | No API reconciliation or console scraping for metered marketplace providers that expose no usage API (Kilo, z.ai, Cerebras): use shadow cost plus a `no_provider_api` finding, leaving optional manual CSV import as a separate opt-in feature; focus active reconciliation on providers with real billing/usage surfaces (designer decision; owner may overturn). | 2026-12-07 | [§8.3](#83-what-is-reachable-from-here), [§12](#12-what-i-would-build-in-order) | partial (Bedrock CUR2, OpenRouter join) |
+| OQ-4 | No API reconciliation or console scraping for metered marketplace providers that expose no usage API (Kilo, z.ai, Cerebras): use shadow cost plus a `no_provider_api` finding, leaving optional manual CSV import as a separate opt-in feature; focus active reconciliation on providers with real billing/usage surfaces (designer decision; owner may overturn). | 2026-12-07 | [§8.3](#83-what-is-reachable-from-here), [§12](#12-what-i-would-build-in-order) | yes |
 | OQ-5 | Permanently content-free by default: adapters whitelist token, timing, cost, and attribution fields and never read prompt/completion bodies or credential files (designer decision aligned with `docs/charter.md` Scope Boundaries; owner may overturn). | 2026-12-07 | [§2](#2-non-goals), [§4.1](#41-fields), [§11](#11-risks) | yes |
-| OQ-6 | Historical multi-version shadow and actual cost auditability uses an append-only derived table keyed by `(event_id, price_version)` with aggregate views computed on read (or on-demand repricing in ephemeral `collect` runs); the persistent SQLite ledger (`internal/ledger/`) stores current-catalog pricing (`catalog_revision`) and updates incremental rollups atomically on reprice without mutating observed token counts (designer decision; owner may overturn). | 2026-12-07 | [§5.3](#53-when-a-price-changes-retroactively), [§9](#9-storage-and-one-writer) | partial (`internal/ledger/` current-catalog + `internal/pricing/` on-demand) |
+| OQ-6 | Historical multi-version shadow and actual cost auditability uses an append-only derived table keyed by `(event_id, price_version)` with aggregate views computed on read (or on-demand repricing in ephemeral `collect` runs); the persistent SQLite ledger (`internal/ledger/`) stores current-catalog pricing (`catalog_revision`) and updates incremental rollups atomically on reprice without mutating observed token counts (designer decision; owner may overturn). | 2026-12-07 | [§5.3](#53-when-a-price-changes-retroactively), [§9](#9-storage-and-one-writer) | yes |
 | OQ-7 | Model-allowlist enforcement is out of scope for the ledger and belongs at the narrowest credential-owning layer externally (provider org tokens where supported, else an external gateway allowlist on metered/marketplace paths only, never on subscription OAuth paths); every number this ledger produces must remain obtainable with no gateway running (designer decision aligned with `docs/charter.md` and [P3](#1-goal); owner may overturn). | 2026-12-07 | [§2](#2-non-goals), [§10](#10-alternatives-considered), [§12](#12-what-i-would-build-in-order) | yes (enforced by scope boundary) |
 | OQ-8 | Advice, not a verdict: v1 reports provider-cost comparisons, coverage, and cache-hit break-even sensitivity, and does not issue a migration recommendation without a like-for-like measurement on the same prompt sequence (designer decision aligned with Goal 2 and [P5](#1-goal); owner may overturn). | 2026-12-07 | [§1](#1-goal) | yes |
 | OQ-9 | Ship the Codex adapter in v1 and record undecodable Antigravity (`agy`) protobuf token fields as `unavailable` rather than blocking the ledger on an unpublished `.proto` (designer decision reconciled with shipped `internal/local/local.go` and `internal/local/antigravity.go`; owner may overturn). | 2026-12-07 | [§12](#12-what-i-would-build-in-order) | yes |
