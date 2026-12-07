@@ -17,6 +17,7 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/price"
 	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
 	"github.com/mschulkind-oss/tokenbadger/internal/provider"
+	"github.com/mschulkind-oss/tokenbadger/internal/quota"
 )
 
 func TestPricingDispatchAndHelp(t *testing.T) {
@@ -351,5 +352,119 @@ func TestPricingWorkImportCLI(t *testing.T) {
 	diag.Reset()
 	if code := run([]string{"pricing", "work-import", "--file", badPath}, &out, &diag, provider.Reader{}); code != 1 {
 		t.Fatalf("expected forbidden content field to fail with 1, got %d", code)
+	}
+}
+
+type fakeCLIExperimentEnv struct {
+	fraction float64
+}
+
+func (f *fakeCLIExperimentEnv) ReadWindowState(_ context.Context, accountID string) (quota.WindowState, error) {
+	return quota.WindowState{
+		AccountID:  accountID,
+		WindowID:   "cli-win-1",
+		Fraction:   f.fraction,
+		ObservedAt: time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC),
+	}, nil
+}
+
+func (f *fakeCLIExperimentEnv) RunProbe(_ context.Context, req quota.ProbeRequest) (quota.ProbeResponse, error) {
+	resp := quota.ProbeResponse{
+		InputTokens:    10,
+		OutputTokens:   req.MaxOutputTokens,
+		ModelRequested: req.Model,
+		ModelServed:    req.Model,
+		Endpoint:       req.Endpoint,
+	}
+	switch req.Arm {
+	case quota.ArmWarmRead:
+		if req.Warmup {
+			resp.CacheWriteTokens = req.PromptTokens
+		} else {
+			resp.CacheReadTokens = req.PromptTokens
+		}
+	case quota.ArmColdWrite:
+		resp.CacheWriteTokens = req.PromptTokens
+	case quota.ArmOutputControl:
+		resp.CacheReadTokens = req.PromptTokens
+	}
+	f.fraction += float64(resp.InputTokens)*1e-6 +
+		float64(resp.OutputTokens)*5e-6 +
+		float64(resp.CacheReadTokens)*1e-7 +
+		float64(resp.CacheWriteTokens)*1.25e-6
+	return resp, nil
+}
+
+func TestPricingExperimentValidationAndDryRun(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "missing account", args: []string{"pricing", "experiment", "--dry-run"}, want: "explicit target account is required"},
+		{name: "max windows > 1", args: []string{"pricing", "experiment", "--account", "acct-1", "--max-windows", "2", "--dry-run"}, want: "hard ceiling"},
+		{name: "positional arg", args: []string{"pricing", "experiment", "--account", "acct-1", "extra"}, want: "unexpected positional arguments"},
+		{name: "invalid prompt sizes", args: []string{"pricing", "experiment", "--account", "acct-1", "--prompt-sizes", "abc"}, want: "invalid --prompt-sizes"},
+		{name: "no live runner", args: []string{"pricing", "experiment", "--account", "acct-1"}, want: "requires a configured window-state reader"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, diag bytes.Buffer
+			if code := run(tc.args, &out, &diag, provider.Reader{}); code != 1 {
+				t.Fatalf("%v = %d, want 1 (out=%q diag=%q)", tc.args, code, out.String(), diag.String())
+			}
+			if !strings.Contains(diag.String(), tc.want) {
+				t.Fatalf("diag = %q, want substring %q", diag.String(), tc.want)
+			}
+		})
+	}
+
+	var out, diag bytes.Buffer
+	code := run([]string{"pricing", "experiment", "--account", "acct-1", "--dry-run", "--json"}, &out, &diag, provider.Reader{})
+	if code != 0 {
+		t.Fatalf("dry-run failed (%d): %s", code, diag.String())
+	}
+	var res quota.ExperimentResult
+	if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+		t.Fatalf("unmarshal dry-run json: %v", err)
+	}
+	if res.Status != quota.ExperimentStatusDryRun || res.MaxRequests != 36 || res.MaxWindows != 1 {
+		t.Fatalf("unexpected dry-run result: %+v", res)
+	}
+}
+
+func TestPricingExperimentOfflineExecution(t *testing.T) {
+	env := &fakeCLIExperimentEnv{}
+	var out, diag bytes.Buffer
+	code := runPricingExperimentWithDeps(
+		[]string{"--account", "acct-offline", "--model", "claude-sonnet-4-6", "--json"},
+		&out, &diag, env, env,
+	)
+	if code != 0 {
+		t.Fatalf("offline experiment failed (%d): %s", code, diag.String())
+	}
+	var res quota.ExperimentResult
+	if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+		t.Fatalf("unmarshal result: %v\n%s", err, out.String())
+	}
+	if res.Status != quota.ExperimentStatusCompleted || res.Fit.State != "measured" || res.Fit.Branch != "branch_a" {
+		t.Fatalf("unexpected experiment result: status=%s fit=%+v", res.Status, res.Fit)
+	}
+
+	// Table output check
+	env2 := &fakeCLIExperimentEnv{}
+	out.Reset()
+	diag.Reset()
+	code = runPricingExperimentWithDeps(
+		[]string{"--account", "acct-offline"},
+		&out, &diag, env2, env2,
+	)
+	if code != 0 {
+		t.Fatalf("offline experiment table failed (%d): %s", code, diag.String())
+	}
+	for _, want := range []string{"Cache-Quota Experiment", "Fit State: measured (branch=branch_a)", "a[cache_read]"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("table output missing %q:\n%s", want, out.String())
+		}
 	}
 }

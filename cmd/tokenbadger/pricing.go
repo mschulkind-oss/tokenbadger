@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/price"
 	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
+	"github.com/mschulkind-oss/tokenbadger/internal/quota"
 )
 
 const pricingUsage = `tokenbadger pricing — unified cross-channel pricing index
@@ -24,6 +26,7 @@ const pricingUsage = `tokenbadger pricing — unified cross-channel pricing inde
 Usage:
   tokenbadger pricing index [--json] [--profile <name|path>] [--shape workhorse|corpus] [--as-of RFC3339]
   tokenbadger pricing work-import --file <path> [--format auto|json|csv] [--provider <name>] [--json]
+  tokenbadger pricing experiment --account <id> [--max-requests 36] [--max-windows 1] [--model <model>] [--endpoint <endpoint>] [--prompt-sizes 4000,16000,32000] [--output-sizes 64,512] [--dry-run] [--json]
 `
 
 type pricingSubscriptionRow struct {
@@ -56,6 +59,8 @@ func runPricing(args []string, out, diag io.Writer) int {
 		return runPricingIndex(args[1:], out, diag)
 	case "work-import":
 		return runPricingWorkImport(args[1:], out, diag)
+	case "experiment":
+		return runPricingExperiment(args[1:], out, diag)
 	case "help", "--help", "-h":
 		fmt.Fprint(out, pricingUsage)
 		return 0
@@ -394,4 +399,135 @@ func formatCoverageDim(c pricing.CoverageDimension) string {
 		grain = "-"
 	}
 	return fmt.Sprintf("%d/%d (%.1f%%, grain=%s)", c.Covered, c.Total, *c.Ratio*100, grain)
+}
+
+func runPricingExperiment(args []string, out, diag io.Writer) int {
+	return runPricingExperimentWithDeps(args, out, diag, nil, nil)
+}
+
+func runPricingExperimentWithDeps(
+	args []string,
+	out, diag io.Writer,
+	reader quota.WindowStateReader,
+	runner quota.ProbeRunner,
+) int {
+	fs := flag.NewFlagSet("pricing experiment", flag.ContinueOnError)
+	fs.SetOutput(diag)
+	accountFlag := fs.String("account", "", "isolated target account ID (required)")
+	maxRequestsFlag := fs.Int("max-requests", quota.DefaultExperimentMaxRequests, "maximum matched probe requests (default 36)")
+	maxWindowsFlag := fs.Int("max-windows", quota.HardCeilingExperimentMaxWindows, "maximum quota windows (hard ceiling 1)")
+	modelFlag := fs.String("model", "", "constant model ID to hold across arms")
+	endpointFlag := fs.String("endpoint", "", "pinned endpoint to hold across arms")
+	promptSizesFlag := fs.String("prompt-sizes", "", "comma-separated prompt token sizes (default 4000,16000,32000)")
+	outputSizesFlag := fs.String("output-sizes", "", "comma-separated output token sizes for Arm C (default 64,512)")
+	contamFlag := fs.Float64("contamination-threshold", quota.DefaultContaminationThreshold, "outside-traffic drift threshold before abort")
+	jumpFlag := fs.Float64("unexpected-jump-threshold", quota.DefaultUnexpectedJumpThreshold, "single-request delta threshold before abort")
+	dryRunFlag := fs.Bool("dry-run", false, "validate spend bounds and print planned protocol without executing probes")
+	jsonFlag := fs.Bool("json", false, "output JSON")
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintln(diag, "pricing experiment: unexpected positional arguments")
+		return 1
+	}
+
+	promptSizes, err := parseInt64CSV(*promptSizesFlag)
+	if err != nil {
+		fmt.Fprintf(diag, "pricing experiment: invalid --prompt-sizes: %v\n", err)
+		return 1
+	}
+	outputSizes, err := parseInt64CSV(*outputSizesFlag)
+	if err != nil {
+		fmt.Fprintf(diag, "pricing experiment: invalid --output-sizes: %v\n", err)
+		return 1
+	}
+
+	cfg := quota.ExperimentConfig{
+		AccountID:               *accountFlag,
+		Model:                   *modelFlag,
+		Endpoint:                *endpointFlag,
+		PromptSizes:             promptSizes,
+		OutputSizes:             outputSizes,
+		MaxRequests:             *maxRequestsFlag,
+		MaxWindows:              *maxWindowsFlag,
+		ContaminationThreshold:  *contamFlag,
+		UnexpectedJumpThreshold: *jumpFlag,
+		DryRun:                  *dryRunFlag,
+	}
+	if err := cfg.Validate(); err != nil {
+		fmt.Fprintf(diag, "pricing experiment: %v\n", err)
+		return 1
+	}
+	if !cfg.DryRun && (reader == nil || runner == nil) {
+		fmt.Fprintln(diag, "pricing experiment: live execution requires a configured window-state reader and probe runner (pass --dry-run to preview)")
+		return 1
+	}
+
+	res, err := quota.RunCacheQuotaExperiment(context.Background(), cfg, reader, runner)
+	if err != nil {
+		fmt.Fprintf(diag, "pricing experiment: %v\n", err)
+		return 1
+	}
+
+	if *jsonFlag {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(res); err != nil {
+			fmt.Fprintf(diag, "pricing experiment: %v\n", err)
+			return 1
+		}
+	} else {
+		renderPricingExperimentReport(out, res)
+	}
+
+	if res.Status == quota.ExperimentStatusAborted || res.Status == quota.ExperimentStatusFailed {
+		return 1
+	}
+	return 0
+}
+
+func parseInt64CSV(raw string) ([]int64, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil, nil
+	}
+	parts := strings.Split(s, ",")
+	out := make([]int64, 0, len(parts))
+	for _, p := range parts {
+		v, err := strconv.ParseInt(strings.TrimSpace(p), 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("%q: %w", p, err)
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+func renderPricingExperimentReport(out io.Writer, res quota.ExperimentResult) {
+	fmt.Fprintf(out, "Cache-Quota Experiment (account=%s, status=%s, requests=%d/%d, max_windows=%d)\n",
+		res.AccountID, res.Status, res.RequestsExecuted, res.MaxRequests, res.MaxWindows)
+	if res.AbortReason != "" {
+		fmt.Fprintf(out, "Abort Reason: %s\n", res.AbortReason)
+	}
+	fmt.Fprintf(out, "Fit State: %s (branch=%s)\n", res.Fit.State, res.Fit.Branch)
+	if res.Fit.UnmeasuredReason != "" {
+		fmt.Fprintf(out, "Unmeasured Reason: %s\n", res.Fit.UnmeasuredReason)
+	}
+	if res.Fit.State == "measured" {
+		tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(tw, "PARAMETER\tWEIGHT\tSTD_ERROR")
+		printRow := func(name string, est *quota.WeightEstimate) {
+			if est == nil {
+				return
+			}
+			fmt.Fprintf(tw, "%s\t%.6g\t%.6g\n", name, est.Weight, est.StandardError)
+		}
+		printRow("a[input]", res.Fit.Input)
+		printRow("a[output]", res.Fit.Output)
+		printRow("a[cache_read]", res.Fit.CacheRead)
+		printRow("a[cache_write]", res.Fit.CacheWrite)
+		_ = tw.Flush()
+		fmt.Fprintf(out, "Fit Quality: rmse=%.6g r2=%.4f df=%d\n", res.Fit.RMSE, res.Fit.R2, res.Fit.DegreesOfFreedom)
+	}
 }
