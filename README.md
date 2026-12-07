@@ -43,7 +43,7 @@ The approach is deliberately offline: read what the agents have already written 
 
 **Read-only usage report implemented; persistent event store remains a design.** The Go CLI scans known local stores and can optionally fetch fresh provider observations. Coverage is visible, not proof of complete account traffic. Pricing ships as `internal/pricing` (rate cards, blended actual + subscription shadow cost); the only unbuilt part of the ledger is the persistent SQLite store.
 
-- **[docs/design/usage-ledger.md](docs/design/usage-ledger.md)** — the ledger design: the event model, the rules, and the evidence behind them; the read-only collector that implements its event/aggregate half is [usage automation](docs/design/usage-automation.md).
+- **[docs/design/usage-ledger.md](docs/design/usage-ledger.md)** — the ledger design: the event model, the rules, and the evidence behind them; the read-only collector that implements its event/aggregate half is [usage report reference](docs/reference/usage-report.md).
 - **[roadmap.md](roadmap.md)** — the routing table: what is being worked, what is parked, what was ruled out.
 
 The only prior work on this project is a 2026-09-20 research prospectus written in a single Claude Code session. [docs/research/prior-prospectus.md](docs/research/prior-prospectus.md) preserves it verbatim and marks the body unverified; the session transcript it was extracted from is inventoried in [docs/reference/local-sources.md](docs/reference/local-sources.md).

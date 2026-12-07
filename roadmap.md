@@ -20,7 +20,7 @@ Obsolete and superseded design docs (`quota-web-frontend.md`, `quota-web-fronten
 
 | Capability | Status | Anchors |
 | :--- | :--- | :--- |
-| **Offline multi-store collector & reports** (`collect` schema 3, `report`, `compare`, `requests`, `sources`) | ✅ live | [`cmd/tokenbadger/collect.go`](cmd/tokenbadger/collect.go), [`internal/local/`](internal/local/), [`docs/design/usage-automation.md`](docs/design/usage-automation.md) |
+| **Offline multi-store collector & reports** (`collect` schema 3, `report`, `compare`, `requests`, `sources`) | ✅ live | [`cmd/tokenbadger/collect.go`](cmd/tokenbadger/collect.go), [`internal/local/`](internal/local/), [`docs/reference/usage-report.md`](docs/reference/usage-report.md) |
 | **Persistent SQLite usage ledger & `spend` CLI** (`spend`, `spend today`, `ledger sync/status/coordinators/series`) | ✅ live | [`internal/ledger/`](internal/ledger/), [`internal/activitycli/`](internal/activitycli/), [`docs/design/sqlite-usage-ledger.md`](docs/design/sqlite-usage-ledger.md), [`docs/reference/ledger-v1.md`](docs/reference/ledger-v1.md) |
 | **Bedrock spend engine & offline CUR2 backtest** | ✅ live | [`engines/bedrock-spend/`](engines/bedrock-spend/), [`tools/bedrock_catalog.py`](tools/bedrock_catalog.py), [`docs/reference/offline-billing-backtest.md`](docs/reference/offline-billing-backtest.md) |
 | **Personal Pricing Index (MPI) & subscription index** | ✅ live | [`internal/pricing/`](internal/pricing/), [`tools/pricing_index.py`](tools/pricing_index.py), [`docs/reference/personal-pricing-index.md`](docs/reference/personal-pricing-index.md), [`docs/research/pricing-index-subscription.md`](docs/research/pricing-index-subscription.md) |
