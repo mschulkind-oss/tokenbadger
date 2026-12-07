@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -20,6 +23,7 @@ const pricingUsage = `tokenbadger pricing — unified cross-channel pricing inde
 
 Usage:
   tokenbadger pricing index [--json] [--profile <name|path>] [--shape workhorse|corpus] [--as-of RFC3339]
+  tokenbadger pricing work-import --file <path> [--format auto|json|csv] [--provider <name>] [--json]
 `
 
 type pricingSubscriptionRow struct {
@@ -50,6 +54,8 @@ func runPricing(args []string, out, diag io.Writer) int {
 	switch args[0] {
 	case "index":
 		return runPricingIndex(args[1:], out, diag)
+	case "work-import":
+		return runPricingWorkImport(args[1:], out, diag)
 	case "help", "--help", "-h":
 		fmt.Fprint(out, pricingUsage)
 		return 0
@@ -289,4 +295,103 @@ func formatOptFactor(v *float64) string {
 		return "-"
 	}
 	return fmt.Sprintf("%.4f", *v)
+}
+
+func runPricingWorkImport(args []string, out, diag io.Writer) int {
+	fs := flag.NewFlagSet("pricing work-import", flag.ContinueOnError)
+	fs.SetOutput(diag)
+	fileFlag := fs.String("file", "", "path to metadata-only Admin API JSON or CSV/manual aggregate file")
+	formatFlag := fs.String("format", "auto", "input format: auto, json, or csv")
+	providerFlag := fs.String("provider", "", "default provider name when omitted by payload")
+	jsonFlag := fs.Bool("json", false, "output JSON")
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintln(diag, "pricing work-import: unexpected positional arguments")
+		return 1
+	}
+	if strings.TrimSpace(*fileFlag) == "" {
+		fmt.Fprintln(diag, "pricing work-import: --file is required")
+		return 1
+	}
+	format := strings.ToLower(strings.TrimSpace(*formatFlag))
+	if format != "auto" && format != "json" && format != "csv" {
+		fmt.Fprintf(diag, "pricing work-import: invalid --format %q (must be auto, json, or csv)\n", *formatFlag)
+		return 1
+	}
+
+	raw, err := os.ReadFile(*fileFlag)
+	if err != nil {
+		fmt.Fprintf(diag, "pricing work-import: read %q: %v\n", *fileFlag, err)
+		return 1
+	}
+
+	if format == "auto" {
+		ext := strings.ToLower(filepath.Ext(*fileFlag))
+		trimmed := bytes.TrimSpace(raw)
+		if ext == ".csv" || (len(trimmed) > 0 && trimmed[0] != '{' && trimmed[0] != '[') {
+			format = "csv"
+		} else {
+			format = "json"
+		}
+	}
+
+	var recs []pricing.WorkAggregateRecord
+	switch format {
+	case "json":
+		recs, err = pricing.ParseWorkMetadataJSON(raw, *providerFlag)
+	case "csv":
+		recs, err = pricing.ParseWorkMetadataCSV(bytes.NewReader(raw), *providerFlag)
+	}
+	if err != nil {
+		fmt.Fprintf(diag, "pricing work-import: %v\n", err)
+		return 1
+	}
+
+	summary, err := pricing.SummarizeWorkMetadata(recs, nil)
+	if err != nil {
+		fmt.Fprintf(diag, "pricing work-import: %v\n", err)
+		return 1
+	}
+
+	if *jsonFlag {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(summary); err != nil {
+			fmt.Fprintf(diag, "pricing work-import: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+
+	renderWorkImportTable(out, summary)
+	return 0
+}
+
+func renderWorkImportTable(out io.Writer, s pricing.WorkSummary) {
+	totalStr := "null"
+	if s.TotalActualUSD != nil {
+		totalStr = fmt.Sprintf("$%.4f", *s.TotalActualUSD)
+	}
+	fmt.Fprintf(out, "Work Metadata Import (records=%d, total_actual_usd=%s)\n", len(s.Records), totalStr)
+	fmt.Fprintf(out, "Token Coverage: %s\n", formatCoverageDim(s.Coverage.TokenCoverage))
+	fmt.Fprintf(out, "Attribution Coverage: %s\n", formatCoverageDim(s.Coverage.AttributionCoverage))
+	if len(s.Findings) > 0 {
+		fmt.Fprintln(out, "Findings:")
+		for _, f := range s.Findings {
+			fmt.Fprintf(out, "  - [%s] %s: %s\n", f.Code, f.Provider, f.Message)
+		}
+	}
+}
+
+func formatCoverageDim(c pricing.CoverageDimension) string {
+	if c.Ratio == nil {
+		return fmt.Sprintf("%d/%d (null)", c.Covered, c.Total)
+	}
+	grain := c.Grain
+	if grain == "" {
+		grain = "-"
+	}
+	return fmt.Sprintf("%d/%d (%.1f%%, grain=%s)", c.Covered, c.Total, *c.Ratio*100, grain)
 }

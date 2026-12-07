@@ -244,3 +244,112 @@ func TestPricingIndexProfileLedgerMix(t *testing.T) {
 		t.Fatalf("expected missing ledger to return 1, got %d", code)
 	}
 }
+
+func TestPricingWorkImportCLI(t *testing.T) {
+	// Help mentions work-import
+	var out, diag bytes.Buffer
+	if code := run([]string{"pricing", "help"}, &out, &diag, provider.Reader{}); code != 0 {
+		t.Fatalf("pricing help = %d, want 0", code)
+	}
+	if !strings.Contains(out.String(), "tokenbadger pricing work-import") {
+		t.Fatalf("expected work-import in pricing help, got %q", out.String())
+	}
+
+	// Flag validation
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"pricing", "work-import"}, "--file is required"},
+		{[]string{"pricing", "work-import", "--file", "a.json", "--format", "xml"}, "invalid --format"},
+		{[]string{"pricing", "work-import", "extra"}, "unexpected positional arguments"},
+	} {
+		out.Reset()
+		diag.Reset()
+		if code := run(tc.args, &out, &diag, provider.Reader{}); code != 1 {
+			t.Fatalf("%v = %d, want 1", tc.args, code)
+		}
+		if !strings.Contains(diag.String(), tc.want) {
+			t.Fatalf("%v diag = %q, want %q", tc.args, diag.String(), tc.want)
+		}
+	}
+
+	dir := t.TempDir()
+
+	// Admin API JSON input -> --json output
+	jsonPath := filepath.Join(dir, "anthropic.json")
+	jsonBody := `{
+		"provider": "anthropic",
+		"data": [
+			{
+				"starting_at": "2026-11-18T00:00:00Z",
+				"results": [
+					{
+						"workspace_id": "ws_eng",
+						"model": "claude-sonnet-4-6",
+						"amount": "12.50",
+						"uncached_input_tokens": 50000,
+						"output_tokens": 10000
+					}
+				]
+			}
+		]
+	}`
+	if err := os.WriteFile(jsonPath, []byte(jsonBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out.Reset()
+	diag.Reset()
+	if code := run([]string{"pricing", "work-import", "--file", jsonPath, "--json"}, &out, &diag, provider.Reader{}); code != 0 {
+		t.Fatalf("work-import json failed (%d): %s", code, diag.String())
+	}
+	var sum pricing.WorkSummary
+	if err := json.Unmarshal(out.Bytes(), &sum); err != nil {
+		t.Fatalf("unmarshal work-import json: %v\n%s", err, out.String())
+	}
+	if len(sum.Records) != 1 || sum.TotalActualUSD == nil || *sum.TotalActualUSD != 12.50 {
+		t.Fatalf("unexpected work-import summary: %+v", sum)
+	}
+	if sum.Coverage.TokenCoverage.Covered != 1 || sum.Coverage.AttributionCoverage.Covered != 1 {
+		t.Fatalf("unexpected two-dim coverage: %+v", sum.Coverage)
+	}
+
+	// CSV fallback with no_provider_api deduplication + table output
+	csvPath := filepath.Join(dir, "kilo.csv")
+	csvBody := strings.Join([]string{
+		"provider,day,model,cost_actual_usd,total_tokens",
+		"kilo,2026-11-18,deepseek-v4.1-flash,,25000",
+		"kilo,2026-11-19,deepseek-v4.1-flash,2.10,",
+	}, "\n")
+	if err := os.WriteFile(csvPath, []byte(csvBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	diag.Reset()
+	if code := run([]string{"pricing", "work-import", "--file", csvPath}, &out, &diag, provider.Reader{}); code != 0 {
+		t.Fatalf("work-import csv table failed (%d): %s", code, diag.String())
+	}
+	tableOut := out.String()
+	for _, want := range []string{
+		"Work Metadata Import (records=2, total_actual_usd=$2.1000)",
+		"Token Coverage: 1/2",
+		"Attribution Coverage: 0/2",
+		"[no_provider_api] kilo",
+	} {
+		if !strings.Contains(tableOut, want) {
+			t.Fatalf("table output missing %q:\n%s", want, tableOut)
+		}
+	}
+
+	// Rejects forbidden content fields
+	badPath := filepath.Join(dir, "bad.json")
+	if err := os.WriteFile(badPath, []byte(`[{"provider":"openai","day":"2026-11-18","prompt":"leaked"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	diag.Reset()
+	if code := run([]string{"pricing", "work-import", "--file", badPath}, &out, &diag, provider.Reader{}); code != 1 {
+		t.Fatalf("expected forbidden content field to fail with 1, got %d", code)
+	}
+}
