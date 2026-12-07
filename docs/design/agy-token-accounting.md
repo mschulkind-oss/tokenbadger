@@ -26,7 +26,7 @@ vantage:
 
 **Needs your ruling:** None.
 
-**Reads with:** [Antigravity Quota Pool Model](../reference/antigravity-quota-model.md) (quota pool fits and the observed `settings.json` misattribution caveat), [Tokenbadger Architecture](tokenbadger-architecture.md) (grain separation and never-guess total invariants), [Usage Ledger](usage-ledger.md) (event contract and AGY adapter context), and [`internal/agy/statusline.go`](../../internal/agy/statusline.go) (standalone `"agy-statusline"` ingestor and unconfirmed payload schema).
+**Reads with:** [Antigravity Quota Pool Model](../reference/antigravity-quota-model.md) (quota pool fits and the observed `settings.json` misattribution caveat), [Tokenbadger Architecture](tokenbadger-architecture.md) (grain separation and never-guess total invariants), [Usage Ledger](../reference/usage-ledger.md) (event contract and AGY adapter context), and [`internal/agy/statusline.go`](../../internal/agy/statusline.go) (standalone `"agy-statusline"` ingestor and unconfirmed payload schema).
 
 ---
 

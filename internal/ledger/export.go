@@ -1,3 +1,4 @@
+// Architecture and invariants: docs/reference/usage-ledger.md
 package ledger
 
 import (

@@ -13,7 +13,7 @@ vantage:
 
 **Status:** CURRENT — every rate in this document was read from the cited source on the date shown in its row, and the whole document was re-verified on 2026-09-21. This is a **reference**: it records prices and their provenance. It does not recommend a provider, rank routes, or argue for a switch. A price claim here is traceable to a URL and a date, or it is marked `unverified`.
 
-This is the data half of the design's price table. The design ([usage-ledger.md](../design/usage-ledger.md#51-the-price-table)) defines the *shape* of a price row and how shadow cost is derived; this file supplies the *rows* and the provenance behind each one. The vocabulary is the design's: a rate has a **provenance** (where the number came from), a **billing regime** (`metered`, `subscription`, or `marketplace`), and — for rows read from an agent's own local price file — the label **harness price table**, which means the number came from that file; where the file has no published counterpart it is an estimate, not a published price.
+This is the data half of the ledger's price table. The usage-ledger reference ([usage-ledger.md](./usage-ledger.md#pricing-shadow-cost-and-derived-price-history)) defines the *shape* of a price row and how shadow cost is derived; this file supplies the *rows* and the provenance behind each one. The vocabulary is the design's: a rate has a **provenance** (where the number came from), a **billing regime** (`metered`, `subscription`, or `marketplace`), and — for rows read from an agent's own local price file — the label **harness price table**, which means the number came from that file; where the file has no published counterpart it is an estimate, not a published price.
 
 > [!IMPORTANT]
 > **The rates currently consumed for the Kilo-routed DeepSeek path come from the harness price table, and that table is now validated against Kilo's own published card and meter.** The repricer reads pi's local `~/.pi/agent/models.json` (the same file recorded in [local-sources.md](./local-sources.md#blind-spot-2--pis-tokens-are-complete-but-its-price-lookup-misses)); its `deepseek/deepseek-v4.1-flash` row is byte-identical to the rates Kilo publishes on its [`/models` API](https://api.kilo.ai/api/gateway/models) and, recomputed against Kilo's own per-day token totals, reproduces Kilo's reported `total_cost` to four decimal places on every sampled day ([provider-cost-comparison.md](../research/provider-cost-comparison.md#the-kilo-rate-model-is-validated-against-kilos-own-meter)). The `HT = MP` label marks that the repricer reads the harness file while its value equals Kilo's published marketplace card; it is a validated published rate, not an unverified estimate.
@@ -74,7 +74,7 @@ remain the provenance for the underlying list prices.
 > [!NOTE]
 > **DeepSeek's cache-write cell is a category note, not a rate.** DeepSeek uses implicit prefix caching: a cache miss *is* the write, so a miss is billed at the input rate and no separate write price exists. Peak windows are 01:00–04:00 and 06:00–10:00 UTC Monday–Friday, excluding Chinese public holidays ([DeepSeek pricing](https://api-docs.deepseek.com/quick_start/pricing), checked 2026-09-21).
 >
-> **The `[1m]` suffix is a context-window variant of the same slug**, not a different model. The ledger strips it during normalization ([usage-ledger.md](../design/usage-ledger.md#52-matching-and-what-an-unknown-model-does)). Claude Code's own `cost-state` prices this slug at an implied $25.00/Mtok and flags `hasUnknownModelCost: true` — that figure is **not** used here; it is the design's worked example of an unsourceable price.
+> **The `[1m]` suffix is a context-window variant of the same slug**, not a different model. The ledger strips it during normalization ([usage-ledger.md](./usage-ledger.md#pricing-shadow-cost-and-derived-price-history)). Claude Code's own `cost-state` prices this slug at an implied $25.00/Mtok and flags `hasUnknownModelCost: true` — that figure is **not** used here; it is the design's worked example of an unsourceable price.
 
 ### 2.2 DeepSeek direct — `deepseek-flash` (first-party, time-of-day)
 
@@ -267,7 +267,7 @@ Models from the rate-card survey that are coding-plausible and priced at or belo
 
 ## 3. Rate card schema
 
-The fields a row must carry for the repricer to consume it. This extends the design's price table ([usage-ledger.md](../design/usage-ledger.md#51-the-price-table)) with the provenance and dating fields this document's rows actually need; `model_key` is the normalized key the design defines, `model_id_reported` is the verbatim string an agent wrote.
+The fields a row must carry for the repricer to consume it. This extends the ledger's price table ([usage-ledger.md](./usage-ledger.md#pricing-shadow-cost-and-derived-price-history)) with the provenance and dating fields this document's rows actually need; `model_key` is the normalized key the design defines, `model_id_reported` is the verbatim string an agent wrote.
 
 ```yaml
 model_key: deepseek/deepseek-v4.1-flash        # normalized key (design §5.2)

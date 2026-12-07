@@ -13,7 +13,7 @@ vantage:
 
 **Status:** CURRENT — measured in this jail on **2026-09-21**. Every number below is derived from the counts in the corpus scout, the Kilo scout, the OpenRouter scout and the validation scout, plus first-hand recounting of file counts and byte sizes. Commands appear beside the claims that need them.
 
-**Reads with:** [local-sources](../reference/local-sources.md) (what each store holds), [environment](../reference/environment.md) (where traffic flows), [provider-billing-apis](./provider-billing-apis.md) (what each provider exposes), [usage-ledger](../design/usage-ledger.md) (the fidelity / actual-vs-shadow / regime vocabulary this doc uses), and the [Kilo pricing handoff](./kilo-pricing-handoff.md) (the $8.8757 figure under audit).
+**Reads with:** [local-sources](../reference/local-sources.md) (what each store holds), [environment](../reference/environment.md) (where traffic flows), [provider-billing-apis](./provider-billing-apis.md) (what each provider exposes), [usage-ledger](../reference/usage-ledger.md) (the fidelity / actual-vs-shadow / regime vocabulary this doc uses), and the [Kilo pricing handoff](./kilo-pricing-handoff.md) (the $8.8757 figure under audit).
 
 ## 1. The verdict
 
@@ -32,7 +32,7 @@ Stated as a sentence the user can act on: **you can compute what the tokens were
 
 ### 1.1 Coverage matrix
 
-One row per agent. Each cell carries a fidelity word from the [ledger vocabulary](../design/usage-ledger.md#42-fidelity-per-token-field) — `observed`, `estimated`, or `unavailable` — plus the basis. No cell is marked supported without a command in [§1.2](#12-commands-behind-the-matrix).
+One row per agent. Each cell carries a fidelity word from the [ledger vocabulary](../reference/usage-ledger.md#per-field-fidelity) — `observed`, `estimated`, or `unavailable` — plus the basis. No cell is marked supported without a command in [§1.2](#12-commands-behind-the-matrix).
 
 | Agent | Tokens | Cost | Model | Timestamp | Project attribution |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -77,7 +77,7 @@ flowchart TD
 
 These are answerable with the stores already on disk, no new logging and no provider call. Each names the command that computes it.
 
-- **Per-response tokens, model and timestamp for claude, codex and pi.** The three commands in [§1.2](#12-commands-behind-the-matrix) produce a record-per-response table for each. This is the whole of the design's [event grain](../design/usage-ledger.md#4-the-unit-of-record) except cost.
+- **Per-response tokens, model and timestamp for claude, codex and pi.** The three commands in [§1.2](#12-commands-behind-the-matrix) produce a record-per-response table for each. This is the whole of the ledger's [event grain](../reference/usage-ledger.md#unit-of-record-and-per-field-fidelity) except cost.
 - **Deduplicated claude totals.** Claude writes one record per content block, repeating the full usage. `jq -s 'group_by(.message.id) | map(max_by(.message.usage.output_tokens))'` collapses 283,885 records to 134,836 distinct `message.id` and yields output 97,589,580 instead of the naive 159,628,495. Dedupe is mandatory; the identity is `message.id` and the value is not constant across an id's records — take the max, not the first.
 - **Cache-hit rate for pi.** `cacheRead / (cacheRead + input)` over the pi records; the same formula the handoff used, now reproducible from the corpus rather than one jail.
 - **Copilot per-model session token totals.** `session.shutdown` events carry per-model `inputTokens`/`outputTokens`/`cacheReadTokens`/`cacheWriteTokens`. This is `observed`, at session grain, not request grain.
@@ -91,7 +91,7 @@ These are answerable with the stores already on disk, no new logging and no prov
 
 These are gaps that no amount of re-reading the existing corpus can close. Each says what would have to be recorded, where, and roughly what it costs.
 
-- **agy token accounting.** The 226 transcript files carry no token field, and the conversation-DB `gen_metadata.data` is protobuf with no decodable schema. Three routes, cheapest first: (a) **headless capture** — `agy -p '<prompt>' --output-format json` emits provider-reported per-step `input_tokens`/`output_tokens`/`thinking_tokens`/`cache_read_tokens`/`total_tokens`; run future work through it and the tokens are `observed`, at the cost of spending quota and changing how agy is invoked. (b) **Decode the protobuf** — obtain or reverse-engineer the `.proto` and validate the varints; this is real schema work with no guarantee, because the integer fields are unlabelled. (c) **Leave it `unavailable`** — which is what the ledger's [fidelity rule](../design/usage-ledger.md#42-fidelity-per-token-field) is for. There is no local change that recovers agy history.
+- **agy token accounting.** The 226 transcript files carry no token field, and the conversation-DB `gen_metadata.data` is protobuf with no decodable schema. Three routes, cheapest first: (a) **headless capture** — `agy -p '<prompt>' --output-format json` emits provider-reported per-step `input_tokens`/`output_tokens`/`thinking_tokens`/`cache_read_tokens`/`total_tokens`; run future work through it and the tokens are `observed`, at the cost of spending quota and changing how agy is invoked. (b) **Decode the protobuf** — obtain or reverse-engineer the `.proto` and validate the varints; this is real schema work with no guarantee, because the integer fields are unlabelled. (c) **Leave it `unavailable`** — which is what the ledger's [fidelity rule](../reference/usage-ledger.md#per-field-fidelity) is for. There is no local change that recovers agy history.
 - **Claude Code per-request cost.** The transcript's `cost-state` is one session-level record of unknown provenance. Enabling Claude Code's OpenTelemetry export (`CLAUDE_CODE_ENABLE_TELEMETRY=1` plus an OTLP metrics exporter) emits `claude_code.token.usage` and `claude_code.cost.usage` per session, locally. It is a **local config change** with a collector to run, and the vendor's own docs call the cost metric an approximation — so it yields an `estimated` shadow, never an `actual`.
 - **Per-request provider cost from Kilo.** Kilo returns `usage.cost_microdollars` in every response body and final SSE chunk, but the wire-bridge maps only `prompt_tokens`/`completion_tokens` into its Anthropic-shaped reply and drops everything else, and no agent records the raw field. Capturing it would mean either a **yolo change to the bridge** (which its contract forbids: no body logging, no state) or **extending the pi Kilo provider** to persist the field it already receives. The pi path is the cheaper local change; the bridge path is out of scope by design.
 - **Per-request Copilot tokens.** Copilot writes token metrics only in `session.shutdown`; there is no per-request record to recover, and a session that crashes or is killed writes none. The provider billing surface in [§2.3](#23-needs-a-provider-fetch) gives per-model per-day aggregates, not per-request. So the durable local change is behavioural — let sessions shut down cleanly — and the historical per-request grain is simply gone.
@@ -256,7 +256,7 @@ The claude per-file average is `2.5 GB / 2,939 = 0.851 MB`. **Under 6% of corpus
 Ordered by value per unit of effort, written so a build plan can consume it directly.
 
 1. **Fetch the Kilo account meter — one read-only GET, no cost.** `curl -s 'https://api.kilo.ai/api/profile/usage?period=all&viewType=personal' -H "Authorization: Bearer $KILO_API_KEY"` plus `/api/profile/balance`. This is the only provider-reported dollar total currently obtainable, and it costs nothing to run. Treat it as a non-contract (undocumented).
-2. **Ingest the three token-bearing agents (claude, codex, pi) into the ledger.** Dedupe claude by `message.id` (max output per id), sum pi workflow per-agent `tokenUsage` (never the parent), and key on `gen_*`. This is the design's [build step 1](../design/usage-ledger.md#12-what-i-would-build-in-order) and it produces tokens by model by jail-project with coverage.
+2. **Ingest the three token-bearing agents (claude, codex, pi) into the ledger.** Dedupe claude by `message.id` (max output per id), sum pi workflow per-agent `tokenUsage` (never the parent), and key on `gen_*`. This implements the ledger's [event contract and deduplication](../reference/usage-ledger.md#identity-and-deduplication) and produces tokens by model by jail-project with coverage.
 3. **Populate the price table with sourced, dated rows** for every observed model. Until this exists, every pi/zai event has a null shadow cost by design. Each row needs a vendor URL and a read date.
 4. **Enable Claude Code OTel locally** (`CLAUDE_CODE_ENABLE_TELEMETRY=1` + an OTLP exporter) so future sessions emit `claude_code.token.usage` and `claude_code.cost.usage`. It is an approximation, not a bill, but it is per-request cost the transcript does not have.
 5. **Recover agy tokens, or stop counting them.** Cheapest: route future agy work through `agy -p --output-format json` and ingest the emitted per-step token fields. The alternative (decode the conversation-DB protobuf) is real schema work with an unverified payoff.
@@ -297,6 +297,6 @@ Stated plainly so the next reader does not mistake a finding for a guarantee.
 - [local-sources](../reference/local-sources.md) — the per-store schema and the three measured blind spots this doc extends; its Copilot blind spot 3 is corrected in [§1.1](#11-coverage-matrix).
 - [environment](../reference/environment.md) — the wire-bridge constraint and the billing regimes present.
 - [provider-billing-apis](./provider-billing-apis.md) — the per-provider survey; its Kilo row is corrected in [§1.1](#11-coverage-matrix) and [§3.2](#32-what-can-actually-validate-it--and-what-cannot).
-- [usage-ledger](../design/usage-ledger.md) — the fidelity, actual-vs-shadow, regime, coverage and dedupe vocabulary this doc uses.
+- [usage-ledger](../reference/usage-ledger.md) — the fidelity, actual-vs-shadow, regime, coverage and dedupe vocabulary this doc uses.
 - [Kilo pricing handoff](./kilo-pricing-handoff.md) — the $8.8757 figure whose validity [§3](#3-are-the-local-cost-figures-validatable) audits.
 - [prior-art](./prior-art.md) — why no surveyed tool carries actual, shadow and regime together per event.

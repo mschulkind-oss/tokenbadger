@@ -40,7 +40,7 @@ execution plan sequencing architecture convergence),
 SQLite ledger for incremental per-file tracking and coordinator rollups),
 [`web-experienced-user.md`](web-experienced-user.md) (stories S1–S14, five surfaces,
 principles PA–PF, and [§7](web-experienced-user.md#7-backend-architecture-data-derivations-and-flow) derivation catalog), [`price-model.md`](../reference/price-model.md) (rate
-cards and pricing rules), [`usage-ledger.md`](usage-ledger.md) (null, coverage, identity,
+cards and pricing rules), [`usage-ledger.md`](../reference/usage-ledger.md) (null, coverage, identity,
 and fidelity invariants), [`activity-architecture.md`](activity-architecture.md) (live
 read-only activity observation), and [`web-ui-redesign.md`](web-ui-redesign.md) (deferred
 convergence of the two web dashboards).
@@ -53,7 +53,7 @@ that work is a separate document. Settled owner rulings are conformed to,
 not reopened: the stories S1–S14, the five surfaces, principles PA–PF, and
 the backend derivation architecture in
 [§7](web-experienced-user.md#7-backend-architecture-data-derivations-and-flow); the null, coverage,
-identity, and fidelity invariants in [usage-ledger](usage-ledger.md) and
+identity, and fidelity invariants in [usage-ledger](../reference/usage-ledger.md) and
 [price-model](../reference/price-model.md); and the operator hard rules in `AGENTS.md`.
 Original violation anchors were checked at `a62c66b` and reconciled against
 the merged repository at `4daecce`.
@@ -652,7 +652,7 @@ No code path coalesces null to zero, in ingestion, pricing, aggregation,
 or rendering; the browser renders null as "unknown", never `0`. A token
 field whose route is known to destroy it is null with fidelity
 `unavailable` even when the source writes `0` — fidelity branches on route
-knowledge, never on the value (`docs/design/usage-ledger.md:190,216`).
+knowledge, never on the value (`docs/reference/usage-ledger.md:65,74`).
 *Instance forbidden:* a failed or windowless quota probe becoming a 0%
 reading or a comparison base (guarded today by `IsQuotaReading`,
 `internal/quota/plan_health.go:137`; the rule generalizes that guard to
@@ -664,7 +664,7 @@ Every aggregate reports `sum_known`, `count_known`, `count_unavailable`,
 and `coverage`; `coverage = 0` makes the value null, and
 `0 < coverage < 1` marks the result partial in the envelope, in the
 freshness strip, and in the CLI exit code
-(`docs/design/usage-ledger.md:221`). Exit 0 never claims producer
+(`docs/reference/usage-ledger.md:88`). Exit 0 never claims producer
 completeness; exit 2 preserves the partial artifact
 (`docs/reference/request-evidence.md:40`). Readiness for comparison —
 which fields are missing, in what counts, and what would close the gap —
@@ -725,13 +725,13 @@ snapshot, and the envelope says so rather than implying one.
 
 One upstream response is one observation, deduplicated at Collect by the
 identity rule (upstream generation id when present, else the composite of
-store, session, and record id; `docs/design/usage-ledger.md:282`) before
+store, session, and record id; `docs/reference/usage-ledger.md:102`) before
 any aggregation sees it. Observations whose identity cannot be resolved
 are retained as non-additive evidence and excluded from additive totals
 by the one additive-row predicate ([§4.5](#45-what-happens-to-aggregate-derive-and-report)) — never summed, never split by
 guess. Started/closed SDK observations are paired by identity, retries
 stay distinct, replay is excluded, and `total_tokens_reported` remains a
-cross-check that enters no sum (`docs/design/usage-ledger.md:169`).
+cross-check that enters no sum (`docs/reference/usage-ledger.md:60`).
 Stable hashed keys are the only identifiers past Collect; a key-scheme
 change is a schema version change, and old artifacts are recollected
 rather than joined blindly.

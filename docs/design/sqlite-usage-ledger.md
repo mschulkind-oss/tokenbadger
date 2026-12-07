@@ -58,7 +58,7 @@ that makes re-reading harmless. Everything else falls out of it.
 retirement plan for the legacy `internal/usage` ingestion engine),
 [`usage-v1.md`](../reference/usage-v1.md) (the public projection this
 must keep serving), [`ledger-v1.md`](../reference/ledger-v1.md) (the HTTP and CLI
-interface as built), [`usage-ledger.md`](usage-ledger.md) (the multi-store post-hoc
+interface as built), [`usage-ledger.md`](../reference/usage-ledger.md) (the multi-store post-hoc
 usage ledger vocabulary and reconciliation design), and
 [`tokenbadger-architecture.md`](tokenbadger-architecture.md) (overall package layout
 and invariants).

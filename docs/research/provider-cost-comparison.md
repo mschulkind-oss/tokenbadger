@@ -22,7 +22,7 @@ vantage:
 
 **The answer in one line.** Kilo is the most expensive route because its flat card equals DeepSeek's **peak** column around the clock; OpenRouter publishes DeepSeek's **off-peak** column flat, with no peak surcharge and no China calendar, so after purchase-side tax it is the cheapest route that needs no calendar; DeepSeek direct is cheaper only if every token is off-peak *and* its 6% VAT is recoverable. All three conclusions assume the pinned endpoint delivers the measured cache hit rate — [that is a precondition, not a caveat](#pinning-and-cache-locality-is-a-precondition-not-a-caveat).
 
-**Reads with:** [kilo-pricing-handoff](./kilo-pricing-handoff.md) (the measured 24-hour window), [rate-cards](../reference/rate-cards.md) (the raw per-model rows and their provenance), [price-model](../reference/price-model.md) (the repricer, the rate-card schema, and the pinning design), [usage-ledger](../design/usage-ledger.md) (the fidelity, shadow-vs-actual and coverage vocabulary this document extends), [data-sufficiency](./data-sufficiency.md) (what the corpus can and cannot price), [model-choice](./model-choice.md) (the same-model rehost and the role-routing case), [provider-performance](./provider-performance.md) (why an upstream must be named), and [provider-billing-apis](./provider-billing-apis.md) (the account surfaces each route exposes).
+**Reads with:** [kilo-pricing-handoff](./kilo-pricing-handoff.md) (the measured 24-hour window), [rate-cards](../reference/rate-cards.md) (the raw per-model rows and their provenance), [price-model](../reference/price-model.md) (the repricer, the rate-card schema, and the pinning design), [usage-ledger](../reference/usage-ledger.md) (the fidelity, shadow-vs-actual and coverage vocabulary this document extends), [data-sufficiency](./data-sufficiency.md) (what the corpus can and cannot price), [model-choice](./model-choice.md) (the same-model rehost and the role-routing case), [provider-performance](./provider-performance.md) (why an upstream must be named), and [provider-billing-apis](./provider-billing-apis.md) (the account surfaces each route exposes).
 
 ## Comparison method
 
@@ -39,7 +39,7 @@ A Kilo-versus-OpenRouter-versus-DeepSeek comparison is valid only if all of the 
 5. **Time-of-day window.** DeepSeek direct halves its rates off-peak; Kilo's flat card equals DeepSeek's **peak** column around the clock; OpenRouter publishes the **off-peak** column flat and applies no peak surcharge at all. Comparing any two of the three without stating the window compares two different products ([DeepSeek pricing](https://api-docs.deepseek.com/quick_start/pricing), checked 2026-09-21).
 6. **Fee treatment.** Listed inference dollars are not paid dollars. The credit-purchase or platform fee must be applied to all sides or to none.
 7. **Purchase tax.** DeepSeek direct adds a **6% VAT at top-up**; OpenRouter's platform fee is not a tax but plays the same role in the arithmetic. Both are purchase-side multipliers on the inference dollars and are shown as their own line ([§6](#deepseek-direct-the-time-of-day-card-and-the-6-vat)).
-8. **Dedupe identity.** One upstream response must be counted once. Kilo's marketplace responses carry a `gen_*` id in the pi records; the ledger's identity rule and its tie-breaks are fixed in [§6 of the usage-ledger design](../design/usage-ledger.md#6-identity-and-deduplication).
+8. **Dedupe identity.** One upstream response must be counted once. Kilo's marketplace responses carry a `gen_*` id in the pi records; the ledger's identity rule and its tie-breaks are fixed in the [usage-ledger reference](../reference/usage-ledger.md#identity-and-deduplication).
 
 ### The formula
 
@@ -144,7 +144,7 @@ where `uncached_input` and `cache_read` are solved from the day's reported total
 
 **What it does not prove.**
 
-- **It is still not a tax invoice.** The account meter is Kilo's internal estimate of what will be billed. The design's `cost_actual_state` treats a provider-reported per-day figure as closer to actual than a local table, but not as a settled charge ([usage-ledger §4.2](../design/usage-ledger.md#42-fidelity-per-token-field), [price-model](../reference/price-model.md#principles-and-invariants)).
+- **It is still not a tax invoice.** The account meter is Kilo's internal estimate of what will be billed. The design's `cost_actual_state` treats a provider-reported per-day figure as closer to actual than a local table, but not as a settled charge ([usage-ledger](../reference/usage-ledger.md#per-field-fidelity), [price-model](../reference/price-model.md#principles-and-invariants)).
 - **The grain is account-day, not per workload.** The bucket is a superset of any one workload — all models, all agents, including the Claude Code wire-bridge traffic. It cannot reproduce a pi-only total.
 - **No per-record actual cost exists for this workload.** A per-record dollar figure computed from this card is still a **shadow cost** in the ledger's sense — a recomputation at a validated schedule, not a per-request charge. The validation makes the schedule trustworthy; it does not make the per-record number an invoice.
 
@@ -165,7 +165,7 @@ The account meter gives the first provider-reported dollars in this environment,
 | Local record count | **~1,400** | local transcripts |
 | Request undercount factor | **~6.0×** | 8,361 / 1,400 = 5.97 |
 
-The local estimate for the day was $4–6. Kilo says **$24.0648**. So the local view **undercounts by a factor of 4 to 6**, capturing roughly **a sixth to a quarter of the day's dollars (17–25%)**, and the mechanism is visible in the request counts: Kilo saw 8,361 requests where the local transcripts held about 1,400 records — roughly **one request in six**. This is exactly the coverage gap the ledger design predicts, and it is the reason a local total must be read as a **floor**, never as a bill ([usage-ledger §8](../design/usage-ledger.md#8-reconciliation), [price-model](../reference/price-model.md#principles-and-invariants)).
+The local estimate for the day was $4–6. Kilo says **$24.0648**. So the local view **undercounts by a factor of 4 to 6**, capturing roughly **a sixth to a quarter of the day's dollars (17–25%)**, and the mechanism is visible in the request counts: Kilo saw 8,361 requests where the local transcripts held about 1,400 records — roughly **one request in six**. This is exactly the coverage gap the ledger design predicts, and it is the reason a local total must be read as a **floor**, never as a bill ([usage-ledger](../reference/usage-ledger.md#provider-reconciliation), [price-model](../reference/price-model.md#principles-and-invariants)).
 
 **The balance is thin against the recent burn.** At $9.38 remaining and a 2026-09-21 burn of $24.06, the account is under **half a day** from depletion (9.383008 / 24.0648 = 0.39 days, about 9.4 hours). Against the 19-day all-time average of $5.82/day ($110.6212 / 19) it is about **1.6 days**. Both figures are arithmetic on the measured numbers, not a forecast; the point is that the account is small relative to a single heavy day.
 
@@ -174,7 +174,7 @@ The local estimate for the day was $4–6. Kilo says **$24.0648**. So the local 
 The Kilo usage endpoint returns `total_cache_hit_tokens` per day. **It is 0 on every day**, including days with 1.03B input tokens. It is the only field that behaves this way.
 
 > [!WARNING]
-> **`total_cache_hit_tokens` is UNPOPULATED. Do not read it as "no caching".** A literal reading is falsified by the provider's own dollar figure. For 2026-09-21, pricing all 1,026,000,921 input tokens as cache misses at $0.30/M gives **$307.80**, which is **~12.8×** the provider's own reported **$24.0648**. If caching were genuinely absent, Kilo's bill would be nearly thirteen times what Kilo itself reports. The field is a zero with `unavailable` fidelity — the design's exact trap, where a zero value must never be priced as a zero ([price-model](../reference/price-model.md#principles-and-invariants), [usage-ledger §4.2](../design/usage-ledger.md#42-fidelity-per-token-field)).
+> **`total_cache_hit_tokens` is UNPOPULATED. Do not read it as "no caching".** A literal reading is falsified by the provider's own dollar figure. For 2026-09-21, pricing all 1,026,000,921 input tokens as cache misses at $0.30/M gives **$307.80**, which is **~12.8×** the provider's own reported **$24.0648**. If caching were genuinely absent, Kilo's bill would be nearly thirteen times what Kilo itself reports. The field is a zero with `unavailable` fidelity — the design's exact trap, where a zero value must never be priced as a zero ([price-model](../reference/price-model.md#principles-and-invariants), [usage-ledger](../reference/usage-ledger.md#per-field-fidelity)).
 
 ### Recovering the hit rate from the cost equation
 
@@ -451,7 +451,7 @@ The comparison is now mostly settled on the Kilo side and still open on the Open
 - [LiveBench](https://livebench.ai/) — the secondary quality and cost-per-success ranking used in [§9.1](#the-model-is-already-the-cost-effectiveness-frontier). Checked 2026-09-21.
 - [rate-cards](../reference/rate-cards.md) — the raw per-model rows, the OpenRouter endpoint spread, and the non-token cost components.
 - [Provider billing APIs](./provider-billing-apis.md) — the account-level surfaces and [OQ-R1](./provider-billing-apis.md#OQ-R1) on provisioning credentials.
-- [Usage-ledger design](../design/usage-ledger.md) — the fidelity, shadow/actual, regime, coverage and dedupe vocabulary this document extends.
+- [Usage-ledger reference](../reference/usage-ledger.md) — the fidelity, shadow/actual, regime, coverage and dedupe vocabulary this document extends.
 - [Price model](../reference/price-model.md) — the repricer, the rate-card schema, and the pinning design.
 - [Kilo pricing baseline handoff](./kilo-pricing-handoff.md) — the source of the measured 24-hour token counts.
 

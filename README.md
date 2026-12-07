@@ -43,7 +43,7 @@ The approach is deliberately offline: read what the agents have already written 
 
 **Read-only usage report implemented; persistent event store remains a design.** The Go CLI scans known local stores and can optionally fetch fresh provider observations. Coverage is visible, not proof of complete account traffic. Pricing ships as `internal/pricing` (rate cards, blended actual + subscription shadow cost); the only unbuilt part of the ledger is the persistent SQLite store.
 
-- **[docs/design/usage-ledger.md](docs/design/usage-ledger.md)** — the ledger design: the event model, the rules, and the evidence behind them; the read-only collector that implements its event/aggregate half is [usage report reference](docs/reference/usage-report.md).
+- **[docs/reference/usage-ledger.md](docs/reference/usage-ledger.md)** — the usage-ledger reference: the event model, per-field fidelity, reconciliation, and multi-machine portability; the read-only collector that implements its offline reporting half is [usage report reference](docs/reference/usage-report.md).
 - **[roadmap.md](roadmap.md)** — the routing table: what is being worked, what is parked, what was ruled out.
 
 The only prior work on this project is a 2026-09-20 research prospectus written in a single Claude Code session. [docs/research/prior-prospectus.md](docs/research/prior-prospectus.md) preserves it verbatim and marks the body unverified; the session transcript it was extracted from is inventoried in [docs/reference/local-sources.md](docs/reference/local-sources.md).
@@ -391,13 +391,13 @@ On 2026-09-21 the project owner ruled the primary goal to be **post-hoc analysis
 
 - **Not a quota watcher.** Tracking plan percentages, session windows, or remaining allowance is explicitly deprioritized and is not the centre of the design — this is the ruling.
 - **Not a rate-limit pacer.** A post-hoc ledger sees a request only after it has completed, so nothing here throttles, queues, or schedules requests; this follows from the post-hoc goal rather than standing as a separate ruling.
-- **Not an in-path proxy or enforcement point *for this ledger*.** No gateway, no traffic interception, no budget gates — a consequence of the post-hoc goal, since a ledger that reads history sees a request only after it has completed. This is a scope decision, not a prohibition: the wire-bridge's contract forbids extending *it* into a gateway and forbids the body logging and caching that recording usage there would need, which is why this project reads from the side. **Enforcing which models an agent may call is a different need, settled as out of scope for the ledger in [OQ-7](docs/design/usage-ledger.md#decision-ledger).** If a gateway is ever adopted for that policy, the ledger must still produce every number with no gateway running.
+- **Not an in-path proxy or enforcement point *for this ledger*.** No gateway, no traffic interception, no budget gates — a consequence of the post-hoc goal, since a ledger that reads history sees a request only after it has completed. This is a scope decision, not a prohibition: the wire-bridge's contract forbids extending *it* into a gateway and forbids the body logging and caching that recording usage there would need, which is why this project reads from the side. **Enforcing which models an agent may call is a different need, settled as out of scope for the ledger in [OQ-7](docs/reference/usage-ledger.md#why-its-this-way).** If a gateway is ever adopted for that policy, the ledger must still produce every number with no gateway running.
 
 ## Where to start reading
 
 1. **[docs/reference/local-sources.md](docs/reference/local-sources.md)** — the measured evidence: which local stores exist, what each carries, and the three blind spots. Start here for the proof.
 2. **[docs/reference/environment.md](docs/reference/environment.md)** — where inference flows, the two chokepoints, the credential and billing regimes present, and why the post-hoc route is the honest one.
-3. **[docs/design/usage-ledger.md](docs/design/usage-ledger.md)** — the live design.
+3. **[docs/reference/usage-ledger.md](docs/reference/usage-ledger.md)** — the as-built usage-ledger reference.
 4. **[docs/research/](docs/research/)** — the surveys the design rests on: the prior-art landscape ([prior-art.md](docs/research/prior-art.md)), the per-provider billing APIs ([provider-billing-apis.md](docs/research/provider-billing-apis.md)), and the preserved 2026-09-20 prospectus ([prior-prospectus.md](docs/research/prior-prospectus.md)).
 5. **[roadmap.md](roadmap.md)** — the routing table: current status and what comes next.
 

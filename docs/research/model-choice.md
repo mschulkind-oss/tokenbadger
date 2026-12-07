@@ -15,7 +15,7 @@ vantage:
 
 **The question.** The operator uses `deepseek/deepseek-v4.1-flash` for everything because it works well, suspects a cheaper model could handle the implementing, accepts that DeepSeek may be hard to beat on price, and wants to know what is out there and whether the answer is to wait.
 
-**Reads with:** [provider-cost-comparison.md](./provider-cost-comparison.md) (Kilo vs OpenRouter on the same model), [data-sufficiency.md](./data-sufficiency.md) (what the corpus can and cannot price), [provider-billing-apis.md](./provider-billing-apis.md) (which provider exposes dollars at all), [kilo-pricing-handoff.md](./kilo-pricing-handoff.md) (the measured 24-hour workload), [usage-ledger.md](../design/usage-ledger.md) (the fidelity / actual-vs-shadow / regime vocabulary this doc extends), and [environment.md](../reference/environment.md) (the credentials and billing regimes present in the jail).
+**Reads with:** [provider-cost-comparison.md](./provider-cost-comparison.md) (Kilo vs OpenRouter on the same model), [data-sufficiency.md](./data-sufficiency.md) (what the corpus can and cannot price), [provider-billing-apis.md](./provider-billing-apis.md) (which provider exposes dollars at all), [kilo-pricing-handoff.md](./kilo-pricing-handoff.md) (the measured 24-hour workload), [usage-ledger.md](../reference/usage-ledger.md) (the fidelity / actual-vs-shadow / regime vocabulary this doc extends), and [environment.md](../reference/environment.md) (the credentials and billing regimes present in the jail).
 
 ## 1. The verdict
 
@@ -222,7 +222,7 @@ The same-model rehost improves **all three** lines at once, so it cannot be unde
 - **Re-measure the cache hit rate on the pinned host.** This is the whole ballgame. At 97.3% hits the input line for this workload is about **$10**; at 50% it is about **$110**, which inverts the saving. Cache-read rates also vary 10x across endpoints ($0.003 to $0.04/M), worth **$3.90 versus $52** on 1,300M cache-read tokens alone. Pinning and a cache-affinity signal are a **precondition** of the saving, not an optimisation.
 - **If the project ever calls DeepSeek directly, update the model id.** DeepSeek dropped the version on **2026-09-10**, so the id is now `deepseek-flash` (V4 Flash and V4 Flash Vision Exp retired the same day); config using `deepseek-v4.1-flash` against DeepSeek direct would fail.
 
-[OQ-8](../design/usage-ledger.md#decision-ledger) in the design holds the migration decision; this document supplies the structural argument for running the measurement first.
+[OQ-8](../reference/usage-ledger.md#why-its-this-way) in the usage-ledger reference holds the migration decision; this document supplies the structural argument for running the measurement first.
 
 ### 4.3 The same token mix priced at each card
 
@@ -404,7 +404,7 @@ Re-read these before acting on any number above; each is a point-in-time rate or
 - [provider-cost-comparison.md](./provider-cost-comparison.md) — the Kilo-vs-OpenRouter comparison on the same model, and the cache-hit-rate sensitivity this document's spine depends on.
 - [data-sufficiency.md](./data-sufficiency.md) — what the corpus can price, the coverage matrix, and the account-day reconciliation limits.
 - [provider-billing-apis.md](./provider-billing-apis.md) and [OQ-R1](./provider-billing-apis.md#OQ-R1) — which provider exposes dollars, and the credential-provisioning decision.
-- [usage-ledger.md](../design/usage-ledger.md) and [OQ-8](../design/usage-ledger.md#decision-ledger) — the fidelity / actual-vs-shadow / regime vocabulary, and the migration decision this evidence feeds.
+- [usage-ledger.md](../reference/usage-ledger.md) and [OQ-8](../reference/usage-ledger.md#why-its-this-way) — the fidelity / actual-vs-shadow / regime vocabulary, and the migration decision this evidence feeds.
 - [environment.md](../reference/environment.md) — the configured keys (`KILO_API_KEY`, `ZAI_API_KEY`, `CEREBRAS_API_KEY`) and the billing regimes present in the jail.
 - [corpus-inventory.md](../reference/corpus-inventory.md) — the GLM and Qwen presence in the corpus that the already-paid-capacity section rests on.
 - [kilo-pricing-handoff.md](./kilo-pricing-handoff.md) — the measured 24-hour token counts and the provenance of the fitted card.

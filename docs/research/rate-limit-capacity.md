@@ -15,7 +15,7 @@ vantage:
 
 **Why.** The user exhausts quota, so the quantity of interest is **capacity** — how much work one window holds — and not **utilization** — how much of it has been used. Utilization is the number the provider shows; capacity is the number nobody publishes. Providers are not upfront about it, so the only route is to measure it. This protocol says exactly how, with the honesty rules the ledger already enforces: a number nobody measured stays `unmeasured`; an inference is labelled an inference; a bound is labelled a bound.
 
-**Reads with:** [usage-ledger](../design/usage-ledger.md) (the fidelity / actual-vs-shadow / coverage vocabulary this doc extends), [corpus-inventory](../reference/corpus-inventory.md) (raw store shapes and the rate-limit fields), [data-sufficiency](./data-sufficiency.md) (what the corpus can and cannot answer, and the one store that carries window state), [provider-billing-apis](./provider-billing-apis.md) (what each provider exposes programmatically), [environment](../reference/environment.md) (credential topology and the wire-bridge), and [prior-art](./prior-art.md) (the quota-monitor ecosystem and why it reads percentages, not tokens).
+**Reads with:** [usage-ledger](../reference/usage-ledger.md) (the fidelity / actual-vs-shadow / coverage vocabulary this doc extends), [corpus-inventory](../reference/corpus-inventory.md) (raw store shapes and the rate-limit fields), [data-sufficiency](./data-sufficiency.md) (what the corpus can and cannot answer, and the one store that carries window state), [provider-billing-apis](./provider-billing-apis.md) (what each provider exposes programmatically), [environment](../reference/environment.md) (credential topology and the wire-bridge), and [prior-art](./prior-art.md) (the quota-monitor ecosystem and why it reads percentages, not tokens).
 
 **Regime reminder.** A **metered** credential (z.ai API, DeepSeek via Kilo, Cerebras) has no window at all; its constraint is a credit balance and its "capacity" is `balance / rate`, a budget question, not a measurement. A **marketplace** credential (Kilo, OpenRouter) is the same. Capacity measurement applies to **subscription** credentials, where a flat fee buys a bounded window and the window's size is unpublished. One provider — z.ai's GLM Coding Plan — is a subscription with documented window shapes and a documented credit formula, so it sits between the two.
 
@@ -46,7 +46,7 @@ Three facts from this corpus change how the protocol is applied, and all three a
 
 - **Exactly one store records a window level, not just a wall.** Codex rollouts write a per-response snapshot in `event_msg`/`token_count`: `payload.rate_limits.primary.{used_percent,window_minutes,resets_at}`, plus `secondary`, `credits`, `plan_type`, `limit_id`. Measured this session: 7,613 snapshots across 93 of 100 rollout files, `used_percent` 0–94, window lengths 300 minutes (5-hour) and 10,080 minutes (7-day). No other store does this. ([data-sufficiency §2.1](./data-sufficiency.md), recapped from the signals scout.)
 - **Four stores record only the wall.** Claude writes a `quotaLimits` object (status always `rejected`, `rateLimitType` `five_hour`/`seven_day`, `resetsAt`, no percentage) on a synthetic rejection record; pi writes the provider's 429 body string (z.ai codes 1308 and 1310 carry a human reset time); Copilot writes `session.error errorType=rate_limit` with a prose retry-after and session-grain `totalPremiumRequests`; agy writes nothing on disk.
-- **No subscription publishes dollars.** Subscription events carry `cost_actual_state = none_by_regime` ([usage-ledger §4.3](../design/usage-ledger.md#43-what-null-means)). Capacity is the substitute budget: it is what a flat fee actually buys, expressed in the workload that exhausts the window.
+- **No subscription publishes dollars.** Subscription events carry `cost_actual_state = none_by_regime` ([usage-ledger](../reference/usage-ledger.md#null-semantics-and-coverage-bearing-aggregates)). Capacity is the substitute budget: it is what a flat fee actually buys, expressed in the workload that exhausts the window.
 
 ---
 
@@ -87,7 +87,7 @@ flowchart TD
 
 ### 3.1 What to record
 
-**Per response, with full field fidelity.** The ledger event ([usage-ledger §4.1](../design/usage-ledger.md#41-fields)) already carries almost all of it; the additions below are the ones capacity measurement specifically needs. Each token field is a `{value, fidelity}` pair, and null is never coalesced to 0.
+**Per response, with full field fidelity.** The ledger event ([usage-ledger](../reference/usage-ledger.md#unit-of-record-and-per-field-fidelity)) already carries almost all of it; the additions below are the ones capacity measurement specifically needs. Each token field is a `{value, fidelity}` pair, and null is never coalesced to 0.
 
 ```text
 timestamp_dispatch     ms UTC, when the request was sent (pi: message.timestamp)
@@ -112,7 +112,7 @@ The last line is the one no current store fills except Codex. It is the single h
 
 **Per window, per observation:** a monotone sequence of `(captured_at, window_state)` samples. Snapshots must be recorded *verbatim*, including quantization (Codex `used_percent` is integer-valued) and `resets_at` jitter (±1 s between consecutive samples of the same window).
 
-**What not to record:** prompt or completion text, tool arguments, credential values. Capacity measurement needs counts and state, not content; the ledger's `P3` (never in the path) and its no-content rule ([usage-ledger §4.1](../design/usage-ledger.md#41-fields)) apply unchanged.
+**What not to record:** prompt or completion text, tool arguments, credential values. Capacity measurement needs counts and state, not content; the ledger's `P3` (never in the path) and its no-content rule ([usage-ledger](../reference/usage-ledger.md#unit-of-record-and-per-field-fidelity)) apply unchanged.
 
 ### 3.2 Detecting that a wall was hit
 
@@ -248,7 +248,7 @@ The cheapest evidence is the sessions that died at a wall. The signals scout fou
 | **Copilot monthly credits** | 55 `session.shutdown` events totalling 892 premium requests; 74 `rate_limit` errors with prose retry-after | **unmeasured** | consumption in the quota's unit | The monthly allowance is not on disk, and the retry-after is prose. Under the new AI-credits regime the allowance is published (Pro 1,500 etc.), but the local records are legacy premium-request units. |
 | **Antigravity 5-hour / weekly** | 137 sessions / 140 conversation DBs, **zero** token fields; nothing quota-shaped is persisted | **unmeasured** | — | No level and no tokens on disk. |
 
-**So the retrospective answer is:** a capacity model *can* be partly built for Codex today (a lower bound, not a measurement) and *soft-bounded* for Claude today, from data already on disk; the other three providers yield wall events but no capacity. The design doc's earlier claim that "usage percentages … are not stored on disk anyway" is wrong for Codex ([usage-ledger §2](../design/usage-ledger.md#2-non-goals), line corrected here) — but it remains true for Claude, z.ai/Kilo, Copilot and Antigravity, which store the wall and not the level.
+**So the retrospective answer is:** a capacity model *can* be partly built for Codex today (a lower bound, not a measurement) and *soft-bounded* for Claude today, from data already on disk; the other three providers yield wall events but no capacity. The design doc's earlier claim that "usage percentages … are not stored on disk anyway" is wrong for Codex ([usage-ledger](../reference/usage-ledger.md#what-this-subsystem-does-not-do), line corrected here) — but it remains true for Claude, z.ai/Kilo, Copilot and Antigravity, which store the wall and not the level.
 
 ### 4.2 What a prospective measurement adds
 
@@ -347,8 +347,8 @@ The user suspects their Kilo account is grandfathered, which — if true — wou
 - **Peak/off-peak and time-of-day.** Capacity can be lower at peak; always record UTC and, where the provider documents windows (DeepSeek peak hours, Claude peak hours), the segment.
 - **Cache re-warming.** An expired prefix re-writes a large cache and can consume the window quickly ([#95222](https://github.com/anthropics/claude-code/issues/95222)); a wall may be a cache-write event, not a volume event. Record `cache_write_tokens` at the wall.
 - **Retries and aborts.** A retried request may be billed twice; record `totalAPIDurationWithoutRetries`/`retry` where available, and exclude user aborts (Codex `turn_aborted` reason `interrupted`) from consumption.
-- **Coverage.** Every aggregate over a mix of observed and unavailable fields carries coverage ([usage-ledger §4.4](../design/usage-ledger.md#44-aggregates-and-null)). A capacity computed from a mix with low token coverage is `bounded`, not `measured`.
-- **Dedupe.** Claude writes one record per content block; capacity arithmetic must use deduped events ([usage-ledger §6](../design/usage-ledger.md#6-identity-and-deduplication)) or it will double- or triple-count the tokens that led to the wall.
+- **Coverage.** Every aggregate over a mix of observed and unavailable fields carries coverage ([usage-ledger](../reference/usage-ledger.md#null-semantics-and-coverage-bearing-aggregates)). A capacity computed from a mix with low token coverage is `bounded`, not `measured`.
+- **Dedupe.** Claude writes one record per content block; capacity arithmetic must use deduped events ([usage-ledger](../reference/usage-ledger.md#identity-and-deduplication)) or it will double- or triple-count the tokens that led to the wall.
 
 ---
 
@@ -388,7 +388,7 @@ These will change; re-check before trusting any capacity number derived from the
 
 ## Sources and See also
 
-- [usage-ledger](../design/usage-ledger.md) — the fidelity, null-means-unavailable, actual-vs-shadow, regime, coverage and dedupe rules this protocol extends; its line-57 claim that usage percentages are not stored on disk is corrected here for Codex.
+- [usage-ledger](../reference/usage-ledger.md) — the fidelity, null-means-unavailable, actual-vs-shadow, regime, coverage and dedupe rules this protocol extends; its earlier claim that usage percentages are not stored on disk is corrected here for Codex.
 - [data-sufficiency](./data-sufficiency.md) — what the corpus can and cannot answer, and the one store (Codex `rate_limits`) that carries window state.
 - [corpus-inventory](../reference/corpus-inventory.md) — raw store shapes, the codex token schema, and the rate-limit fields.
 - [provider-billing-apis](./provider-billing-apis.md) — the per-provider programmatic surfaces, including the Copilot billing endpoint and the Kilo account-day endpoint.

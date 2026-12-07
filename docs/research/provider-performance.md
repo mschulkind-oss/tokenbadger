@@ -15,7 +15,7 @@ vantage:
 
 **The one-sentence answer.** Speed is measurable in three tiers, and they are not interchangeable: the **provider** (OpenRouter) reports generation time per request attributed to a named upstream — that is ground truth; the **agents** leave enough local timing to *derive* an effective output rate, with a confound whose size you can measure but not eliminate; and **agy** leaves nothing usable at all. A per-model speed number with no named upstream is not a weaker measurement, it is an incomparable one, because one model slug is routinely served by many upstreams at different speeds and different cache behaviour.
 
-**Reads with:** [usage-ledger](../design/usage-ledger.md) (the fidelity, shadow/actual, regime and coverage vocabulary this document extends with a timing counterpart), [data-sufficiency](./data-sufficiency.md) (what the corpus can and cannot answer for cost), [provider-cost-comparison](./provider-cost-comparison.md) (the same model on two gateways, cost side), [local-sources](../reference/local-sources.md) (exact per-store field shapes), and [provider-billing-apis](./provider-billing-apis.md) (which provider exposes a usage or cost API).
+**Reads with:** [usage-ledger](../reference/usage-ledger.md) (the fidelity, shadow/actual, regime and coverage vocabulary this document extends with a timing counterpart), [data-sufficiency](./data-sufficiency.md) (what the corpus can and cannot answer for cost), [provider-cost-comparison](./provider-cost-comparison.md) (the same model on two gateways, cost side), [local-sources](../reference/local-sources.md) (exact per-store field shapes), and [provider-billing-apis](./provider-billing-apis.md) (which provider exposes a usage or cost API).
 
 ## Astra and local Qwen: live check, October 5, 2026
 
@@ -71,7 +71,7 @@ Speed is four different quantities that are casually collapsed into one word. Ke
 
 ### 1.1 Fidelity vocabulary for timing
 
-The ledger assigns each token field `observed` / `estimated` / `unavailable` ([usage-ledger §4.2](../design/usage-ledger.md#42-fidelity-per-token-field)). Timing needs a parallel triple, because a *derived* duration is not the same kind of thing as an *observed* one and the difference is exactly what an error bar describes:
+The ledger assigns each token field `observed` / `estimated` / `unavailable` ([usage-ledger](../reference/usage-ledger.md#per-field-fidelity)). Timing needs a parallel triple, because a *derived* duration is not the same kind of thing as an *observed* one and the difference is exactly what an error bar describes:
 
 | Timing fidelity | Meaning | Error character |
 | :--- | :--- | :--- |
@@ -124,7 +124,7 @@ Only one provider in this environment exposes per-request generation timing, and
 | **Google Gemini** | No — responses carry `usageMetadata` only | No | Cloud Billing → BigQuery | — | 2026-09-21 |
 | **GitHub Copilot** | No | No | yes, user-level billing API | PAT / App token with `Plan:read` | 2026-09-21 |
 
-The Kilo row is the sharpest finding in this table. The gateway **documents** `usage.time_to_first_token` ("Latency to first token (streaming only)") and `usage.provider` ("Inference provider that served the request") in the response usage object ([Kilo usage-and-billing](https://kilo.ai/docs/gateway/usage-and-billing), checked 2026-09-21), and pi **does not persist them**: pi's usage object is `{input, output, cacheRead, cacheWrite, reasoning, totalTokens, cost}` with no `ttft` and no upstream provider. On the wire-bridge path the loss is in source: `internal/wirebridge/response.go` maps only `prompt_tokens`→`input_tokens` and `completion_tokens`→`output_tokens`, and `internal/wirebridge/stream.go` emits a zero-value `message_start` usage and only `output_tokens` in `message_delta` ([usage-ledger §3.4](../design/usage-ledger.md#34-what-the-wire-bridge-preserves)). So the dominant metered path currently has **neither upstream attribution nor TTFT**, and both are one pass-through change away — no spend, no provider change.
+The Kilo row is the sharpest finding in this table. The gateway **documents** `usage.time_to_first_token` ("Latency to first token (streaming only)") and `usage.provider` ("Inference provider that served the request") in the response usage object ([Kilo usage-and-billing](https://kilo.ai/docs/gateway/usage-and-billing), checked 2026-09-21), and pi **does not persist them**: pi's usage object is `{input, output, cacheRead, cacheWrite, reasoning, totalTokens, cost}` with no `ttft` and no upstream provider. On the wire-bridge path the loss is in source: `internal/wirebridge/response.go` maps only `prompt_tokens`→`input_tokens` and `completion_tokens`→`output_tokens`, and `internal/wirebridge/stream.go` emits a zero-value `message_start` usage and only `output_tokens` in `message_delta` ([usage-ledger](../reference/usage-ledger.md#per-field-fidelity)). So the dominant metered path currently has **neither upstream attribution nor TTFT**, and both are one pass-through change away — no spend, no provider change.
 
 ## 2. Local derivation: output tokens per second from what exists
 
@@ -193,10 +193,10 @@ State these plainly rather than shipping the number:
 
 - **Tool execution inside the same turn.** A pi response delta or a Codex turn spans the client's tool loop; a pi per-response delta does not include the preceding tool call (it starts at dispatch), but a **turn-level** or **workflow-agent** figure does. Never compare an agent-wall-clock rate to a decode rate.
 - **Retries.** Claude exposes the difference directly (`totalAPIDuration − totalAPIDurationWithoutRetries`); a retried pi request inflates the delta; OpenRouter's `attempts[]` records fallbacks ([§3.2](#32-live-routing-metadata)). Retries are both a timing confound and a token-cost amplifier ([§5](#5-what-speed-is-worth)).
-- **Streaming versus buffered.** TTFT is only defined for streaming, and on a buffered response the whole generation folds into "time to first byte". The wire-bridge's stream path also drops the trailing usage chunk, which corrupts the *token* side on exactly the requests where timing is cleanest ([usage-ledger §3.4](../design/usage-ledger.md#34-what-the-wire-bridge-preserves)).
+- **Streaming versus buffered.** TTFT is only defined for streaming, and on a buffered response the whole generation folds into "time to first byte". The wire-bridge's stream path also drops the trailing usage chunk, which corrupts the *token* side on exactly the requests where timing is cleanest ([usage-ledger](../reference/usage-ledger.md#per-field-fidelity)).
 - **Thinking tokens.** Claude's `thinkingTokens` is a subset of `outputTokens` (0 of 483 `modelUsage` entries have thinking > output; 180 have thinking > 0), so a reasoning-heavy model's output rate is not comparable to a non-reasoning one's. For pi, `reasoning` is a separate counter; decide explicitly whether the numerator is `output` or `output + reasoning` and say so.
 - **Prompt growth and cache warmth.** The minute-scale intercept scales with prompt size and cache state; within one session the prompt grows monotonically. A rate averaged over a session is an average over a moving prompt.
-- **Duplicate records.** Claude writes one record per content block repeating the full usage; the raw record stream inflates any per-record timing. Dedupe by `message.id` first ([usage-ledger §6](../design/usage-ledger.md#6-identity-and-deduplication)).
+- **Duplicate records.** Claude writes one record per content block repeating the full usage; the raw record stream inflates any per-record timing. Dedupe by `message.id` first ([usage-ledger](../reference/usage-ledger.md#identity-and-deduplication)).
 - **Served-model substitution.** pi's `responseModel` shows the provider returning a different model than requested (108 records). A rate attributed to the requested slug can belong to another model.
 - **Workflow wall clock includes idle.** pi workflow agent rates (p10 31.1 / p50 55.1 / p90 133.8 tok/s over 238 agents) include waiting, so they bound agent throughput, not model speed.
 
@@ -266,7 +266,7 @@ Therefore "`deepseek-v4.1-flash` runs at X tok/s" is undefined until the upstrea
 - **Kilo** returns `time_to_first_token` and the serving `provider` on the wire and there is no documented read-back endpoint, so unless the harness or the bridge persists them they are gone ([Kilo usage-and-billing](https://kilo.ai/docs/gateway/usage-and-billing), checked 2026-09-21). This is the cheapest available fix: a pass-through and a pi usage-field extension, no spend.
 - **Cerebras** publishes real TTFT/TTOT/e2e/queue Prometheus metrics but only for **dedicated** inference endpoints, aggregated to the last complete minute with no history ([Cerebras metrics](https://inference-docs.cerebras.ai/api-reference/metrics/retrieve-metrics.md), checked 2026-09-21). The pay-as-you-go key present here cannot call it; a rate is obtainable only as `output_tokens_total` per minute on a dedicated endpoint.
 - **z.ai** exposes nothing: its OpenAPI contains zero occurrences of `latency`, `time_to_first`, `ttft` or `throughput` ([z.ai OpenAPI](https://docs.z.ai/openapi.json), checked 2026-09-21).
-- **Anthropic** exposes nothing per request in the Messages API; the only route is client-side Claude Code OTel (`ttft_ms` on the `claude_code.llm_request` span, `duration_ms` on the `claude_code.api_request` event), which requires `CLAUDE_CODE_ENABLE_TELEMETRY=1` and is not enabled ([Claude Code monitoring](https://docs.claude.com/en/docs/claude-code/monitoring-usage.md), checked 2026-09-21). This is the only per-request local TTFT in the ecosystem; it is off, and turning it on is the capture-channel decision settled in [OQ-10](../design/usage-ledger.md#decision-ledger).
+- **Anthropic** exposes nothing per request in the Messages API; the only route is client-side Claude Code OTel (`ttft_ms` on the `claude_code.llm_request` span, `duration_ms` on the `claude_code.api_request` event), which requires `CLAUDE_CODE_ENABLE_TELEMETRY=1` and is not enabled ([Claude Code monitoring](https://docs.claude.com/en/docs/claude-code/monitoring-usage.md), checked 2026-09-21). This is the only per-request local TTFT in the ecosystem; it is off, and turning it on is the capture-channel decision settled in [OQ-10](../reference/usage-ledger.md#why-its-this-way).
 - **OpenAI** documents no timing field; the widely-seen `openai-processing-ms` response header could not be verified from here (the docs host returns 403 in this jail) and is marked `unverified`.
 
 ## 4. The fair-comparison protocol
@@ -326,7 +326,7 @@ It measures the upstreams on the days and hours tested, at the prompt and output
 
 ## 5. What speed is worth
 
-Speed does not reduce token cost. Cost is `sum(tokens × rate)` ([usage-ledger §1](../design/usage-ledger.md#1-goal)), and a faster host generates the same tokens for the same rate. So the honest accounting is narrower than it first appears.
+Speed does not reduce token cost. Cost is `sum(tokens × rate)` ([usage-ledger](../reference/usage-ledger.md#principles-and-invariants)), and a faster host generates the same tokens for the same rate. So the honest accounting is narrower than it first appears.
 
 **Where speed is a cost lever:**
 
@@ -379,7 +379,7 @@ Suggested fill rule: a cell from OpenRouter is `measured` (provider-reported, up
 - [DeepSeek pricing](https://api-docs.deepseek.com/quick_start/pricing) and [OpenAI pricing](https://platform.openai.com/docs/pricing.md) — the off-peak windows and the 2× Fast tier that make time-of-day and tier controls necessary; read 2026-09-21.
 - [Anthropic pricing](https://platform.claude.com/docs/en/about-claude/pricing) and [Copilot models and pricing](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing.md) — the priority/Fast tier precedents and the token-priced credit regime; read 2026-09-21.
 - [The Claude usage-limit reverse-engineering write-up](https://www.claudecodecamp.com/p/i-tried-to-reverse-engineer-claude-code-s-usage-limits) — community, single-account, secondary: the claim that the subscription meter is price-weighted, which is why speed does not buy allowance; read 2026-09-21.
-- [Usage-ledger design](../design/usage-ledger.md) — the fidelity, dedupe, regime and coverage vocabulary this document extends.
+- [Usage-ledger reference](../reference/usage-ledger.md) — the fidelity, dedupe, regime and coverage vocabulary this document extends.
 - [Data sufficiency](./data-sufficiency.md) — the token and cost coverage the local timing view is built on.
 - [Provider cost comparison](./provider-cost-comparison.md) — the same slug across endpoints on the cost axis, and the cache hit rate as the dominant variable.
 - [Local sources](../reference/local-sources.md) — exact per-store field shapes and the Claude three-totals blind spot behind [§2.1](#21-claude-per-session-from-the-cost-state-aggregate).
@@ -391,4 +391,4 @@ Suggested fill rule: a cell from OpenRouter is `measured` (provider-reported, up
 - It does not resolve pi's two-timestamp interpretation from source, nor Claude's `cost-state` numerator provenance; both are flagged where they affect a number.
 - It does not claim OpenRouter's percentile fields are usable here — they are key-gated and were null when probed.
 - It does not evaluate model quality, only speed. A faster endpoint is not a better one, and the operator's recorded-verdict rule keeps quality out of these metrics.
-- It does not add a live open question of its own; the decisions it touches are the existing [OQ-R1](./provider-billing-apis.md#OQ-R1) (provision credentials), the design's settled [OQ-8](../design/usage-ledger.md#decision-ledger) (whether a provider-cost comparison drives a migration) and [OQ-10](../design/usage-ledger.md#decision-ledger) (a richer capture channel).
+- It does not add a live open question of its own; the decisions it touches are the existing [OQ-R1](./provider-billing-apis.md#OQ-R1) (provision credentials), the settled [OQ-8](../reference/usage-ledger.md#why-its-this-way) (whether a provider-cost comparison drives a migration) and [OQ-10](../reference/usage-ledger.md#why-its-this-way) (a richer capture channel).

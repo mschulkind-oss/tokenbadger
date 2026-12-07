@@ -1,5 +1,5 @@
 {
-  "about": "Rates derived from billed usage, for catalog models the public AWS price list does not price. Each rate is billed cost divided by billed quantity for one usage type, the same on every day it was observed. Rates only: no account, cost or quantity. tools/bedrock_catalog.py turns these into catalog entries; see docs/design/usage-ledger.md.",
+  "about": "Rates derived from billed usage, for catalog models the public AWS price list does not price. Each rate is billed cost divided by billed quantity for one usage type, the same on every day it was observed. Rates only: no account, cost or quantity. tools/bedrock_catalog.py turns these into catalog entries; see docs/reference/usage-ledger.md.",
   "region": "us-east-1",
   "long_context_thresholds": {
     "openai.gpt-6.1-terra": 272000

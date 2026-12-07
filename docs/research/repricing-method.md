@@ -13,14 +13,14 @@ vantage:
 
 **Status:** RESEARCH, method, 2026-09-21. This document specifies *how* to compute a counterfactual cost and how to know when the computation is trustworthy. It is not the Kilo-versus-OpenRouter decision — that is [provider cost comparison](./provider-cost-comparison.md) — and it is not the rate table — that is [rate cards](../reference/rate-cards.md). Every rate, limit and performance claim below carries a source and a checked date; a cell that could not be verified is marked `unverified` rather than guessed.
 
-**Reads with:** [usage-ledger](../design/usage-ledger.md) (the fidelity, actual-vs-shadow, regime and coverage vocabulary this method extends), [sqlite-usage-ledger](../design/sqlite-usage-ledger.md) (the built SQLite ledger & price table), [data sufficiency](./data-sufficiency.md) (what the corpus can and cannot answer), [provider cost comparison](./provider-cost-comparison.md) (the one worked provider decision), [provider billing APIs](./provider-billing-apis.md) (the reconciliation surfaces), [Kilo pricing handoff](./kilo-pricing-handoff.md) (the measured 24-hour workload and its provenance), and [corpus inventory](../reference/corpus-inventory.md) (the stores the inputs come from).
+**Reads with:** [usage-ledger](../reference/usage-ledger.md) (the fidelity, actual-vs-shadow, regime and coverage vocabulary this method extends), [sqlite-usage-ledger](../design/sqlite-usage-ledger.md) (the built SQLite ledger & price table), [data sufficiency](./data-sufficiency.md) (what the corpus can and cannot answer), [provider cost comparison](./provider-cost-comparison.md) (the one worked provider decision), [provider billing APIs](./provider-billing-apis.md) (the reconciliation surfaces), [Kilo pricing handoff](./kilo-pricing-handoff.md) (the measured 24-hour workload and its provenance), and [corpus inventory](../reference/corpus-inventory.md) (the stores the inputs come from).
 
 > [!IMPORTANT]
-> A reprice is a **derived** number, never an observed one. Its inputs are observed usage events plus a hypothetical rate card; its output is a **counterfactual cost** that is `estimated` by construction. The design's rule that a null is never coalesced to 0 ([usage-ledger §4.3](../design/usage-ledger.md#43-what-null-means)) applies with extra force here: a counterfactual computed from a missing input must come out **bounded** (an interval) or **refused** (null with a named reason), never a plausible-looking point value.
+> A reprice is a **derived** number, never an observed one. Its inputs are observed usage events plus a hypothetical rate card; its output is a **counterfactual cost** that is `estimated` by construction. The design's rule that a null is never coalesced to 0 ([usage-ledger](../reference/usage-ledger.md#null-semantics-and-coverage-bearing-aggregates)) applies with extra force here: a counterfactual computed from a missing input must come out **bounded** (an interval) or **refused** (null with a named reason), never a plausible-looking point value.
 
 ## The vocabulary this method adds
 
-The ledger's vocabulary — per-field **fidelity** (`observed` / `estimated` / `unavailable`), nullable **actual** cost (`null` = this regime produces no dollars), **shadow** cost (list-rate equivalent), **billing regime** (`metered` / `subscription` / `marketplace`), aggregates that carry **coverage**, and null never coalesced to 0 ([usage-ledger §4](../design/usage-ledger.md#4-the-unit-of-record)) — is the base. Repricing needs four terms on top of it, and they are used throughout this document.
+The ledger's vocabulary — per-field **fidelity** (`observed` / `estimated` / `unavailable`), nullable **actual** cost (`null` = this regime produces no dollars), **shadow** cost (list-rate equivalent), **billing regime** (`metered` / `subscription` / `marketplace`), aggregates that carry **coverage**, and null never coalesced to 0 ([usage-ledger](../reference/usage-ledger.md#unit-of-record-and-per-field-fidelity)) — is the base. Repricing needs four terms on top of it, and they are used throughout this document.
 
 - **Counterfactual cost** *(coined here)* — the derived cost of a set of observed usage events under a rate card other than the one actually applied. It is always `estimated` and always nullable. "What would this have cost on X" produces a counterfactual; "what did this cost" produces an actual or a shadow.
 - **Counterfactual state** *(coined here)* — `point` \| `bounded` \| `refused`. A `point` counterfactual is a single derived value computed from a complete input set and a matched rate row; it is exact *as arithmetic* and still `estimated` *as evidence*. A `bounded` counterfactual is an interval `[lo, hi]` produced when an input is `unavailable` but the observed fields constrain the range. A `refused` counterfactual is null with a named reason code, produced when a required input is `unavailable` with no useful bound, or when no rate row matches.
@@ -78,11 +78,11 @@ This is the section that makes the tool trustworthy. A reprice can be no more tr
 | `source_store` + `source_record_id` | which store the event came from | `observed` | provenance and fallback identity |
 | `project` / `repository` / `team` | attribution dimensions | `observed` \| `unavailable` | per-team and per-project allocation |
 
-The first four are the token fields the design already defines, each carrying its own fidelity ([usage-ledger §4.2](../design/usage-ledger.md#42-fidelity-per-token-field)); the rest are the repricing-relevant members of the event. The event deliberately carries no prompt or completion text ([usage-ledger §4.1](../design/usage-ledger.md#41-fields)), and a reprice never needs any.
+The first four are the token fields the design already defines, each carrying its own fidelity ([usage-ledger](../reference/usage-ledger.md#per-field-fidelity)); the rest are the repricing-relevant members of the event. The event deliberately carries no prompt or completion text ([usage-ledger](../reference/usage-ledger.md#unit-of-record-and-per-field-fidelity)), and a reprice never needs any.
 
 ### 2.2 The model id and the normalization rule
 
-`model_id_reported` is stored **verbatim**, and normalization is a separate, **versioned** mapping — the same split the design fixes ([usage-ledger §5.2](../design/usage-ledger.md#52-matching-and-what-an-unknown-model-does)). Matching has three outcomes:
+`model_id_reported` is stored **verbatim**, and normalization is a separate, **versioned** mapping — the same split the design fixes ([usage-ledger](../reference/usage-ledger.md#pricing-shadow-cost-and-derived-price-history)). Matching has three outcomes:
 
 1. **Exact match** on the reported id.
 2. **Normalized match** through the alias map: strip a context-window suffix such as the `[1m]` in `deepseek/deepseek-v4.1-flash[1m]`, strip a `provider/` prefix, lowercase.
@@ -133,7 +133,7 @@ A counterfactual is only as good as the card it is priced against. The card's ro
 
 ### 3.1 A row is versioned, sourced and dated
 
-Each row carries the design's fields ([usage-ledger §5.1](../design/usage-ledger.md#51-the-price-table)) plus two the repricer needs:
+Each row carries the design's fields ([usage-ledger](../reference/usage-ledger.md#pricing-shadow-cost-and-derived-price-history)) plus two the repricer needs:
 
 | Field | Meaning |
 | :--- | :--- |
@@ -265,7 +265,7 @@ The account-day total is a **superset** of any one workload — all models, all 
 
 A harness that applies its own price table and then measures the fit to it produces R² = 1.000000 with residuals below 4e-16 — and proves exactly one thing: **one invariant schedule was applied.** It does not prove the provider billed those amounts. That is the measured history of the Kilo baseline: the handoff fitted a three-variable schedule to 171 pi records, and the schedule turned out to be pi's own `~/.pi/agent/models.json` row, which in turn equals Kilo's published catalog ([data sufficiency §3.1](./data-sufficiency.md#31-a-perfect-fit-is-not-evidence-of-correct-billing)). The self-referential fit is the failure mode, and a reprice built on the same table inherits it.
 
-Detection is a comparison against a **provider-computed** number, bucketed to the same `(provider, UTC day, model)` and deduped by the same rule, with the design's named findings ([usage-ledger §8.2](../design/usage-ledger.md#82-failure-looks-like-a-named-row)):
+Detection is a comparison against a **provider-computed** number, bucketed to the same `(provider, UTC day, model)` and deduped by the same rule, with the design's named findings ([usage-ledger](../reference/usage-ledger.md#provider-reconciliation)):
 
 - `price_mismatch` — tokens match but cost drifts: the rate table is wrong.
 - `missing_events` — provider tokens exceed local: traffic the ledger never saw.
@@ -391,7 +391,7 @@ Prices, windows and limits are point-in-time. Re-check each before a reprice is 
 
 ## 9. Sources
 
-- [usage-ledger](../design/usage-ledger.md) — the fidelity, null, shadow/actual, regime, coverage, identity and reconciliation vocabulary this method extends.
+- [usage-ledger](../reference/usage-ledger.md) — the fidelity, null, shadow/actual, regime, coverage, identity and reconciliation vocabulary this method extends.
 - [sqlite-usage-ledger](../design/sqlite-usage-ledger.md) — the built SQLite ledger, pricing, and ingest commit boundary.
 - [rate cards](../reference/rate-cards.md) — the checked-in row-level table this method references instead of duplicating.
 - [data sufficiency](./data-sufficiency.md) — the self-referential-fit failure, the account-day reconciliation, and the per-regime validatability table.

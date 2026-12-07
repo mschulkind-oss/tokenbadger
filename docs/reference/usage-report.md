@@ -13,7 +13,7 @@ vantage:
 
 `tokenbadger report` is a stateless, read-only Go CLI (`cmd/tokenbadger/main.go`, `internal/local/`, `internal/provider/`, `internal/report/`) that scans local agent stores and optionally fetches fresh provider account observations, then emits one sorted JSON report or a concise text summary. Coverage and warnings are part of the output, not optional diagnostics.
 
-**Related docs:** [measured QA](../qa/usage-automation.md) (fixture verification and known limits), [request evidence](./request-evidence.md) (collector schema 3 and SDK evidence coverage), [usage ledger v1](./ledger-v1.md) (persistent SQLite ledger interface), [effective route cost](../research/effective-route-cost.md) (OpenRouter generation join), [ledger design](../design/usage-ledger.md), and [SQLite usage ledger](../design/sqlite-usage-ledger.md).
+**Related docs:** [measured QA](../qa/usage-automation.md) (fixture verification and known limits), [request evidence](./request-evidence.md) (collector schema 3 and SDK evidence coverage), [usage ledger v1](./ledger-v1.md) (persistent SQLite ledger interface), [effective route cost](../research/effective-route-cost.md) (OpenRouter generation join), [usage ledger reference](./usage-ledger.md), and [SQLite usage ledger](../design/sqlite-usage-ledger.md).
 
 ---
 

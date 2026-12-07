@@ -1,3 +1,5 @@
+// Architecture and invariants: docs/reference/usage-ledger.md
+//
 // Package reconcile implements general bucketed provider reconciliation
 // comparing locally observed usage against provider billing records.
 package reconcile
