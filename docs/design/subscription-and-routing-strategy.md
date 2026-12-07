@@ -9,7 +9,7 @@ summary: "Decision document evaluating subscription additions and metered routin
 vantage:
   status-chip: true
 design-audit:
-  content-sha256: "83bbf5419abff7d82e39e262bbd98ff5e21424dd8466a2bd6f114fef371a1f9b"
+  content-sha256: "14536478e7405b30726981bccf902fa335072b94e0a1d88337162f9204c028e3"
   open-oqs:
     - OQ-SR1
 ---
@@ -28,7 +28,7 @@ design-audit:
 
 **Needs your ruling:** [`OQ-SR1`](#OQ-SR1).
 
-**Reads with:** [`personal-pricing-index.md`](../reference/personal-pricing-index.md) (rate cards, workload shape, and MPI arithmetic), [`price-model.md`](../reference/price-model.md) (repricer, capacity model, and base-plus-spill primitives), [`tokenbadger-architecture.md`](tokenbadger-architecture.md) (pull-only and non-eval-harness boundaries), and [`charter.md`](../charter.md) (project non-goals).
+**Reads with:** [`personal-pricing-index.md`](../reference/personal-pricing-index.md) (rate cards, workload shape, and MPI arithmetic), [`price-model.md`](../reference/price-model.md) (repricer, capacity model, and base-plus-spill primitives), [`tokenbadger-architecture.md`](../reference/tokenbadger-architecture.md) (pull-only and non-eval-harness boundaries), and [`charter.md`](../charter.md) (project non-goals).
 
 ---
 
@@ -75,7 +75,7 @@ flowchart TD
   * **Workhorse Tier:** Workload averages **~1,924M tokens/week** (~8,339M tokens/month). AGY Pro covers 1,574M tokens/month (~363M tokens/week), leaving **~6,765M tokens / month** that must either be absorbed by subscription worker allowances or spilled to OpenRouter DeepSeek Flash `:floor`.
 * **Tiered Base-Plus-Spill Workhorse Rule ([`OQ-SR2`](#decision-ledger)):** Exhaust sunk $0-marginal subscription worker pools first for every role where the model clears qualification, and spill unqualified roles, failed compiler loops, 200k-cliff prompts, or quota overflow to DeepSeek Flash `:floor`.
 * **DeepSeek Flash `:floor` is the universal metered backstop.** Pinned to StreamLake on OpenRouter (Era 2), it operates at a 98%+ cache hit rate ($7.05 per 1 Billion tokens, or ~$0.00705/Mtok effective) and handles autonomous implementation.
-* **TokenBadger Boundary (Pull-Only, Non-Proxy, Non-Eval-Harness):** Per [`charter.md`](../charter.md) and [`tokenbadger-architecture.md`](tokenbadger-architecture.md) ([`OQ-ARCH4`](tokenbadger-architecture.md#decision-ledger), [`OQ-ARCH5`](tokenbadger-architecture.md#decision-ledger)), TokenBadger never sits in the request path, never pushes alerts or triggers failovers, and never runs model evaluation harnesses. TokenBadger supplies pull-only evidence (`tokenbadger quota`, `tokenbadger routes health`, `tokenbadger breakdown`, Brief envelope); external operator scripts or agent harnesses own routing failovers and workhorse qualification runs.
+* **TokenBadger Boundary (Pull-Only, Non-Proxy, Non-Eval-Harness):** Per [`charter.md`](../charter.md) and [`tokenbadger-architecture.md`](../reference/tokenbadger-architecture.md) ([`OQ-ARCH4`](../reference/tokenbadger-architecture.md#settled-decisions), [`OQ-ARCH5`](../reference/tokenbadger-architecture.md#settled-decisions)), TokenBadger never sits in the request path, never pushes alerts or triggers failovers, and never runs model evaluation harnesses. TokenBadger supplies pull-only evidence (`tokenbadger quota`, `tokenbadger routes health`, `tokenbadger breakdown`, Brief envelope); external operator scripts or agent harnesses own routing failovers and workhorse qualification runs.
 
 ---
 
@@ -249,7 +249,7 @@ Before routing code mutation traffic away from DeepSeek Flash `:floor`, any cand
 | ID | Decision | Date | Settled in |
 | :--- | :--- | :--- | :--- |
 | OQ-SR2 | Use a tiered base-plus-spill workhorse split: exhaust sunk $0-marginal subscription pools (AGY Flash, Muse Ember, Sol) first for every role where the model clears qualification, and spill unqualified roles, failed compiler loops, 200k-cliff prompts, or overflow to pinned DeepSeek Flash `:floor` (designer decision; owner may overturn — follows the base-plus-spill rule in [`price-model.md`](../reference/price-model.md) and subsumes DeepSeek-only mutation as the fallback when a candidate fails qualification). | 2026-12-07 | [§1](#1-context-and-invariants) |
-| OQ-SR3 | Gate workhorse code-mutation privileges with an external 20-task local repo regression harness (`go test ./...`, `golangci-lint`) plus `tokenbadger routes health` cache-stability verification rather than synthetic LiveBench scores alone; keep the eval harness outside TokenBadger's binary (designer decision; owner may overturn — aligns with [`charter.md`](../charter.md) and [`OQ-ARCH4`](tokenbadger-architecture.md#decision-ledger)). | 2026-12-07 | [§5](#5-workhorse-model-evaluation--qualification-matrix) |
+| OQ-SR3 | Gate workhorse code-mutation privileges with an external 20-task local repo regression harness (`go test ./...`, `golangci-lint`) plus `tokenbadger routes health` cache-stability verification rather than synthetic LiveBench scores alone; keep the eval harness outside TokenBadger's binary (designer decision; owner may overturn — aligns with [`charter.md`](../charter.md) and [`OQ-ARCH4`](../reference/tokenbadger-architecture.md#settled-decisions)). | 2026-12-07 | [§5](#5-workhorse-model-evaluation--qualification-matrix) |
 
 ---
 
@@ -257,4 +257,4 @@ Before routing code mutation traffic away from DeepSeek Flash `:floor`, any cand
 
 1. **Rule on [`OQ-SR1`](#OQ-SR1):** Choose between the Option E $15 trial, Option B (AGY Ultra 5×), Option A (pure metered), or Option C (multi-lab Prolite).
 2. **Run External Workhorse Qualification ([`OQ-SR3`](#decision-ledger)):** Run the 20-task local repo repair gate on **Muse Ember** and **Gemini 2.5 Flash** outside TokenBadger and check cache retention with `tokenbadger routes health`.
-3. **Wire External Spillover Polling:** Have the operator's routing script poll TokenBadger's pull-only quota surface (`tokenbadger quota` / Brief envelope) to switch spillover routes cleanly when weekly Argon utilization crosses 85% (TokenBadger itself remains pull-only per [`tokenbadger-architecture.md`](tokenbadger-architecture.md)).
+3. **Wire External Spillover Polling:** Have the operator's routing script poll TokenBadger's pull-only quota surface (`tokenbadger quota` / Brief envelope) to switch spillover routes cleanly when weekly Argon utilization crosses 85% (TokenBadger itself remains pull-only per [`tokenbadger-architecture.md`](../reference/tokenbadger-architecture.md)).

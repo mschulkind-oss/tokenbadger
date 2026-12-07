@@ -1,9 +1,9 @@
 package main
 
-// Orphan contract (design §6.5): every route the server registers has a
+// Orphan contract: every route the server registers has a
 // consumer. A consumer is a UI caller in web/static/*.js, a CLI parity command
 // (serve.AgentLink in cmd/tokenbadger/*.go), or a named agent contract in
-// docs/design/tokenbadger-architecture.md. Reference tables no longer count.
+// docs/reference/tokenbadger-architecture.md. Reference tables no longer count.
 
 import (
 	"os"
@@ -89,10 +89,10 @@ func TestEveryEndpointHasConsumer(t *testing.T) {
 		}
 	}
 
-	// 3. Named agent contracts in docs/design/tokenbadger-architecture.md.
-	archRaw, err := os.ReadFile(filepath.Join("..", "..", "docs", "design", "tokenbadger-architecture.md"))
+	// 3. Named agent contracts in docs/reference/tokenbadger-architecture.md.
+	archRaw, err := os.ReadFile(filepath.Join("..", "..", "docs", "reference", "tokenbadger-architecture.md"))
 	if err != nil {
-		t.Fatalf("read architecture design doc: %v", err)
+		t.Fatalf("read architecture reference doc: %v", err)
 	}
 	archDoc := string(archRaw)
 
@@ -111,7 +111,7 @@ func TestEveryEndpointHasConsumer(t *testing.T) {
 			inContract = strings.Contains(archDoc, "`"+short+"`")
 		}
 		if !inUI && !inCLI && !inContract {
-			t.Errorf("orphan endpoint %s: no UI caller in web/static/*.js, no CLI parity AgentLink, and no named agent contract in docs/design/tokenbadger-architecture.md", route)
+			t.Errorf("orphan endpoint %s: no UI caller in web/static/*.js, no CLI parity AgentLink, and no named agent contract in docs/reference/tokenbadger-architecture.md", route)
 		}
 	}
 }

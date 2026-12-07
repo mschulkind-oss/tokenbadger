@@ -4,7 +4,7 @@ date: 2026-12-07
 status: accepted
 stage: DECIDED
 next: "Execute docs/design/web-ui-redesign-plan.md (P0 #1 multi-profile and P0 #2 unified Go pricing layer have landed)"
-depends-on: [tokenbadger-architecture.md, activity-architecture.md]
+depends-on: [../reference/tokenbadger-architecture.md, activity-architecture.md]
 tags: [design, web-ui, frontend, server, convergence]
 summary: "Target architecture for converging TokenBadger's two HTTP servers (:8080 and :8310) and two web frontends (cmd/tokenbadger/web/static/ and frontend/) into one hardened read-only server and one profile-aware React/TypeScript dashboard."
 vantage:
@@ -27,13 +27,13 @@ vantage:
 
 **Needs your ruling:** None.
 
-**Reads with:** [`roadmap.md`](../../roadmap.md) (P0–P2 sequencing; P2 #6 owns this convergence), [`tokenbadger-architecture.md`](tokenbadger-architecture.md) (single derivation layer and mandatory `serve.Envelope`), [`web-experienced-user.md`](../reference/web-experienced-user.md) (as-built reference for stories S1–S14, principles PA–PF, and [derivation catalog](../reference/web-experienced-user.md#backend-derivation-pipeline-and-catalog)), [`activity-architecture.md`](activity-architecture.md) (read-only live observation, SSE, and security boundaries), and [`sqlite-usage-ledger.md`](../reference/sqlite-usage-ledger.md) (persistent SQLite ledger and coordinator rollups).
+**Reads with:** [`roadmap.md`](../../roadmap.md) (P0–P2 sequencing; P2 #6 owns this convergence), [`tokenbadger-architecture.md`](../reference/tokenbadger-architecture.md) (single derivation layer and mandatory `serve.Envelope`), [`web-experienced-user.md`](../reference/web-experienced-user.md) (as-built reference for stories S1–S14, principles PA–PF, and [derivation catalog](../reference/web-experienced-user.md#backend-derivation-pipeline-and-catalog)), [`activity-architecture.md`](activity-architecture.md) (read-only live observation, SSE, and security boundaries), and [`sqlite-usage-ledger.md`](../reference/sqlite-usage-ledger.md) (persistent SQLite ledger and coordinator rollups).
 
 ---
 
 ## 1. Guiding principles and inherited invariants
 
-Every surface and endpoint in the converged web UI inherits the settled architectural constraints from [`web-experienced-user.md`](../reference/web-experienced-user.md), [`activity-architecture.md`](activity-architecture.md), and [`tokenbadger-architecture.md`](tokenbadger-architecture.md). Violating any of these is a correctness defect, not a styling choice.
+Every surface and endpoint in the converged web UI inherits the settled architectural constraints from [`web-experienced-user.md`](../reference/web-experienced-user.md), [`activity-architecture.md`](activity-architecture.md), and [`tokenbadger-architecture.md`](../reference/tokenbadger-architecture.md). Violating any of these is a correctness defect, not a styling choice.
 
 1. **P1 — Scannable hierarchy before chrome.** The landing view matches the information density and clarity of `tokenbadger spend today` (single-line KPI strip, ranked project and model tables with inline share bars and hourly sparklines, observed quota bars) before introducing secondary tables or collapsible drawers.
 2. **P2 — Design system first (`PD`).** Shared visual tokens, numeric formatting (`tabular-nums`), global constants (small-session floor, top-8 + Other cutoff, 8h since-last-seen floor), provenance strips, and hover/click number explanations (`PE`) are defined once in the shared design system — never invented per view.
