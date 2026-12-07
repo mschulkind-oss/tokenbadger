@@ -1,12 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mschulkind-oss/tokenbadger/internal/provider"
+	"github.com/mschulkind-oss/tokenbadger/internal/quota"
 )
 
 func writeContinuityEdges(t *testing.T, dir, plan string, from, to float64, dur time.Duration, marked bool) {
@@ -90,5 +94,102 @@ func TestDoctorEdgesContinuity_WarnTextNamesSentinelBaseNotCoarseness(t *testing
 	}
 	if !strings.Contains(res.Remedy, "sentinel") || !strings.Contains(res.Remedy, "base snapshot") {
 		t.Errorf("WARN remedy must name the sentinel-base alternative and the check: %s", res.Remedy)
+	}
+}
+
+func writeSentinelFixture(t *testing.T, dir string, ev quota.ContinuitySentinelEvent) {
+	t.Helper()
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, quota.ContinuitySentinelsFilename), append(raw, '\n'), 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDoctorQuotaContinuity_CleanPasses(t *testing.T) {
+	dir := t.TempDir()
+	out := &bytes.Buffer{}
+	diag := &bytes.Buffer{}
+
+	code := runDoctor([]string{"quota-continuity", "--json", "--durable-dir", dir}, out, diag)
+	if code != 0 {
+		t.Fatalf("expected exit 0 on clean dir, got %d (out: %s, diag: %s)", code, out.String(), diag.String())
+	}
+	var rep QuotaContinuityReport
+	if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+		t.Fatalf("unmarshal json: %v", err)
+	}
+	if rep.Failed != 0 || rep.Warnings != 0 {
+		t.Fatalf("expected 0 failed and 0 warnings, got %+v", rep)
+	}
+	if len(rep.Sentinels) != 0 {
+		t.Fatalf("expected 0 sentinels, got %+v", rep.Sentinels)
+	}
+}
+
+func TestDoctorQuotaContinuity_UnmarkedRecoveryFails(t *testing.T) {
+	dir := t.TempDir()
+	writeContinuityEdges(t, dir, "muse-code", 0, 90, 13*time.Hour, false)
+
+	out := &bytes.Buffer{}
+	diag := &bytes.Buffer{}
+	code := runDoctor([]string{"quota-continuity", "--json", "--durable-dir", dir}, out, diag)
+	if code != 1 {
+		t.Fatalf("expected exit 1 on unmarked stale recovery, got %d", code)
+	}
+	var rep QuotaContinuityReport
+	if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+		t.Fatalf("unmarshal json: %v", err)
+	}
+	if rep.Failed != 1 {
+		t.Fatalf("expected 1 failed check, got %+v", rep)
+	}
+}
+
+func TestDoctorQuotaContinuity_UnresetSentinelWarnsAndReportsJSON(t *testing.T) {
+	dir := t.TempDir()
+	detected := time.Date(2026, 10, 23, 16, 41, 0, 0, time.UTC)
+	writeSentinelFixture(t, dir, quota.ContinuitySentinelEvent{
+		Plan:             "antigravity",
+		Window:           "Gemini/300",
+		Kind:             quota.SentinelKindUnreset,
+		PrePercent:       95,
+		TransientPercent: 0,
+		RecoveredPercent: 95,
+		FirstSeenAt:      detected.Add(-3 * time.Minute),
+		DetectedAt:       detected,
+		HysteresisSecs:   180,
+		PollsObserved:    3,
+		Detail:           "phantom reset 95% -> 0% reverted to 95% after 180s",
+	})
+
+	out := &bytes.Buffer{}
+	diag := &bytes.Buffer{}
+	code := run([]string{"doctor", "quota-continuity", "--json", "--durable-dir", dir}, out, diag, provider.Reader{})
+	if code != 0 {
+		t.Fatalf("expected exit 0 when hysteresis caught sentinel with no edge failure, got %d (out: %s)", code, out.String())
+	}
+	var rep QuotaContinuityReport
+	if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+		t.Fatalf("unmarshal json: %v", err)
+	}
+	if rep.Warnings != 1 || rep.Failed != 0 {
+		t.Fatalf("expected 1 warning and 0 failed, got %+v", rep)
+	}
+	if len(rep.Sentinels) != 1 || rep.Sentinels[0].Plan != "antigravity" {
+		t.Fatalf("expected 1 antigravity sentinel in JSON output, got %+v", rep.Sentinels)
+	}
+
+	// Text mode also succeeds deterministically.
+	out.Reset()
+	diag.Reset()
+	code = runDoctor([]string{"quota-continuity", "--durable-dir", dir}, out, diag)
+	if code != 0 {
+		t.Fatalf("expected text mode exit 0, got %d", code)
+	}
+	if !strings.Contains(out.String(), "Quota Continuity Sentinels") || !strings.Contains(out.String(), "antigravity") {
+		t.Fatalf("expected sentinel details in text output, got:\n%s", out.String())
 	}
 }

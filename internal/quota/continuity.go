@@ -1,8 +1,12 @@
 package quota
 
 import (
+	"bufio"
+	"encoding/json"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"sort"
 	"time"
 )
@@ -29,6 +33,28 @@ const (
 	// ContinuityStaleSpan is the edge span beyond which an UNMARKED
 	// upward jump cannot be a single poll and must be a silent recovery.
 	ContinuityStaleSpan = 5 * time.Minute
+
+	// DefaultResetConfirmPolls is the minimum number of polls observing a
+	// post-reset state (initial candidate + at least 1 confirming poll) before
+	// committing a permanent reset edge.
+	DefaultResetConfirmPolls = 2
+	// DefaultResetConfirmWindow is the minimum elapsed duration a candidate
+	// reset must persist before committing a permanent reset edge, protecting
+	// against upstream phantom resets that unreset within a few minutes (S14).
+	DefaultResetConfirmWindow = 4 * time.Minute
+	// ResetHysteresisDriftPercent is the tolerance in percentage points for
+	// recognizing a rollback to the pre-reset quota level (accounting for minor
+	// burn during the transient blip).
+	ResetHysteresisDriftPercent = 3.0
+
+	// SentinelKindUnreset names a continuity sentinel event recorded when a
+	// candidate reset (transient 0% or early resets_at flip) reverted back to
+	// the pre-reset state inside the confirmation hysteresis window.
+	SentinelKindUnreset = "unreset"
+
+	// ContinuitySentinelsFilename is the append-only JSONL log of continuity
+	// rollback/oscillation sentinel events in the durable directory.
+	ContinuitySentinelsFilename = "quota_sentinels.jsonl"
 )
 
 // ContinuityClass is the audit verdict for one upward edge jump.
@@ -284,4 +310,83 @@ func edgeRecordID(e *EdgeRecord) string {
 		return e.EdgeID
 	}
 	return NormalizePlanID(e.Plan) + "@" + e.EndTime.UTC().Format(time.RFC3339Nano)
+}
+
+// ContinuitySentinelEvent records an upstream quota rollback or oscillation
+// caught by confirmation hysteresis before a permanent reset edge was committed.
+type ContinuitySentinelEvent struct {
+	Plan              string     `json:"plan"`
+	Window            string     `json:"window,omitempty"`
+	Kind              string     `json:"kind"`
+	PrePercent        float64    `json:"pre_percent"`
+	TransientPercent  float64    `json:"transient_percent"`
+	RecoveredPercent  float64    `json:"recovered_percent"`
+	PreResetsAt       *time.Time `json:"pre_resets_at,omitempty"`
+	TransientResetsAt *time.Time `json:"transient_resets_at,omitempty"`
+	RecoveredResetsAt *time.Time `json:"recovered_resets_at,omitempty"`
+	FirstSeenAt       time.Time  `json:"first_seen_at"`
+	DetectedAt        time.Time  `json:"detected_at"`
+	HysteresisSecs    float64    `json:"hysteresis_secs"`
+	PollsObserved     int        `json:"polls_observed"`
+	Detail            string     `json:"detail"`
+}
+
+// isResetRollback reports whether curr retracts a pending candidate reset (cand)
+// relative to the pre-reset snapshot (pre), either by restoring the pre-reset
+// percent (within ResetHysteresisDriftPercent) or by reverting a candidate
+// resets_at re-base back to pre's window.
+func isResetRollback(pre, cand, curr *QuotaSnapshot) bool {
+	if pre == nil || cand == nil || curr == nil {
+		return false
+	}
+	if pre.UsedPercent > cand.UsedPercent && curr.UsedPercent > cand.UsedPercent {
+		if curr.UsedPercent >= pre.UsedPercent-ResetHysteresisDriftPercent {
+			return true
+		}
+	}
+	candRebased := resetsAtRebase(pre.ResetsAt, cand.ResetsAt, cand.Timestamp.Sub(pre.Timestamp))
+	if candRebased && pre.ResetsAt != nil && curr.ResetsAt != nil {
+		if !resetsAtRebase(pre.ResetsAt, curr.ResetsAt, curr.Timestamp.Sub(pre.Timestamp)) {
+			return true
+		}
+	}
+	return false
+}
+
+// ReadContinuitySentinels reads all continuity sentinel events from
+// quota_sentinels.jsonl in durableDir. A missing file returns (nil, nil).
+func ReadContinuitySentinels(durableDir string) ([]*ContinuitySentinelEvent, error) {
+	return ReadContinuitySentinelsFile(filepath.Join(durableDir, ContinuitySentinelsFilename))
+}
+
+// ReadContinuitySentinelsFile reads continuity sentinel events from path.
+// A missing file returns (nil, nil).
+func ReadContinuitySentinelsFile(path string) ([]*ContinuitySentinelEvent, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer f.Close()
+
+	var events []*ContinuitySentinelEvent
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		var ev ContinuitySentinelEvent
+		if err := json.Unmarshal(line, &ev); err != nil {
+			return nil, err
+		}
+		events = append(events, &ev)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return events, nil
 }

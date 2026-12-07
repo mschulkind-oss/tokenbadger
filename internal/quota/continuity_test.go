@@ -1,7 +1,10 @@
 package quota
 
 import (
+	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -419,5 +422,263 @@ func TestContinuity_WarningTextDoesNotBlameIntegerReportingForLargeSteps(t *test
 				t.Errorf("warning text must not blame integer coarseness for a %s step: %s", tc.delta, got[0].Detail)
 			}
 		})
+	}
+}
+
+type timestampProber struct {
+	Snapshots map[string]*QuotaSnapshot
+}
+
+func (p *timestampProber) Probe(_ context.Context, plan *Plan) (*QuotaSnapshot, error) {
+	if s, ok := p.Snapshots[plan.ID]; ok {
+		cp := *s
+		return &cp, nil
+	}
+	return nil, fmt.Errorf("no mock snapshot for plan %s", plan.ID)
+}
+
+func newHysteresisTestTracker(t *testing.T, prober Prober, dir string) *Tracker {
+	t.Helper()
+	reg, err := NewRegistry(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	reg.SetDurableDir(dir)
+	tr, err := NewTracker(reg, prober, nil)
+	if err != nil {
+		t.Fatalf("NewTracker: %v", err)
+	}
+	tr.SetPollInterval(1 * time.Minute)
+	return tr
+}
+
+func agySnap(ts time.Time, pct float64, resetsAt time.Time, weeklyPct float64, weeklyResetsAt time.Time) *QuotaSnapshot {
+	r := resetsAt
+	wr := weeklyResetsAt
+	return &QuotaSnapshot{
+		Plan:                "antigravity",
+		Timestamp:           ts,
+		UsedPercent:         pct,
+		WindowMinutes:       300,
+		ResetsAt:            &r,
+		Source:              "ai-usagebar",
+		HeadlineWindowLabel: "Gemini",
+		Windows: []QuotaWindow{
+			{Label: "Gemini", WindowMinutes: 300, UsedPercent: pct, ResetsAt: &r},
+			{Label: "Weekly", WindowMinutes: 10080, UsedPercent: weeklyPct, ResetsAt: &wr},
+		},
+	}
+}
+
+func TestTrackerResetHysteresis_TransientZeroAndUnreset(t *testing.T) {
+	dir := t.TempDir()
+	base := time.Date(2026, 10, 23, 16, 37, 0, 0, time.UTC)
+	oct24 := time.Date(2026, 10, 24, 0, 0, 0, 0, time.UTC)
+	oct30 := time.Date(2026, 10, 30, 0, 0, 0, 0, time.UTC)
+
+	prober := &timestampProber{Snapshots: map[string]*QuotaSnapshot{}}
+	tr := newHysteresisTestTracker(t, prober, dir)
+
+	// 16:37: real 95% reading @ Oct 24 deadline.
+	prober.Snapshots["antigravity"] = agySnap(base, 95, oct24, 50, oct24)
+	if edges, err := tr.Tick(context.Background()); err != nil || len(edges) != 0 {
+		t.Fatalf("seed tick: edges=%v err=%v", edges, err)
+	}
+
+	// 16:38: phantom 0% @ Oct 30 deadline -> held by hysteresis, no reset edge committed.
+	prober.Snapshots["antigravity"] = agySnap(base.Add(1*time.Minute), 0, oct30, 50, oct24)
+	edges, err := tr.Tick(context.Background())
+	if err != nil {
+		t.Fatalf("tick 2: %v", err)
+	}
+	if len(edges) != 0 {
+		t.Fatalf("transient 0%% must not commit a reset edge, got %+v", edges)
+	}
+
+	// 16:39: still 0% @ Oct 30 -> within 4m hysteresis window, still held.
+	prober.Snapshots["antigravity"] = agySnap(base.Add(2*time.Minute), 0, oct30, 50, oct24)
+	edges, err = tr.Tick(context.Background())
+	if err != nil {
+		t.Fatalf("tick 3: %v", err)
+	}
+	if len(edges) != 0 {
+		t.Fatalf("still within hysteresis window, must not commit reset edge, got %+v", edges)
+	}
+
+	// 16:41: unresets back to 95% @ Oct 24 -> sentinel recorded, 0 edges committed.
+	prober.Snapshots["antigravity"] = agySnap(base.Add(4*time.Minute), 95, oct24, 50, oct24)
+	edges, err = tr.Tick(context.Background())
+	if err != nil {
+		t.Fatalf("tick 4: %v", err)
+	}
+	if len(edges) != 0 {
+		t.Fatalf("unreset back to pre-reset 95%% must record 0 edges, got %+v", edges)
+	}
+
+	// 16:42: normal burn 95% -> 96% records clean +1% edge.
+	prober.Snapshots["antigravity"] = agySnap(base.Add(5*time.Minute), 96, oct24, 50, oct24)
+	edges, err = tr.Tick(context.Background())
+	if err != nil {
+		t.Fatalf("tick 5: %v", err)
+	}
+	if len(edges) != 1 || edges[0].IsReset || edges[0].FromPercent != 95 || edges[0].ToPercent != 96 {
+		t.Fatalf("expected clean 95->96 burn edge after unreset, got %+v", edges)
+	}
+
+	// Verify permanent edge log has NO reset edges.
+	logged, err := tr.ReadEdges(0, "antigravity")
+	if err != nil {
+		t.Fatalf("ReadEdges: %v", err)
+	}
+	for _, e := range logged {
+		if e.IsReset {
+			t.Fatalf("phantom reset must never be committed to edge log: %+v", e)
+		}
+	}
+
+	// Verify transient 0% snapshots were preserved in telemetry.
+	telemRaw, err := os.ReadFile(tr.TelemetryLogPath())
+	if err != nil {
+		t.Fatalf("ReadFile telemetry: %v", err)
+	}
+	if !strings.Contains(string(telemRaw), `"used_percent":0`) {
+		t.Fatalf("transient 0%% telemetry must be preserved, got:\n%s", string(telemRaw))
+	}
+
+	// Verify rollback/oscillation sentinel event was recorded.
+	sentinels, err := tr.ReadSentinels(0, "antigravity")
+	if err != nil {
+		t.Fatalf("ReadSentinels: %v", err)
+	}
+	if len(sentinels) != 1 {
+		t.Fatalf("expected 1 sentinel event, got %d", len(sentinels))
+	}
+	s := sentinels[0]
+	if s.Kind != SentinelKindUnreset || s.PrePercent != 95 || s.TransientPercent != 0 || s.RecoveredPercent != 95 {
+		t.Fatalf("unexpected sentinel event: %+v", s)
+	}
+}
+
+func TestTrackerResetHysteresis_ConfirmedReset(t *testing.T) {
+	dir := t.TempDir()
+	base := time.Date(2026, 10, 24, 0, 0, 0, 0, time.UTC)
+	oct24 := base.Add(5 * time.Hour)
+	oct31 := base.Add(7 * 24 * time.Hour)
+
+	prober := &timestampProber{Snapshots: map[string]*QuotaSnapshot{}}
+	tr := newHysteresisTestTracker(t, prober, dir)
+
+	prober.Snapshots["antigravity"] = agySnap(base, 95, oct24, 50, oct24)
+	if _, err := tr.Tick(context.Background()); err != nil {
+		t.Fatalf("tick 1: %v", err)
+	}
+
+	// Candidate reset 95 -> 0 @ 00:01: held.
+	prober.Snapshots["antigravity"] = agySnap(base.Add(1*time.Minute), 0, oct31, 50, oct24)
+	edges, err := tr.Tick(context.Background())
+	if err != nil || len(edges) != 0 {
+		t.Fatalf("tick 2 must hold candidate reset, got edges=%+v err=%v", edges, err)
+	}
+
+	// Still 0% @ 00:03 (2m < 4m): held.
+	prober.Snapshots["antigravity"] = agySnap(base.Add(3*time.Minute), 0, oct31, 50, oct24)
+	edges, err = tr.Tick(context.Background())
+	if err != nil || len(edges) != 0 {
+		t.Fatalf("tick 3 must hold candidate reset, got edges=%+v err=%v", edges, err)
+	}
+
+	// Confirmed @ 00:05 (4m elapsed, 3 polls) with 2% post-reset burn -> commits reset + burn.
+	prober.Snapshots["antigravity"] = agySnap(base.Add(5*time.Minute), 2, oct31, 50, oct24)
+	edges, err = tr.Tick(context.Background())
+	if err != nil {
+		t.Fatalf("tick 4: %v", err)
+	}
+	if len(edges) != 2 {
+		t.Fatalf("expected 2 edges (reset 95->0 + burn 0->2), got %d: %+v", len(edges), edges)
+	}
+	if !edges[0].IsReset || edges[0].FromPercent != 95 || edges[0].ToPercent != 0 || !edges[0].WindowRoll {
+		t.Fatalf("expected confirmed reset edge 95->0 with WindowRoll, got %+v", edges[0])
+	}
+	if edges[1].IsReset || edges[1].FromPercent != 0 || edges[1].ToPercent != 2 {
+		t.Fatalf("expected post-reset burn edge 0->2, got %+v", edges[1])
+	}
+
+	sentinels, err := tr.ReadSentinels(0, "")
+	if err != nil {
+		t.Fatalf("ReadSentinels: %v", err)
+	}
+	if len(sentinels) != 0 {
+		t.Fatalf("confirmed reset must record 0 sentinels, got %+v", sentinels)
+	}
+}
+
+func TestTrackerResetHysteresis_PersistsAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	base := time.Date(2026, 10, 23, 16, 37, 0, 0, time.UTC)
+	oct24 := time.Date(2026, 10, 24, 0, 0, 0, 0, time.UTC)
+	oct30 := time.Date(2026, 10, 30, 0, 0, 0, 0, time.UTC)
+
+	prober := &timestampProber{Snapshots: map[string]*QuotaSnapshot{}}
+	tr1 := newHysteresisTestTracker(t, prober, dir)
+
+	prober.Snapshots["antigravity"] = agySnap(base, 88, oct24, 40, oct24)
+	if _, err := tr1.Tick(context.Background()); err != nil {
+		t.Fatalf("tick 1: %v", err)
+	}
+
+	prober.Snapshots["antigravity"] = agySnap(base.Add(1*time.Minute), 0, oct30, 40, oct24)
+	if edges, err := tr1.Tick(context.Background()); err != nil || len(edges) != 0 {
+		t.Fatalf("tick 2: edges=%+v err=%v", edges, err)
+	}
+
+	// Simulate daemon restart: new Tracker reading quota_state.json from dir.
+	tr2 := newHysteresisTestTracker(t, prober, dir)
+	prober.Snapshots["antigravity"] = agySnap(base.Add(3*time.Minute), 89, oct24, 40, oct24)
+	edges, err := tr2.Tick(context.Background())
+	if err != nil {
+		t.Fatalf("tick 3 after restart: %v", err)
+	}
+	if len(edges) != 1 || edges[0].IsReset || edges[0].FromPercent != 88 || edges[0].ToPercent != 89 {
+		t.Fatalf("expected single 88->89 burn edge across unreset after restart, got %+v", edges)
+	}
+
+	sentinels, err := tr2.ReadSentinels(0, "antigravity")
+	if err != nil || len(sentinels) != 1 {
+		t.Fatalf("expected 1 sentinel after restart unreset, got %d (err=%v)", len(sentinels), err)
+	}
+}
+
+func TestTrackerResetHysteresis_WindowSeriesUnreset(t *testing.T) {
+	dir := t.TempDir()
+	base := time.Date(2026, 10, 23, 16, 37, 0, 0, time.UTC)
+	oct24 := time.Date(2026, 10, 24, 0, 0, 0, 0, time.UTC)
+	oct30 := time.Date(2026, 10, 30, 0, 0, 0, 0, time.UTC)
+
+	prober := &timestampProber{Snapshots: map[string]*QuotaSnapshot{}}
+	tr := newHysteresisTestTracker(t, prober, dir)
+
+	prober.Snapshots["antigravity"] = agySnap(base, 50, oct24, 80, oct24)
+	if _, err := tr.Tick(context.Background()); err != nil {
+		t.Fatalf("tick 1: %v", err)
+	}
+
+	// Weekly non-headline pool drops 80 -> 0 @ Oct 30 while headline stays 50.
+	prober.Snapshots["antigravity"] = agySnap(base.Add(1*time.Minute), 50, oct24, 0, oct30)
+	if edges, err := tr.Tick(context.Background()); err != nil || len(edges) != 0 {
+		t.Fatalf("tick 2 must hold weekly pool reset, got %+v (err=%v)", edges, err)
+	}
+
+	// Weekly pool unresets back to 80 @ Oct 24.
+	prober.Snapshots["antigravity"] = agySnap(base.Add(3*time.Minute), 50, oct24, 80, oct24)
+	if edges, err := tr.Tick(context.Background()); err != nil || len(edges) != 0 {
+		t.Fatalf("tick 3 unreset must record 0 edges, got %+v (err=%v)", edges, err)
+	}
+
+	sentinels, err := tr.ReadSentinels(0, "antigravity")
+	if err != nil || len(sentinels) != 1 {
+		t.Fatalf("expected 1 weekly-pool sentinel, got %d (err=%v)", len(sentinels), err)
+	}
+	if sentinels[0].Window != "Weekly/10080" {
+		t.Fatalf("expected sentinel Window=Weekly/10080, got %q", sentinels[0].Window)
 	}
 }

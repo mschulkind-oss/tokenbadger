@@ -984,3 +984,53 @@ func TestBriefPeakScheduleExposureEvent(t *testing.T) {
 		t.Fatalf("expected link to #/models, got %q", ev.Link)
 	}
 }
+
+func TestBriefEvents_QuotaOscillation(t *testing.T) {
+	f := Filter{
+		Since: time.Date(2026, 10, 23, 0, 0, 0, 0, time.UTC),
+		AsOf:  time.Date(2026, 10, 24, 0, 0, 0, 0, time.UTC),
+	}
+	c := card(t)
+	in := BriefInputs{
+		QuotaSentinels: []QuotaSentinelRef{
+			{
+				Plan:             "antigravity",
+				Window:           "Gemini/300",
+				Kind:             "unreset",
+				PrePercent:       95,
+				TransientPercent: 0,
+				RecoveredPercent: 95,
+				DetectedAt:       time.Date(2026, 10, 23, 16, 41, 0, 0, time.UTC),
+				HysteresisSecs:   180,
+			},
+			{
+				Plan:             "openai-codex",
+				Window:           "Weekly/10080",
+				Kind:             "unreset",
+				PrePercent:       80,
+				TransientPercent: 0,
+				RecoveredPercent: 80,
+				DetectedAt:       time.Date(2026, 10, 22, 10, 0, 0, 0, time.UTC), // outside window
+				HysteresisSecs:   120,
+			},
+		},
+	}
+
+	b := Brief(local.Result{}, f, &c, nil, in)
+	var osc []BriefEvent
+	for _, ev := range b.Events {
+		if ev.Type == EventQuotaOscillation {
+			osc = append(osc, ev)
+		}
+	}
+	if len(osc) != 1 {
+		t.Fatalf("quota_oscillation events = %d (%+v), want 1 (in-window only)", len(osc), osc)
+	}
+	ev := osc[0]
+	if ev.Plan != "antigravity" || ev.Window != "Gemini/300" || ev.Source != SourceQuotaSentinels {
+		t.Fatalf("unexpected quota_oscillation event: %+v", ev)
+	}
+	if !strings.Contains(ev.Text, "95% -> 0% -> 95%") {
+		t.Fatalf("unexpected quota_oscillation text: %q", ev.Text)
+	}
+}

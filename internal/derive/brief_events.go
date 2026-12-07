@@ -15,11 +15,12 @@ var eventRank = map[string]int{
 	EventCostAnomaly:           0,
 	EventCacheDrop:             1,
 	EventQueueStall:            2,
-	EventNewProviderFirst:      3,
-	EventMultiProvider:         4,
-	EventTagCreated:            5,
-	EventCompactionPrefixBreak: 6,
-	EventPeakScheduleExposure:  7,
+	EventQuotaOscillation:      3,
+	EventNewProviderFirst:      4,
+	EventMultiProvider:         5,
+	EventTagCreated:            6,
+	EventCompactionPrefixBreak: 7,
+	EventPeakScheduleExposure:  8,
 }
 
 // briefEvents computes the closed taxonomy from the inputs named in the
@@ -59,6 +60,9 @@ func briefEvents(b BriefPayload, res local.Result, rows []local.Observation, in 
 
 	// queue_stall: TTFT > QueueStallTTFTMS per named grain (never pooled).
 	events = append(events, queueStallEvents(res, rows, f, in)...)
+
+	// quota_oscillation: unreset/oscillation sentinel events in the window (S14).
+	events = append(events, quotaOscillationEvents(in, f)...)
 
 	// new_provider_first_seen: generations log only, day precision.
 	events = append(events, firstSeenEvents(in, f)...)
@@ -551,4 +555,80 @@ func sdkMatchesFilter(x local.SDKObservation, f Filter) bool {
 		return false
 	}
 	return true
+}
+
+// quotaOscillationEvents emits one quota_oscillation alert per (plan, window)
+// when unreset/oscillation sentinel events occur inside the requested window.
+func quotaOscillationEvents(in BriefInputs, f Filter) []BriefEvent {
+	if len(in.QuotaSentinels) == 0 {
+		return nil
+	}
+	type oscGroup struct {
+		plan      string
+		window    string
+		count     int
+		latest    QuotaSentinelRef
+		hasLatest bool
+	}
+	groups := map[string]*oscGroup{}
+	for _, s := range in.QuotaSentinels {
+		if s.DetectedAt.IsZero() || !within(s.DetectedAt, f) {
+			continue
+		}
+		if !f.TagSince.IsZero() && s.DetectedAt.Before(f.TagSince) {
+			continue
+		}
+		if !f.TagUntil.IsZero() && s.DetectedAt.After(f.TagUntil) {
+			continue
+		}
+		k := s.Plan + "\x00" + s.Window
+		g := groups[k]
+		if g == nil {
+			g = &oscGroup{plan: s.Plan, window: s.Window}
+			groups[k] = g
+		}
+		g.count++
+		if !g.hasLatest || s.DetectedAt.After(g.latest.DetectedAt) {
+			g.latest = s
+			g.hasLatest = true
+		}
+	}
+	if len(groups) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(groups))
+	for k := range groups {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	out := make([]BriefEvent, 0, len(keys))
+	for _, k := range keys {
+		g := groups[k]
+		s := g.latest
+		planLabel := g.plan
+		if planLabel == "" {
+			planLabel = "quota"
+		}
+		if g.window != "" {
+			planLabel = planLabel + " (" + g.window + ")"
+		}
+		text := fmt.Sprintf("Quota oscillation on %s: %.0f%% -> %.0f%% -> %.0f%% (held %.0fs, blocked phantom reset).",
+			planLabel, s.PrePercent, s.TransientPercent, s.RecoveredPercent, s.HysteresisSecs)
+		if g.count > 1 {
+			text = fmt.Sprintf("Quota oscillation on %s (%d events): latest %.0f%% -> %.0f%% -> %.0f%% (held %.0fs, blocked phantom reset).",
+				planLabel, g.count, s.PrePercent, s.TransientPercent, s.RecoveredPercent, s.HysteresisSecs)
+		}
+		out = append(out, BriefEvent{
+			Type:   EventQuotaOscillation,
+			Key:    g.plan + "|" + g.window,
+			Time:   formatInstant(s.DetectedAt),
+			Source: SourceQuotaSentinels,
+			Plan:   g.plan,
+			Window: g.window,
+			Text:   text,
+			Link:   briefLink("brief", f, f.Since, f.AsOf, in.TagSlugs),
+		})
+	}
+	return out
 }

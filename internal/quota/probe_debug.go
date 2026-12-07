@@ -53,14 +53,17 @@ const (
 //     IsQuotaReading), which is appended to telemetry without becoming the
 //     comparison base or creating an edge
 const (
-	EdgeDecisionPercent      = "edge_percent"
-	EdgeDecisionBalance      = "edge_balance"
-	EdgeDecisionWindowSwitch = "edge_window_switch"
-	EdgeDecisionNoChange     = "no_change"
-	EdgeDecisionFirst        = "first_snapshot"
-	EdgeDecisionStaleGap     = "stale_gap_recovery"
-	EdgeDecisionProbeMiss    = "probe_missing"
-	balanceEdgeThreshold     = 0.005
+	EdgeDecisionPercent        = "edge_percent"
+	EdgeDecisionBalance        = "edge_balance"
+	EdgeDecisionWindowSwitch   = "edge_window_switch"
+	EdgeDecisionNoChange       = "no_change"
+	EdgeDecisionFirst          = "first_snapshot"
+	EdgeDecisionStaleGap       = "stale_gap_recovery"
+	EdgeDecisionProbeMiss      = "probe_missing"
+	EdgeDecisionPendingReset   = "pending_reset"
+	EdgeDecisionResetRollback  = "reset_rollback"
+	EdgeDecisionResetConfirmed = "reset_confirmed"
+	balanceEdgeThreshold       = 0.005
 	// maxStderrDebugBytes bounds the stderr copied into a debug record. It is
 	// deliberately far above a "summary": the actionable line from a broken
 	// tool (e.g. ai-usagebar's "unknown field `muse`") must survive verbatim.

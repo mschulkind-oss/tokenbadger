@@ -211,12 +211,27 @@ func (e *EdgeRecord) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// PendingResetState holds an unconfirmed candidate reset transition while
+// confirmation hysteresis waits for either a confirming poll/window or an
+// upstream rollback/unreset (S14).
+type PendingResetState struct {
+	Plan              string         `json:"plan"`
+	WindowKey         string         `json:"window_key,omitempty"`
+	PreResetSnapshot  *QuotaSnapshot `json:"pre_reset_snapshot"`
+	CandidateSnapshot *QuotaSnapshot `json:"candidate_snapshot"`
+	FirstSeenAt       time.Time      `json:"first_seen_at"`
+	LastSeenAt        time.Time      `json:"last_seen_at"`
+	ConfirmCount      int            `json:"confirm_count"`
+	PinSwitched       bool           `json:"pin_switched,omitempty"`
+}
+
 // TrackerState holds in-memory current state written atomically to quota_state.json.
 type TrackerState struct {
-	LastSnapshots map[string]*QuotaSnapshot `json:"last_snapshots"`
-	LastEdgeTimes map[string]time.Time      `json:"last_edge_times"`
-	BuildVersion  string                    `json:"build_version,omitempty"`
-	Updated       time.Time                 `json:"updated"`
+	LastSnapshots map[string]*QuotaSnapshot     `json:"last_snapshots"`
+	LastEdgeTimes map[string]time.Time          `json:"last_edge_times"`
+	PendingResets map[string]*PendingResetState `json:"pending_resets,omitempty"`
+	BuildVersion  string                        `json:"build_version,omitempty"`
+	Updated       time.Time                     `json:"updated"`
 }
 
 // Tracker orchestrates periodic zero-token probing and edge recording.
@@ -232,13 +247,16 @@ type Tracker struct {
 	edgesLog     string
 	edgesTxt     string
 	gapsLog      string
+	sentinelsLog string
 	// debugLog is the verbose per-probe debug log (quota_probe_debug.jsonl)
 	// in the same data dir; debugEnabled gates writing (default true).
-	debugLog      string
-	debugEnabled  bool
-	tickSeq       uint64
-	pollInterval  time.Duration
-	periodicTasks []*PeriodicTask
+	debugLog           string
+	debugEnabled       bool
+	tickSeq            uint64
+	pollInterval       time.Duration
+	resetConfirmPolls  int
+	resetConfirmWindow time.Duration
+	periodicTasks      []*PeriodicTask
 	// lastTick is the outcome of the most recent Tick, kept so a caller can
 	// fail loudly at start-up (see LastTickSummary) without re-probing.
 	lastTick *TickSummary
@@ -286,20 +304,24 @@ func NewTracker(reg *Registry, prober Prober, sessionIdx *SessionCache) (*Tracke
 
 	stateFile := filepath.Join(durableDir, "quota_state.json")
 	t := &Tracker{
-		registry:     reg,
-		prober:       prober,
-		sessionIndex: sessionIdx,
-		durableDir:   durableDir,
-		stateFile:    stateFile,
-		telemetryLog: filepath.Join(durableDir, "quota_telemetry.jsonl"),
-		edgesLog:     filepath.Join(durableDir, "quota_edges.jsonl"),
-		edgesTxt:     filepath.Join(durableDir, "quota_edges.log"),
-		gapsLog:      filepath.Join(durableDir, "quota_gaps.jsonl"),
-		debugLog:     filepath.Join(durableDir, "quota_probe_debug.jsonl"),
-		debugEnabled: true,
+		registry:           reg,
+		prober:             prober,
+		sessionIndex:       sessionIdx,
+		durableDir:         durableDir,
+		stateFile:          stateFile,
+		telemetryLog:       filepath.Join(durableDir, "quota_telemetry.jsonl"),
+		edgesLog:           filepath.Join(durableDir, "quota_edges.jsonl"),
+		edgesTxt:           filepath.Join(durableDir, "quota_edges.log"),
+		gapsLog:            filepath.Join(durableDir, "quota_gaps.jsonl"),
+		sentinelsLog:       filepath.Join(durableDir, ContinuitySentinelsFilename),
+		debugLog:           filepath.Join(durableDir, "quota_probe_debug.jsonl"),
+		debugEnabled:       true,
+		resetConfirmPolls:  DefaultResetConfirmPolls,
+		resetConfirmWindow: DefaultResetConfirmWindow,
 		state: &TrackerState{
 			LastSnapshots: make(map[string]*QuotaSnapshot),
 			LastEdgeTimes: make(map[string]time.Time),
+			PendingResets: make(map[string]*PendingResetState),
 			Updated:       time.Now().UTC(),
 		},
 	}
@@ -345,10 +367,12 @@ func (t *Tracker) SetDurableDir(durableDir string) error {
 	t.edgesLog = filepath.Join(durableDir, "quota_edges.jsonl")
 	t.edgesTxt = filepath.Join(durableDir, "quota_edges.log")
 	t.gapsLog = filepath.Join(durableDir, "quota_gaps.jsonl")
+	t.sentinelsLog = filepath.Join(durableDir, ContinuitySentinelsFilename)
 	t.debugLog = filepath.Join(durableDir, "quota_probe_debug.jsonl")
 	t.state = &TrackerState{
 		LastSnapshots: make(map[string]*QuotaSnapshot),
 		LastEdgeTimes: make(map[string]time.Time),
+		PendingResets: make(map[string]*PendingResetState),
 		Updated:       time.Now().UTC(),
 	}
 
@@ -474,15 +498,103 @@ func (t *Tracker) Tick(ctx context.Context) ([]*EdgeRecord, error) {
 		out.CurrUsedPercent = &c
 		out.CurrBalanceUSD = snap.BalanceUSD
 
+		keepPrevSnapshot := false
 		if hasPrev && prev != nil {
-			if t.isEdgeTransition(prev, snap) {
-				edge := t.createEdge(plan, prev, snap, pinSwitched)
-				newEdges = append(newEdges, edge)
-				if err := t.appendEdge(edge); err != nil {
-					edgeErrs = append(edgeErrs, plan.ID+": "+err.Error())
+			if t.state.PendingResets == nil {
+				t.state.PendingResets = make(map[string]*PendingResetState)
+			}
+			if pr, ok := t.state.PendingResets[plan.ID]; ok && pr != nil && pr.PreResetSnapshot != nil && pr.CandidateSnapshot != nil {
+				pre := pr.PreResetSnapshot
+				cand := pr.CandidateSnapshot
+				if isResetRollback(pre, cand, snap) {
+					// Upstream retracted the candidate reset: record rollback/oscillation
+					// sentinel event and resume from the pre-reset snapshot without
+					// ever committing a permanent reset edge.
+					winLabel := ""
+					if id := pre.headlineIdentity(); id.present() {
+						winLabel = windowSeriesKey(id.Label, id.WindowMinutes)
+					}
+					ev := &ContinuitySentinelEvent{
+						Plan:              NormalizePlanID(plan.ID),
+						Window:            winLabel,
+						Kind:              SentinelKindUnreset,
+						PrePercent:        pre.UsedPercent,
+						TransientPercent:  cand.UsedPercent,
+						RecoveredPercent:  snap.UsedPercent,
+						PreResetsAt:       pre.ResetsAt,
+						TransientResetsAt: cand.ResetsAt,
+						RecoveredResetsAt: snap.ResetsAt,
+						FirstSeenAt:       pr.FirstSeenAt,
+						DetectedAt:        snap.Timestamp,
+						HysteresisSecs:    snap.Timestamp.Sub(pr.FirstSeenAt).Seconds(),
+						PollsObserved:     pr.ConfirmCount + 1,
+						Detail: fmt.Sprintf("phantom reset %.0f%% -> %.0f%% reverted to %.0f%% after %.0fs",
+							pre.UsedPercent, cand.UsedPercent, snap.UsedPercent, snap.Timestamp.Sub(pr.FirstSeenAt).Seconds()),
+					}
+					if err := t.appendSentinel(ev); err != nil {
+						edgeErrs = append(edgeErrs, plan.ID+"/sentinel: "+err.Error())
+					}
+					delete(t.state.PendingResets, plan.ID)
+					if t.isEdgeTransition(pre, snap) {
+						edge := t.createEdge(plan, pre, snap, pinSwitched)
+						newEdges = append(newEdges, edge)
+						if err := t.appendEdge(edge); err != nil {
+							edgeErrs = append(edgeErrs, plan.ID+": "+err.Error())
+						}
+						t.state.LastEdgeTimes[plan.ID] = snap.Timestamp
+						out.EdgeRecorded = true
+					}
+					out.Decision = EdgeDecisionResetRollback
+				} else {
+					pr.ConfirmCount++
+					pr.LastSeenAt = snap.Timestamp
+					if t.isResetConfirmed(pr, snap.Timestamp) {
+						edge := t.createEdge(plan, pre, cand, pr.PinSwitched)
+						newEdges = append(newEdges, edge)
+						if err := t.appendEdge(edge); err != nil {
+							edgeErrs = append(edgeErrs, plan.ID+": "+err.Error())
+						}
+						t.state.LastEdgeTimes[plan.ID] = cand.Timestamp
+						delete(t.state.PendingResets, plan.ID)
+						if t.isEdgeTransition(cand, snap) {
+							burnEdge := t.createEdge(plan, cand, snap, false)
+							newEdges = append(newEdges, burnEdge)
+							if err := t.appendEdge(burnEdge); err != nil {
+								edgeErrs = append(edgeErrs, plan.ID+": "+err.Error())
+							}
+							t.state.LastEdgeTimes[plan.ID] = snap.Timestamp
+						}
+						out.EdgeRecorded = true
+						out.Decision = EdgeDecisionResetConfirmed
+					} else {
+						keepPrevSnapshot = true
+						out.Decision = EdgeDecisionPendingReset
+					}
 				}
-				t.state.LastEdgeTimes[plan.ID] = snap.Timestamp
-				out.EdgeRecorded = true
+			} else {
+				windowSwitch := pinSwitched || headlineWindowMoved(prev, snap)
+				isPercentResetCandidate := snap.UsedPercent < prev.UsedPercent && !windowSwitch
+				if isPercentResetCandidate && t.hysteresisEnabled() {
+					t.state.PendingResets[plan.ID] = &PendingResetState{
+						Plan:              plan.ID,
+						PreResetSnapshot:  prev,
+						CandidateSnapshot: snap,
+						FirstSeenAt:       snap.Timestamp,
+						LastSeenAt:        snap.Timestamp,
+						ConfirmCount:      1,
+						PinSwitched:       pinSwitched,
+					}
+					keepPrevSnapshot = true
+					out.Decision = EdgeDecisionPendingReset
+				} else if t.isEdgeTransition(prev, snap) {
+					edge := t.createEdge(plan, prev, snap, pinSwitched)
+					newEdges = append(newEdges, edge)
+					if err := t.appendEdge(edge); err != nil {
+						edgeErrs = append(edgeErrs, plan.ID+": "+err.Error())
+					}
+					t.state.LastEdgeTimes[plan.ID] = snap.Timestamp
+					out.EdgeRecorded = true
+				}
 			}
 			// Every other reported window gets its own edge series, so burn
 			// in a non-headline pool (antigravity's weekly pools) is logged
@@ -499,7 +611,9 @@ func (t *Tracker) Tick(ctx context.Context) ([]*EdgeRecord, error) {
 			edgeErrs = append(edgeErrs, plan.ID+"/plan_era: "+err.Error())
 		}
 
-		t.state.LastSnapshots[plan.ID] = snap
+		if !keepPrevSnapshot {
+			t.state.LastSnapshots[plan.ID] = snap
+		}
 		return out
 	}
 
@@ -899,12 +1013,147 @@ func (t *Tracker) createWindowEdges(plan *Plan, prev, curr *QuotaSnapshot) []*Ed
 			continue
 		}
 		pw, ok := prevByKey[key]
+		seriesKey := plan.ID + "/" + key
+		if t.state != nil && t.state.PendingResets != nil {
+			if pr, hasPending := t.state.PendingResets[seriesKey]; hasPending && pr != nil && pr.PreResetSnapshot != nil && pr.CandidateSnapshot != nil {
+				preSnap := pr.PreResetSnapshot
+				candSnap := pr.CandidateSnapshot
+				currWinSnap := &QuotaSnapshot{
+					Plan:                plan.ID,
+					Timestamp:           curr.Timestamp,
+					UsedPercent:         w.UsedPercent,
+					WindowMinutes:       w.WindowMinutes,
+					ResetsAt:            w.ResetsAt,
+					Source:              curr.Source,
+					HeadlineWindowLabel: w.Label,
+				}
+				if isResetRollback(preSnap, candSnap, currWinSnap) {
+					_ = t.appendSentinel(&ContinuitySentinelEvent{
+						Plan:              NormalizePlanID(plan.ID),
+						Window:            key,
+						Kind:              SentinelKindUnreset,
+						PrePercent:        preSnap.UsedPercent,
+						TransientPercent:  candSnap.UsedPercent,
+						RecoveredPercent:  w.UsedPercent,
+						PreResetsAt:       preSnap.ResetsAt,
+						TransientResetsAt: candSnap.ResetsAt,
+						RecoveredResetsAt: w.ResetsAt,
+						FirstSeenAt:       pr.FirstSeenAt,
+						DetectedAt:        curr.Timestamp,
+						HysteresisSecs:    curr.Timestamp.Sub(pr.FirstSeenAt).Seconds(),
+						PollsObserved:     pr.ConfirmCount + 1,
+						Detail: fmt.Sprintf("phantom reset on %s %.0f%% -> %.0f%% reverted to %.0f%% after %.0fs",
+							key, preSnap.UsedPercent, candSnap.UsedPercent, w.UsedPercent, curr.Timestamp.Sub(pr.FirstSeenAt).Seconds()),
+					})
+					delete(t.state.PendingResets, seriesKey)
+					delta := w.UsedPercent - preSnap.UsedPercent
+					roll := resetsAtRebase(preSnap.ResetsAt, w.ResetsAt, curr.Timestamp.Sub(preSnap.Timestamp))
+					if delta != 0 || roll {
+						out = append(out, &EdgeRecord{
+							Plan:                plan.ID,
+							EdgeID:              fmt.Sprintf("edge-%s-%s-%d-%.0f-to-%.0f", plan.ID, key, curr.Timestamp.Unix(), preSnap.UsedPercent, w.UsedPercent),
+							FromPercent:         preSnap.UsedPercent,
+							ToPercent:           w.UsedPercent,
+							DeltaPercent:        delta,
+							IsReset:             delta < 0,
+							StartTime:           preSnap.Timestamp,
+							EndTime:             curr.Timestamp,
+							DurationSecs:        curr.Timestamp.Sub(preSnap.Timestamp).Seconds(),
+							WindowMinutes:       w.WindowMinutes,
+							ResetsAt:            w.ResetsAt,
+							Source:              curr.Source,
+							WindowRoll:          roll,
+							HeadlineWindowLabel: w.Label,
+							WindowSeries:        true,
+						})
+					}
+					continue
+				}
+				pr.ConfirmCount++
+				pr.LastSeenAt = curr.Timestamp
+				if t.isResetConfirmed(pr, curr.Timestamp) {
+					delta := candSnap.UsedPercent - preSnap.UsedPercent
+					roll := resetsAtRebase(preSnap.ResetsAt, candSnap.ResetsAt, candSnap.Timestamp.Sub(preSnap.Timestamp))
+					out = append(out, &EdgeRecord{
+						Plan:                plan.ID,
+						EdgeID:              fmt.Sprintf("edge-%s-%s-%d-%.0f-to-%.0f", plan.ID, key, candSnap.Timestamp.Unix(), preSnap.UsedPercent, candSnap.UsedPercent),
+						FromPercent:         preSnap.UsedPercent,
+						ToPercent:           candSnap.UsedPercent,
+						DeltaPercent:        delta,
+						IsReset:             delta < 0,
+						StartTime:           preSnap.Timestamp,
+						EndTime:             candSnap.Timestamp,
+						DurationSecs:        candSnap.Timestamp.Sub(preSnap.Timestamp).Seconds(),
+						WindowMinutes:       w.WindowMinutes,
+						ResetsAt:            candSnap.ResetsAt,
+						Source:              candSnap.Source,
+						WindowRoll:          roll,
+						HeadlineWindowLabel: w.Label,
+						WindowSeries:        true,
+					})
+					delete(t.state.PendingResets, seriesKey)
+					if w.UsedPercent != candSnap.UsedPercent {
+						bDelta := w.UsedPercent - candSnap.UsedPercent
+						bRoll := resetsAtRebase(candSnap.ResetsAt, w.ResetsAt, curr.Timestamp.Sub(candSnap.Timestamp))
+						out = append(out, &EdgeRecord{
+							Plan:                plan.ID,
+							EdgeID:              fmt.Sprintf("edge-%s-%s-%d-%.0f-to-%.0f", plan.ID, key, curr.Timestamp.Unix(), candSnap.UsedPercent, w.UsedPercent),
+							FromPercent:         candSnap.UsedPercent,
+							ToPercent:           w.UsedPercent,
+							DeltaPercent:        bDelta,
+							IsReset:             bDelta < 0,
+							StartTime:           candSnap.Timestamp,
+							EndTime:             curr.Timestamp,
+							DurationSecs:        curr.Timestamp.Sub(candSnap.Timestamp).Seconds(),
+							WindowMinutes:       w.WindowMinutes,
+							ResetsAt:            w.ResetsAt,
+							Source:              curr.Source,
+							WindowRoll:          bRoll,
+							HeadlineWindowLabel: w.Label,
+							WindowSeries:        true,
+						})
+					}
+				}
+				continue
+			}
+		}
 		if !ok {
 			continue
 		}
 		delta := w.UsedPercent - pw.UsedPercent
 		roll := resetsAtRebase(pw.ResetsAt, w.ResetsAt, curr.Timestamp.Sub(prev.Timestamp))
 		if delta == 0 && !roll {
+			continue
+		}
+		if delta < 0 && t.hysteresisEnabled() && t.state != nil {
+			if t.state.PendingResets == nil {
+				t.state.PendingResets = make(map[string]*PendingResetState)
+			}
+			t.state.PendingResets[seriesKey] = &PendingResetState{
+				Plan:      plan.ID,
+				WindowKey: key,
+				PreResetSnapshot: &QuotaSnapshot{
+					Plan:                plan.ID,
+					Timestamp:           prev.Timestamp,
+					UsedPercent:         pw.UsedPercent,
+					WindowMinutes:       pw.WindowMinutes,
+					ResetsAt:            pw.ResetsAt,
+					Source:              prev.Source,
+					HeadlineWindowLabel: pw.Label,
+				},
+				CandidateSnapshot: &QuotaSnapshot{
+					Plan:                plan.ID,
+					Timestamp:           curr.Timestamp,
+					UsedPercent:         w.UsedPercent,
+					WindowMinutes:       w.WindowMinutes,
+					ResetsAt:            w.ResetsAt,
+					Source:              curr.Source,
+					HeadlineWindowLabel: w.Label,
+				},
+				FirstSeenAt:  curr.Timestamp,
+				LastSeenAt:   curr.Timestamp,
+				ConfirmCount: 1,
+			}
 			continue
 		}
 		out = append(out, &EdgeRecord{
@@ -1250,6 +1499,81 @@ func (t *Tracker) EdgesLogPath() string {
 	return t.edgesLog
 }
 
+// SentinelsLogPath returns the path to the continuity sentinels JSONL log file.
+func (t *Tracker) SentinelsLogPath() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.sentinelsLog
+}
+
+// SetResetHysteresis configures the confirmation hysteresis thresholds used
+// before committing a permanent reset edge. Zero or 1 polls with zero window
+// disables hysteresis.
+func (t *Tracker) SetResetHysteresis(minPolls int, minWindow time.Duration) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.resetConfirmPolls = minPolls
+	t.resetConfirmWindow = minWindow
+}
+
+func (t *Tracker) hysteresisEnabled() bool {
+	return t.resetConfirmPolls > 1 || t.resetConfirmWindow > 0
+}
+
+func (t *Tracker) isResetConfirmed(pr *PendingResetState, now time.Time) bool {
+	if pr == nil {
+		return false
+	}
+	polls := t.resetConfirmPolls
+	if polls <= 0 {
+		polls = 1
+	}
+	return pr.ConfirmCount >= polls && now.Sub(pr.FirstSeenAt) >= t.resetConfirmWindow
+}
+
+func (t *Tracker) appendSentinel(ev *ContinuitySentinelEvent) error {
+	if ev == nil || t.sentinelsLog == "" {
+		return nil
+	}
+	data, err := json.Marshal(ev)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(t.sentinelsLog, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.Write(append(data, '\n'))
+	return err
+}
+
+// ReadSentinels reads recorded continuity sentinel events, optionally filtered
+// by canonical plan ID and capped by limit (<=0 returns all).
+func (t *Tracker) ReadSentinels(limit int, planFilter string) ([]*ContinuitySentinelEvent, error) {
+	t.mu.Lock()
+	path := t.sentinelsLog
+	t.mu.Unlock()
+	events, err := ReadContinuitySentinelsFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if planFilter != "" {
+		want := NormalizePlanID(planFilter)
+		filtered := make([]*ContinuitySentinelEvent, 0, len(events))
+		for _, ev := range events {
+			if NormalizePlanID(ev.Plan) == want {
+				filtered = append(filtered, ev)
+			}
+		}
+		events = filtered
+	}
+	if limit > 0 && len(events) > limit {
+		events = events[len(events)-limit:]
+	}
+	return events, nil
+}
+
 // Registry returns the tracker's configured plan registry.
 func (t *Tracker) Registry() *Registry {
 	return t.registry
@@ -1276,6 +1600,15 @@ func (t *Tracker) SessionIndex() *SessionCache {
 func unmarshalTrackerState(data []byte, state *TrackerState) error {
 	if err := json.Unmarshal(data, state); err != nil {
 		return err
+	}
+	if state.LastSnapshots == nil {
+		state.LastSnapshots = make(map[string]*QuotaSnapshot)
+	}
+	if state.LastEdgeTimes == nil {
+		state.LastEdgeTimes = make(map[string]time.Time)
+	}
+	if state.PendingResets == nil {
+		state.PendingResets = make(map[string]*PendingResetState)
 	}
 	for plan, snap := range state.LastSnapshots {
 		if !IsQuotaReading(snap) {

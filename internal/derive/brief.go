@@ -103,14 +103,28 @@ func Brief(res local.Result, f Filter, card *pricing.Card, subs []pricing.Subscr
 }
 
 // BriefInputs carries what local.Result does not hold. The caller maps the
-// generations log and the tag store into these typed values, so this package
-// never reads a file or a store.
+// generations log, tag store, and quota continuity sentinels into these typed
+// values, so this package never reads a file or a store.
 type BriefInputs struct {
 	Generations     []GenerationDay
 	Tags            []TagRef
 	TagSlugs        []string // the requested tag scope, for labels and links
 	GenerationsPath string   // set when the caller resolved a log path
 	TagStoreError   string   // non-empty reason code when the store was unreadable
+	QuotaSentinels  []QuotaSentinelRef
+}
+
+// QuotaSentinelRef is one unreset/oscillation sentinel event mapped from
+// quota_sentinels.jsonl by the caller.
+type QuotaSentinelRef struct {
+	Plan             string
+	Window           string
+	Kind             string
+	PrePercent       float64
+	TransientPercent float64
+	RecoveredPercent float64
+	DetectedAt       time.Time
+	HysteresisSecs   float64
 }
 
 // GenerationDay is one generations-log record at its day precision.
@@ -147,6 +161,7 @@ const (
 	EventCostAnomaly           = "cost_anomaly"
 	EventCacheDrop             = "cache_drop"
 	EventQueueStall            = "queue_stall"
+	EventQuotaOscillation      = "quota_oscillation"
 	EventNewProviderFirst      = "new_provider_first_seen"
 	EventMultiProvider         = "multi_provider_session"
 	EventTagCreated            = "tag_created"
@@ -163,6 +178,7 @@ const (
 	SourceTimingObservations     = "timing_observations"
 	SourceObservationsSchedule   = "observations_schedule"
 	SourceTagStore               = "tag_store"
+	SourceQuotaSentinels         = "quota_sentinels"
 )
 
 // Omission reasons name why a taxonomy type could not be computed.
@@ -294,6 +310,8 @@ type BriefEvent struct {
 	PeakSharePct      *float64 `json:"peak_share_pct,omitempty"`
 	Provider          string   `json:"provider,omitempty"`
 	Model             string   `json:"model,omitempty"`
+	Plan              string   `json:"plan,omitempty"`
+	Window            string   `json:"window,omitempty"`
 	SessionKey        string   `json:"session_key,omitempty"`
 	Tag               string   `json:"tag,omitempty"`
 	Classification    string   `json:"classification,omitempty"`

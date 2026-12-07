@@ -96,6 +96,7 @@ func buildDoctorReport(fix bool) DoctorReport {
 	results = append(results, checkTelemetryLogs(durableDir))
 	results = append(results, checkEdgeLogs(durableDir))
 	results = append(results, checkEdgesContinuity(durableDir))
+	results = append(results, checkQuotaContinuitySentinels(durableDir))
 	results = append(results, checkFabricatedResets(durableDir))
 	results = append(results, checkSessionProcessingCache(durableDir))
 	results = append(results, checkSessionRoots(durableDir))
@@ -132,12 +133,109 @@ func buildDoctorReport(fix bool) DoctorReport {
 	}
 }
 
+type QuotaContinuityReport struct {
+	DoctorReport
+	PendingResets int                              `json:"pending_resets"`
+	Sentinels     []*quota.ContinuitySentinelEvent `json:"sentinels"`
+}
+
+func buildQuotaContinuityReport(durableDir string) QuotaContinuityReport {
+	results := []DoctorCheckResult{
+		checkEdgesContinuity(durableDir),
+		checkFabricatedResets(durableDir),
+		checkQuotaContinuitySentinels(durableDir),
+	}
+	passed, warned, failed := 0, 0, 0
+	for _, r := range results {
+		switch r.RawCode {
+		case StatusPass:
+			passed++
+		case StatusWarn:
+			warned++
+		case StatusFail:
+			failed++
+		}
+	}
+	sentinels, _ := quota.ReadContinuitySentinels(durableDir)
+	if sentinels == nil {
+		sentinels = []*quota.ContinuitySentinelEvent{}
+	}
+	pending := 0
+	if state, err := quota.LoadTrackerState(durableDir); err == nil && state != nil {
+		pending = len(state.PendingResets)
+	}
+	return QuotaContinuityReport{
+		DoctorReport: DoctorReport{
+			Timestamp: time.Now().UTC().Format(time.RFC3339),
+			Summary:   fmt.Sprintf("%d passed, %d warnings, %d failed", passed, warned, failed),
+			Passed:    passed,
+			Warnings:  warned,
+			Failed:    failed,
+			Checks:    results,
+		},
+		PendingResets: pending,
+		Sentinels:     sentinels,
+	}
+}
+
+func runDoctorQuotaContinuity(args []string, out, diag io.Writer, defaultJSON bool) int {
+	fs := flag.NewFlagSet("doctor quota-continuity", flag.ContinueOnError)
+	fs.SetOutput(diag)
+	jsonFlag := fs.Bool("json", defaultJSON, "output JSON report")
+	durableDirFlag := fs.String("durable-dir", "", "override quota durable directory")
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+
+	durableDir := *durableDirFlag
+	if durableDir == "" {
+		durableDir = quota.DefaultDurableDir()
+	}
+
+	rep := buildQuotaContinuityReport(durableDir)
+	if *jsonFlag {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(rep)
+		if rep.Failed > 0 {
+			return 1
+		}
+		return 0
+	}
+
+	fmt.Fprintln(out, "tokenbadger doctor quota-continuity — continuity & unreset sentinel check")
+	fmt.Fprintln(out, "========================================================================")
+	fmt.Fprintf(out, "Checked at %s\n\n", rep.Timestamp)
+	for _, r := range rep.Checks {
+		fmt.Fprintf(out, "  %s %-32s : %s\n", r.RawCode.Icon(), r.Name, r.Details)
+		if r.Remedy != "" && r.RawCode != StatusPass {
+			fmt.Fprintf(out, "     ↳ Remedy: %s\n", r.Remedy)
+		}
+	}
+	if rep.PendingResets > 0 {
+		fmt.Fprintf(out, "\n  Pending unconfirmed resets: %d\n", rep.PendingResets)
+	}
+	fmt.Fprintf(out, "\n------------------------------------------------------------------------\n")
+	fmt.Fprintf(out, "Result: %d passed, %d warnings, %d failed\n", rep.Passed, rep.Warnings, rep.Failed)
+	if rep.Failed > 0 {
+		return 1
+	}
+	return 0
+}
+
 func runDoctor(args []string, out, diag io.Writer) int {
+	if len(args) > 0 && args[0] == "quota-continuity" {
+		return runDoctorQuotaContinuity(args[1:], out, diag, false)
+	}
+
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	jsonFlag := fs.Bool("json", false, "output JSON report")
 	fixFlag := fs.Bool("fix", false, "attempt automatic directory and staging fixes")
 	if err := fs.Parse(args); err != nil {
 		return 1
+	}
+	if fs.NArg() > 0 && fs.Arg(0) == "quota-continuity" {
+		return runDoctorQuotaContinuity(fs.Args()[1:], out, diag, *jsonFlag)
 	}
 
 	rep := buildDoctorReport(*fixFlag)
@@ -609,6 +707,55 @@ func checkEdgesContinuity(durableDir string) DoctorCheckResult {
 		Status:   StatusPass.String(),
 		Details:  fmt.Sprintf("%d edges replayed, %d non-burn-marked OK (gap recovery / window roll / window switch), no unmarked jumps >2%%", len(edges), okMarked),
 		RawCode:  StatusPass,
+	}
+}
+
+// checkQuotaContinuitySentinels inspects quota_sentinels.jsonl for upstream
+// unreset/oscillation events caught by confirmation hysteresis and surfaces
+// any pending unconfirmed resets in quota_state.json.
+func checkQuotaContinuitySentinels(durableDir string) DoctorCheckResult {
+	const name = "Quota Continuity Sentinels"
+	path := filepath.Join(durableDir, quota.ContinuitySentinelsFilename)
+	events, err := quota.ReadContinuitySentinelsFile(path)
+	if err != nil {
+		return DoctorCheckResult{
+			Category: "Storage & Logs",
+			Name:     name,
+			Status:   StatusWarn.String(),
+			Details:  fmt.Sprintf("unable to read %s: %v", quota.ContinuitySentinelsFilename, err),
+			Remedy:   "Check file permissions and JSONL integrity on the durable directory",
+			RawCode:  StatusWarn,
+		}
+	}
+
+	pending := 0
+	if state, err := quota.LoadTrackerState(durableDir); err == nil && state != nil {
+		pending = len(state.PendingResets)
+	}
+
+	if len(events) == 0 {
+		detail := "0 unreset/oscillation sentinel events recorded; confirmation hysteresis active"
+		if pending > 0 {
+			detail = fmt.Sprintf("0 unreset/oscillation sentinel events; %d reset(s) pending hysteresis confirmation", pending)
+		}
+		return DoctorCheckResult{
+			Category: "Storage & Logs",
+			Name:     name,
+			Status:   StatusPass.String(),
+			Details:  detail,
+			RawCode:  StatusPass,
+		}
+	}
+
+	latest := events[len(events)-1]
+	return DoctorCheckResult{
+		Category: "Storage & Logs",
+		Name:     name,
+		Status:   StatusWarn.String(),
+		Details: fmt.Sprintf("%d unreset/oscillation sentinel event(s) caught by confirmation hysteresis (latest: %s %.0f%%->%.0f%%->%.0f%% at %s)",
+			len(events), latest.Plan, latest.PrePercent, latest.TransientPercent, latest.RecoveredPercent, latest.DetectedAt.UTC().Format(time.RFC3339)),
+		Remedy:  "Upstream quota source reported a transient 0% or early reset that reverted inside the hysteresis window; permanent reset edges were blocked",
+		RawCode: StatusWarn,
 	}
 }
 
