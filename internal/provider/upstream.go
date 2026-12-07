@@ -1,4 +1,6 @@
-// Upstream provider analytics (design docs/design/performance-analytics.md §4D/§4E-upstream).
+// Architecture and invariants: docs/reference/performance-analytics.md
+//
+// Upstream provider analytics.
 //
 // Timing rows come from the OpenRouter analytics API (management key only,
 // never printed or stored). Switching and matrix views are pure functions so

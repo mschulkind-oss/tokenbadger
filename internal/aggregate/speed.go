@@ -1,3 +1,5 @@
+// Architecture and invariants: docs/reference/performance-analytics.md
+//
 // Speed analytics core (P1): pure functions over local.Result plus a
 // SpeedFilter. No network, no disk. The CLI projects from here so parity
 // holds by construction (design D3/P6). Grains (sdk / tokstats /
@@ -38,7 +40,8 @@ const (
 	SpeedGrainAll      = "all"
 )
 
-// SpeedContextBins are the printed context-bin constants (design OQ-P2).
+// SpeedContextBins are the printed context-bin constants
+// (docs/reference/performance-analytics.md#why-its-this-way, OQ-P2).
 // No other bin scheme is used in speed analysis.
 var SpeedContextBins = []string{"<10k", "10-50k", "50-100k", "100-200k", "200k+"}
 

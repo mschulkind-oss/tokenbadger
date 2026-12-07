@@ -373,7 +373,7 @@ the providers panel for `?view=providers`), and the same core is served at
 `GET /api/v1/performance/{speed,context,ttft,providers,matrix}`. Per-grain
 detail is `tokenbadger performance`, and the retained endpoint contract is
 [the internal CLI reference](docs/reference/internal-cli.md). See the
-[performance design](docs/design/performance-analytics.md) for the contract.
+[performance analytics reference](docs/reference/performance-analytics.md) for the contract.
 
 ## The measured problem
 

@@ -1,4 +1,6 @@
-// Performance web API (P3, design D-P5/D-P6 §6).
+// Architecture and invariants: docs/reference/performance-analytics.md
+//
+// Performance web API (D-P5/D-P6).
 //
 // GET /api/v1/performance/{speed,context,ttft,providers,matrix} answers
 // the five performance analyses over the SAME aggregate core the

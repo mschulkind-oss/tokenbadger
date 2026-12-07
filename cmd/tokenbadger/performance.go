@@ -1,3 +1,4 @@
+// Architecture and invariants: docs/reference/performance-analytics.md
 package main
 
 import (
