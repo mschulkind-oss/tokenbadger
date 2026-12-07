@@ -41,7 +41,7 @@ instant carries the field, for any plan.
 | (no plan; pre-2026-10-13 `probe_usage` schema) | 2,883 | 0 |
 
 `windows[]` is an `omitempty` emission for plans whose probe report carries a
-metrics array, written by [`Tracker.appendTelemetry`](../../internal/quota/tracker.go#L1080)
+metrics array, written by [`Tracker.appendTelemetry`](../../internal/quota/tracker.go#L1273)
 from the [`QuotaSnapshot`](../../internal/quota/probe.go#L54). Its absence
 for openai-codex, anthropic-claude, and deepseek is a producer property, not
 a parser gap: their reports have no per-window metrics, so there is nothing
@@ -121,7 +121,7 @@ and metamuse-coder, but not for Gemini 10080.
 
 Of 3,848 edges, **575 carry `window_minutes`** and **1,793 carry
 `headline_window_label`**, written by
-[`Tracker.appendEdge`](../../internal/quota/tracker.go#L1097).
+[`Tracker.appendEdge`](../../internal/quota/tracker.go#L1290).
 
 | edge window attribution | count |
 | :--- | ---: |

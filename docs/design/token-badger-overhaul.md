@@ -151,7 +151,7 @@ Inline definitions at point of use (term + one-line meaning, defined where used 
 
    _Leaning:_ Count-based with cursor resume — simplest to reason about.
 
-   **Answer (2026-10-14):** **A — count-based.** `maxEdgesPerMessage = 100` caps `new_edges` per message with `truncated:true` + `resume_edge_id` (`cmd/tokenbadger/websocket.go:315-320,496-500`); the client resumes via `request_snapshot` (`cmd/tokenbadger/websocket.go:1407,1441`).
+   **Answer (2026-10-14):** **A — count-based.** `maxEdgesPerMessage = 100` caps `new_edges` per message with `truncated:true` + `resume_edge_id` (`cmd/tokenbadger/websocket.go:315-320,496-500`); the client resumes via `request_snapshot` (`cmd/tokenbadger/websocket.go:1319,1353`).
 
 3. 💬 **OQ-3: What is the indexer benchmark corpus and where do its numbers live?**
 

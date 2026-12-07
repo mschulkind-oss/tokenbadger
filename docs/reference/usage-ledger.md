@@ -7,7 +7,7 @@ verified_commit: f768607
 covers:
   - internal/local/local.go
   - internal/local/antigravity.go
-  - internal/report/report.go
+  - internal/derive/report.go
   - internal/reconcile/reconcile.go
   - internal/ledger/store.go
   - internal/ledger/reprice.go
@@ -23,14 +23,14 @@ vantage:
 
 # Usage ledger — event contract, per-field fidelity, reconciliation, and multi-machine portability
 
-**Status:** Verified 2026-12-07 against `f768607`. Covers the shared post-hoc usage-ledger contract implemented across the read-only offline collector (`internal/local/`, `internal/report/`), the persistent single-writer SQLite usage ledger (`internal/ledger/`), the general bucketed provider reconciler (`internal/reconcile/`), and the `tokenbadger collect`/`report`/`ledger` CLI surfaces.
+**Status:** Verified 2026-12-07 against `f768607`. Covers the shared post-hoc usage-ledger contract implemented across the read-only offline collector (`internal/local/`, `internal/derive/`), the persistent single-writer SQLite usage ledger (`internal/ledger/`), the general bucketed provider reconciler (`internal/reconcile/`), and the `tokenbadger collect`/`report`/`ledger` CLI surfaces.
 
 Every usage event carries a value *and* a fidelity for each token field, because local agent transcripts and bridges write missing counts and genuine zeros identically. The ledger's defining invariant is that it never silently turns an unknown into a zero — in an event, in a price lookup, in a reconciliation bucket, or in an aggregate.
 
 | Component | Lives in | Key symbols |
 | :--- | :--- | :--- |
 | Multi-store offline adapters (Claude, Codex, pi, Copilot, Antigravity, OpenCode, Muse) | `internal/local` | `Collect`, `Observation`, `Field`, `Antigravity` |
-| Schema-3 report & coverage aggregation | `internal/report` | `Build`, `Report`, `Summary`, `Field`, `Finding`, `CaptureReadiness` |
+| Schema-3 report & coverage aggregation | `internal/derive` | `Build`, `Report`, `Summary`, `Field`, `Finding`, `CaptureReadiness` |
 | Bucketed `(provider, UTC day, model)` reconciliation engine | `internal/reconcile` | `Reconcile`, `ReasonClass`, `ObservedBucket`, `BilledBucket`, `ProviderStatus`, `Finding`, `DefaultThreshold` |
 | Persistent SQLite ledger, append-only price history & findings | `internal/ledger` | `Store`, `SchemaVersion`, `Reprice`, `fact_price_history`, `reconciliation_findings` |
 | Portable multi-machine bundle export & idempotent merge | `internal/ledger` | `BundleVersion`, `Export`, `MergeBundle`, `BundleHeader`, `BundleFact` |
@@ -138,7 +138,7 @@ A bucket is **matched** when both sides are non-null and both `|drift_ratio|` an
 | `no_provider_api` | Provider exposes no post-hoc usage API (such as Kilo, z.ai, Cerebras). Persisted idempotently **once per provider** via unique index `reconciliation_findings_no_api`, not duplicated per run. |
 | `provider_unreachable` | Callable provider API failed or could not be reached on this run. |
 
-Findings persist in `ledger.sqlite`'s `reconciliation_findings` table (`internal/ledger/reconcile.go`) and are exposed through both `tokenbadger report` (`internal/report/report.go`) and `tokenbadger ledger reconcile` (`internal/activitycli/ledger.go`), alongside the offline Bedrock CUR2 backtest (`engines/bedrock-spend/`) and OpenRouter generation join.
+Findings persist in `ledger.sqlite`'s `reconciliation_findings` table (`internal/ledger/reconcile.go`) and are exposed through both `tokenbadger report` (`internal/derive/report.go`) and `tokenbadger ledger reconcile` (`internal/activitycli/ledger.go`), alongside the offline Bedrock CUR2 backtest (`engines/bedrock-spend/`) and OpenRouter generation join.
 
 ---
 
@@ -190,7 +190,7 @@ Verified at `f768607`.
 | Value | Setting | Defined in |
 | :--- | :--- | :--- |
 | SQLite ledger schema version | `8` (`PRAGMA user_version`) | `internal/ledger/store.go` (`SchemaVersion`) |
-| Offline report JSON schema version | `3` | `internal/report/report.go` (`Report.SchemaVersion`) |
+| Offline report JSON schema version | `3` | `internal/derive/report.go` (`Report.SchemaVersion`) |
 | Portable export/merge bundle version | `1` | `internal/ledger/export.go` (`BundleVersion`) |
 | Default reconciliation drift threshold | `0.02` (2% on both cost and token drift) | `internal/reconcile/reconcile.go` (`DefaultThreshold`) |
 | SQLite writer busy timeout & journal mode | `30000` ms, `WAL`, `txlock=immediate` | `internal/ledger/open.go` (`writerQuery`) |

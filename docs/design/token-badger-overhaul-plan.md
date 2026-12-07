@@ -3,6 +3,7 @@ title: "The Token Badger overhaul in build order"
 date: 2026-10-14
 status: accepted
 stage: SHIPPED
+planning-actions: none
 next: "Landed — the aggregation core ships as internal/aggregate, cmd/tokenbadger/breakdown.go and cmd/tokenbadger/insights.go"
 depends-on: [token-badger-overhaul.md#OQ-1]
 ---
@@ -39,7 +40,7 @@ OQ-1 (core placement) touches S2's paths only: default is a new package; if rule
 
 ## Reuse
 
-- `report.Summarize` (`internal/report/report.go:383`) + `SummarizeSDK` (`:437`) — the core builds on these types, not beside them; mirror their `Field{value,units,unavailable}` shape for missing data.
+- `Summarize` + `SummarizeSDK` (formerly `internal/report/report.go`, now `internal/derive/report.go`) — the core builds on these types, not beside them; mirror their `Field{value,units,unavailable}` shape for missing data.
 - `Collection.ElapsedMS` (`cmd/tokenbadger/collect.go:91`, `internal/local/cache.go` `Collection`) — S1's live benchmark reads this; no new timing plumbing.
 - `DeltaHub` poll/projection skeleton (`cmd/tokenbadger/websocket.go`) — S4 keeps the global-compute tick, adds per-client projection after it.
 - `fetch`/`render` split per tab (`cmd/tokenbadger/web/static/app.js`: `fetchQuota`/`renderQuota`, `fetchEdges`/`renderEdges`, … orchestrated by `fetchAll`) + WS delta patch pattern (`connectWebSocket`) — S3 mirrors for Explore views.
@@ -58,7 +59,14 @@ OQ-1 (core placement) touches S2's paths only: default is a new package; if rule
 
 ## Tasks
 
-**S1 — Indexer perf (independent).**
+### Task s1: Indexer perf (independent)
+
+- **After:** none
+- **Seat:** build
+- **Waits on questions:** none
+- **Criteria:**
+  - **c1:** `local.Scan` uses a file-level worker pool with sorted paths and ordered merge into dedup state; `project()` is fused into `consume()` with a 256 KB session read buffer; workflow hash chains stay serial and the allowlist stays byte-identical.
+
 - **Settled (D5, do not re-open):** file-level worker pool, sorted paths, ordered merge into dedup state; `project()` fused into `consume()` (one unmarshal); 256 KB session read buffer; workflow hash chains stay serial; allowlist byte-identical; before/after benchmarks (collector benchmark + live `ElapsedMS` warm and cold).
 - **Preconditions:** `go test ./internal/local/` green at stamp commit; dirty files listed above reconciled.
 - **Tests first:** determinism test (fixed fixture, 1 worker vs N workers, byte-identical aggregates + `Duplicates`/`Conflicts`); privacy test (cache bytes contain no transcript field outside allowlist); `BenchmarkCollectorScan` on a fixed fixture. Red command: `go test -run 'TestDeterministic|TestPrivacyAllowlist' ./internal/local/` then `go test -bench BenchmarkCollectorScan -benchtime 1x ./internal/local/`.
@@ -68,7 +76,14 @@ OQ-1 (core placement) touches S2's paths only: default is a new package; if rule
 - **Commit:** `perf(local): file worker pool with deterministic merge` (+ warm/cold elapsed before→after in body).
 - **Report:** red runs, green gates, worker counts tried, before/after table.
 
-**S2 — Shared core + CLI (after S1 for timing calm, files-disjoint so parallel-safe).**
+### Task s2: Shared core + CLI (after S1 for timing calm, files-disjoint so parallel-safe)
+
+- **After:** s1
+- **Seat:** build
+- **Waits on questions:** none
+- **Criteria:**
+  - **c1:** One shared aggregation core computes buckets/breakdowns/insights from `Result` + filter, backing `breakdown`/`insights` CLI commands and `session-cache query --json` with `--help` and usage errors on every touched subcommand.
+
 - **Settled (D3+D8, do not re-open):** one core computing buckets/breakdowns/insights from `Result` + filter; `breakdown`/`insights` flags (`--group-by`, `--granularity`, `--since/--as-of`, `--repo/--model/--provider`, `--format json|text`); `session-cache query --json`; every touched subcommand prints real usage on flag error and answers `--help`; `stats` implemented or removed from usage text.
 - **Preconditions:** S1 landed (aggregates unchanged); `report.Summarize` signatures as at stamp.
 - **Tests first:** parity test — fixed `Result` fixture, core output ≡ `breakdown --format json` output ≡ Explore API JSON (exact bytes modulo key order); CLI tests for `--help`, bad-flag usage text, `--format text|json`, empty-result state. Red: `go test -run 'TestParity|TestBreakdownCLI' ./internal/aggregate/ ./cmd/tokenbadger/`.
@@ -78,7 +93,14 @@ OQ-1 (core placement) touches S2's paths only: default is a new package; if rule
 - **Commit:** `feat(tokenbadger): shared aggregation core with breakdown/insights CLI`.
 - **Report:** red/green runs, OQ-1 placement used, parity-test output, `stats` fate.
 
-**S3 — Web Explore + router (after S2; consumes the core).**
+### Task s3: Web Explore + router (after S2; consumes the core)
+
+- **After:** s2
+- **Seat:** build
+- **Waits on questions:** none
+- **Criteria:**
+  - **c1:** Hash routes `#/explore?...` render W1→W2→W3 with breadcrumbs, exact repo match + disambiguation, inline definitions, and persistent coverage indicator.
+
 - **Settled (D2+D4+D9, do not re-open):** hash routes `#/explore?...` for W1→W2→W3 (§5 table); breadcrumbs every level; every refinable row/number a link; existing drilldowns fold into the chain (no modal dead ends); exact repo match + disambiguation; inline definitions; persistent coverage indicator; empty states naming the fix command.
 - **Preconditions:** S2 API stable; dirty `web.go`/static files reconciled with whoever owns them.
 - **Tests first:** `web_test.go` — Explore API golden JSON on fixture (≡ CLI JSON from S2 parity fixture); router test (hash ↔ state round-trip incl. back-button sequence); extend with handler tests for exact-match/disambiguation. Red: `go test -run 'TestExplore|TestHashRouter' ./cmd/tokenbadger/` (+ JS harness if the repo gains one — none exists at stamp; state that).
@@ -88,7 +110,14 @@ OQ-1 (core placement) touches S2's paths only: default is a new package; if rule
 - **Commit:** `feat(web): Explore drilldown with hash routing on shared core`.
 - **Report:** red/green, manual checklist results, any handler whose golden JSON differs from CLI and why.
 
-**S4 — WS subscriptions (after S2; parallel-safe with S3, disjoint hunks).**
+### Task s4: WS subscriptions (after S2; parallel-safe with S3, disjoint hunks)
+
+- **After:** s2
+- **Seat:** build
+- **Waits on questions:** none
+- **Criteria:**
+  - **c1:** WebSocket `subscribe` envelope performs global-compute → per-client projection with bounded queues, coalescing, and identity-based edge cursors.
+
 - **Settled (D6, do not re-open):** `subscribe` envelope (plans/repos/sections); global-compute → per-client projection; section snapshots; per-client seq; bounded queue + write deadline + coalescing (`coalesced:true`); identity-based edge cursor surviving truncation; stdlib-only.
 - **Preconditions:** `websocket_test.go` green at stamp; S2 filter struct reusable for subscription filters.
 - **Tests first:** subscription filtering (client A subscribes repo X, repo Y delta doesn't wake it); unsubscribed-field omission (`ByRole` absent unless asked); slow-client coalescing (queue full → latest totals + flag, hub tick unblocked); resume (gap → section resync, no silent loss); protocol-compat (no-subscribe client gets today's behavior). Red: `go test -run 'TestSubscribe|TestProjection|TestBackpressure|TestResume' ./cmd/tokenbadger/`.
@@ -98,7 +127,14 @@ OQ-1 (core placement) touches S2's paths only: default is a new package; if rule
 - **Commit:** `feat(ws): per-client subscriptions with bounded queues`.
 - **Report:** red/green, OQ-2 bound chosen with measured justification, soak observation.
 
-**S5 — Insights + polish (after S2 core, S3/S4 for surfacing; lands last).**
+### Task s5: Insights + polish (after S2 core, S3/S4 for surfacing; lands last)
+
+- **After:** s2, s3, s4
+- **Seat:** build
+- **Waits on questions:** none
+- **Criteria:**
+  - **c1:** Five caveated insights (drivers, cache efficiency, mix shift, anomaly days, expensive sessions) are computed in the core and surfaced in W4 and `insights` CLI.
+
 - **Settled (D7+D9, do not re-open):** five insights (drivers, cache efficiency, mix shift, anomaly days, expensive sessions) from the core, shown in W4 + `insights`, each with cohort/coverage/era-split caveats inline; Era 2 default filter for OpenRouter stability claims; empty states with capture steps; `docs/qa` numbers for S1 live timings if OQ-3 rules C.
 - **Preconditions:** S2–S4 landed; era-split helper available (see `docs/reference/provider-routing-eras.md`).
 - **Tests first:** insight unit tests on fixture (drivers rank order, cache-write waste arithmetic, anomaly flag vs trailing median, era-split exclusion of Era 1 samples); golden `insights --format json` output. Red: `go test -run 'TestInsights' ./internal/aggregate/ ./cmd/tokenbadger/`.

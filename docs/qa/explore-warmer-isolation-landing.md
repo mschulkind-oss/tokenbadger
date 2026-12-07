@@ -60,9 +60,8 @@ could therefore be repointed by a later owner and reach a running warmer.
 - **Delay and TTL are per cache.** `exploreSnapshotCache` carries its own
   `initialDelay` and `ttl` fields (`cmd/tokenbadger/explore.go:87` and
   `cmd/tokenbadger/explore.go:88`), copied from the package variables once, in
-  the constructor (`cmd/tokenbadger/explore.go:363`,
-  `cmd/tokenbadger/explore.go:364`). The warmer reads `initialDelay :=
-  c.initialDelay` before the goroutine starts (`cmd/tokenbadger/explore.go:138`);
+  the constructor (`cmd/tokenbadger/explore.go`, `newExploreSnapshotCache`). The warmer reads `initialDelay :=
+  c.initialDelay` before the goroutine starts (`cmd/tokenbadger/explore.go`);
   the staleness check reads `c.ttl` under `c.mu`
   (`cmd/tokenbadger/explore.go:234`). `web.go` passes the cache's own `ttl` as
   the refresh interval (`cmd/tokenbadger/web.go:827`), not a second read of the
@@ -73,7 +72,7 @@ could therefore be repointed by a later owner and reach a running warmer.
   `cmd/tokenbadger/explore.go:169` never dereferences the package-level
   scanner.
 - **`scanEvidence` is request-path only.** Its doc says so explicitly and the
-  warmer does not call it (`cmd/tokenbadger/explore.go:212`).
+  warmer does not call it (`cmd/tokenbadger/explore.go`).
 - **`newExploreSnapshotCache` is the only supported constructor**, documented
   at `cmd/tokenbadger/explore.go:61`: a struct literal is *not* "inherit the
   package defaults" — zero `initialDelay` scans immediately and zero `ttl`
@@ -91,10 +90,10 @@ closed in `e6ce46b`:
 
 | # | Finding | Fix |
 | :--- | :--- | :--- |
-| 1 | The `exploreScan` residual was closed only by convention: the warmer still resolved a nil `c.scan` to the package global through `refresh()`, so a future warmer-starting test on a bare cache would reopen the leak. | The scanner is captured before the goroutine (`cmd/tokenbadger/explore.go:150`); `refresh()` calls the captured `scan`, and `scanEvidence` is documented as request-path only (`cmd/tokenbadger/explore.go:212`). New test `TestBackgroundRefreshCapturesScanAtStart` (`cmd/tokenbadger/explore_test.go:947`) repoints the global mid-run and asserts the warmer keeps its captured scanner. |
-| 2 | Two snapshot tests still pinned `exploreSnapshotTTL`, but `getWithTime` no longer read the global, so the pin was inert and the freshness claim rested on an unconsumed wake channel — a stale snapshot would have passed. | Both tests pin `ttl` on a cache the test owns, give it a wake channel, and assert no nudge: `TestExploreSnapshotSharesOneScan` (`cmd/tokenbadger/explore_test.go:63`) and `TestExploreBreakdownThenByCostedCacheEndToEnd` (`cmd/tokenbadger/explore_test.go:335`). With a tiny ttl both now fail. |
-| 3 | Zero-value semantics had silently changed from "120s" to "always stale", so a future non-constructor construction site would rescan continuously. | The constructor-only contract is documented at `cmd/tokenbadger/explore.go:61` and at the constructor itself (`cmd/tokenbadger/explore.go:415`): zero means scan-now and instantly-stale, explicitly not inherit-defaults. No runtime default was added, because a silent default would diverge from the captured value. |
-| 4 | The new isolation test hardcoded an expected count of 4 observations, so fixture drift would report as a staleness failure. | The expectation is derived from the fixture: `want := len(fixture.Observations)` (`cmd/tokenbadger/explore_test.go:991`). |
+| 1 | The `exploreScan` residual was closed only by convention: the warmer still resolved a nil `c.scan` to the package global through `refresh()`, so a future warmer-starting test on a bare cache would reopen the leak. | The scanner is captured before the goroutine (`cmd/tokenbadger/explore.go:150`); `refresh()` calls the captured `scan`, and `scanEvidence` is documented as request-path only (`cmd/tokenbadger/explore.go`). New test `TestBackgroundRefreshCapturesScanAtStart` (`cmd/tokenbadger/explore_test.go`) repoints the global mid-run and asserts the warmer keeps its captured scanner. |
+| 2 | Two snapshot tests still pinned `exploreSnapshotTTL`, but `getWithTime` no longer read the global, so the pin was inert and the freshness claim rested on an unconsumed wake channel — a stale snapshot would have passed. | Both tests pin `ttl` on a cache the test owns, give it a wake channel, and assert no nudge: `TestExploreSnapshotSharesOneScan` (`cmd/tokenbadger/explore_test.go`) and `TestExploreBreakdownThenByCostedCacheEndToEnd` (`cmd/tokenbadger/explore_test.go:335`). With a tiny ttl both now fail. |
+| 3 | Zero-value semantics had silently changed from "120s" to "always stale", so a future non-constructor construction site would rescan continuously. | The constructor-only contract is documented at `cmd/tokenbadger/explore.go:61` and at the constructor itself (`cmd/tokenbadger/explore.go`): zero means scan-now and instantly-stale, explicitly not inherit-defaults. No runtime default was added, because a silent default would diverge from the captured value. |
+| 4 | The new isolation test hardcoded an expected count of 4 observations, so fixture drift would report as a staleness failure. | The expectation is derived from the fixture: `want := len(fixture.Observations)` (`cmd/tokenbadger/explore_test.go`). |
 | 5 | A comment still read as if the warmer consults `backgroundRefreshInitialDelay` directly. | Reworded to say the first scan waits for the cache's captured delay, "a value that originates from backgroundRefreshInitialDelay at construction time" (`cmd/tokenbadger/explore.go:125`). |
 
 One correction to finding 2, recorded so the record is not misleading: the
@@ -112,22 +111,18 @@ Two residuals were accepted rather than fixed:
    `cmd/tokenbadger/explore.go:137` and sent on in `RefreshNow`
    (`cmd/tokenbadger/explore.go:196`) with no `c.mu` held. Taking the lock
    would block `RefreshNow` behind a cold scan that `getWithTime` holds under
-   `c.mu` for minutes (`cmd/tokenbadger/explore.go:240`,
-   `cmd/tokenbadger/explore.go:242`), which would break stale-while-revalidate
+   `c.mu` for minutes (`cmd/tokenbadger/explore.go:240`), which would break stale-while-revalidate
    — the property the warmer exists to provide. Production order is construct
    (`cmd/tokenbadger/web.go:819`), start (`cmd/tokenbadger/web.go:827`), then
    serve, so no send can race the creation. The write is accepted as benign
    today, not as correct in general.
 2. **The two restructured tests no longer exercise `NewWebHandler`.** They now
    wire `registerExploreRoutes` on a test mux with a test-owned cache
-   (`cmd/tokenbadger/explore_test.go:63`,
+   (`cmd/tokenbadger/explore_test.go`,
    `cmd/tokenbadger/explore_test.go:335`), so full-handler cache sharing is no
    longer covered by those two. Route wiring through the handler remains
    covered by the parity, alias, bad-param, and empty-window tests
-   (`cmd/tokenbadger/explore_test.go:106`,
-   `cmd/tokenbadger/explore_test.go:491`,
-   `cmd/tokenbadger/explore_test.go:507`,
-   `cmd/tokenbadger/explore_test.go:530`).
+   (`cmd/tokenbadger/explore_test.go`).
 
 ## 6. Gate results
 

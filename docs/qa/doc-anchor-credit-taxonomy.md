@@ -79,7 +79,7 @@ exactly two anchors, and both are the drift:
 
 | Doc (line) | Cited | What the cited line was | Why it now fails |
 | --- | --- | --- | --- |
-| `docs/design/quota-web-frontend.md:247` | `app.js` 2009 | `// "Calibrated 1% Steps" ribbon and the live delta path both read this one` | the sentence names `edgeCalibratedStepCount`, declared at 2015; the symbol check credits the 6-line distance, so only the content check can fail it, and it can only see the name once `function` counts as a declaration |
+| `docs/design/quota-web-frontend.md` (line 247) | `app.js` 2009 | `// "Calibrated 1% Steps" ribbon and the live delta path both read this one` | the sentence names `edgeCalibratedStepCount`, declared at 2015; the symbol check credits the 6-line distance, so only the content check can fail it, and it can only see the name once `function` counts as a declaration |
 | [item-verification-evidence-bundle.md:435](item-verification-evidence-bundle.md#L435) | `app.js` 2009 | same comment line | same drift, cited a second time |
 
 Both are GENUINELY STALE: the declaration is at 2015, the anchors point at a
@@ -154,7 +154,7 @@ the sentence's other names. 29 hits, 29 correct citations, 0 of the eleven.
 
 B2 (24) and B3 (33) are the same rule with a wider token set, and are noisier
 for the same reason. D is the clause-scoped version of the same idea, so it has
-the anchor cut and only one hit -- `explore_test.go:63`, where the sentence
+the anchor cut and only one hit -- `explore_test.go` line 63, where the sentence
 names `registerExploreRoutes` and the anchor is the *test* that wires it twelve
 lines into its body. That is the declaration-line shape the literal check
 already treats as speaking for its whole body; granting the same credit to the
@@ -169,7 +169,7 @@ anchors: members of a `const (...)` block (`continuity.go:28`, `gaps.go` lines
 `tracker.go:638`, `continuity.go:26`), struct fields and literals inside a
 composite literal (`probe.go:297`), HTML sections in `index.html`, and a
 Markdown table row cited by line. It catches 2 of the eleven -- the same two
-A2 catches, which are the `continuity.go:131` case that `SYMBOL_NEIGHBOR`
+A2 catches, which are the `continuity.go` line 131 case that `SYMBOL_NEIGHBOR`
 deliberately forgives.
 
 One false positive class surfaced while writing this note and was left out of
@@ -212,17 +212,17 @@ each is named.
 
 | # | Doc (line) | Cited -> real | Now | Why it is still green, or what catches it |
 | --- | --- | --- | --- | --- |
-| 1 | `docs/qa/switch-classification-replay.md:110` | `continuity.go` 189 -> 197 | green | vacuous: "reads it first in the audit" names no code token, quotes no message, quotes no literal. Nothing to judge without judging prose. |
-| 2 | `docs/qa/switch-classification-replay.md:112` | 197 -> 205 | green | the quoted message is on the *next* line; the message check reads only the sentence before the anchor. Rule E catches it at 13 false positives. |
-| 3 | `docs/qa/item-verification-evidence-bundle.md:237` | 131 -> 132 | green | the cited line is the doc comment one line above `func CheckEdgesContinuity`; the name is credited by the content check's `SYMBOL_NEIGHBOR` window. A2/C catch it at 42 and 28 false positives. |
-| 4 | `docs/qa/edge-continuity-failures-2026-10-08.md:25` | 131 -> 132 | green | same line, same reason: `SYMBOL_NEIGHBOR` credits the declaration one line below. |
-| 5 | `docs/qa/item-verification-evidence-bundle.md:85` | `app.js` 2842 -> 2848 | **FAIL** | A1: line 2842 is `});`. |
-| 6 | `docs/qa/item-verification-evidence-bundle.md:87` | 2839 -> 2845 | green | vacuous: the cited line is a real statement (`const ta = ...getTime();`) and the clause names no code token. |
-| 7 | `docs/qa/item-verification-evidence-bundle.md:98` | 2861 -> 2867 | green | vacuous: the claim (`xHelpers.edgeXDomain({...})`) is on the line *after* the anchor, so the clause does not contain it. |
-| 8 | `docs/qa/item-verification-evidence-bundle.md:115` | 2939 -> 2945 | **FAIL** | A1: line 2939 is `});`. |
-| 9 | `docs/qa/item-verification-evidence-bundle.md:435` | `app.js` 2009 -> 2015 | **FAIL** | JavaScript `function` declaration: the content check now sees `edgeCalibratedStepCount`. |
-| 10 | `docs/design/quota-web-frontend.md:247` | `app.js` 2009 -> 2015 | **FAIL** | same, the same drift cited a second time. |
-| 11 | `docs/qa/openrouter-cache-inventory.md:38` | `app.js` 5582 -> 5588 | green | vacuous: line 5582 is `t += '</tr>';` -- a real statement whose only identifier is one character, and the clause names no token. |
+| 1 | `docs/qa/switch-classification-replay.md` (line 110) | `continuity.go` 189 -> 197 | green | vacuous: "reads it first in the audit" names no code token, quotes no message, quotes no literal. Nothing to judge without judging prose. |
+| 2 | `docs/qa/switch-classification-replay.md` (line 112) | 197 -> 205 | green | the quoted message is on the *next* line; the message check reads only the sentence before the anchor. Rule E catches it at 13 false positives. |
+| 3 | `docs/qa/item-verification-evidence-bundle.md` (line 237) | 131 -> 132 | green | the cited line is the doc comment one line above `func CheckEdgesContinuity`; the name is credited by the content check's `SYMBOL_NEIGHBOR` window. A2/C catch it at 42 and 28 false positives. |
+| 4 | `docs/qa/edge-continuity-failures-2026-10-08.md` (line 25) | 131 -> 132 | green | same line, same reason: `SYMBOL_NEIGHBOR` credits the declaration one line below. |
+| 5 | `docs/qa/item-verification-evidence-bundle.md` (line 85) | `app.js` 2842 -> 2848 | **FAIL** | A1: line 2842 is `});`. |
+| 6 | `docs/qa/item-verification-evidence-bundle.md` (line 87) | 2839 -> 2845 | green | vacuous: the cited line is a real statement (`const ta = ...getTime();`) and the clause names no code token. |
+| 7 | `docs/qa/item-verification-evidence-bundle.md` (line 98) | 2861 -> 2867 | green | vacuous: the claim (`xHelpers.edgeXDomain({...})`) is on the line *after* the anchor, so the clause does not contain it. |
+| 8 | `docs/qa/item-verification-evidence-bundle.md` (line 115) | 2939 -> 2945 | **FAIL** | A1: line 2939 is `});`. |
+| 9 | `docs/qa/item-verification-evidence-bundle.md` (line 435) | `app.js` 2009 -> 2015 | **FAIL** | JavaScript `function` declaration: the content check now sees `edgeCalibratedStepCount`. |
+| 10 | `docs/design/quota-web-frontend.md` (line 247) | `app.js` 2009 -> 2015 | **FAIL** | same, the same drift cited a second time. |
+| 11 | `docs/qa/openrouter-cache-inventory.md` (line 38) | `app.js` 5582 -> 5588 | green | vacuous: line 5582 is `t += '</tr>';` -- a real statement whose only identifier is one character, and the clause names no token. |
 
 Four of eleven caught, every one of the four genuinely stale, zero false
 positives on either corpus. The seven that stay green are the honest limit of a

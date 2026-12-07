@@ -136,7 +136,7 @@ Every committed batch updates per-minute, per-day, and per-run rollups in the sa
 
 - **Bounded discovery and tailing:** `internal/ledger/collect/` discovers approved Claude Code and pi roots under bounded workspace discovery rules ([`discovery-walk-bounds.md`](discovery-walk-bounds.md)). Newly modified files are prioritized ahead of historical backlog so live sessions become visible within seconds while older files catch up smoothly.
 - **Commit queue:** Extracted batches coalesce in `internal/ledger/collect/queue.go` up to `CommitWindow` (2s) or `CommitBytes` (`StepBytes`) before committing in one WAL transaction, bounding SQLite write contention.
-- **One writer per state directory:** `tokenbadger activity serve` holds the state-directory writer lock (`internal/discovery/writer_hold.go`) for the collector and inventory refreshes. `tokenbadger ledger sync` takes the same lock, drains all pending files to current, and exits; if `serve` already holds the lock, `ledger sync` refuses and reports that the collector is already running. Other mutating commands (`inventory add`, `inventory remove`) refuse while `serve` holds the lock; readers never acquire the lock.
+- **One writer per state directory:** `tokenbadger activity serve` holds the state-directory writer lock (`internal/config/writer_hold.go`) for the collector and inventory refreshes. `tokenbadger ledger sync` takes the same lock, drains all pending files to current, and exits; if `serve` already holds the lock, `ledger sync` refuses and reports that the collector is already running. Other mutating commands (`inventory add`, `inventory remove`) refuse while `serve` holds the lock; readers never acquire the lock.
 
 ---
 

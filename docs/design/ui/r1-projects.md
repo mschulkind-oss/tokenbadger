@@ -7,8 +7,8 @@ Parent spec rows: [global chrome](../../reference/web-experienced-user.md#global
 ## 1. What exists today (retire/reuse)
 
 - Explore `GET /api/v1/explore/breakdown?group_by=repo` (`cmd/tokenbadger/explore.go:3-15`) — additive-observation buckets by repo; already answers S2 but with its own totals.
-- Sessions repo table `GET /api/v1/sessions/repo?repo=` → `RepoDetailResponse` (`cmd/tokenbadger/web.go:370`); per-repo hero metrics + `ByRole` + `RepoModelStats`.
-- Sessions summary `GET /api/v1/sessions/summary` (`web.go:567`).
+- Sessions repo table `GET /api/v1/sessions/repo?repo=` → `RepoDetailResponse` (formerly `cmd/tokenbadger/web.go`, retired in R6); per-repo hero metrics + `ByRole` + `RepoModelStats`.
+- Sessions summary `GET /api/v1/sessions/summary` (formerly `web.go`, retired in R6).
 - Problem: three totals (Explore buckets, Breakdown time table, Sessions repo rollup) with different evidence bases and denominators — R1 replaces all three with one canonical total. Nothing retires in R1; retirement happens in R6 (see [§7](#7-r6-retirement-note-for-the-cleanup-slice)).
 
 ## 2. Widgets

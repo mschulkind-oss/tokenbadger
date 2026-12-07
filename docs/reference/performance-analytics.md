@@ -6,14 +6,13 @@ verified: 2026-12-07
 verified_commit: 04cdf61
 covers:
   - internal/local/performance.go
-  - internal/aggregate/speed.go
-  - internal/aggregate/speed_profile.go
-  - internal/aggregate/speed_context.go
-  - internal/aggregate/speed_ttft.go
-  - internal/aggregate/speed_models.go
+  - internal/derive/speed.go
+  - internal/derive/speed_profile.go
+  - internal/derive/speed_context.go
+  - internal/derive/speed_ttft.go
+  - internal/derive/speed_models.go
   - internal/provider/upstream.go
   - cmd/tokenbadger/performance.go
-  - cmd/tokenbadger/performance_web.go
 tags: [reference, tokenbadger, performance, speed, analytics]
 summary: "As-built reference for Token Badger speed and performance analytics: timing grains, Pi tokStats ingestion, the shared aggregate speed core, OpenRouter upstream timing and switching, CLI/API parity, and current constants."
 vantage:
@@ -22,19 +21,18 @@ vantage:
 
 # Performance analytics — timing ingestion, speed core, and upstream provider telemetry
 
-**Status:** Verified 2026-12-07 against `04cdf61`. MEASURED: local speed/context/TTFT runs and targeted Go test suites (`internal/local`, `internal/aggregate`, `internal/provider`, `cmd/tokenbadger`) verified against the live tree.
+**Status:** Verified 2026-12-07 against `9034242`. MEASURED: local speed/context/TTFT runs and targeted Go test suites (`internal/local`, `internal/derive`, `internal/provider`, `cmd/tokenbadger`) verified against the live tree.
 
-Token Badger's performance analytics subsystem computes latency, throughput, context-scaling, time-to-first-token (TTFT), and upstream provider stability views over local agent evidence and durable OpenRouter telemetry logs. A single pure aggregation core serves the `tokenbadger performance` CLI, the `/api/v1/performance/*` HTTP endpoints, and the Models web ledger so every surface reports identical numbers without pooling incompatible timing boundaries.
+Token Badger's performance analytics subsystem computes latency, throughput, context-scaling, time-to-first-token (TTFT), and upstream provider stability views over local agent evidence and durable OpenRouter telemetry logs. A single pure derivation core in `internal/derive` serves the `tokenbadger performance` CLI and the Models web ledger (`/api/v1/models`) so every surface reports identical numbers without pooling incompatible timing boundaries.
 
 | Component | Lives in | Key symbols |
 | :--- | :--- | :--- |
 | Local timing projection (`tokRate`, `tokStats`, `responseMetrics`) | `internal/local` | `Performance`, `TokStats`, `parseTokStats` |
-| Shared speed, context, TTFT, and Models-ledger core | `internal/aggregate` | `SpeedFilter`, `BuildSpeedProfile`, `BuildContextEffect`, `BuildTTFTDecomposition`, `BuildProvidersSection`, `BuildMatrixSection`, `BuildPerformance`, `ModelSpeed` |
+| Shared speed, context, TTFT, and Models-ledger core | `internal/derive` | `Filter`, `BuildSpeedProfile`, `BuildContextEffect`, `BuildTTFTDecomposition`, `BuildProvidersSection`, `BuildMatrixSection`, `BuildPerformance`, `ModelSpeed` |
 | OpenRouter upstream timing log, switching, and matrix | `internal/provider` | `EraFilter`, `UpstreamTimingRow`, `NoUpstreamKeyError`, `AnalyzeSwitching`, `BuildUpstreamMatrix` |
 | Performance CLI | `cmd/tokenbadger` | `runPerformance`, `selectedPerformanceDirs` |
-| Performance HTTP API | `cmd/tokenbadger` | `parsePerformanceWebQuery` (`/api/v1/performance/{speed,context,ttft,providers,matrix}`) |
 
-**Reads with:** [`request-evidence.md`](request-evidence.md) (timing boundaries, nonadditive grains, operator-only capture), [`provider-routing-eras.md`](provider-routing-eras.md) (Era 1 vs Era 2 routing cutoff), [`internal-cli.md`](internal-cli.md) (retained `/api/v1/performance/*` endpoints, `#/performance*` redirect to `#/models`, and `--era` deprecation).
+**Reads with:** [`request-evidence.md`](request-evidence.md) (timing boundaries, nonadditive grains, operator-only capture), [`provider-routing-eras.md`](provider-routing-eras.md) (Era 1 vs Era 2 routing cutoff), [`internal-cli.md`](internal-cli.md) (`#/performance*` redirect to `#/models`, and `--era` removal).
 
 ---
 
@@ -45,7 +43,7 @@ Token Badger's performance analytics subsystem computes latency, throughput, con
 - **Small samples are never ranked.** Cells below the median minimum sample gate render as `insufficient_n` with null quantiles rather than noisy ranks or "fastest" badges. Regression standard errors require the larger regression sample gate.
 - **Observational, never causal.** Speed profiles, context regressions, and cross-provider matrices describe observed cohorts without controlling for cache warmth, time of day, or hidden provider load. Outputs never claim a causal speed winner.
 - **Era separation is mandatory for upstream stability.** OpenRouter Era 1 (unpinned routing before `EraCutoff`) and Era 2 (pinned routing at or after `EraCutoff`) are never merged in a default view; mixing eras requires an explicit `era=all` request.
-- **Parity by construction.** `cmd/tokenbadger/performance.go` and `cmd/tokenbadger/performance_web.go` call the same `internal/aggregate` builders over the same filter grammar; neither surface forks aggregation math.
+- **Parity by construction.** `cmd/tokenbadger/performance.go` and `cmd/tokenbadger/models_web.go` call the same `internal/derive` builders over the same filter grammar; neither surface forks aggregation math.
 - **Privacy by projection.** Only numeric timing and token counts survive ingestion. Outputs contain aggregates and hashed session keys only — never prompt/response content or raw API keys.
 
 ---
@@ -73,10 +71,10 @@ Because transcript projections feed the local line cache, changing projected fie
 
 ## Shared speed core
 
-`internal/aggregate` exposes pure functions over `local.Result` and `SpeedFilter` (time window, exact model family via `pricing.ModelFamily`, exact requested provider, exact repo, and grain selector). Invalid filters fail closed with an error rather than returning partial aggregates.
+`internal/derive` exposes pure functions over `local.Result` and `Filter` (time window, exact model family via `pricing.ModelFamily`, exact requested provider, exact repo, and grain selector). Invalid filters fail closed with an error rather than returning partial aggregates.
 
 - **Speed profile (`BuildSpeedProfile`).** Per model family × requested provider within each grain: timed/total counts, completion p50/p90, first-content p50/p90, and output tokens/sec p50/p90 plus token-weighted mean. Quantiles use nearest-rank indexing (`sorted[ceil(q*n)-1]`).
-- **Context-size effect and regression (`BuildContextEffect`).** Computes binned medians over total prompt context (`uncached input + cache` per the SDK `openai-completions` convention) using the explicit `SpeedContextBins` constants, gating each cell at `SpeedMedianMinN`. Fits an ordinary least squares (OLS) model of completion latency against prompt tokens, output tokens, cached tokens (plus reasoning tokens on `tokstats`) per model × provider, reporting implied prefill tax (`ms_per_1k_prompt_tok`), implied marginal decode speed, heteroscedasticity-robust standard errors at `n >= SpeedRegressionMinN` (coefficients and R² without CIs below the gate), and Spearman rank correlation for the binned trend.
+- **Context-size effect and regression (`BuildContextEffect`).** Computes binned medians over total prompt context (`uncached input + cache` per the SDK `openai-completions` convention) using the explicit `SpeedContextBins` constants, gating each cell at `MinMedianN`. Fits an ordinary least squares (OLS) model of completion latency against prompt tokens, output tokens, cached tokens (plus reasoning tokens on `tokstats`) per model × provider, reporting implied prefill tax (`ms_per_1k_prompt_tok`), implied marginal decode speed, heteroscedasticity-robust standard errors at `n >= SpeedRegressionMinN` (coefficients and R² without CIs below the gate), and Spearman rank correlation for the binned trend.
 - **TTFT vs generation decomposition (`BuildTTFTDecomposition`).** Splits latency into `first_content_ms` (TTFT proxy at the grain's boundary) and generation-phase milliseconds per output token (`(completion_ms - first_content_ms) / output_tokens`). Grains lacking the required boundary fields emit `not_available_for_grain` with a reason rather than zeros.
 - **Providers and cross-provider matrices (`BuildProvidersSection`, `BuildMatrixSection`, `BuildPerformance`).** Wraps `internal/provider` switching/adherence and upstream matrix views into the versioned `PerformanceReport` envelope (`PerformanceSchemaVersion`) alongside local requested-provider matrix views.
 - **Models-ledger speed (`ModelSpeed`).** Produces `derive.ModelSpeedPayload` for the Models web surface by picking one local grain (`derive.PickGrain`) and computing per-family p50/p90 throughput without pooling.
@@ -96,11 +94,10 @@ Because transcript projections feed the local line cache, changing projected fie
 
 ---
 
-## CLI and web API surface
+## CLI and web UI surface
 
-- **CLI (`tokenbadger performance`).** Supports `--section speed|context|ttft|providers|matrix|all`, `--grain`, `--model`, `--provider`, `--repo`, `--since`, `--as-of`, `--tag`, `--format json|text`, `--durable-dir`, and `--revalidate`. `--era` is deprecated in favor of `--tag` and carries a bounded release-countdown warning (`eraFlagReleases`). When `--home` is omitted, `selectedPerformanceDirs` honors `PI_API_PERFORMANCE_DIR` without enabling or mutating any recorder.
-- **Web API (`GET /api/v1/performance/{speed,context,ttft,providers,matrix}`).** Parses canonical scope parameters (`range`, `since`, `as_of`, `model`, `provider`, `repo`, `tag`) through `internal/uistate` so invalid values return HTTP `400` rather than silently falling back to all data. Scan-backed sections (`speed`, `context`, `ttft`) share the Explore snapshot cache (`X-Snapshot-At`), while `providers` and `matrix` read durable upstream logs without scanning local stores.
-- **Web UI routing.** The standalone `#/performance*` tab was retired and permanently redirects to `#/models` (efficiency panel, or providers panel for `?view=providers`); see [`internal-cli.md`](internal-cli.md) for the redirect contract.
+- **CLI (`tokenbadger performance`).** Supports `--section speed|context|ttft|providers|matrix|all`, `--grain`, `--model`, `--provider`, `--repo`, `--since`, `--as-of`, `--tag`, `--format json|text`, `--durable-dir`, and `--revalidate`. `--era` has been removed and is a usage error; use `--tag` instead. When `--home` is omitted, `selectedPerformanceDirs` honors `PI_API_PERFORMANCE_DIR` without enabling or mutating any recorder.
+- **Web UI routing.** The standalone `#/performance*` tab and legacy `/api/v1/performance/*` HTTP endpoints were retired; `#/performance*` permanently redirects to `#/models` (efficiency panel, or providers panel for `?view=providers`); see [`internal-cli.md`](internal-cli.md) for the redirect contract.
 
 ---
 
@@ -120,10 +117,10 @@ Retained rulings whose original IDs are cited in code comments or that prevent a
 | ID | Why |
 | :--- | :--- |
 | OQ-P1 | `message.tokStats` emits `{wait, e2e}` (int ms), where `wait` is not TTFT. Project `wait_ms`/`e2e_ms` alongside `responseMetrics` with the mixed-epoch validation rule; never alias `wait` to TTFT. |
-| OQ-P2 | Context binning uses the five explicit constants in `SpeedContextBins` with `SpeedMedianMinN` and `SpeedRegressionMinN` gates rather than `internal/report`'s mechanical-comparison `bin()` defaults. |
+| OQ-P2 | Context binning uses the five explicit constants in `SpeedContextBins` with `MinMedianN` and `SpeedRegressionMinN` gates rather than legacy mechanical-comparison `bin()` defaults. |
 | OQ-P3 | Upstream timing lives in `<durable>/or-analytics-timing.jsonl` merged by `provider × model × day` via atomic rewrite, reusing `ResolveOpenRouterKeys` unchanged and degrading to `not_fetched` when unauthenticated. |
-| D-P5 | `/api/v1/performance/*` remains a live, parity-tested HTTP projection of `internal/aggregate` even though the standalone `#/performance` web tab was consolidated into Models. |
-| D-P6 | Projection layers (CLI and HTTP handlers) contain zero core aggregation math; all statistical calculations stay pure in `internal/aggregate` and `internal/provider`. |
+| D-P5 | Legacy `/api/v1/performance/*` HTTP endpoints were retired in favor of the `tokenbadger performance` CLI and the Models web surface (`/api/v1/models`). |
+| D-P6 | Projection layers (CLI and HTTP handlers) contain zero core aggregation math; all statistical calculations stay pure in `internal/derive` and `internal/provider`. |
 
 ---
 
@@ -135,13 +132,11 @@ Verified at `04cdf61`. The prose above explains what each setting is for; this t
 | :--- | :--- | :--- |
 | Maximum sane turn duration | `86400000` ms (24 h) | `internal/local` (`maxSaneTurnMS`) |
 | Local session line-cache version | `9` (read-compatible with `7`) | `internal/local` (`sessionCacheVersion`, `sessionCacheVersionV7`) |
-| Performance JSON schema version | `1` | `internal/aggregate` (`PerformanceSchemaVersion`) |
-| Context-size prompt bins | `<10k`, `10-50k`, `50-100k`, `100-200k`, `200k+` | `internal/aggregate` (`SpeedContextBins`) |
-| Median minimum sample gate | `5` | `internal/derive` (`MinMedianN`), aliased as `internal/aggregate` (`SpeedMedianMinN`) |
-| Regression robust-SE sample gate | `30` | `internal/aggregate` (`SpeedRegressionMinN`) |
+| Performance JSON schema version | `1` | `internal/derive` (`PerformanceSchemaVersion`) |
+| Context-size prompt bins | `<10k`, `10-50k`, `50-100k`, `100-200k`, `200k+` | `internal/derive` (`SpeedContextBins`) |
+| Median minimum sample gate | `5` | `internal/derive` (`MinMedianN`) |
+| Regression robust-SE sample gate | `30` | `internal/derive` (`SpeedRegressionMinN`) |
 | OpenRouter Era 1 / Era 2 cutoff | `2026-10-07T18:12:00Z` | `internal/provider` (`EraCutoff`, `CutoffDay`) |
 | Durable upstream timing log | `<durable>/or-analytics-timing.jsonl` | `internal/provider` (`TimingLogFile`) |
-| `--era` deprecation window | `2` releases | `cmd/tokenbadger` (`eraFlagReleases`) |
-| Snapshot cache TTL (scan-backed API) | `120` s (`X-Snapshot-At`) | `cmd/tokenbadger/performance_web.go` |
 | Durable directory override env var | `TOKENBADGER_DB_DIR` | `cmd/tokenbadger` (`--durable-dir`) |
 | Performance capture directory env var | `PI_API_PERFORMANCE_DIR` | `cmd/tokenbadger` (`selectedPerformanceDirs`) |

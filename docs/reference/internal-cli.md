@@ -30,11 +30,11 @@ script reads when a command's text output is not the right shape.
 | :--- | :--- | :--- |
 | Quota tab | `tokenbadger quota`, `tokenbadger quota status`, `tokenbadger doctor` | `/api/v1/quota/current`, `/api/v1/quota/analysis`, `/api/v1/quota/cache-lifetimes`, `/api/v1/quota/sources` |
 | Edges tab | `tokenbadger quota`, `tokenbadger doctor` | `/api/v1/quota/edges`, `/api/v1/quota/correlate` |
-| Calibration regressions | `tokenbadger performance`, `tokenbadger compare` | `/api/v1/performance/speed`, `/api/v1/performance/context`, `/api/v1/performance/ttft`, `/api/v1/performance/providers`, `/api/v1/performance/matrix` |
+| Calibration regressions | `tokenbadger performance`, `tokenbadger compare` | — (CLI only; canonical surface is `/api/v1/models`) |
 | Sources tab + doctor | `tokenbadger sources`, `tokenbadger doctor` | `/api/v1/quota/sources`, `/api/v1/system/doctor` |
-| Explore raw JSON (agents) | `tokenbadger breakdown`, `tokenbadger insights` | `/api/v1/explore/breakdown`, `/api/v1/explore/buckets`, `/api/v1/explore/detail`, `/api/v1/explore/insights`, legacy `/api/v1/sessions/time-breakdown`, `/api/v1/sessions/time-increment-detail` |
-| Breakdown raw JSON (agents) | `tokenbadger breakdown` | legacy `/api/v1/sessions/summary`, `/api/v1/sessions/query`, `/api/v1/sessions/repo` |
-| Performance raw JSON (agents) | `tokenbadger performance` | the five `/api/v1/performance/` slices above |
+| Explore raw JSON (agents) | `tokenbadger breakdown`, `tokenbadger insights` | — (CLI only; canonical surface is `/api/v1/brief`, `/api/v1/projects/summary`) |
+| Breakdown raw JSON (agents) | `tokenbadger breakdown` | — (CLI only; canonical surface is `/api/v1/sessions`) |
+| Performance raw JSON (agents) | `tokenbadger performance` | — (CLI only; canonical surface is `/api/v1/models`) |
 
 The story surfaces answer the same questions without a command: Brief (S1,
 S10), Projects (S2), Models (S3, S4, S8-choice), Cache (S5, S8-flapping),
@@ -61,21 +61,7 @@ panel cannot leave a dead endpoint behind.
 | `/api/v1/coordination/runs/{runKey}/lanes` | `#/coordination` lane expansion, `tokenbadger coordination --view lanes --run <runKey>` | one run's lanes |
 | `/api/v1/sessions` | `#/sessions`, `tokenbadger session` | S7 ranked additive session list |
 | `/api/v1/sessions/{sessionKey}` | `#/sessions/<key>`, `tokenbadger session --key <key>` | S7 one session's vitals |
-| `/api/v1/sessions/summary` | legacy agent JSON contract | pre-R0 session summary; `tokenbadger session` covers the same rows |
-| `/api/v1/sessions/query` | legacy agent JSON contract | pre-R0 filtered session query |
-| `/api/v1/sessions/repo` | legacy agent JSON contract | pre-R0 per-repo session table |
-| `/api/v1/sessions/time-breakdown` | `tokenbadger breakdown` | pre-R0 time buckets, one dimension split |
-| `/api/v1/sessions/time-increment-detail` | `tokenbadger breakdown` | pre-R0 detail for one bucket |
-| `/api/v1/explore/breakdown` | `tokenbadger breakdown` | period buckets with a per-bucket dimension split |
-| `/api/v1/explore/buckets` | `tokenbadger breakdown` | bucket list for a period/dimension |
-| `/api/v1/explore/detail` | `tokenbadger breakdown` | filtered detail rows behind one bucket |
-| `/api/v1/explore/insights` | `tokenbadger insights` | top drivers, mix shift, anomaly days, expensive sessions |
-| `/api/v1/performance/speed` | `tokenbadger performance --section speed` | per-model × provider completion p50/p90 |
-| `/api/v1/performance/context` | `tokenbadger performance --section context` | context bins + prefill-tax regression |
-| `/api/v1/performance/ttft` | `tokenbadger performance --section ttft` | first-content vs generation decomposition |
-| `/api/v1/performance/providers` | `tokenbadger performance --section providers` | upstream share, switching, adherence |
-| `/api/v1/performance/matrix` | `tokenbadger performance --section matrix` | cross-provider matrix cells |
-| `/api/v1/quota/current` | `tokenbadger quota status`, `tokenbadger doctor` | live plan quota, zero tokens spent |
+| `/api/v1/quota/current` | `tokenbadger quota status`, `tokenbadger doctor` | live plan quota from durable state, zero tokens spent |
 | `/api/v1/quota/analysis` | `tokenbadger quota`, `tokenbadger doctor` | plan health analysis over recorded edges |
 | `/api/v1/quota/cache-lifetimes` | `tokenbadger quota`, `tokenbadger doctor` | empirical cache-lifetime estimates |
 | `/api/v1/quota/edges` | `tokenbadger quota`, `tokenbadger doctor` | recorded quota transition edges |
@@ -120,24 +106,15 @@ forwarding and dropped-parameter lists are in the
 
 ## 4. The `--era` expiry
 
-`tokenbadger performance --era era1|era2|all` is **deprecated**. It keeps
-working for the same two-release window and names its expiry on stderr on every
-accepted use (PA-R6-4):
+`tokenbadger performance --era` has been **removed** (after its two-release
+deprecation window). An explicit `--era` on `tokenbadger performance` is now a
+usage error (exit 1) — never a silently ignored filter, because returning an
+unfiltered report to a caller who asked for `era2` is a wrong number. `--tag` is
+the replacement: a routing era is owner data and arrives as a tag, not a
+built-in constant.
 
-```text
-tokenbadger: --era is deprecated and expires in 2 releases; use --tag
-```
-
-The window is `eraFlagReleases` in `cmd/tokenbadger/performance.go`; it
-decrements once per landed release that touches the flag. At zero the flag is
-removed, and an explicit `--era` becomes a usage error (the help text plus exit
-1) — never a silently ignored filter, because returning an unfiltered report to
-a caller who asked for era2 is a wrong number. `--tag` is the replacement: a
-routing era is owner data and arrives as a tag, not a built-in constant.
-
-`tokenbadger openrouter timing --era` is **not** in scope: it selects the
-provider switching view, not the retired web control, and keeps its own
-contract.
+`tokenbadger openrouter timing --era` and `tokenbadger quota correlate --era`
+are **not** in scope: they keep their own contracts.
 
 ## 5. What must not be deleted
 

@@ -58,7 +58,7 @@ Token Badger's pricing subsystem turns per-request token mixes and versioned rat
   - **Actual (`cost_actual`)** — billed USD on metered or marketplace regimes (`null` on subscriptions; never invented from list prices).
   - **Shadow (`cost_shadow`)** — counterfactual or capacity-derived USD (`fee ÷ capacity_tokens` for subscriptions, or list/card repricing for comparisons).
   - **Amortized (`amortized_rate`)** — subscription fee divided by 100%-utilization window capacity (`null` when capacity is unmeasured).
-- **Blended cost formula (R0):** `blended = actual(metered) + shadow(subscription)` over disjoint usage (`ExplainFormula` in `internal/pricing/price.go`). Components remain separable on every rollup and explain payload.
+- **Blended cost formula (R0):** `blended = actual(metered) + shadow(subscription)` over disjoint usage (`ExplainFormula` in `internal/pricing/price.go`). Components remain separable on every rollup and explain payload. An amortized ratio (`amortized_rate`) is never added to a dollar amount, a counterfactual price is never blended into an observed total, and a bill is never presented as a comparison or vice versa.
 - **100% utilization is the baseline.** Subscription economics measure **capacity**, not personal utilization, so capacity comparisons stay independent of how busy a given week was.
 - **Partial prices with coverage are legal outputs.** Coverage and attribution breadth matter more than penny-exact invoice reconciliation; every aggregate reports contributing counts alongside unavailable counts.
 - **Advice only, never in-path enforcement.** Token Badger reads history and computes advice post-hoc; it never gates, proxies, or steers live agent requests.

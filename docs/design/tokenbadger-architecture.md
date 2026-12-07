@@ -2,8 +2,8 @@
 title: "Tokenbadger architecture: one derivation for every number, two programs at one seam"
 date: 2026-12-07
 status: accepted
-stage: DECIDED
-next: "Execute docs/design/tokenbadger-architecture-plan.md (architecture convergence: single durable-root resolver, single-writer recorder & read-only web, honesty invariants & grain-pooling removal, single derivation layer, quota/accounting seam separation, mandatory envelope & dead-state deletion)"
+stage: BUILT
+next: "Architecture convergence is built (landed at 9034242); see docs/design/tokenbadger-architecture-plan.md for the landed slice history."
 tags: [design, tokenbadger, architecture, accounting, quota, derivation, realignment]
 summary: "The target architecture for tokenbadger: a post-hoc accounting program (Collect, Reprice, Derive, Annotate, Serve) and a quota-recording program that meet only at a read-only evidence seam, one derivation per number with grains never pooled, honesty invariants stated as schema rules, one durable-root resolver, one writer per durable artifact, and a deletion policy that removes the duplicated derivations, parsers, rate sources, and dead state."
 vantage:
@@ -12,8 +12,8 @@ vantage:
 
 # Tokenbadger architecture: one derivation for every number, two programs at one seam
 
-**Status:** 2026-12-07 (reconciled against `4daecce`). Architecture convergence is unbuilt;
-the personal+professional merge (`8975c04`, `bbda88b`, `3e4c184`) added `internal/ledger/`
+**Status:** 2026-12-07 (reconciled against `4daecce`; architecture convergence built at `9034242`).
+The personal+professional merge (`8975c04`, `bbda88b`, `3e4c184`) added `internal/ledger/`
 (`ledger.sqlite`, see [`sqlite-usage-ledger.md`](../reference/sqlite-usage-ledger.md)), the
 Bedrock spend engine, and the live activity/React stack alongside the offline collector.
 All five architectural principles ([`OQ-ARCH1`](#decision-ledger)–[`OQ-ARCH5`](#decision-ledger)) are settled as designer
@@ -144,16 +144,16 @@ The following are out of scope by design, not by omission:
    writer of quota telemetry, edges, gaps, and tracker state.
 
 The evidence for the split is what the two halves do not share. They run
-on different cadences (a 30-second poll loop,
-`cmd/tokenbadger/quota.go:444`, versus on-demand scans), under different
+on different cadences (the `quota watch` poll loop,
+`cmd/tokenbadger/quota.go:392`, versus on-demand scans), under different
 failure disciplines (the recorder must never miss a transition; the
 collector must never invent an observation), with different write
 authority (the recorder is the single writer of quota state; the
 accounting program must be safe to run against a read-only mount of that
-state, per `AGENTS.md:96`). At `a62c66b` they share one binary, one
+state). At `a62c66b` they shared one binary, one
 durable root, and — by duplication rather than by design — two session
 transcript parsers over the same files
-(`internal/local/local.go:342` and `internal/quota/session_cache.go:17-37`).
+(`internal/local/local.go:407` and the retired `internal/quota/session_cache.go`).
 No owner statement ever asked for quota watching as a product; the
 founding statement is the opposite — "more interested in post-hoc analysis
 than quota watching" — and the recorder's value to the owner is entirely
@@ -180,8 +180,8 @@ dependency and authority boundary:
   program.
 - The accounting CLI never resolves its durable root, classifies a model,
   or performs any other job through the quota package — removing the
-  upward dependencies at `cmd/tokenbadger/main.go:45` and
-  `internal/aggregate/aggregate.go:23`.
+  upward dependencies previously in `cmd/tokenbadger/main.go` and
+  `internal/aggregate/aggregate.go`.
 
 > Provisional (PA): the two programs ship as one binary, `tokenbadger`,
 > with `tokenbadger quota …` as the recorder's subcommand tree, until the
@@ -207,7 +207,7 @@ it; the earlier layer's output grows a field, under its owner's rules.
 
 | Layer | May read | May write | Owns | Seam symbol |
 | :--- | :--- | :--- | :--- | :--- |
-| **Collect** | Source stores (agent homes, workflow journals, core performance captures), durable quota logs, fetched upstream logs; all read-only | The evidence object in memory; the accounting cache; fetched upstream logs (provider fetch only) | Source discovery, parsing, fidelity assignment, started/closed pairing, identity and dedupe, coverage accounting | `local.Scan` (`internal/local/local.go:342`) returning `local.Result` (`internal/local/local.go:109`) |
+| **Collect** | Source stores (agent homes, workflow journals, core performance captures), durable quota logs, fetched upstream logs; all read-only | The evidence object in memory; the accounting cache; fetched upstream logs (provider fetch only) | Source discovery, parsing, fidelity assignment, started/closed pairing, identity and dedupe, coverage accounting | `local.Scan` (`internal/local/local.go:407`) returning `local.Result` (`internal/local/local.go:109`) |
 | **Reprice** | Observations from Collect; the pinned rate-card table; subscription capacity configuration | Priced components on derived values only; never mutates an observation | Every conversion of tokens to dollars; card matching; capacity amortization; price-gap reporting | `pricing.Price` (`internal/pricing/price.go:84`) and `pricing.Rollup` (`internal/pricing/price.go:141`) |
 | **Derive** | Collect output, Reprice output, tag annotations, quota evidence records | Nothing durable; derivation results are recomputed per request | Every reported number: buckets, shares, effective rates, per-grain speed, cache trend and savings, coordination rollups, brief events, comparison and readiness, edge attribution and calibration | The derivation catalog functions in `internal/derive`, each taking a filter and returning an envelope-ready value |
 | **Annotate** | The tags store | The tags store (append only, CLI only) | Named date-range tags: write grammar, supersede/tombstone resolution, tag scoping semantics | `tags.Append` and `tags.Load` (`internal/tags/store.go:24`, `internal/tags/store.go:46`) |
@@ -218,21 +218,20 @@ Three rules make the contract enforceable rather than aspirational:
 1. **Serve computes nothing.** A handler or command parses scope, calls one
    derivation, and projects the result. Any arithmetic, filtering rule, or
    window rule found in `cmd/tokenbadger` is a layering violation — the
-   current counterexamples at `cmd/tokenbadger/web.go:1067` (quota
-   response assembly) and `cmd/tokenbadger/web_scope.go:26` (window
-   rules) are removed, not imitated.
+   prior counterexamples (inline quota response assembly in `cmd/tokenbadger/web.go`
+   and window rules in `cmd/tokenbadger/web_scope.go`) were removed.
 2. **Reprice is beneath Derive, never downstream of aggregation.** Pricing
    is a pure function of an observation's token mix and a card version
    ([price-model](../reference/price-model.md#repricer-and-schedule-aware-rate-cards)). No derivation prices by calling
-   another derivation's helper, removing the current shape in which
-   `internal/report/report.go:205` and `internal/aggregate/aggregate.go:256`
-   both reach into Derive to price.
+   another derivation's helper, replacing the prior shape in which
+   `internal/report/report.go` and `internal/aggregate/aggregate.go`
+   reached across layers to price.
 3. **Collect is the only layer that touches a source store.** Derive never
    opens a transcript, a provider log, or a quota log directly; it reads
    what Collect normalized. The one production type for collected
-   evidence is shared by producer and consumer, replacing the current
-   pair of by-convention agreements between `cmd/tokenbadger/collect.go:68`
-   and `internal/report/compare.go:21-35`. A field rename that breaks a
+   evidence is shared by producer and consumer, replacing the prior
+   pair of by-convention agreements between `cmd/tokenbadger/collect.go`
+   and `internal/report/compare.go`. A field rename that breaks a
    consumer at decode time is a contract defect the type system must catch.
 
 ### 2.2 Which packages own the layers, and their fates (answers A4)
@@ -277,7 +276,7 @@ the one envelope defined by `internal/serve`: `data` plus `as_of`,
 `coverage`, `warnings`, `matched`, `limited`, `partial`, `scope`, `grain`,
 `n` and `n_unit`, `rate_card_version`, `subscription_model_version`,
 `tag_scope`, `stale`, and `agent_link`, as catalogued in
-`docs/reference/internal-cli.md:88`. The envelope is mandatory for three
+`docs/reference/internal-cli.md:77`. The envelope is mandatory for three
 reasons that are schema properties, not style: freshness and coverage are
 part of every answer (S10); unknown and partial are values a consumer must
 be unable to coerce silently ([§5](#5-honesty-invariants-as-schema-rules)); and CLI/web parity (Principle 6) is
@@ -367,12 +366,12 @@ had been read.
 | `<state>/ledger.sqlite` | `internal/ledger` collector (`activity serve` / `ledger sync`) | `spend`, `ledger`, `/api/ledger/*`, `/api/usage` | Authoritative retained | Returns `ledger-not-created` (503 on HTTP); never reports zero usage | Refuses to open corrupt/foreign/newer-schema file (`ledger-unavailable` / `ledger-foreign-file` / `ledger-schema-newer`); never silently resets ([`sqlite-usage-ledger.md`](../reference/sqlite-usage-ledger.md)) |
 | Source stores (agent homes, journals, `<performance-dir>`) | External producers | Collect | Source evidence | Source reported absent in `coverage`; scan continues partial | Unparseable records counted in `warnings`; never guessed |
 | Accounting cache (`--cache-dir`, else `<db>/accounting-cache`) | Collect (`internal/local/cache.go:516`) | Collect | Derived | Full parse; slower, same result | Entry discarded and reparsed; cache requires mode 0700 or is disabled with a warning (`internal/local/local.go:345-348`) |
-| Evidence JSON (`collect` output file) | `collect` command | `compare` | Derived snapshot | `compare` fails: it never rescans (`cmd/tokenbadger/compare.go:22`) | Decode failure is an error; windows wider than the file are rejected (`internal/report/compare.go:316`) |
+| Evidence JSON (`collect` output file) | `collect` command | `compare` | Derived snapshot | `compare` fails: it never rescans (`cmd/tokenbadger/compare.go:22`) | Decode failure is an error; windows wider than the file are rejected (`internal/derive/compare.go`) |
 | `<db>/quota_telemetry.jsonl` | Quota recorder (`internal/quota/tracker.go:991`) | Derive (via Collect), `doctor`, quota inspection | Authoritative | Quota derivations null with `source_absent`; accounting unaffected | Torn final line tolerated and re-read next scan (`internal/quota/telemetry_scan_cache.go:592-611`); unparseable complete lines counted in `warnings`, never dropped silently |
 | `<db>/quota_edges.jsonl` | Quota recorder (`internal/quota/tracker.go:1008`) | Derive, `doctor`, quota inspection | Authoritative | Edge attribution and calibration null, named as absent | Same line discipline as telemetry; no repair is invented |
 | `<db>/quota_gaps.jsonl` | Quota recorder (`internal/quota/gaps.go:127`) | Derive, `doctor` | Authoritative (holes) | Treated as "no recorded holes", and the freshness line says the gap log is absent rather than implying continuity | Same line discipline; a failed gap *write* is a recorder error surfaced in its tick summary, never swallowed (`internal/quota/gaps.go:142-143` is a violation to remove) |
-| `<db>/quota_state.json` | Quota recorder (`internal/quota/tracker.go:352`) | Quota recorder (comparison base) | Authoritative checkpoint | Next poll per plan is a `first_snapshot`; no edge is recorded across the hole, and a gap row records why | **Fail visible**: the recorder refuses to treat a corrupt state file as empty, records a gap, and alerts through `doctor`; the current silent swallow at `internal/quota/tracker.go:301` is a violation to remove |
-| `<db>/quota_probe_debug.jsonl` | Quota recorder (`internal/quota/probe_debug.go:440`) | `doctor`, quota inspection | Authoritative diagnostic | Diagnosis degrades; no quota number changes | Same line discipline; loss is named in `doctor` output |
+| `<db>/quota_state.json` | Quota recorder (`internal/quota/tracker.go:385`) | Quota recorder (comparison base) | Authoritative checkpoint | Next poll per plan is a `first_snapshot`; no edge is recorded across the hole, and a gap row records why | **Fail visible**: the recorder refuses to treat a corrupt state file as empty, records a gap, and alerts through `doctor` |
+| `<db>/quota_probe_debug.jsonl` | Quota recorder (`internal/quota/probe_debug.go:442`) | `doctor`, quota inspection | Authoritative diagnostic | Diagnosis degrades; no quota number changes | Same line discipline; loss is named in `doctor` output |
 | `<db>/quota_config.json` (plan registry) | Quota CLI (`internal/quota/plan.go:363`) | Recorder, accounting readers | Authoritative config | Recorder fails to start: an unnamed plan set is a configuration error, not an empty one | Startup error naming the file; never a synthesized registry |
 | `<db>/quota-cache/*-telemetry-summary.json` | Whoever scans telemetry (`internal/quota/telemetry_scan_cache.go:312`) | Same | Derived | Rescan of the log prefix | Identity mismatch (dev/ino/size/mtime) invalidates and rescans (`internal/quota/telemetry_scan_cache.go:614`) |
 | `<db>/edge_attribution.json` | Derive, on explicit backfill command | Quota inspection, agents | Derived | "No backfill has run" — a provenance statement, never an error and never an empty attribution | Discarded and recomputed on next backfill; readers report it absent-with-warning |
@@ -382,18 +381,17 @@ had been read.
 | Rate-card table (in `internal/pricing`) | Hand-edited, reviewed change (`internal/pricing/card.go:38-48`) | Reprice | Authoritative config | A model with no card prices null with `no_card`, and a price-gap row names it | A card that fails validation (missing `billed` flag, missing source) is rejected at load, never partially applied |
 | Subscription capacity (`pricing.subscriptions` in user config) | Operator via `config set` | Reprice | Authoritative config | Subscription rows price null with `capacity_unknown`; they never fall back to a metered rate | Config load error naming the key |
 | User config (`$TOKENBADGER_CONFIG`, else XDG `tokenbadger/config.json`) | `tokenbadger config` | Both programs | Authoritative config | Documented defaults apply, stated per key; absence of a key is never the zero value | Load error naming the file and key; no silent defaulting over a corrupt file |
-| Web snapshot (in memory) | Serve (`cmd/tokenbadger/explore.go:429`) | Web handlers | Derived | First request triggers a scan | Not applicable; its age is bounded and reported ([§5.4](#54-h4--freshness-is-computed-from-sources-never-asserted-by-the-presenter)) |
+| Web snapshot (in memory) | Serve (`cmd/tokenbadger/explore.go:57`) | Web handlers | Derived | First request triggers a scan | Not applicable; its age is bounded and reported ([§5.4](#54-h4--freshness-is-computed-from-sources-never-asserted-by-the-presenter)) |
 
 Artifacts whose loss changes a reported number are exactly the
 authoritative rows: quota telemetry, edges, gaps, and state; the plan
 registry; the tags store; the fetched upstream logs; and configuration.
 Everything else is rebuildable. Notably absent from the authoritative
-class is the quota session cache (`<db>/quota_session_cache.json`,
-`internal/quota/session_cache.go:48-59`): under [§6.3](#63-attribution-and-calibration-live-in-derive) it ceases to exist,
+class is the deleted quota session cache (`quota_session_cache.json`,
+formerly `internal/quota/session_cache.go`): under [§6.3](#63-attribution-and-calibration-live-in-derive) it ceased to exist,
 because the recorder no longer parses sessions and the collector's scan
-is the one session index. With it goes its worst property — a corrupt
-file loading as a silently empty index (`internal/quota/session_cache.go:57`)
-— which [§5.7](#57-h7--absence-of-evidence-and-evidence-of-absence-are-different-states-in-every-store) forbids as a class.
+is the one session index. With it went its worst property — a corrupt
+file loading as a silently empty index — which [§5.7](#57-h7--absence-of-evidence-and-evidence-of-absence-are-different-states-in-every-store) forbids as a class.
 
 Three ownership rules cut across the table:
 
@@ -409,7 +407,7 @@ Three ownership rules cut across the table:
 - **The web tier writes only derived caches, and only where writable.**
   `tokenbadger web` never appends to an authoritative log, never writes
   the tags store, and never runs provider sync: OpenRouter autosync in
-  the web process (`cmd/tokenbadger/web.go:970-981`) is removed, and
+  the web process (`cmd/tokenbadger/web.go`) was removed, and
   fetching happens only from explicit fetch commands or a host-side
   scheduled fetch. Where the durable root is the read-only mount, derived
   caches that cannot be written degrade to in-memory operation with the
@@ -443,14 +441,11 @@ order is fixed and total:
 
 Everything outside this list is deleted as a resolution mechanism: the
 `TOKENBADGER_DATA_DIR` alias, the `quota.durable_dir` config alias
-(`internal/config/config.go:84`), the git-subprocess probe
+(formerly in `internal/config/config.go`), the git-subprocess probe
 (`internal/quota/plan.go:203`), and every cwd-relative candidate
-(`internal/quota/plan.go:203-233`). The two current
-resolvers — `cmd/tokenbadger/main.go:36-46` and
-`internal/quota/plan.go:164-241` — disagree in precedence so that one
-deployment can read tags and upstream logs from different directories;
-that class of divergence is what a single resolver exists to make
-impossible. Two properties complete the contract:
+(`internal/quota/plan.go:203-233`). The two prior resolvers — in
+`cmd/tokenbadger/main.go` and `internal/quota/plan.go` — were unified into
+`ResolveDurableDir` (`internal/config/config.go:180`). Two properties complete the contract:
 
 - **Resolution is pure.** It spawns no subprocess, reads no working
   directory, and returns the same answer for the same environment and
@@ -464,12 +459,9 @@ impossible. Two properties complete the contract:
 
 Session roots — the agent-home directories Collect scans and the recorder
 no longer scans at all — resolve through one function in
-`internal/config` with one default set. The present pair,
-`DefaultSessionRoots` and `DefaultCollectorRoots`
-(`internal/config/config.go:168-233`), exists because reuse was judged to
-risk silently dropping roots; under one collector that risk is owned by
-the single resolver's root list and its tests, and the second resolver
-dies. An explicitly configured root that does not exist is a collection
+`internal/config` with one default set (`internal/config/config.go`). The prior pair,
+`DefaultSessionRoots` and `DefaultCollectorRoots`, was collapsed into
+that single resolver. An explicitly configured root that does not exist is a collection
 failure surfaced in `coverage`, uniformly for `doctor` and for scans —
 never a printed "missing (skipped)" that continues as if the hole were
 not there (`cmd/tokenbadger/quota.go:463-466` is a violation to remove).
@@ -517,7 +509,7 @@ Producer-declared evidence grains are the canonical vocabulary:
 `transport_generation_attempt` for core attempts, plus the transcript
 observations' own boundary. The analytics vocabulary —
 `sdk`, `tokstats`, `legacy_tokrate`, `core`, `or-upstream`, `all`
-(`internal/aggregate/speed.go:31-38`) — is a *selector* vocabulary for
+(`internal/derive/speed.go`) — is a *selector* vocabulary for
 timing views, and the architecture keeps it in exactly that role:
 
 - A selector names a family of series. `sdk` selects the two SDK evidence
@@ -551,16 +543,16 @@ such tests today is part of the violation:
    the target architecture a rollup is computed per additive evidence
    class, and a blended total is a sum over *money senses* ([§4.4](#44-the-canonical-dollar)) of
    non-overlapping additive rows — never a relabeling of a pooled sum.
-2. The `sdk` speed grain merges both producer SDK grains without reading
-   the grain field (`internal/aggregate/speed.go:252-273`). In the target
-   architecture it emits one series per producer grain.
-3. `report.Compare` nulls rate metrics on mixed boundaries but keeps
+2. The `sdk` speed grain previously merged both producer SDK grains without reading
+   the grain field (`internal/aggregate/speed.go`). In the converged
+   architecture (`internal/derive/speed.go`) it emits one series per producer grain.
+3. `report.Compare` previously nulled rate metrics on mixed boundaries but kept
    pooled prompt, output, and cache-share distributions
-   (`internal/report/compare.go:384-395`). In the target architecture a
+   (`internal/report/compare.go`). In the converged architecture (`internal/derive/compare.go`) a
    `mixed_boundaries_not_pooled` result pools *nothing*: every
    distribution is per `grain:boundary` or absent.
-4. `aggregate.CostTotal` prices buckets with no grain dimension at all
-   (`internal/aggregate/aggregate.go:255`). In the target
+4. `aggregate.CostTotal` previously priced buckets with no grain dimension at all
+   (`internal/aggregate/aggregate.go`). In the converged
    architecture the function does not exist; breakdown buckets come from
    the Derive rollup, which carries grain and evidence class on every row.
 
@@ -580,9 +572,9 @@ into an observed total, and a bill is never presented as a comparison or
 the reverse — while its "never summed" sentences are overwritten to say
 so ([§8.2](#82-categories-currently-condemned)). There is one cumulative-cost implementation, the Derive rollup
 over `pricing.Rollup` with subscription capacity wired from configuration;
-the second implementation, which passes a hardcoded `nil` capacity and
-therefore nulls every bucket containing a subscription row
-(`internal/aggregate/aggregate.go:237-317`), is deleted with its package.
+the second implementation, which previously passed a hardcoded `nil` capacity and
+therefore nulled every bucket containing a subscription row
+(`internal/aggregate/aggregate.go`), was deleted with its package.
 Two surfaces must never again be able to disagree about the same window's
 dollars because one of them cannot price subscriptions.
 
@@ -605,7 +597,7 @@ deleted when its callers move:
 | Session grouping for dollars | Derive sessions derivation |
 | Breakdown and insights | Derive derivations over the one rollup; the commands become Serve projections |
 | Model-family aliasing | `internal/pricing` (`regime.go`), already single; wrapper duplicates collapse to direct calls |
-| Model-type classification | Moves out of `internal/quota` (`internal/quota/session_cache.go:882`) into the pricing/regime contract layer both programs may read |
+| Model-type classification | Moved out of `internal/quota` (formerly `internal/quota/session_cache.go`) into `internal/pricing/regime.go` so both programs may read it |
 | Durable-root and session-root resolution | `internal/config` ([§3.4](#34-one-durable-root-resolver)) |
 | Plan identity normalization | One function in the quota evidence contract ([§6](#6-the-quotaaccounting-seam)), applied at record time and at read time identically |
 | Calibration over edges | One Derive derivation ([§6.3](#63-attribution-and-calibration-live-in-derive)) |
@@ -680,8 +672,8 @@ estimated value names its basis. No derivation may upgrade fidelity: a
 number computed from estimated inputs is at most estimated.
 *Instances forbidden:*
 
-- `gap_recovery` edges carrying full token attribution identically to
-  observed edges (`internal/quota/tracker.go:778-786,838`). Under [§6.4](#64-what-may-never-cross),
+- `gap_recovery` edges previously carried full token attribution identically to
+  observed edges (`internal/quota/tracker.go`). Under [§6.4](#64-what-may-never-cross),
   attribution over a collection hole is `reconstructed`, labeled with the
   gap duration, and excluded from consumption totals — or withheld where
   no principled reconstruction exists.
@@ -695,13 +687,13 @@ number computed from estimated inputs is at most estimated.
 - Intent riding as observation: a requested thinking level is a
   *requested-settings* value with its own provenance field, never an
   observed setting (`internal/local/settings.go:177` keeps the two
-  distinct; the constant `"unknown"` assigned as if observed at
+  distinct; the constant `"unknown"` formerly assigned as if observed at
   `internal/local/evidence.go:112` is replaced by an absent field whose
   absence readiness reports, so honesty does not depend on a downstream
-  string comparison at `internal/report/readiness.go:255`).
+  string comparison in readiness (`internal/derive/readiness.go`).
 - Invented provenance strings: a provenance field is producer-supplied or
   absent; a hardcoded sentence stamped on every row
-  (`internal/local/performance.go:33`) is a boundary label and is named
+  (`internal/local/performance.go:12`) is a boundary label and is named
   as one, in a `boundary` field, not as provenance.
 
 ### 5.4 H4 — Freshness is computed from sources, never asserted by the presenter
@@ -743,9 +735,7 @@ quota window, a default grain, a dominant model — the chosen identity and
 the rule that chose it are fields in the output, and the unchosen values
 remain available. The quota headline percent is therefore always
 "window W's percent, selected by rule R", with W's identity and R recorded
-on the row (the present `headline_window_rule`,
-`docs/reference/host-layout-and-quota-pipeline.md:165`, becomes mandatory
-schema rather than telemetry commentary), and a pinned window that the
+on the row (`headline_window_rule` is mandatory schema rather than telemetry commentary), and a pinned window that the
 current report no longer headlines is visibly pinned, never silently
 substituted. The Models ledger's one-grain-per-table rule (ruling PD) is
 the same invariant on the accounting side: rows are comparable because
@@ -760,9 +750,9 @@ failure with a warning and null downstream numbers. This is H1 applied to
 whole artifacts, and [§3.3](#33-the-state-ownership-table)'s corruption column is its enumeration.
 *Instances forbidden:* a corrupt quota session cache loading as an empty
 index so every edge reports "no evidence"
-(`internal/quota/session_cache.go:57` — the artifact itself is deleted by
+(formerly `internal/quota/session_cache.go` — the artifact itself was deleted by
 [§6.3](#63-attribution-and-calibration-live-in-derive), and the rule binds its replacement); a corrupt `quota_state.json`
-becoming an empty comparison base (`internal/quota/tracker.go:301`); a
+becoming an empty comparison base (`internal/quota/tracker.go:385`); a
 tags store on an unreadable path answering "no tags" where the honest
 answer is "store unreadable". Every one of these is the same defect — a
 load error wearing the clothes of an empty result — and the schema rule
@@ -796,8 +786,7 @@ appends telemetry, classifies any transition as burn, window roll,
 window switch, gap recovery, or — after confirmation hysteresis (S14) —
 a reset, and appends the resulting edge and any gap rows. Per-window data
 is recorded per window: `window_secs` is authoritative, one window object
-per source window, so no percent borrows another window's `reset_at`
-(`docs/reference/host-layout-and-quota-pipeline.md:163`). The canonical
+per source window, so no percent borrows another window's `reset_at`. The canonical
 percent series for a plan is its per-window step series (derived from
 telemetry by one rule, as `internal/quota/window_steps.go:1-40` already
 recognizes scalar edges conflate windows); scalar edges remain the
@@ -880,9 +869,8 @@ tree either commits or invites:
    excludes it.
 2. **No execution crosses into accounting.** The probe binary is executed
    by the recorder and by explicit quota CLI commands, never by the web
-   tier, a derivation, or a collector scan. `/api/v1/quota/current` as a
-   live-probe endpoint (`cmd/tokenbadger/web.go:486`,
-   `cmd/tokenbadger/websocket.go:912`) is replaced by a read of the
+   tier, a derivation, or a collector scan. `/api/v1/quota/current`
+   (`cmd/tokenbadger/web.go:460`, `cmd/tokenbadger/websocket.go:912`) reads the
    recorder's latest telemetry and state, labeled with its age; if that
    data is stale, the honest answer is its staleness.
 3. **No collection crosses into the web tier.** The web process triggers
@@ -932,7 +920,7 @@ The endpoint inventory therefore resolves as follows:
 - The orphan test's definition of a consumer is corrected: an endpoint's
   consumer is a UI caller, a CLI parity command, or a named agent
   contract in this document. Being mentioned in a reference table
-  (`cmd/tokenbadger/web_orphans_test.go:67-71`) no longer counts as being
+  (`cmd/tokenbadger/web_orphans_test.go:45`) no longer counts as being
   consumed — that definition is how 27 of 37 endpoints acquired consumers
   without having callers.
 
@@ -975,7 +963,7 @@ rules:
 
 ### 7.2 The command surface
 
-The 27 subcommands at `4daecce` (`cmd/tokenbadger/main.go:63-147`)
+The subcommands (`cmd/tokenbadger/main.go:65`)
 resolve onto the layers without remainder. Each command is either a layer
 entry point or a Serve projection, and there is one spelling per job:
 
@@ -1081,7 +1069,7 @@ so the enumeration is mechanical:
 
 - **Duplicated derivations** ([§4.5](#45-what-happens-to-aggregate-derive-and-report)): the second cumulative-cost
   implementation and its unreachable shadow path
-  (`internal/aggregate/aggregate.go:237-317`), the second speed-statistics
+  (formerly `internal/aggregate/aggregate.go`), the second speed-statistics
   stack, duplicate quantile and prompt-context helpers, duplicate filter
   and additive predicates, the second calibration implementation, and the
   second percent series as a dataset (it survives as a labeled selection).
@@ -1092,8 +1080,8 @@ so the enumeration is mechanical:
   made the legacy name the live one (`internal/quota/plan.go:244-247`).
 - **The second rate source**: `scripts/reprice.py` as a pricing path and
   `data/rate-cards/*.json` as a runtime pricing input.
-- **Dead and unpublished state**: `quota_edges.log` (writer only,
-  `internal/quota/tracker.go:1025-1086`), `EdgeRecord.ResetCredit`,
+- **Dead and unpublished state**: `quota_edges.log` (formerly writer-only in
+  `internal/quota/tracker.go`), `EdgeRecord.ResetCredit`,
   `Tracker.EdgesTxt`, the `fabricated_reset.go` standing audit (archived
   as a record; the ingest gate it audits is the mechanism now), and every
   field whose only write is a constant (`Collection.Mode` as specified,
@@ -1113,7 +1101,7 @@ so the enumeration is mechanical:
   prohibition ([§4.4](#44-the-canonical-dollar)), the usage ledger's
   storage section ([§3.2](#32-storage-architecture-ephemeral-collect-and-persistent-sqlite-ledger)), the
   mount-liveness and durable-directory instructions that contradict
-  `AGENTS.md:96` and [§3.4](#34-one-durable-root-resolver), the transcript-cache version claims (the code
+  `AGENTS.md` and [§3.4](#34-one-durable-root-resolver), the transcript-cache version claims (the code
   is at v9, `internal/local/cache.go:43-44`), and `roadmap.md`'s shipped
   tables, which are not authority for anything in this document. A design
   document that contradicts the tree is a defect of the same order as
