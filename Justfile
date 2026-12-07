@@ -32,6 +32,7 @@ install-service: install
     #!/usr/bin/env bash
     set -euo pipefail
     export PATH="${HOME}/.local/bin:${PATH}"
+    tokenbadger quota plans --init
     tokenbadger quota service install --exec-path "${HOME}/.local/bin/tokenbadger" --yolo-host
     if [ -z "${YOLO_VERSION:-}" ] && command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
         systemctl --user daemon-reload
@@ -270,7 +271,7 @@ dev-spend interval="30s":
     go run ./cmd/tokenbadger spend today --demo --watch --interval {{interval}}
 
 # Capture README hero screenshot of `tokenbadger spend today --demo` (full ANSI color)
-screenshot-hero out="docs/assets/hero.png":
+screenshot-hero out="docs/assets/spend-today-hero.png":
     #!/usr/bin/env bash
     set -euo pipefail
     BIN=".yolo/durable/tokenbadger-dev"

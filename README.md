@@ -2,7 +2,7 @@
 
 Post-hoc accounting, pricing, and spend optimization for LLM inference: several agents, several providers, several payment regimes, on one machine or on several. See [the charter](docs/charter.md) for the four pillars and scope boundaries.
 
-![TokenBadger spend today CLI watcher showing live billed USD across Bedrock and GitHub Copilot, Claude plan 5-hour and weekly quota bars, project and model rankings, share bars, and hourly sparklines](docs/assets/hero.png)
+![TokenBadger spend today CLI watcher showing live billed USD across Bedrock and GitHub Copilot, Claude plan 5-hour and weekly quota bars, project and model rankings, share bars, and hourly sparklines](docs/assets/spend-today-hero.png)
 
 ## Install
 
@@ -35,7 +35,7 @@ Try the CLI watcher or live-reload web dashboard backed by deterministic synthet
 just dev-spend              # flicker-free `spend today --demo --watch` CLI watcher
 just dev                    # http://127.0.0.1:8099 web dashboard with synthetic demo data
 just dev 8099 live          # http://127.0.0.1:8099 web dashboard against real local stores
-just screenshot-hero        # regenerate docs/assets/hero.png from `spend today --demo`
+just screenshot-hero        # regenerate docs/assets/spend-today-hero.png from `spend today --demo`
 ```
 
 ## What this is

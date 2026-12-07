@@ -1015,8 +1015,22 @@ func runQuotaPlans(args []string, out, diag io.Writer, reg *quota.Registry) int 
 	fs := flag.NewFlagSet("quota plans", flag.ContinueOnError)
 	enable := fs.String("enable", "", "enable plan by ID")
 	disable := fs.String("disable", "", "disable plan by ID")
+	initCfg := fs.Bool("init", false, "write default quota_config.json if missing (idempotent)")
 	if fs.Parse(args) != nil {
 		return 1
+	}
+
+	if *initCfg {
+		if reg.ConfigExists() {
+			fmt.Fprintf(out, "Quota config already exists at %s\n", reg.ConfigPath())
+			return 0
+		}
+		if err := reg.Save(); err != nil {
+			fmt.Fprintf(diag, "failed initializing quota config: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(out, "Initialized quota config at %s\n", reg.ConfigPath())
+		return 0
 	}
 
 	if *enable != "" {

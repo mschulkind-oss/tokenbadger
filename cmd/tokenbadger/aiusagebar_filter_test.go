@@ -147,10 +147,18 @@ func filterTestRegistry(t *testing.T) *quota.Registry {
 // The Plan Registry line names the plans ai-usagebar excludes, so a shrunken
 // vendor set is visible in doctor instead of silently collecting less.
 func TestCheckPlanRegistryNamesExcludedPlans(t *testing.T) {
-	t.Setenv("TOKENBADGER_DB_DIR", t.TempDir())
+	dir := t.TempDir()
+	t.Setenv("TOKENBADGER_DB_DIR", dir)
+	reg, err := quota.NewRegistry(filepath.Join(dir, "quota_config.json"))
+	if err != nil {
+		t.Fatalf("new registry: %v", err)
+	}
+	if err := reg.Save(); err != nil {
+		t.Fatalf("save quota_config.json: %v", err)
+	}
 	cfgPath := setAIUsageBarConfig(t, "[openai]\nenabled = true\n")
 
-	got := checkPlanRegistry(t.TempDir())
+	got := checkPlanRegistry(dir)
 
 	if got.RawCode != StatusPass {
 		t.Fatalf("status = %s (%s), want PASS", got.Status, got.Details)
