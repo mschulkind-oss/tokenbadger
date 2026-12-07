@@ -146,17 +146,17 @@ Scope:
 - **Criteria:**
   - **c1:** `docs/design/price-model.md` is updated to `stage: BUILT`, with `Status` verified against the landed commit and `RULING-3`, `DESIGN-2`, and `OQ-PM1`–`OQ-PM7` marked built with owning file paths in the Decision Ledger.
   - **c2:** `roadmap.md` records P0 #2 / price-model completion accurately.
-  - **c3:** `just check-doc-anchors` and `just check-ci` pass.
+  - **c3:** `just check-doc-anchors` reports zero failures in `docs/design/price-model.md`, `docs/design/price-model-plan.md`, and `roadmap.md` (pre-existing repo-wide anchor failures in unrelated docs are out of scope for this task), and `just check-ci` passes.
 
 Scope:
 - Update `docs/design/price-model.md` frontmatter (`stage: BUILT`, updated `next:` pointing to graduation to `docs/reference/`), Status paragraph, and Decision Ledger `Built` column.
 - Update `roadmap.md` to reflect the completed unified pricing and price-model work.
-- Run `just check-doc-anchors` and `just check-ci` to verify links, anchors, formatting, vetting, and full test suite.
+- Verify `just check-doc-anchors` reports zero failures in `docs/design/price-model.md`, `docs/design/price-model-plan.md`, and `roadmap.md` (ignoring pre-existing failures in unrelated docs), and run `just check-ci` to verify formatting, vetting, staticcheck, and the full Go test suite.
 
 ## Verification
 
 - `go test -timeout 60s ./internal/pricing/... ./internal/config/...`
 - `go test -timeout 120s ./internal/ledger/... ./internal/quota -run TestCacheExperiment`
 - `go test -timeout 60s ./cmd/tokenbadger -run 'TestPricing|TestVerdict|TestMain'`
-- `just check-doc-anchors`
+- `just check-doc-anchors` (zero failures in `docs/design/price-model.md`, `docs/design/price-model-plan.md`, and `roadmap.md`)
 - `just check-ci` (at landing / Task `s6`)
