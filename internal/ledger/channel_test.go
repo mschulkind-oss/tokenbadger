@@ -272,6 +272,8 @@ func TestMigrateV1MovesSubscriptionOutOfPricing(t *testing.T) {
 	oldGen := rawQ(t, path, `SELECT value FROM meta WHERE key = 'generation'`)
 	if _, err := OpenReadOnly(ctx, dir, embedded(t)); !errors.Is(err, ErrMigration) {
 		t.Fatalf("reader before migration: %v", err)
+	} else if !strings.Contains(err.Error(), "on-disk schema v1") || !strings.Contains(err.Error(), "tokenbadger ledger sync") {
+		t.Fatalf("reader before migration error should name version and recovery path: %v", err)
 	}
 
 	s := openAt(t, dir, embedded(t))

@@ -42,32 +42,40 @@ install-service: install
         fi
     fi
 
-# Restart the systemd service, picking up any unit-file changes first
+# Restart the systemd service(s), picking up any unit-file changes first
 restart-service:
     #!/usr/bin/env bash
     set -euo pipefail
     if [ -z "${YOLO_VERSION:-}" ] && command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
         systemctl --user daemon-reload
-        systemctl --user restart tokenbadger.service
-        sleep 0.5
-        if ! systemctl --user is-active --quiet tokenbadger.service; then
-            echo "ERROR: tokenbadger.service is not running after restart" >&2
-            systemctl --user status tokenbadger.service --no-pager --lines=20 >&2 || true
-            exit 1
+        restart_unit() {
+            local unit="$1"
+            systemctl --user restart "$unit"
+            sleep 0.5
+            if ! systemctl --user is-active --quiet "$unit"; then
+                echo "ERROR: ${unit} is not running after restart" >&2
+                systemctl --user status "$unit" --no-pager --lines=20 >&2 || true
+                exit 1
+            fi
+            local pid exe
+            pid="$(systemctl --user show -P MainPID "$unit")"
+            if [ -n "$pid" ] && [ "$pid" != "0" ]; then
+                exe="$(readlink "/proc/$pid/exe" 2>/dev/null || true)"
+                case "$exe" in
+                    *" (deleted)")
+                        echo "ERROR: ${unit} (pid $pid) is still running a replaced binary:" >&2
+                        echo "       $exe" >&2
+                        echo "       The restart did not take — the new build is NOT live." >&2
+                        exit 1
+                        ;;
+                esac
+            fi
+            echo "✓ ${unit} active (pid ${pid})"
+        }
+        restart_unit tokenbadger.service
+        if systemctl --user is-active --quiet tokenbadger-activity.service 2>/dev/null || systemctl --user is-enabled --quiet tokenbadger-activity.service 2>/dev/null; then
+            restart_unit tokenbadger-activity.service
         fi
-        pid="$(systemctl --user show -P MainPID tokenbadger.service)"
-        if [ -n "$pid" ] && [ "$pid" != "0" ]; then
-            exe="$(readlink "/proc/$pid/exe" 2>/dev/null || true)"
-            case "$exe" in
-                *" (deleted)")
-                    echo "ERROR: daemon (pid $pid) is still running a replaced binary:" >&2
-                    echo "       $exe" >&2
-                    echo "       The restart did not take — the new build is NOT live." >&2
-                    exit 1
-                    ;;
-            esac
-        fi
-        echo "✓ tokenbadger.service active (pid ${pid})"
     else
         echo "ℹ In container: staged unit at .yolo/durable/tokenbadger.service and installer at .yolo/durable/install-quota-service-host.sh"
     fi

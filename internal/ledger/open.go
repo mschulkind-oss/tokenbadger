@@ -280,7 +280,7 @@ func OpenReadOnly(ctx context.Context, stateDir string, cat *price.Catalog) (*Re
 	case h.check() != nil:
 		err = h.check()
 	case h.version < SchemaVersion:
-		err = ErrMigration
+		err = fmt.Errorf("%w: on-disk schema v%d is older than expected v%d; restart tokenbadger-activity.service or run 'tokenbadger ledger sync' to migrate", ErrMigration, h.version, SchemaVersion)
 	}
 	if err != nil {
 		db.Close()
