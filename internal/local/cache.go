@@ -60,7 +60,8 @@ func fingerprint(st os.FileInfo) string {
 	if !ok {
 		return ""
 	}
-	return fmt.Sprintf("%d:%d:%d:%d:%d:%d", s.Dev, s.Ino, st.Size(), st.ModTime().UnixNano(), s.Ctim.Sec, s.Ctim.Nsec)
+	ctimeSec, ctimeNsec := statCtime(s)
+	return fmt.Sprintf("%d:%d:%d:%d:%d:%d", s.Dev, s.Ino, st.Size(), st.ModTime().UnixNano(), ctimeSec, ctimeNsec)
 }
 func privateCache(dir string) bool {
 	if dir == "" {

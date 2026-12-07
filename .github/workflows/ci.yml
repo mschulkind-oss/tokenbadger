@@ -12,3 +12,22 @@ jobs:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
       - run: just check-ci
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Vet and build
+        run: |
+          go vet ./cmd/... ./internal/... ./web/...
+          go build -o "${RUNNER_TEMP}/tokenbadger" ./cmd/tokenbadger
+      - name: CLI smoke checks
+        run: |
+          "${RUNNER_TEMP}/tokenbadger" --version
+          "${RUNNER_TEMP}/tokenbadger" spend today --demo --color never >/dev/null
+      - name: Core package tests
+        run: |
+          go test -p 1 ./internal/local/... ./internal/config/... ./internal/pricing/... ./internal/ledger ./internal/activitycli/...
