@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"time"
 
-	quota "github.com/mschulkind-oss/tokenbadger/internal/activityquota"
 	config "github.com/mschulkind-oss/tokenbadger/internal/discovery"
+	quota "github.com/mschulkind-oss/tokenbadger/internal/quota/activity"
 )
 
 // quotaCommand answers "tokenbadger activity quota series": the retained quota readings as arrays for charting.

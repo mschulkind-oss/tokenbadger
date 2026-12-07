@@ -1,6 +1,6 @@
 // Package quota captures privacy-safe provider allowance observations without
 // deriving token usage, spend, or account identity.
-package activityquota
+package activity
 
 import "time"
 

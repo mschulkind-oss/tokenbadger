@@ -15,9 +15,9 @@ import (
 	"time"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/activity"
-	quota "github.com/mschulkind-oss/tokenbadger/internal/activityquota"
 	"github.com/mschulkind-oss/tokenbadger/internal/buildinfo"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/wire"
+	quota "github.com/mschulkind-oss/tokenbadger/internal/quota/activity"
 	"github.com/mschulkind-oss/tokenbadger/internal/usage"
 )
 

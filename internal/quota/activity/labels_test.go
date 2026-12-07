@@ -1,4 +1,4 @@
-package activityquota
+package activity
 
 import (
 	"context"

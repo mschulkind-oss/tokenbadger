@@ -16,9 +16,9 @@ import (
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
-	quota "github.com/mschulkind-oss/tokenbadger/internal/activityquota"
 	config "github.com/mschulkind-oss/tokenbadger/internal/discovery"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/wire"
+	quota "github.com/mschulkind-oss/tokenbadger/internal/quota/activity"
 	"github.com/muesli/termenv"
 )
 

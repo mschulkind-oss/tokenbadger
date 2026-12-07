@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	quota "github.com/mschulkind-oss/tokenbadger/internal/activityquota"
 	config "github.com/mschulkind-oss/tokenbadger/internal/discovery"
+	quota "github.com/mschulkind-oss/tokenbadger/internal/quota/activity"
 )
 
 func TestQuotaSeriesCommandReadsTheJournal(t *testing.T) {

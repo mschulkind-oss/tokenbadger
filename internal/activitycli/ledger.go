@@ -11,12 +11,12 @@ import (
 	"path/filepath"
 	"time"
 
-	quota "github.com/mschulkind-oss/tokenbadger/internal/activityquota"
 	config "github.com/mschulkind-oss/tokenbadger/internal/discovery"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/collect"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/price"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/wire"
+	quota "github.com/mschulkind-oss/tokenbadger/internal/quota/activity"
 )
 
 // exitError carries the process exit code for a failed ledger command.

@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	quota "github.com/mschulkind-oss/tokenbadger/internal/activityquota"
 	config "github.com/mschulkind-oss/tokenbadger/internal/discovery"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/wire"
+	quota "github.com/mschulkind-oss/tokenbadger/internal/quota/activity"
 )
 
 // groupedLedger answers a series query with the series for its groupBy. generations, when set, gives the
