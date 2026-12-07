@@ -1,23 +1,43 @@
 ---
 title: "Subscription and Routing Strategy: Designer Seats, Workhorse Backstops, and Capacity Economics"
 status: in-review
-stage: DRAFT
-date: 2026-11-13
+stage: DESIGN
+date: 2026-12-07
+next: "Rule OQ-SR1 — choose the subscription and routing strategy (Option E trial, Option B Ultra, Option A pure metered, or Option C multi-lab)"
 tags: [design, pricing, subscriptions, routing, tokenbadger, openrouter, astra, argon, deepseek, carbon-flex, ai-ultra, muse-ember]
 summary: "Decision document evaluating subscription additions and metered routing strategies on top of the fixed $20/mo AGY baseline, integrating both designer (~115M tokens/week) and high-volume workhorse (~1.92B tokens/week) economics, including the $15/mo Muse Ember hybrid."
 vantage:
   status-chip: true
+design-audit:
+  content-sha256: "1d581452d7d11b8f70d43ef4143014d05ca1437191945b880e44cdf2a68bd763"
+  open-oqs:
+    - OQ-SR1
 ---
 
 # Subscription and Routing Strategy: Designer Seats, Workhorse Backstops, and Capacity Economics
 
-**Status:** 2026-11-13. DRAFT — awaiting user rulings on [OQ-1](#oq-1-designer-tier-routing-strategy) through [OQ-4](#oq-4-workhorse-evaluation-and-qualification-protocol). Calibrated against Tokenbadger telemetry and the Personal Pricing Index ([personal-pricing-index.md](docs/reference/personal-pricing-index.md)).
+**Status:** 2026-12-07 (reconciled against TokenBadger charter and settled architecture at `573d565`; workload telemetry calibrated 2026-11-13 via `tokenbadger breakdown` and [`personal-pricing-index.md`](../reference/personal-pricing-index.md)).
+
+> **In short.** Workhorse token volume (~8.34B tokens/month) — not designer seat pricing — dominates total monthly cash spend, so the optimal subscription strategy depends on whether bundled workhorse pools (AGY Ultra Flash or Muse Ember) pass local code-mutation qualification and displace ~$44–$48/month in metered DeepSeek Flash `:floor` spillover.
+
+**Why it matters.** Above the unconditional $20/month Google Antigravity (AGY) baseline, choosing the wrong mix of subscriptions and metered endpoints costs an extra $33–$99/month for the same workload, or silently degrades code-mutation reliability when a cheap endpoint suffers cache evictions or context cliffs.
+
+**The shape.** Every option applies the **AGY-first base-plus-spill rule**: exhaust sunk $0-marginal AGY Argon (56.4M tok/wk) and Flash/Hydrogen (1.57B tok/mo) first, route qualified bundled workhorse capacity next, and spill excess or failed turns to pinned metered endpoints (Carbon Flex for design, StreamLake DeepSeek Flash `:floor` for implementation).
+
+**Start at [§4](#4-head-to-head-total-cost-comparison-matrix)** — the monthly cash comparison across all options.
+
+**Needs your ruling:** [`OQ-SR1`](#OQ-SR1).
+
+**Reads with:** [`personal-pricing-index.md`](../reference/personal-pricing-index.md) (rate cards, workload shape, and MPI arithmetic), [`price-model.md`](price-model.md) (repricer, capacity model, and base-plus-spill primitives), [`tokenbadger-architecture.md`](tokenbadger-architecture.md) (pull-only and non-eval-harness boundaries), and [`charter.md`](../charter.md) (project non-goals).
+
+---
 
 > [!IMPORTANT]
-> **Executive Summary:** The operator maintains an unconditional **$20/month Google Antigravity (AGY)** baseline, using its quotas first at $0 marginal cost. When evaluating the total development workload across **both** the Designer tier (~115M tokens/week) and the high-volume Workhorse tier (~1.92B tokens/week):
-> * **Option A (Metered Pure-Play — Carbon Flex + DeepSeek):** Costs **$101.22 / month** ($20 sub + $33.53 Carbon Flex + $47.70 DeepSeek). Zero new sub lock-in; proven reliability.
-> * **Option B (Google AI Ultra 5× Upgrade):** Costs **$103.31 / month** ($99.99 sub + $0.00 designer + $3.32 DeepSeek). **Virtually identical cost to Option A (+$2.09/mo)** because the 7.87B Flash pool absorbs ~$44/mo in DeepSeek fees.
-> * **Option E (The $15 Muse Ember + Carbon Flex Hybrid):** Costs **$68.53 / month** ($20 AGY + $15 Muse + $33.53 Carbon Flex + $0 Ember). Saves **~$32.70 / month** while preserving 100% Gemini 4 architecture for design, provided Ember handles workhorse loops without crossing the 200k context cliff.
+> **Executive Summary:** On top of the unconditional **$20/month Google Antigravity (AGY)** baseline, total monthly cash spend across **both** the Designer tier (~115M tokens/week) and the high-volume Workhorse tier (~1.92B tokens/week) narrows to four concrete paths:
+> * **Option E ($15 Muse Starter + Carbon Flex Hybrid):** **$68.53–$82.84 / month** ($20 AGY + $15 Muse + $33.53 Carbon Flex + $0–$14.31 DeepSeek fallback). Lowest cash spend; preserves 100% Gemini 4 architecture for design if Ember clears qualification without hitting the 200k context cliff.
+> * **Option A (Metered Pure-Play — Carbon Flex + DeepSeek):** **$101.22 / month** ($20 sub + $33.53 Carbon Flex + $47.70 DeepSeek). Zero new subscription lock-in; proven reliability.
+> * **Option B (Google AI Ultra 5× Upgrade):** **$103.31 / month** ($99.99 sub + $0.00 designer + $3.32 DeepSeek). Virtually identical cost to Option A (+$2.09/mo) because the 7.87B Flash pool absorbs ~$44.38/mo in DeepSeek fees.
+> * **Option C (AGY Pro + OpenAI ChatGPT Prolite):** **$137.30–$167.70 / month** ($120 sub + $17.30–$47.70 DeepSeek). Adds multi-lab architectural diversity (Astra + Argon) at a +$34–$66/mo premium.
 
 ---
 
@@ -35,12 +55,12 @@ flowchart TD
     Workhorse --> Gate["Automated Gate<br/>(go test, just test, git diff)"]
     Gate -->|Fails| Workhorse
     Gate -->|Passes| Done["Shipped / Landed"]
-    
+
     subgraph SunkBaseline["Fixed Sunk Baseline ($20/mo AGY)"]
         ArgonBase["Argon Base: 56.4M tok/wk"]
         FlashBase["Flash/Hydrogen Pool: 1.57B tok/mo"]
     end
-    
+
     subgraph MeteredBackstop["Universal Metered Backstop"]
         DSEndpoint["DeepSeek Flash :floor on OpenRouter<br/>(StreamLake, 98% cache hit, ~$0.00705/Mtok)"]
     end
@@ -53,13 +73,15 @@ flowchart TD
 * **The Decision Scope:**
   * **Designer Tier:** Workload averages **~115M tokens/week** (~498M tokens/month). The AGY Pro baseline covers ~56.4M tokens/week, leaving an **unmet excess of ~58.6M tokens / week** (~254M tokens / month).
   * **Workhorse Tier:** Workload averages **~1,924M tokens/week** (~8,339M tokens/month). AGY Pro covers 1,574M tokens/month (~363M tokens/week), leaving **~6,765M tokens / month** that must either be absorbed by subscription worker allowances or spilled to OpenRouter DeepSeek Flash `:floor`.
+* **Tiered Base-Plus-Spill Workhorse Rule ([`OQ-SR2`](#decision-ledger)):** Exhaust sunk $0-marginal subscription worker pools first for every role where the model clears qualification, and spill unqualified roles, failed compiler loops, 200k-cliff prompts, or quota overflow to DeepSeek Flash `:floor`.
 * **DeepSeek Flash `:floor` is the universal metered backstop.** Pinned to StreamLake on OpenRouter (Era 2), it operates at a 98%+ cache hit rate ($7.05 per 1 Billion tokens, or ~$0.00705/Mtok effective) and handles autonomous implementation.
+* **TokenBadger Boundary (Pull-Only, Non-Proxy, Non-Eval-Harness):** Per [`charter.md`](../charter.md) and [`tokenbadger-architecture.md`](tokenbadger-architecture.md) ([`OQ-ARCH4`](tokenbadger-architecture.md#decision-ledger), [`OQ-ARCH5`](tokenbadger-architecture.md#decision-ledger)), TokenBadger never sits in the request path, never pushes alerts or triggers failovers, and never runs model evaluation harnesses. TokenBadger supplies pull-only evidence (`tokenbadger quota`, `tokenbadger routes health`, `tokenbadger breakdown`, Brief envelope); external operator scripts or agent harnesses own routing failovers and workhorse qualification runs.
 
 ---
 
 ## 2. Workload Calibration (The Last 7 Days Proxy)
 
-To evaluate subscriptions against reality, we extract the operator's actual empirical token consumption from Tokenbadger telemetry across the last 7 days (`breakdown_nov.json` via `./cmd/tokenbadger breakdown`):
+To evaluate subscriptions against reality, we extract the operator's empirical token consumption from TokenBadger telemetry across the 2026-11-06 – 2026-11-12 calibration window (`breakdown_nov.json` via `tokenbadger breakdown`):
 
 ### 2.1 Designer / Architect Tier (Nov 6–12)
 | Window Definition | Wonder Full Tokens | Gemini 4 Argon Tokens | Total Designer Tokens | Cache Hit Ratio | Scaled Monthly (52/12 wks) |
@@ -93,8 +115,8 @@ Every option below operates on the **AGY-First Rule**:
 ### Option A: OpenRouter Metered Pure-Play — Carbon Flex + DeepSeek Flash `:floor`
 * **Route:** Keep AGY Pro ($20/mo). Spill excess designer tokens (~58.6M tok/wk) to `google/gemini-4-carbon` on OpenRouter `google-ai-studio/flex`. Spill unabsorbed workhorse tokens (6,765M tok/mo) to DeepSeek Flash `:floor`.
 * **Rate Cards:**
-  * Carbon Flex: $1.00 / Mtok uncached input, $0.05 / Mtok cache read, $5.00 / Mtok output $\to$ **$0.1322 / Mtok effective** on designer mix.
-  * DeepSeek Flash `:floor`: $0.150 / Mtok uncached in, $0.003 / Mtok cached in, $0.600 / Mtok out $\to$ **$0.00705 / Mtok effective** ($7.05 / 1B) on workhorse mix.
+  * Carbon Flex: $1.00 / Mtok uncached input, $0.05 / Mtok cache read, $5.00 / Mtok output -> **$0.1322 / Mtok effective** on designer mix.
+  * DeepSeek Flash `:floor`: $0.150 / Mtok uncached in, $0.003 / Mtok cached in, $0.600 / Mtok out -> **$0.00705 / Mtok effective** ($7.05 / 1B) on workhorse mix.
 * **Monthly Financial Breakdown:**
   * Sunk AGY Pro Subscription: **$20.00 / mo**
   * Designer Spillover (253.6M tok/mo on Carbon Flex): **$33.53 / mo**
@@ -107,14 +129,14 @@ Every option below operates on the **AGY-First Rule**:
 * **Route:** Upgrade existing AGY Pro to Google AI Ultra 5× ($99.99/mo).
 * **Capacity & Mechanics:**
   * **Argon Weekly Pool (5×):** **281.85M tokens / week** (~1,221.5M tokens / month). Easily absorbs 100% of designer demand ($0 designer spillover).
-  * **Flash/Hydrogen Worker Pool (5×):** **~7,868M tokens / month** (7.87B). Absorbs nearly the entire 8,339M workhorse workload!
+  * **Flash/Hydrogen Worker Pool (5×):** **~7,868M tokens / month** (7.87B). Absorbs nearly the entire 8,339M workhorse workload.
   * **Remaining Workhorse Spillover to DeepSeek:** 8,339M - 7,868M = **471M tokens / month** ($3.32/mo).
 * **Monthly Financial Breakdown:**
   * Google AI Ultra 5× Subscription: **$99.99 / mo**
   * Designer Spillover: **$0.00 / mo**
   * Workhorse Spillover (471M tok/mo on DeepSeek Flash): **$3.32 / mo**
   * **Total Monthly Cash: $103.31 / month**
-* **The Breakthrough Parity:** **Option B costs only $2.09/month more than Option A ($103.31 vs $101.22)!** The $80/mo upgrade is almost completely self-funding because the 7.87B Flash pool wipes out ~$44.38/mo in DeepSeek fees and eliminates $33.53/mo in Carbon Flex fees.
+* **The Breakthrough Parity:** **Option B costs only $2.09/month more than Option A ($103.31 vs $101.22).** The $80/mo upgrade is almost completely self-funding because the 7.87B Flash pool wipes out ~$44.38/mo in DeepSeek fees and eliminates $33.53/mo in Carbon Flex fees.
 * **Pros:** Single CLI toolchain (`agy`); massive headroom for design spikes; eliminates dual-routing orchestration complexity.
 * **Cons:** Single-lab monoculture (all Google).
 
@@ -126,7 +148,7 @@ Every option below operates on the **AGY-First Rule**:
   * **Variant C1 (DeepSeek Sole Implementer):** $120.00 sub + $47.70 DeepSeek = **$167.70 / month**.
   * **Variant C2 (Sol Absorbs 4.3B Workhorse Tokens):** $120.00 sub + $17.30 DeepSeek = **$137.30 / month**.
 * **Pros:** True multi-lab architectural diversity (OpenAI + Google); frontier-grade reasoning on Astra.
-* **Cons:** Highest cash spend ($137 – $168/mo).
+* **Cons:** Highest cash spend ($137 – $168/mo, a +$34 to +$66/mo premium over Google-centric paths).
 
 ### Option D: Add Meta Muse Pro Subscription ($50/mo, $70/mo total)
 * **Route:** Keep AGY Pro ($20/mo) + add Meta Muse ($50/mo Pro/Contributor) for Wonder Full/1.0 and Spark 1.3.
@@ -140,21 +162,21 @@ Every option below operates on the **AGY-First Rule**:
 ### Option E: The $15/mo Muse Starter + Carbon Flex Hybrid (Cost-Optimal & Pure Gemini Architecture)
 * **Route:** Keep AGY Pro ($20/mo) + add Meta Muse Starter ($15/mo) strictly for **Ember as the Workhorse**. Route all excess designer tokens (~58.6M tok/wk) to **Gemini 4 Carbon Flex on OpenRouter**.
 * **Architecture:**
-  * **Designer Tier:** 100% Gemini 4 architecture! The first 56.4M tok/wk runs on AGY Argon ($0), and excess runs on Carbon Flex ($0.1322/Mtok). **No Wonder Full compromise on DSP/math.**
+  * **Designer Tier:** 100% Gemini 4 architecture. The first 56.4M tok/wk runs on AGY Argon ($0), and excess runs on Carbon Flex ($0.1322/Mtok). **No Wonder Full compromise on DSP/math.**
   * **Workhorse Tier:** Muse Ember handles the bulk of workhorse loops under the $15 subscription ($0 marginal cost).
   * **Safety Valve / Fallback:** Any tasks that fail compiler gates or cross the 200k context cliff spill over to OpenRouter DeepSeek Flash `:floor`.
 * **Monthly Financial Breakdown:**
   * Sunk Subscriptions: $20.00 (AGY Pro) + $15.00 (Muse Starter) = **$35.00 / mo**
   * Designer Spillover (253.6M tok/mo on Carbon Flex): **$33.53 / mo**
   * Workhorse Execution:
-    * **Best Case (100% Ember Success):** $0.00 DeepSeek $\to$ **$68.53 / month total cash**.
-    * **Realistic Case (70% Ember, 30% DeepSeek Fallback):** 30% of $47.70 = $14.31 DeepSeek $\to$ **$82.84 / month total cash**.
-    * **Worst Case (100% Ember Failure $\to$ DeepSeek):** $47.70 DeepSeek $\to$ **$116.23 / month total cash**.
+    * **Best Case (100% Ember Success):** $0.00 DeepSeek -> **$68.53 / month total cash**.
+    * **Realistic Case (70% Ember, 30% DeepSeek Fallback):** 30% of $47.70 = $14.31 DeepSeek -> **$82.84 / month total cash**.
+    * **Worst Case (100% Ember Failure -> DeepSeek):** $47.70 DeepSeek -> **$116.23 / month total cash**.
 * **Pros:**
   * **Lowest viable total cash spend ($68.53 – $82.84 / mo)** — saves **~$18 – $33 / month** vs Option A and Option B.
   * **Maintains 100% Gemini 4 architectural purity** for design.
   * Tiny subscription commitment ($15/mo) with maximum downside risk of only $15.
-* **Cons:** Ember subject to 200k token 3× quota cliff; requires gating to ensure Ember doesn't loop on compiler errors.
+* **Cons:** Ember subject to 200k token 3× quota cliff; requires external gating so Ember does not loop on compiler errors.
 
 ---
 
@@ -165,7 +187,7 @@ All figures represent scaled monthly totals under empirical demand (497.9M Desig
 | Option | Fixed Sub Fees | Designer Route | Workhorse Route | Total Monthly Cash | Delta vs. Option A | Primary Advantage / Trade-Off |
 | :--- | :---: | :--- | :--- | :---: | :---: | :--- |
 | **Option A: AGY Pro + Flex + DeepSeek** | $20.00 | AGY Argon + Carbon Flex ($33.53) | DeepSeek Flash `:floor` ($47.70) | **$101.22 / mo** | Baseline | **Zero new commitments**; 100% proven; flex preemption risk |
-| **Option B: AGY Ultra 5× + DeepSeek** | $99.99 | AGY Argon (100% covered) | 7.8B AGY Flash + DeepSeek ($3.32) | **$103.31 / mo** | **+$2.09 / mo** | **Virtual cost parity with Option A!** Single toolchain; 7.8B Flash pool |
+| **Option B: AGY Ultra 5× + DeepSeek** | $99.99 | AGY Argon (100% covered) | 7.8B AGY Flash + DeepSeek ($3.32) | **$103.31 / mo** | **+$2.09 / mo** | **Virtual cost parity with Option A**; single toolchain; 7.8B Flash pool |
 | **Option E: AGY Pro + Muse $15 + Flex** | **$35.00** | **AGY Argon + Carbon Flex ($33.53)** | **Muse Ember + DeepSeek fallback** | **$68.53 – $82.84** | **-$18 to -$33 / mo** | **Lowest total spend**; preserves Gemini 4 design; $15 risk |
 | **Option D2: AGY Pro + Muse $50 Pro** | $70.00 | AGY Argon + Wonder Full ($0.00) | Spark 1.3 / Ember ($0.00) | **$70.00 / mo** | -$31.22 / mo | Flat $70 fee; requires accepting Wonder Full for design |
 | **Option C2: AGY Pro + Prolite (Sol WH)** | $120.00 | AGY Argon + Astra ($0.00) | Sol 6.1 + DeepSeek ($17.30) | **$137.30 / mo** | +$36.08 / mo | OpenAI frontier reasoning on Astra; multi-lab diversity |
@@ -194,49 +216,45 @@ The financial comparison proves that **workhorse absorption is what drives total
 | **GPT-6 Luna / Sol** | OpenAI (Codex Prolite) | **$0.00** *(within quota)* | **75.4** (Luna) / **79.2** (Sol) | 128k | **High-Fidelity Coding.** Burns at 5.6× lower quota than Astra. Sol matches frontier models on syntax and refactoring. |
 | **Meta Muse Spark 1.3** | Meta (Muse $50 sub) | **$0.00** *(on sub)* | **71.8** *(Coding 90.2)* | 128k | **Primary Muse Implementer.** High throughput; strong code syntax; far superior to Ember for modifying code and passing compiler gates. |
 
-### Qualification Protocol for Autonomous Tool Loops
-Before routing code mutation traffic away from DeepSeek Flash `:floor`, any candidate workhorse must satisfy three automated gates:
-1. **Tool Invocation Fidelity:** $\ge 99\%$ syntax validity on JSON tool calls across 100 consecutive turns.
-2. **Local Regression Gate:** 20 localized bug repairs run under the repository's test suite (`go test ./...`) with $\ge 90\%$ first-pass pass rate.
-3. **Recovery on Failure:** When a compiler or test error is returned, the model must inspect the error trace, apply the patch, and re-run without looping or hallucinations.
+### Qualification Protocol for Autonomous Tool Loops ([`OQ-SR3`](#decision-ledger))
+Before routing code mutation traffic away from DeepSeek Flash `:floor`, any candidate workhorse must pass an **external** local repo qualification run (outside TokenBadger's program boundary per [`charter.md`](../charter.md)) plus a TokenBadger cache-stability check:
+1. **Tool Invocation Fidelity:** At least 99% syntax validity on JSON tool calls across 100 consecutive turns.
+2. **Local Regression Gate:** 20 localized bug repairs run under the repository's test and lint suite (`go test ./...` and `golangci-lint`) with at least 90% first-pass pass rate.
+3. **Recovery on Failure:** When a compiler or test error is returned, the model inspects the error trace, applies the patch, and re-runs without looping or hallucinations.
+4. **Cache-Stability Check (TokenBadger):** Verify empirical cache retention via `tokenbadger routes health` so cold-cache evictions do not invert paper MPI savings (as occurred on Particle AI).
 
 ---
 
-## 6. Open Questions (Decision Ledger)
+## 6. Open Questions
 
-### 💬 `OQ-1`: Designer Tier Routing Strategy
-* **Question:** Between the three leading contenders—Option A (Metered Pure-Play @ $101/mo), Option B (AGY Ultra 5× @ $103/mo), and Option E (Muse $15 + Carbon Flex @ $68.50/mo)—which architectural path should be adopted?
-* **Options:**
-  * **Option 1 (Option E — Muse $15 + Flex @ $68.53/mo):** Lowest total cash spend. Preserves 100% Gemini 4 architecture for design; uses Ember for workhorse loops with DeepSeek fallback.
-  * **Option 2 (Option B — AGY Ultra 5× @ $103.31/mo):** Single Google toolchain (`agy`), massive 282M/wk Argon ceiling, 7.87B Flash pool, zero spillover orchestration.
-  * **Option 3 (Option A — Carbon Flex Pure-Play @ $101.22/mo):** Zero new subscriptions, 100% pay-as-you-go, DeepSeek is 100% battle-tested.
-* **Leaning:** Test **Option E** on a 1-month $15 trial. If Ember successfully handles workhorse loops, lock in the $33/mo savings. If Ember proves too brittle, default to **Option B** for single-toolchain simplicity.
+1. 💬 **OQ-SR1: Which subscription and routing strategy should be adopted above the $20/mo AGY Pro baseline?**
 
-### 💬 `OQ-2`: Workhorse Implementer Sourcing
-* **Question:** How should high-volume workhorse execution be distributed between bundled subscription pools (Flash/Sol/Ember) and DeepSeek Flash `:floor`?
-* **Options:**
-  * **Option 1 (Tiered Split):** Exhaust bundled subscription pools (AGY Flash or Muse Ember) for reconnaissance and first-pass code edits, spilling residual multi-turn loops to DeepSeek Flash `:floor`.
-  * **Option 2 (DeepSeek Sole Backstop):** Use bundled Flash/Ember strictly for read-only scouting, routing 100% of code mutation loops to DeepSeek Flash `:floor`.
-* **Leaning:** Option 1. Bundled tokens have zero marginal cost; utilizing them directly reduces metered API bills.
+   Four concrete monthly spending paths fit the calibrated workload ([§4](#4-head-to-head-total-cost-comparison-matrix)):
+   - **Option E (Muse $15 Starter + Carbon Flex @ $68.53–$82.84/mo):** Lowest total cash; keeps 100% Gemini 4 design; trials Ember on workhorse loops with DeepSeek fallback ($15 downside risk).
+   - **Option B (AGY Ultra 5× @ $103.31/mo):** Single Google `agy` toolchain, 282M/wk Argon, 7.87B Flash pool, almost identical cost to pure metered.
+   - **Option A (Carbon Flex + DeepSeek Pure-Play @ $101.22/mo):** Zero new subscription commitments; pay purely for marginal tokens.
+   - **Option C (AGY Pro + OpenAI Prolite @ $137.30–$167.70/mo):** Adds multi-lab diversity (Astra + Argon) for a +$34–$66/mo premium.
 
-### 💬 `OQ-3`: Model Redundancy and Architectural Diversity
-* **Question:** Is independent multi-lab validation (Astra vs. Argon) worth the +$34 – $66/month premium over Google-centric solutions?
-* **Options:**
-  * **Option 1 (Google Monoculture):** Rely entirely on Gemini 4 (Argon for design, Carbon Flex for backup, Flash for workers).
-  * **Option 2 (Multi-Lab Pair):** Pair AGY Pro with OpenAI Prolite for multi-lab cross-examination.
-* **Leaning:** Option 1 unless current projects involve safety-critical or adversarial logic where a single lab's blind spots present unacceptable risk.
+   <!-- vantage: question id=OQ-SR1 leaning="Trial Option E ($15 Muse Starter + Carbon Flex) for one month; if Ember fails local qualification, default to Option B (AGY Ultra 5x) for single-toolchain simplicity, reserving Option C only for projects requiring multi-lab cross-examination." -->
 
-### 💬 `OQ-4`: Workhorse Evaluation and Qualification Protocol
-* **Question:** What test harness should gate candidate workhorses (Flash, Luna, Spark, Ember) before granting them code mutation privileges?
-* **Options:**
-  * **Option 1 (Repo Gate):** 20 standard bug repairs evaluated against `go test ./...` and `golangci-lint`.
-  * **Option 2 (LiveBench Synthetic):** Accept models scoring $\ge 75.0$ on LiveBench Agentic Coding without local gating.
-* **Leaning:** Option 1. Synthetic benchmarks do not capture repo-specific build tools, flags, and error formats.
+   _Leaning:_ Trial Option E ($15 Muse Starter + Carbon Flex) for one month; if Ember fails local qualification, default to Option B (AGY Ultra 5×) for single-toolchain simplicity, reserving Option C only for projects requiring multi-lab cross-examination.
+
+   **Answer:**
+   > _(empty — fill in when decided)_
 
 ---
 
-## 7. Next Steps & Action Plan
+## Decision Ledger
 
-1. **Rule on `OQ-1`:** Confirm whether to trial Option E ($15 Muse Starter + Carbon Flex @ $68.53/mo) or adopt Option B ($103.31/mo AGY Ultra).
-2. **Execute Workhorse Qualification Test (`OQ-4`):** Run the 20-task local repo repair benchmark on **Muse Ember** and **Gemini 2.5 Flash** to measure first-pass compiler success rates.
-3. **Implement Spillover Monitoring:** Ensure Tokenbadger alerts when weekly Argon quota crosses 85% to trigger spillover failovers smoothly.
+| ID | Decision | Date | Settled in |
+| :--- | :--- | :--- | :--- |
+| OQ-SR2 | Use a tiered base-plus-spill workhorse split: exhaust sunk $0-marginal subscription pools (AGY Flash, Muse Ember, Sol) first for every role where the model clears qualification, and spill unqualified roles, failed compiler loops, 200k-cliff prompts, or overflow to pinned DeepSeek Flash `:floor` (designer decision; owner may overturn — follows the base-plus-spill rule in [`price-model.md`](price-model.md) and subsumes DeepSeek-only mutation as the fallback when a candidate fails qualification). | 2026-12-07 | [§1](#1-context-and-invariants) |
+| OQ-SR3 | Gate workhorse code-mutation privileges with an external 20-task local repo regression harness (`go test ./...`, `golangci-lint`) plus `tokenbadger routes health` cache-stability verification rather than synthetic LiveBench scores alone; keep the eval harness outside TokenBadger's binary (designer decision; owner may overturn — aligns with [`charter.md`](../charter.md) and [`OQ-ARCH4`](tokenbadger-architecture.md#decision-ledger)). | 2026-12-07 | [§5](#5-workhorse-model-evaluation--qualification-matrix) |
+
+---
+
+## 7. Next Steps
+
+1. **Rule on [`OQ-SR1`](#OQ-SR1):** Choose between the Option E $15 trial, Option B (AGY Ultra 5×), Option A (pure metered), or Option C (multi-lab Prolite).
+2. **Run External Workhorse Qualification ([`OQ-SR3`](#decision-ledger)):** Run the 20-task local repo repair gate on **Muse Ember** and **Gemini 2.5 Flash** outside TokenBadger and check cache retention with `tokenbadger routes health`.
+3. **Wire External Spillover Polling:** Have the operator's routing script poll TokenBadger's pull-only quota surface (`tokenbadger quota` / Brief envelope) to switch spillover routes cleanly when weekly Argon utilization crosses 85% (TokenBadger itself remains pull-only per [`tokenbadger-architecture.md`](tokenbadger-architecture.md)).
