@@ -275,6 +275,13 @@ func runQuotaStatus(args []string, out, diag io.Writer, reg *quota.Registry, pro
 				err = nil
 			}
 		}
+		if snap != nil && snap.BindingWindow == nil {
+			if bw := snap.Binding(); bw != nil {
+				cp := *snap
+				cp.BindingWindow = bw
+				snap = &cp
+			}
+		}
 		status := planStatus{
 			Plan:     p.ID,
 			Name:     p.Name,
@@ -300,13 +307,23 @@ func runQuotaStatus(args []string, out, diag io.Writer, reg *quota.Registry, pro
 			continue
 		}
 		s := r.Snapshot
-		win := "-"
-		if s.WindowMinutes > 0 {
-			win = fmt.Sprintf("%dm (%dh)", s.WindowMinutes, s.WindowMinutes/60)
+		usedPct := s.UsedPercent
+		winMins := s.WindowMinutes
+		resetsIn := s.ResetsIn
+		resetsAt := s.ResetsAt
+		if bw := s.Binding(); bw != nil {
+			usedPct = bw.UsedPercent
+			winMins = bw.WindowMinutes
+			resetsIn = bw.ResetsIn
+			resetsAt = bw.ResetsAt
 		}
-		resetStr := s.ResetsIn
-		if resetStr == "" && s.ResetsAt != nil {
-			resetStr = s.ResetsAt.Format("15:04:05 UTC")
+		win := "-"
+		if winMins > 0 {
+			win = fmt.Sprintf("%dm (%dh)", winMins, winMins/60)
+		}
+		resetStr := resetsIn
+		if resetStr == "" && resetsAt != nil {
+			resetStr = resetsAt.Format("15:04:05 UTC")
 		}
 		if resetStr == "" {
 			resetStr = "-"
@@ -316,7 +333,7 @@ func runQuotaStatus(args []string, out, diag io.Writer, reg *quota.Registry, pro
 		// used_percent is then a zero value, not a measurement. Say so instead
 		// of printing a measured 0.0%; a genuine 0% is a reading and keeps its
 		// number.
-		quotaVal := fmt.Sprintf("%6.1f%%", s.UsedPercent)
+		quotaVal := fmt.Sprintf("%6.1f%%", usedPct)
 		if !quota.IsQuotaReading(s) {
 			quotaVal = "unknown"
 		} else if s.BalanceUSD != nil {

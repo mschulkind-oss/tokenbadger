@@ -83,6 +83,13 @@ type QuotaSnapshot struct {
 	// measuring one window instead of re-selecting from scratch each poll.
 	HeadlineWindowLabel string `json:"headline_window_label,omitempty"`
 
+	// BindingWindow records the window that is actually gating the user
+	// (highest UsedPercent among percent-carrying windows, breaking ties by
+	// longest WindowMinutes then latest ResetsAt). Kept separate from
+	// UsedPercent / HeadlineWindowRule so edge-tracker series continuity is
+	// preserved.
+	BindingWindow *QuotaWindow `json:"binding_window,omitempty"`
+
 	// Monetary & Account Balance Metrics from ai-usagebar:
 	BalanceUSD *float64 `json:"balance_usd,omitempty"`
 	UsedUSD    *float64 `json:"cost_usd,omitempty"`
@@ -574,6 +581,9 @@ func parseEntryToSnapshot(em map[string]any, planID string, resolveWindow Window
 			snap.ResetsIn = w.ResetsIn
 			snap.HeadlineWindowRule = rule
 			snap.HeadlineWindowLabel = w.Label
+		}
+		if bw, ok := SelectBindingWindow(windows); ok {
+			snap.BindingWindow = bw
 		}
 	} else {
 		if pctVal, ok := em["percent"].(float64); ok {
