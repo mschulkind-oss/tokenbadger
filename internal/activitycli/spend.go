@@ -57,6 +57,9 @@ func runSpend(ctx context.Context, env ledgerEnv, args []string, stdout, stderr 
 	if len(args) > 0 && args[0] == "today" {
 		return runSpendToday(ctx, env, args[1:], stdout)
 	}
+	if len(args) > 0 && args[0] == "compare" {
+		return runSpendCompare(ctx, env, args[1:], stdout)
+	}
 	usage := func(msg string) error {
 		return exitError{exitUsage, "spend: " + msg + "; see tokenbadger spend --help"}
 	}
@@ -162,6 +165,8 @@ Examples:
   tokenbadger spend                      projects, last 4 days (the default)
   tokenbadger spend today                today by project and by model at once,
                                             sized for watch; see spend today --help
+  tokenbadger spend compare --profiles personal,work
+                                            compare profiles side by side; see spend compare --help
   tokenbadger spend --by model           models instead of projects
   tokenbadger spend --days 1             today so far
   tokenbadger spend --days 7 --columns total,share,quota
