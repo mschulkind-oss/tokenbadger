@@ -525,39 +525,6 @@ func knownHealthPlans(registryIDs []string, latest map[string]*QuotaSnapshot, ga
 	return out
 }
 
-// collectableHealthPlans drops the plans ai-usagebar does not currently
-// enable, so health never reports a vendor that is not collected as failing or
-// active. reg resolves a registered plan's vendor; it may be nil (read paths
-// without a registry fall back to MapPlanToAIUsageBarVendor), and the filter
-// fails safe when the ai-usagebar config is unreadable.
-func collectableHealthPlans(reg *Registry, ids []string) []string {
-	collectable, _, _ := planHealthGate(reg, ids)
-	return collectable
-}
-
-// planHealthGate applies the ai-usagebar collection gate to a health plan list,
-// returning the collectable ids, the ids the config excludes, and the resolved
-// config file that decided it (empty when no config was found). Naming the
-// excluded set is what lets a caller tell "every plan is excluded" apart from
-// "nothing collected yet": health alone is empty in both.
-func planHealthGate(reg *Registry, ids []string) (collectable, excluded []string, source string) {
-	cfg, _ := LoadAIUsageBarConfig()
-	var vendorFor func(string) string
-	if reg != nil {
-		vendorFor = func(id string) string {
-			if p, ok := reg.Get(id); ok && p != nil {
-				return p.Vendor
-			}
-			return ""
-		}
-	}
-	collectable, excluded = filterCollectablePlanIDs(ids, cfg, vendorFor)
-	if cfg != nil {
-		source = cfg.SourcePath
-	}
-	return collectable, excluded, source
-}
-
 // PlanHealth classifies every plan the tracker knows, reading the telemetry
 // log, gap markers, and debug log once each. It never probes: health is
 // derived from evidence the watcher already wrote. Recency comes from the
@@ -576,7 +543,7 @@ func (t *Tracker) PlanHealth(now time.Time) []PlanHealth {
 	gaps, _ := readGapsFile(t.gapsLog, 0, "")
 	debug, _ := ReadProbeDebugRecords(t.debugLog, 0, "")
 	lastSuccess, _ := LastSuccessfulReadings(t.telemetryLog)
-	plans := collectableHealthPlans(t.registry, knownHealthPlans(registryIDs, latest, gaps, debug))
+	plans := knownHealthPlans(registryIDs, latest, gaps, debug)
 	return ComputePlanHealth(now, plans, latest, lastSuccess, gaps, debug)
 }
 
@@ -621,27 +588,14 @@ func readGapsFile(path string, limit int, planFilter string) ([]*CollectionGap, 
 }
 
 // PlanHealthReport is PlanHealthForDir's additive companion: the per-plan
-// health entries plus the ai-usagebar collection gate that shaped them. Health
-// alone cannot tell "every plan is excluded" from "nothing has been collected
-// yet" - both are empty - so doctor read an all-excluded config as a healthy
-// pending-first-poll and a real outage stayed masked exactly when collection
-// went quiet.
+// health entries plus the known plans from the registry and durable evidence.
 type PlanHealthReport struct {
-	// Health is every collectable plan's health; a plan with no evidence is
+	// Health is every known plan's health; a plan with no evidence is
 	// absent (never reported, never failed).
 	Health []PlanHealth
-	// KnownPlans is the plan set the directory knows BEFORE the gate: the
-	// registry's enabled plan ids plus the plan ids its evidence names,
-	// canonical and sorted.
+	// KnownPlans is the plan set the directory knows: the registry's enabled
+	// plan ids plus the plan ids its evidence names, canonical and sorted.
 	KnownPlans []string
-	// CollectablePlans is the known subset ai-usagebar currently enables.
-	CollectablePlans []string
-	// ExcludedPlans is the known subset its config excludes: known plans the
-	// daemon will not collect until the vendor is enabled again.
-	ExcludedPlans []string
-	// ConfigSource is the resolved ai-usagebar config path; empty when no
-	// config was found (then nothing is excluded).
-	ConfigSource string
 	// Evidence is true when the directory holds any probe evidence (telemetry
 	// rows, gap markers, probe-debug rows, or quota_state.json's last real
 	// readings). With no evidence at all the daemon has not polled yet.
@@ -650,10 +604,7 @@ type PlanHealthReport struct {
 
 // PlanHealthReportForDir classifies every plan known in a durable directory from
 // its quota_telemetry.jsonl, quota_gaps.jsonl, quota_probe_debug.jsonl, and
-// quota_state.json files, plus the registry's enabled plans, and reports the
-// ai-usagebar gate alongside the health so a caller can say WHY the health list
-// is empty. A genuine failing ENABLED plan still reports failing here: only
-// plans the config excludes are withheld from health.
+// quota_state.json files, plus the registry's enabled plans.
 func PlanHealthReportForDir(durableDir string, now time.Time) PlanHealthReport {
 	report := PlanHealthReport{}
 	// Recency is the telemetry record; quota_state.json only fills in a plan
@@ -665,11 +616,10 @@ func PlanHealthReportForDir(durableDir string, now time.Time) PlanHealthReport {
 	lastSuccess, _ := LastSuccessfulReadings(durableDir + "/quota_telemetry.jsonl")
 	report.Evidence = len(latest) > 0 || len(gaps) > 0 || len(debug) > 0
 
-	// The known set is the registry's ENABLED plans (a registry-disabled plan
-	// is not a collection target, so its absence is not ai-usagebar's doing)
-	// plus every plan the durable evidence still names (a plan removed from
-	// the registry keeps its history readable). Canonicalized so one
-	// subscription is never split across alias spellings.
+	// The known set is the registry's ENABLED plans plus every plan the durable
+	// evidence still names (a plan removed from the registry keeps its history
+	// readable). Canonicalized so one subscription is never split across alias
+	// spellings.
 	reg, _ := NewRegistry(durableDir + "/quota_config.json")
 	var registryIDs []string
 	if reg != nil {
@@ -678,12 +628,11 @@ func PlanHealthReportForDir(durableDir string, now time.Time) PlanHealthReport {
 		}
 	}
 	report.KnownPlans = canonicalPlanIDs(knownHealthPlans(registryIDs, latest, gaps, debug))
-	report.CollectablePlans, report.ExcludedPlans, report.ConfigSource = planHealthGate(reg, report.KnownPlans)
 
 	// Health is evaluated on the evidence-bearing plans only (as before): a
 	// plan with no row of its own stays absent, so enabling one plan never
 	// fails the others.
-	evidencePlans := collectableHealthPlans(reg, knownHealthPlans(nil, latest, gaps, debug))
+	evidencePlans := knownHealthPlans(nil, latest, gaps, debug)
 	report.Health = ComputePlanHealth(now, evidencePlans, latest, lastSuccess, gaps, debug)
 	return report
 }

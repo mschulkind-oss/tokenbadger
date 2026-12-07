@@ -338,20 +338,6 @@ func (r *Registry) EnabledPlans() []*Plan {
 	return list
 }
 
-// CollectablePlans returns the enabled plans ai-usagebar currently enables.
-// ai-usagebar's config is the source of truth for which vendors exist: a plan
-// whose vendor is missing from the config, or whose section is disabled, is
-// excluded so the daemon does not poll it, health does not evaluate it, and
-// the API does not present it as an active plan. The ai-usagebar config is
-// resolved on every call (short TTL cache, see LoadAIUsageBarConfig), so
-// removing a vendor takes effect without a restart and adding it back resumes
-// collection; an unreadable config leaves the enabled set unchanged
-// (fail-safe, see FilterCollectablePlans).
-func (r *Registry) CollectablePlans() []*Plan {
-	cfg, _ := LoadAIUsageBarConfig()
-	return FilterCollectablePlans(r.EnabledPlans(), cfg)
-}
-
 // IntervalSec returns the configured quota watch poll interval in seconds
 // (loaded from quota_config.json; 30 when unconfigured).
 func (r *Registry) IntervalSec() int {

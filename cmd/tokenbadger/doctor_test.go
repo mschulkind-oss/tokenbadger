@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -117,20 +120,20 @@ func TestTopLevelDoctorAndServiceRouting(t *testing.T) {
 // 10080, the Weekly window becomes the headline, while the nil-resolver
 // (built-in) construction keeps the Session headline.
 func TestDoctorProberResolvesRegistryOverride(t *testing.T) {
-	report := `{"version":1,"entries":[{"id":"openai","metrics":[` +
-		`{"label":"Session","percent":2,"value":"2%","detail":"Resets in 4h 09m","window_secs":18000},` +
-		`{"label":"Weekly","percent":4,"value":"4%","reset_at":"2026-10-26T00:00:00Z","window_secs":604800}` +
-		`]}]}`
-	reportPath := filepath.Join(t.TempDir(), "usage.json")
-	if err := os.WriteFile(reportPath, []byte(report), 0600); err != nil {
-		t.Fatalf("write report: %v", err)
-	}
-	binDir := t.TempDir()
-	stub := "#!/bin/sh\ncat " + reportPath + "\n"
-	if err := os.WriteFile(filepath.Join(binDir, "ai-usagebar"), []byte(stub), 0700); err != nil {
-		t.Fatalf("write ai-usagebar stub: %v", err)
-	}
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	codexBody := `{
+		"plan_type": "pro",
+		"rate_limit": {
+			"primary_window": {"used_percent": 2, "limit_window_seconds": 18000, "reset_at": "2026-10-25T18:00:00Z"},
+			"secondary_window": {"used_percent": 4, "limit_window_seconds": 604800, "reset_at": "2026-10-26T00:00:00Z"}
+		}
+	}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(codexBody))
+	}))
+	defer srv.Close()
+	t.Setenv("OPENAI_CODEX_USAGE_URL", srv.URL)
+	t.Setenv("OPENAI_CODEX_ACCESS_TOKEN", "test-codex-tok")
 
 	cfgPath := filepath.Join(t.TempDir(), "quota_config.json")
 	cfg := `{"plans":{"openai-codex":{"enabled":true,"window_minutes":10080}}}`
@@ -189,20 +192,20 @@ func TestDoctorCheckCodexProberUsesRegistryWindowOverride(t *testing.T) {
 		t.Fatalf("built-in openai-codex window = %d, want %d", got, builtinMinutes)
 	}
 
-	report := `{"version":1,"entries":[{"id":"openai","metrics":[` +
-		`{"label":"Session","percent":2,"value":"2%","detail":"Resets in 4h 09m","window_secs":18000},` +
-		`{"label":"Weekly","percent":4,"value":"4%","reset_at":"2026-10-26T00:00:00Z","window_secs":604800}` +
-		`]}]}`
-	reportPath := filepath.Join(t.TempDir(), "usage.json")
-	if err := os.WriteFile(reportPath, []byte(report), 0600); err != nil {
-		t.Fatalf("write report: %v", err)
-	}
-	binDir := t.TempDir()
-	stub := "#!/bin/sh\ncat " + reportPath + "\n"
-	if err := os.WriteFile(filepath.Join(binDir, "ai-usagebar"), []byte(stub), 0700); err != nil {
-		t.Fatalf("write ai-usagebar stub: %v", err)
-	}
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	codexBody := `{
+		"plan_type": "pro",
+		"rate_limit": {
+			"primary_window": {"used_percent": 2, "limit_window_seconds": 18000, "reset_at": "2026-10-25T18:00:00Z"},
+			"secondary_window": {"used_percent": 4, "limit_window_seconds": 604800, "reset_at": "2026-10-26T00:00:00Z"}
+		}
+	}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(codexBody))
+	}))
+	defer srv.Close()
+	t.Setenv("OPENAI_CODEX_USAGE_URL", srv.URL)
+	t.Setenv("OPENAI_CODEX_ACCESS_TOKEN", "test-codex-tok")
 
 	// Registry override at the path doctorWindowResolver loads via
 	// quota.NewRegistry("") (DefaultConfigPath under TOKENBADGER_DB_DIR).
@@ -260,20 +263,20 @@ func TestDoctorCheckMetamuseProberUsesRegistryWindowOverride(t *testing.T) {
 		t.Fatalf("built-in metamuse-coder window = %d, want %d", got, builtinMinutes)
 	}
 
-	report := `{"version":1,"entries":[{"id":"metamuse","metrics":[` +
-		`{"label":"Session","percent":11,"value":"11%","detail":"Resets in 4h 09m","window_secs":18000},` +
-		`{"label":"Weekly","percent":23,"value":"23%","reset_at":"2026-10-26T00:00:00Z","window_secs":604800}` +
-		`]}]}`
-	reportPath := filepath.Join(t.TempDir(), "usage.json")
-	if err := os.WriteFile(reportPath, []byte(report), 0600); err != nil {
-		t.Fatalf("write report: %v", err)
-	}
-	binDir := t.TempDir()
-	stub := "#!/bin/sh\ncat " + reportPath + "\n"
-	if err := os.WriteFile(filepath.Join(binDir, "ai-usagebar"), []byte(stub), 0700); err != nil {
-		t.Fatalf("write ai-usagebar stub: %v", err)
-	}
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	metaBody := `{
+		"plan": "mimo-coder",
+		"windows": [
+			{"label": "Session", "used_percent": 11, "window_minutes": 300, "resets_at": "2026-10-25T18:00:00Z"},
+			{"label": "Weekly", "used_percent": 23, "window_minutes": 10080, "resets_at": "2026-10-26T00:00:00Z"}
+		]
+	}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(metaBody))
+	}))
+	defer srv.Close()
+	t.Setenv("METAMUSE_API_URL", srv.URL)
+	t.Setenv("METAMUSE_API_KEY", "test-meta-tok")
 
 	// Registry override at the path doctorWindowResolver loads via
 	// quota.NewRegistry("") (DefaultConfigPath under TOKENBADGER_DB_DIR).
@@ -472,4 +475,55 @@ func TestDoctorSurfacesCorruptStateMissingConfigAndGapWriteErrors(t *testing.T) 
 	if res := checkQuotaGaps(dir); res.RawCode != StatusFail || !strings.Contains(res.Details, "gap_write_errors") {
 		t.Fatalf("expected StatusFail surfacing gap_write_errors, got %+v", res)
 	}
+}
+
+func TestDoctorNativeCredentialProvenanceAllSixVendors(t *testing.T) {
+	t.Run("all_env_provenance_passes", func(t *testing.T) {
+		tmp := t.TempDir()
+		agyPath := filepath.Join(tmp, "agy-statusline.jsonl")
+		if err := os.WriteFile(agyPath, []byte(`{"used_percent":10}`+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("ANTHROPIC_OAUTH_TOKEN", "ant-env")
+		t.Setenv("OPENROUTER_API_KEY", "or-env")
+		t.Setenv("DEEPSEEK_API_KEY", "ds-env")
+		t.Setenv("METAMUSE_API_KEY", "mm-env")
+		t.Setenv("AGY_QUOTA_PATH", agyPath)
+		t.Setenv("OPENAI_CODEX_ACCESS_TOKEN", "oai-env")
+
+		res := checkNativeCredentialProvenance()
+		if res.RawCode != StatusPass {
+			t.Fatalf("expected StatusPass when all env credentials present, got %s (%s)", res.Status, res.Details)
+		}
+		for _, vendor := range []string{"anthropic-claude", "openrouter", "deepseek", "metamuse-coder", "antigravity", "openai-codex"} {
+			if !strings.Contains(res.Details, vendor) {
+				t.Errorf("details missing vendor %q: %s", vendor, res.Details)
+			}
+		}
+	})
+
+	t.Run("claude_credentials_file_fallback_warns", func(t *testing.T) {
+		tmpHome := t.TempDir()
+		claudeDir := filepath.Join(tmpHome, ".claude")
+		if err := os.MkdirAll(claudeDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		creds := fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"sk-ant-oat-test","expiresAt":%d}}`, time.Now().Add(time.Hour).UnixMilli())
+		if err := os.WriteFile(filepath.Join(claudeDir, ".credentials.json"), []byte(creds), 0600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("HOME", tmpHome)
+		t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
+		t.Setenv("ANTHROPIC_OAUTH_TOKEN", "")
+		t.Setenv("CLAUDE_OAUTH_TOKEN", "")
+		t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
+
+		res := checkNativeCredentialProvenance()
+		if res.RawCode != StatusWarn {
+			t.Fatalf("expected StatusWarn when Claude .credentials.json fallback is used, got %s (%s)", res.Status, res.Details)
+		}
+		if !strings.Contains(res.Details, ".credentials.json") {
+			t.Errorf("details must explicitly flag .credentials.json fallback: %s", res.Details)
+		}
+	})
 }

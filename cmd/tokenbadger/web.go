@@ -273,15 +273,7 @@ type CurrentQuotaResponse struct {
 	StateAgeSeconds *float64         `json:"state_age_seconds,omitempty"`
 	StateError      string           `json:"state_error,omitempty"`
 	Plans           []PlanStatusView `json:"plans"`
-	// ExcludedPlans names the known plans the ai-usagebar config excludes from
-	// collection (sorted, empty when nothing is excluded). Additive: contains
-	// no plan-quality data, so legacy consumers ignore it. Plans alone cannot
-	// convey this, because a subscription-projected response may hold one plan
-	// (absence is then indistinguishable from a filtered view), and plan_health
-	// withholds excluded plans by design. The web tier reads this to mark a
-	// historical-only plan instead of presenting it as live, and to clear the
-	// marking when the config enables the vendor again.
-	ExcludedPlans []string `json:"excluded_plans"`
+	ExcludedPlans   []string         `json:"excluded_plans"`
 }
 
 // EdgeResponseItem represents an edge transition entry in GET /api/v1/quota/edges.
@@ -359,31 +351,29 @@ type EdgesResponse struct {
 
 // InferenceSourceSummary describes an observed model provider across session histories.
 type InferenceSourceSummary struct {
-	ID                 string   `json:"id"`
-	Name               string   `json:"name"`
-	Vendor             string   `json:"vendor"`
-	ActiveInAIUsageBar bool     `json:"active_in_ai_usage_bar"`
-	Status             string   `json:"status"` // "active" | "past"
-	TotalTurns         int      `json:"total_turns"`
-	TotalTokens        int64    `json:"total_tokens"`
-	InputTokens        int64    `json:"input_tokens"`
-	OutputTokens       int64    `json:"output_tokens"`
-	CacheReadTokens    int64    `json:"cache_read_tokens"`
-	CacheHitRatePct    float64  `json:"cache_hit_rate_pct"`
-	TotalCostUSD       float64  `json:"total_cost_usd"`
-	FirstSeen          string   `json:"first_seen,omitempty"`
-	LastSeen           string   `json:"last_seen,omitempty"`
-	Models             []string `json:"models"`
-	Repos              []string `json:"repos"`
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Vendor          string   `json:"vendor"`
+	Status          string   `json:"status"` // "active" | "past"
+	TotalTurns      int      `json:"total_turns"`
+	TotalTokens     int64    `json:"total_tokens"`
+	InputTokens     int64    `json:"input_tokens"`
+	OutputTokens    int64    `json:"output_tokens"`
+	CacheReadTokens int64    `json:"cache_read_tokens"`
+	CacheHitRatePct float64  `json:"cache_hit_rate_pct"`
+	TotalCostUSD    float64  `json:"total_cost_usd"`
+	FirstSeen       string   `json:"first_seen,omitempty"`
+	LastSeen        string   `json:"last_seen,omitempty"`
+	Models          []string `json:"models"`
+	Repos           []string `json:"repos"`
 }
 
 // InferenceSourcesResponse is the JSON model for GET /api/v1/quota/sources.
 type InferenceSourcesResponse struct {
-	TotalSources   int                      `json:"total_sources"`
-	ActiveSources  int                      `json:"active_sources"`
-	PastSources    int                      `json:"past_sources"`
-	Sources        []InferenceSourceSummary `json:"sources"`
-	AIUsageBarPath string                   `json:"ai_usagebar_path,omitempty"`
+	TotalSources  int                      `json:"total_sources"`
+	ActiveSources int                      `json:"active_sources"`
+	PastSources   int                      `json:"past_sources"`
+	Sources       []InferenceSourceSummary `json:"sources"`
 }
 
 // NewWebHandler configures and returns an http.Handler with all routes and security middleware.
@@ -891,26 +881,10 @@ func buildCurrentQuotaResponseAtWithInterval(reg *quota.Registry, now time.Time,
 		}
 	}
 
-	// Filter targets by AI Usage Bar configuration: only subscriptions currently
-	// enabled in AI Usage Bar exist, and a config that excludes every target
-	// yields no targets here exactly as it does in the daemon, in plan health,
-	// and in 'quota status' (fail-shut through the single resolution point,
-	// quota.PlanCollectionFor). Serving the unfiltered list instead would show
-	// plans the daemon is not collecting. A nil/unreadable config keeps every
-	// target (fail-safe). The excluded complement is carried additively so the
-	// client can name it (see CurrentQuotaResponse.ExcludedPlans).
-	collection := quota.PlanCollectionFor(targets)
-	targets = collection.Collectable
-	excludedPlans := make([]string, 0, len(collection.Excluded))
-	for _, p := range collection.Excluded {
-		excludedPlans = append(excludedPlans, p.ID)
-	}
-	sort.Strings(excludedPlans)
-
 	resp := CurrentQuotaResponse{
 		Timestamp:     now.UTC().Format(time.RFC3339),
 		Plans:         []PlanStatusView{},
-		ExcludedPlans: excludedPlans,
+		ExcludedPlans: []string{},
 	}
 
 	var cachedState *quota.TrackerState
@@ -1178,28 +1152,31 @@ func buildEdgesResponse(edgesLogPath, planFilter, stepType string, sinceTime tim
 	return resp, nil
 }
 
-// buildInferenceSourcesResponse compiles all historical and active inference sources across observations and AI Usage Bar.
+// buildInferenceSourcesResponse compiles all historical and active inference sources across observations and the plan registry.
 func buildInferenceSourcesResponse(obs []local.Observation, reg *quota.Registry) InferenceSourcesResponse {
-	aiUsageBarCfg, _ := quota.LoadAIUsageBarConfig()
 	sourceMap := make(map[string]*InferenceSourceSummary)
+	enabledVendors := make(map[string]bool)
 
 	// Pre-populate registered plans
 	if reg != nil {
 		for _, p := range reg.List() {
-			vKey := quota.MapPlanToAIUsageBarVendor(p.ID, p.Vendor)
-			isActive := quota.IsPlanEnabledInAIUsageBar(p.ID, p.Vendor, aiUsageBarCfg)
-			status := "past"
-			if isActive {
-				status = "active"
+			key := p.Vendor
+			if key == "" {
+				key = quota.NormalizePlanID(p.ID)
 			}
-			sourceMap[vKey] = &InferenceSourceSummary{
-				ID:                 p.ID,
-				Name:               p.Name,
-				Vendor:             p.Vendor,
-				ActiveInAIUsageBar: isActive,
-				Status:             status,
-				Models:             []string{},
-				Repos:              []string{},
+			status := "past"
+			if p.Enabled {
+				status = "active"
+				enabledVendors[strings.ToLower(key)] = true
+				enabledVendors[strings.ToLower(p.ID)] = true
+			}
+			sourceMap[key] = &InferenceSourceSummary{
+				ID:     p.ID,
+				Name:   p.Name,
+				Vendor: p.Vendor,
+				Status: status,
+				Models: []string{},
+				Repos:  []string{},
 			}
 		}
 	}
@@ -1219,7 +1196,14 @@ func buildInferenceSourcesResponse(obs []local.Observation, reg *quota.Registry)
 		accums := make(map[string]*srcAccum)
 
 		for _, o := range obs {
-			vKey := quota.MapPlanToAIUsageBarVendor(o.Provider, o.Provider)
+			vKey := strings.ToLower(o.Provider)
+			if norm := quota.NormalizePlanID(vKey); norm != vKey {
+				if reg != nil {
+					if p, ok := reg.Get(norm); ok && p.Vendor != "" {
+						vKey = p.Vendor
+					}
+				}
+			}
 			sa, ok := accums[vKey]
 			if !ok {
 				sa = &srcAccum{
@@ -1252,9 +1236,8 @@ func buildInferenceSourcesResponse(obs []local.Observation, reg *quota.Registry)
 		for vKey, sa := range accums {
 			s, exists := sourceMap[vKey]
 			if !exists {
-				isActive := quota.IsPlanEnabledInAIUsageBar(vKey, vKey, aiUsageBarCfg)
 				status := "past"
-				if isActive {
+				if enabledVendors[strings.ToLower(vKey)] {
 					status = "active"
 				}
 				displayName := vKey
@@ -1277,11 +1260,10 @@ func buildInferenceSourcesResponse(obs []local.Observation, reg *quota.Registry)
 				}
 
 				s = &InferenceSourceSummary{
-					ID:                 vKey,
-					Name:               displayName,
-					Vendor:             vKey,
-					ActiveInAIUsageBar: isActive,
-					Status:             status,
+					ID:     vKey,
+					Name:   displayName,
+					Vendor: vKey,
+					Status: status,
 				}
 				sourceMap[vKey] = s
 			}
@@ -1320,9 +1302,6 @@ func buildInferenceSourcesResponse(obs []local.Observation, reg *quota.Registry)
 	}
 
 	var res InferenceSourcesResponse
-	if aiUsageBarCfg != nil {
-		res.AIUsageBarPath = aiUsageBarCfg.SourcePath
-	}
 
 	for _, s := range sourceMap {
 		if s.Status == "active" {
@@ -1334,8 +1313,8 @@ func buildInferenceSourcesResponse(obs []local.Observation, reg *quota.Registry)
 	}
 
 	sort.Slice(res.Sources, func(i, j int) bool {
-		if res.Sources[i].ActiveInAIUsageBar != res.Sources[j].ActiveInAIUsageBar {
-			return res.Sources[i].ActiveInAIUsageBar
+		if (res.Sources[i].Status == "active") != (res.Sources[j].Status == "active") {
+			return res.Sources[i].Status == "active"
 		}
 		return res.Sources[i].TotalTurns > res.Sources[j].TotalTurns
 	})

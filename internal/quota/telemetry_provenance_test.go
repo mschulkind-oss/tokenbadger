@@ -3,6 +3,8 @@ package quota
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,21 +37,36 @@ func TestTruncateRawPayload(t *testing.T) {
 // and per-window fields end to end.
 const reportJSON = `{"version":1,"entries":[{"id":"openai","name":"openai","plan":"Pro","metrics":[{"label":"Session","percent":2,"value":"2%","detail":"Resets in 4h 09m","window_secs":18000},{"label":"Weekly","percent":4,"value":"4%","reset_at":"2026-10-19T00:00:00Z","window_secs":604800}]}]}`
 
-// TestProbeAllRecordsRawPayloadAndWindows stubs ai-usagebar and asserts the bulk
-// probe copies the raw response and every labeled window onto each snapshot.
+// TestProbeAllRecordsRawPayloadAndWindows exercises NativeProber.ProbeAll
+// against an enabled registry plan and asserts the raw response and labeled
+// windows are copied onto each snapshot.
 func TestProbeAllRecordsRawPayloadAndWindows(t *testing.T) {
-	tmp := t.TempDir()
-	binDir := filepath.Join(tmp, "bin")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		t.Fatalf("mkdir bin: %v", err)
-	}
-	stub := "#!/bin/sh\nprintf '%s' '" + reportJSON + "'\n"
-	if err := os.WriteFile(filepath.Join(binDir, "ai-usagebar"), []byte(stub), 0o755); err != nil {
-		t.Fatalf("write stub: %v", err)
-	}
-	t.Setenv("PATH", binDir)
+	codexBody := `{"plan_type":"pro","rate_limit":{"primary_window":{"used_percent":2,"limit_window_seconds":18000,"reset_at":"2026-10-19T00:00:00Z"},"secondary_window":{"used_percent":4,"limit_window_seconds":604800,"reset_at":"2026-10-26T00:00:00Z"}}}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(codexBody))
+	}))
+	defer srv.Close()
 
-	snaps, err := (&AIUsageBarProber{}).ProbeAll(context.Background())
+	cfgPath := filepath.Join(t.TempDir(), "quota_config.json")
+	reg, err := NewRegistry(cfgPath)
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	for _, p := range reg.List() {
+		_ = reg.SetEnabled(p.ID, p.ID == "openai-codex")
+	}
+
+	prober := NewNativeProberWithRegistry(reg)
+	prober.OpenAICodexUsageURL = srv.URL
+	prober.envLookup = func(k string) string {
+		if k == "OPENAI_CODEX_ACCESS_TOKEN" {
+			return "test-codex-tok"
+		}
+		return ""
+	}
+
+	snaps, err := prober.ProbeAll(context.Background())
 	if err != nil {
 		t.Fatalf("ProbeAll: %v", err)
 	}
@@ -57,13 +74,13 @@ func TestProbeAllRecordsRawPayloadAndWindows(t *testing.T) {
 		t.Fatalf("expected 1 snapshot, got %d", len(snaps))
 	}
 	snap := snaps[0]
-	if snap.RawPayload != reportJSON {
-		t.Fatalf("raw payload not recorded:\n got %q\nwant %q", snap.RawPayload, reportJSON)
+	if snap.RawPayload != codexBody {
+		t.Fatalf("raw payload not recorded:\n got %q\nwant %q", snap.RawPayload, codexBody)
 	}
 	if len(snap.Windows) != 2 {
 		t.Fatalf("expected 2 labeled windows, got %+v", snap.Windows)
 	}
-	if snap.Windows[0].Label != "Session" || snap.Windows[1].Label != "Weekly" {
+	if snap.Windows[0].Label != "Session (5h)" || snap.Windows[1].Label != "Weekly (7d)" {
 		t.Fatalf("window labels not retained: %+v", snap.Windows)
 	}
 }

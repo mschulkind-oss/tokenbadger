@@ -10,7 +10,7 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/quota"
 )
 
-// antigravityLabelModels is the OPERATOR-SUPPLIED mapping from an ai-usagebar
+// antigravityLabelModels is the OPERATOR-SUPPLIED mapping from a native
 // antigravity window label to the models that pool into it. It is not a
 // measured fact: the telemetry labels windows by pool name, and nothing in the
 // recorded data ties a label to a model. Treat it as a reporting hint, and

@@ -592,3 +592,43 @@ func TestNewDefaultProber_IncludesNativeProber(t *testing.T) {
 		t.Errorf("snap = %+v, want source=native:deepseek balance=7.50", snap)
 	}
 }
+
+func TestNewDefaultProberForRegistry_ProbesSolelyEnabledPlans(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"is_available":true,"balance_infos":[{"currency":"USD","total_balance":"9.25"}]}`))
+	}))
+	defer srv.Close()
+
+	cfgPath := filepath.Join(t.TempDir(), "quota_config.json")
+	reg, err := NewRegistry(cfgPath)
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	for _, p := range reg.List() {
+		_ = reg.SetEnabled(p.ID, p.ID == "deepseek")
+	}
+
+	cp := NewDefaultProberForRegistry(reg)
+	if len(cp.probers) != 1 {
+		t.Fatalf("NewDefaultProberForRegistry probers = %d, want 1", len(cp.probers))
+	}
+	np, ok := cp.probers[0].(*NativeProber)
+	if !ok {
+		t.Fatalf("expected *NativeProber, got %T", cp.probers[0])
+	}
+	np.DeepSeekBaseURL = srv.URL
+	np.envLookup = func(k string) string {
+		if k == "DEEPSEEK_API_KEY" {
+			return "ds-key"
+		}
+		return ""
+	}
+
+	snaps, err := cp.ProbeAll(context.Background())
+	if err != nil {
+		t.Fatalf("ProbeAll: %v", err)
+	}
+	if len(snaps) != 1 || snaps[0].Plan != "deepseek" {
+		t.Fatalf("ProbeAll snaps = %+v, want only deepseek", snaps)
+	}
+}

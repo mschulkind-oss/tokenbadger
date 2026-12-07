@@ -1295,3 +1295,175 @@ func parseGenericWindow(m map[string]json.RawMessage) (QuotaWindow, bool) {
 	}
 	return w, true
 }
+
+// VendorCredentialStatus describes the credential or local telemetry
+// provenance for one of the six native quota vendors.
+type VendorCredentialStatus struct {
+	PlanID    string `json:"plan_id"`
+	Vendor    string `json:"vendor"`
+	Available bool   `json:"available"`
+	Source    string `json:"source,omitempty"`
+	Fallback  bool   `json:"fallback,omitempty"`
+	Detail    string `json:"detail"`
+}
+
+// CredentialProvenance inspects process env (injected by yolo host) and,
+// for Anthropic/Claude only, read-only .credentials.json fallback without
+// making any network call or refreshing tokens.
+func (n *NativeProber) CredentialProvenance(now time.Time) []VendorCredentialStatus {
+	if now.IsZero() {
+		now = n.currentTime()
+	}
+	out := make([]VendorCredentialStatus, 0, 6)
+
+	// 1. anthropic-claude
+	tok, claudeSrc := n.resolveAnthropicToken(now)
+	switch {
+	case tok != "" && strings.HasPrefix(claudeSrc, "env:"):
+		out = append(out, VendorCredentialStatus{
+			PlanID:    "anthropic-claude",
+			Vendor:    "anthropic",
+			Available: true,
+			Source:    claudeSrc,
+			Detail:    claudeSrc + " (yolo host env)",
+		})
+	case tok != "" && claudeSrc == "credentials_file":
+		out = append(out, VendorCredentialStatus{
+			PlanID:    "anthropic-claude",
+			Vendor:    "anthropic",
+			Available: true,
+			Source:    "credentials_file",
+			Fallback:  true,
+			Detail:    "read-only .credentials.json fallback (no token refresh; prefer yolo env ANTHROPIC_OAUTH_TOKEN)",
+		})
+	default:
+		out = append(out, VendorCredentialStatus{
+			PlanID:    "anthropic-claude",
+			Vendor:    "anthropic",
+			Available: false,
+			Detail:    "missing env (ANTHROPIC_OAUTH_TOKEN/CLAUDE_OAUTH_TOKEN/CLAUDE_CODE_OAUTH_TOKEN) and .credentials.json (" + claudeSrc + ")",
+		})
+	}
+
+	// 2. openrouter
+	if k := strings.TrimSpace(n.getenv("OPENROUTER_API_KEY")); k != "" {
+		out = append(out, VendorCredentialStatus{
+			PlanID:    "openrouter",
+			Vendor:    "openrouter",
+			Available: true,
+			Source:    "env:OPENROUTER_API_KEY",
+			Detail:    "env:OPENROUTER_API_KEY (yolo host env)",
+		})
+	} else if k := strings.TrimSpace(n.getenv("OPENROUTER_MANAGEMENT_KEY")); k != "" {
+		out = append(out, VendorCredentialStatus{
+			PlanID:    "openrouter",
+			Vendor:    "openrouter",
+			Available: true,
+			Source:    "env:OPENROUTER_MANAGEMENT_KEY",
+			Detail:    "env:OPENROUTER_MANAGEMENT_KEY (yolo host env)",
+		})
+	} else {
+		out = append(out, VendorCredentialStatus{
+			PlanID:    "openrouter",
+			Vendor:    "openrouter",
+			Available: false,
+			Detail:    "missing env (OPENROUTER_API_KEY / OPENROUTER_MANAGEMENT_KEY)",
+		})
+	}
+
+	// 3. deepseek
+	if k := strings.TrimSpace(n.getenv("DEEPSEEK_API_KEY")); k != "" {
+		out = append(out, VendorCredentialStatus{
+			PlanID:    "deepseek",
+			Vendor:    "deepseek",
+			Available: true,
+			Source:    "env:DEEPSEEK_API_KEY",
+			Detail:    "env:DEEPSEEK_API_KEY (yolo host env)",
+		})
+	} else {
+		out = append(out, VendorCredentialStatus{
+			PlanID:    "deepseek",
+			Vendor:    "deepseek",
+			Available: false,
+			Detail:    "missing env (DEEPSEEK_API_KEY)",
+		})
+	}
+
+	// 4. metamuse-coder
+	if auth, err := n.metaAuthResolver().Resolve(); err == nil && auth != nil && auth.Token != "" {
+		out = append(out, VendorCredentialStatus{
+			PlanID:    "metamuse-coder",
+			Vendor:    "metamuse",
+			Available: true,
+			Source:    auth.Source,
+			Detail:    auth.Source + " (yolo host env)",
+		})
+	} else {
+		out = append(out, VendorCredentialStatus{
+			PlanID:    "metamuse-coder",
+			Vendor:    "metamuse",
+			Available: false,
+			Detail:    "missing env (METAMUSE_API_KEY / METAMUSE_TOKEN)",
+		})
+	}
+
+	// 5. antigravity (local telemetry)
+	agyPath := n.resolveAgyQuotaPath()
+	if agyPath != "" {
+		if _, err := os.Stat(agyPath); err == nil {
+			src := "file:" + agyPath
+			if strings.TrimSpace(n.getenv("AGY_QUOTA_PATH")) != "" {
+				src = "env:AGY_QUOTA_PATH"
+			}
+			out = append(out, VendorCredentialStatus{
+				PlanID:    "antigravity",
+				Vendor:    "antigravity",
+				Available: true,
+				Source:    src,
+				Detail:    "local telemetry (" + agyPath + ")",
+			})
+		} else {
+			out = append(out, VendorCredentialStatus{
+				PlanID:    "antigravity",
+				Vendor:    "antigravity",
+				Available: false,
+				Detail:    "missing local telemetry (" + agyPath + ")",
+			})
+		}
+	} else {
+		out = append(out, VendorCredentialStatus{
+			PlanID:    "antigravity",
+			Vendor:    "antigravity",
+			Available: false,
+			Detail:    "missing AGY_QUOTA_PATH / local antigravity statusline telemetry",
+		})
+	}
+
+	// 6. openai-codex
+	if k := strings.TrimSpace(n.getenv("OPENAI_CODEX_ACCESS_TOKEN")); k != "" {
+		out = append(out, VendorCredentialStatus{
+			PlanID:    "openai-codex",
+			Vendor:    "openai",
+			Available: true,
+			Source:    "env:OPENAI_CODEX_ACCESS_TOKEN",
+			Detail:    "env:OPENAI_CODEX_ACCESS_TOKEN (yolo host env)",
+		})
+	} else if k := strings.TrimSpace(n.getenv("CODEX_ACCESS_TOKEN")); k != "" {
+		out = append(out, VendorCredentialStatus{
+			PlanID:    "openai-codex",
+			Vendor:    "openai",
+			Available: true,
+			Source:    "env:CODEX_ACCESS_TOKEN",
+			Detail:    "env:CODEX_ACCESS_TOKEN (yolo host env)",
+		})
+	} else {
+		out = append(out, VendorCredentialStatus{
+			PlanID:    "openai-codex",
+			Vendor:    "openai",
+			Available: false,
+			Detail:    "missing env (OPENAI_CODEX_ACCESS_TOKEN / CODEX_ACCESS_TOKEN)",
+		})
+	}
+
+	return out
+}

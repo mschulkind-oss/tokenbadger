@@ -64,12 +64,8 @@ const (
 	EdgeDecisionResetRollback  = "reset_rollback"
 	EdgeDecisionResetConfirmed = "reset_confirmed"
 	balanceEdgeThreshold       = 0.005
-	// maxStderrDebugBytes bounds the stderr copied into a debug record. It is
-	// deliberately far above a "summary": the actionable line from a broken
-	// tool (e.g. ai-usagebar's "unknown field `muse`") must survive verbatim.
-	// Anything beyond it is clipped with an explicit omission marker.
-	maxStderrDebugBytes = 8192
-	redactedReplacement = "***REDACTED***"
+	maxStderrDebugBytes        = 8192
+	redactedReplacement        = "***REDACTED***"
 )
 
 // PlanDebugOutcome is the per-plan parse/edge context for one probed plan.
@@ -108,20 +104,9 @@ type ProbeDebugRecord struct {
 	PayloadFull  string `json:"payload_full,omitempty"`
 	PayloadBytes int    `json:"payload_bytes,omitempty"`
 	StdoutBytes  int    `json:"stdout_bytes,omitempty"`
-	// AIUsageBarConfig pins the resolved ai-usagebar config file (path, mtime,
-	// size, content hash) as it was when this attempt ran, so a config edit is
-	// visible in the same row as the failure it caused.
-	AIUsageBarConfig *AIUsageBarConfigFingerprint `json:"ai_usagebar_config,omitempty"`
 	// Parse outcomes for a bulk report: plan IDs extracted vs expected.
 	PlansFound   []string `json:"plans_found,omitempty"`
 	PlansMissing []string `json:"plans_missing,omitempty"`
-	// PlansExcluded names bulk-report plans the ai-usagebar collection gate
-	// dropped this tick: they are neither probed nor ingested, so they get no
-	// PlanOutcomes row. Naming them keeps the record's accounting checkable -
-	// plans_found = plan_outcomes ∪ plans_excluded, nothing silently dropped -
-	// and the co-located AIUsageBarConfig block names the config that decided
-	// the drop. Empty when every found plan was collected.
-	PlansExcluded []string `json:"plans_excluded,omitempty"`
 	// Per-plan edge decisions for the tick (attempt records carry the
 	// plans they resolved; the summary carries all of them).
 	PlanOutcomes []PlanDebugOutcome `json:"plan_outcomes,omitempty"`
@@ -309,28 +294,25 @@ func redactTextFallback(text string) string {
 
 // newBulkDebugRecord builds the debug row for one bulk ProbeAll attempt.
 // The payload is redacted here, once, at write time; success requires both
-// a successful probe and at least one snapshot. excluded names the found plans
-// the ai-usagebar collection gate dropped, so plans_found and plan_outcomes
-// stay reconcilable.
-func newBulkDebugRecord(seq uint64, dbg *BulkProbeDebug, outcomes []PlanDebugOutcome, excluded []string, snapCount int) *ProbeDebugRecord {
+// a successful probe and at least one snapshot.
+func newBulkDebugRecord(seq uint64, dbg *BulkProbeDebug, outcomes []PlanDebugOutcome, snapCount int) *ProbeDebugRecord {
 	if dbg == nil {
 		dbg = &BulkProbeDebug{}
 	}
 	rec := &ProbeDebugRecord{
-		Timestamp:     time.Now().UTC(),
-		TickSeq:       seq,
-		Kind:          ProbeDebugKindBulk,
-		Command:       dbg.Command,
-		DurationSecs:  dbg.DurationSecs,
-		Success:       dbg.Success && snapCount > 0,
-		Error:         redactForDebug(dbg.Error),
-		ExitCode:      dbg.ExitCode,
-		Stderr:        redactForDebug(dbg.Stderr),
-		StdoutBytes:   dbg.StdoutBytes,
-		PlansFound:    dbg.PlansFound,
-		PlansMissing:  dbg.PlansMissing,
-		PlansExcluded: excluded,
-		PlanOutcomes:  outcomes,
+		Timestamp:    time.Now().UTC(),
+		TickSeq:      seq,
+		Kind:         ProbeDebugKindBulk,
+		Command:      dbg.Command,
+		DurationSecs: dbg.DurationSecs,
+		Success:      dbg.Success && snapCount > 0,
+		Error:        redactForDebug(dbg.Error),
+		ExitCode:     dbg.ExitCode,
+		Stderr:       redactForDebug(dbg.Stderr),
+		StdoutBytes:  dbg.StdoutBytes,
+		PlansFound:   dbg.PlansFound,
+		PlansMissing: dbg.PlansMissing,
+		PlanOutcomes: outcomes,
 	}
 	if dbg.RawPayload != "" {
 		rec.PayloadFull = redactForDebug(dbg.RawPayload)
@@ -447,12 +429,6 @@ func (t *Tracker) appendProbeDebug(rec *ProbeDebugRecord) error {
 	}
 	if rec.BuildVersion == "" {
 		rec.BuildVersion = buildinfo.Version()
-	}
-	// Every probe attempt (not the tick summary) pins the ai-usagebar config
-	// file as read at probe time, so an edit that starts a failure is visible
-	// in the same row.
-	if rec.Kind != ProbeDebugKindTickSummary && rec.AIUsageBarConfig == nil {
-		rec.AIUsageBarConfig = aiUsageBarConfigFingerprint()
 	}
 	data, err := json.Marshal(rec)
 	if err != nil {

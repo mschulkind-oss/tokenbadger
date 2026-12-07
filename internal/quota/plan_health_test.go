@@ -352,7 +352,6 @@ func itoa(i int) string {
 // LastSnapshots would report stale here, because the last real reading is 20m
 // old; this test pins the difference.
 func TestPlanHealthReportAllSentinelRunStaysFailing(t *testing.T) {
-	setAIUsageBarConfig(t, "[openai]\nenabled = true\n[anthropic]\nenabled = true\n")
 	dir := t.TempDir()
 	now := time.Now().UTC()
 	realAt := now.Add(-20 * time.Minute)
@@ -404,7 +403,6 @@ func TestPlanHealthReportAllSentinelRunStaysFailing(t *testing.T) {
 // A plan with no telemetry row at all has UNKNOWN recency: nil, not zero, not
 // now, and not the last real reading's instant from elsewhere.
 func TestPlanHealthReportAbsentRowLeavesRecencyUnknown(t *testing.T) {
-	setAIUsageBarConfig(t, "[openai]\nenabled = true\n")
 	dir := t.TempDir()
 	now := time.Now().UTC()
 	gap := fmt.Sprintf(`{"kind":"tick_skip","plan":"openai-codex","reason":"exit status 2","timestamp":%q,"build_version":"test"}`+"\n",

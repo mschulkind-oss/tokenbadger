@@ -2,6 +2,8 @@ package quota
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -201,28 +203,6 @@ func TestAIUsageBarVendorScoping(t *testing.T) {
 	_, err = parseAIUsageBarOutput(singleVendorJSON, "metamuse-coder", "metamuse", nil)
 	if err == nil {
 		t.Fatalf("expected metamuse-coder to be rejected by single-vendor output, but got nil error")
-	}
-}
-
-func TestFindAIUsageBarBinary(t *testing.T) {
-	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
-
-	// Create fake ai-usagebar in ~/.local/bin and prepend/isolate PATH so
-	// system installs like /usr/bin/ai-usagebar do not shadow it.
-	localBin := filepath.Join(tmpDir, ".local", "bin")
-	if err := os.MkdirAll(localBin, 0755); err != nil {
-		t.Fatalf("failed to mkdir localBin: %v", err)
-	}
-	fakeBin := filepath.Join(localBin, "ai-usagebar")
-	if err := os.WriteFile(fakeBin, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
-		t.Fatalf("failed to write fakeBin: %v", err)
-	}
-	t.Setenv("PATH", localBin)
-
-	found := findAIUsageBarBinary()
-	if found != fakeBin {
-		t.Errorf("expected findAIUsageBarBinary to find %s, got %s", fakeBin, found)
 	}
 }
 
@@ -803,12 +783,10 @@ func TestHeadlineWindowFollowsRegistryOverride(t *testing.T) {
 // TestProberHeadlineFollowsRegistryWindow is the production-path counterpart
 // to TestHeadlineWindowFollowsRegistryOverride: that test calls
 // parseAIUsageBarReport directly, bypassing the prober construction used in
-// production. This test mirrors the production call sites
-// (cmd/tokenbadger/quota.go, web.go and doctor.go all construct
-// NewDefaultProber(reg.WindowMinutes)) and drives the full path
-// CompositeProber.Probe -> AIUsageBarProber.Probe -> probeVendor ->
-// parseAIUsageBarOutput against a stub ai-usagebar binary, so a resolver
-// dropped anywhere in that wiring would fail here.
+// production. This test mirrors the production call site
+// (NewDefaultProber(reg.WindowMinutes)) and drives the full path
+// CompositeProber.Probe -> NativeProber.Probe against an httptest server,
+// so a resolver dropped anywhere in that wiring would fail here.
 //
 // Built-in DefaultPlans window for openai-codex: 300 minutes (Session).
 // Registry override used here: 10080 minutes (Weekly). The fixture's two
@@ -820,23 +798,23 @@ func TestProberHeadlineFollowsRegistryWindow(t *testing.T) {
 		t.Fatalf("built-in openai-codex window = %d, want %d", got, builtinMinutes)
 	}
 
-	// Real-shape ai-usagebar report: both windows carry distinguishable
-	// percent/detail/reset_at values so any cross-window borrowing or a
-	// wrong-window headline changes an asserted field.
-	report := `{"version":1,"entries":[{"id":"openai","name":"openai","plan":"Pro","metrics":[` +
-		`{"label":"Session","percent":2,"value":"2%","headline":"percent","detail":"SESSION-DETAIL resets in 4h 09m","window_secs":18000,"reset_at":"2026-10-16T18:30:00Z"},` +
-		`{"label":"Weekly","percent":4,"value":"4%","headline":"percent","detail":"WEEKLY-DETAIL resets in 6d 4h","window_secs":604800,"reset_at":"2026-10-19T00:00:00Z"}` +
-		`]}]}`
-	reportPath := filepath.Join(t.TempDir(), "usage.json")
-	if err := os.WriteFile(reportPath, []byte(report), 0600); err != nil {
-		t.Fatalf("write report: %v", err)
-	}
-	binDir := t.TempDir()
-	stub := "#!/bin/sh\ncat " + reportPath + "\n"
-	if err := os.WriteFile(filepath.Join(binDir, "ai-usagebar"), []byte(stub), 0700); err != nil {
-		t.Fatalf("write ai-usagebar stub: %v", err)
-	}
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// Native OpenAI Codex usage payload: both windows carry distinguishable
+	// percent/reset_at values so any cross-window borrowing or wrong-window
+	// headline changes an asserted field.
+	codexBody := `{
+		"plan_type": "pro",
+		"rate_limit": {
+			"primary_window": {"used_percent": 2, "limit_window_seconds": 18000, "reset_at": "2026-10-16T18:30:00Z"},
+			"secondary_window": {"used_percent": 4, "limit_window_seconds": 604800, "reset_at": "2026-10-19T00:00:00Z"}
+		}
+	}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(codexBody))
+	}))
+	defer srv.Close()
+	t.Setenv("OPENAI_CODEX_USAGE_URL", srv.URL)
+	t.Setenv("OPENAI_CODEX_ACCESS_TOKEN", "test-codex-tok")
 
 	cfgPath := filepath.Join(t.TempDir(), "quota_config.json")
 	cfg := `{"plans":{"openai-codex":{"enabled":true,"window_minutes":10080}}}`
@@ -859,9 +837,8 @@ func TestProberHeadlineFollowsRegistryWindow(t *testing.T) {
 	weeklyReset := mustParseTime(t, "2026-10-19T00:00:00Z")
 	sessionReset := mustParseTime(t, "2026-10-16T18:30:00Z")
 
-	// Production construction: NewDefaultProber(reg.WindowMinutes), as in
-	// cmd/tokenbadger/quota.go, web.go and doctor.go. The registry window
-	// (10080) must make the Weekly window the headline, as a full tuple.
+	// Production construction: NewDefaultProber(reg.WindowMinutes). The registry
+	// window (10080) must make the Weekly window the headline, as a full tuple.
 	snap, err := NewDefaultProber(reg.WindowMinutes).Probe(ctx, plan)
 	if err != nil {
 		t.Fatalf("registry-resolver probe: %v", err)
@@ -869,9 +846,9 @@ func TestProberHeadlineFollowsRegistryWindow(t *testing.T) {
 	if snap.Plan != "openai-codex" {
 		t.Errorf("snapshot plan = %q, want openai-codex", snap.Plan)
 	}
-	if snap.UsedPercent != 4 || snap.WindowMinutes != registryMinutes || snap.ResetsIn != "WEEKLY-DETAIL resets in 6d 4h" {
-		t.Errorf("registry headline = %v%%/%dm detail=%q, want 4%%/%dm Weekly detail",
-			snap.UsedPercent, snap.WindowMinutes, snap.ResetsIn, registryMinutes)
+	if snap.UsedPercent != 4 || snap.WindowMinutes != registryMinutes {
+		t.Errorf("registry headline = %v%%/%dm, want 4%%/%dm Weekly",
+			snap.UsedPercent, snap.WindowMinutes, registryMinutes)
 	}
 	if snap.ResetsAt == nil || !snap.ResetsAt.Equal(weeklyReset) {
 		t.Errorf("registry headline resets_at = %v, want %v (Weekly)", snap.ResetsAt, weeklyReset)
@@ -890,9 +867,9 @@ func TestProberHeadlineFollowsRegistryWindow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("built-in probe: %v", err)
 	}
-	if snap.UsedPercent != 2 || snap.WindowMinutes != builtinMinutes || snap.ResetsIn != "SESSION-DETAIL resets in 4h 09m" {
-		t.Errorf("built-in headline = %v%%/%dm detail=%q, want 2%%/%dm Session detail",
-			snap.UsedPercent, snap.WindowMinutes, snap.ResetsIn, builtinMinutes)
+	if snap.UsedPercent != 2 || snap.WindowMinutes != builtinMinutes {
+		t.Errorf("built-in headline = %v%%/%dm, want 2%%/%dm Session",
+			snap.UsedPercent, snap.WindowMinutes, builtinMinutes)
 	}
 	if snap.ResetsAt == nil || !snap.ResetsAt.Equal(sessionReset) {
 		t.Errorf("built-in headline resets_at = %v, want %v (Session)", snap.ResetsAt, sessionReset)

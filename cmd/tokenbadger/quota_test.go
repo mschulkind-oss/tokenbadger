@@ -82,7 +82,6 @@ func TestQuotaCLISubcommands(t *testing.T) {
 
 func TestRunQuotaStatusBindingWindow(t *testing.T) {
 	reg := planRegistryWithEnabled(t, "anthropic-claude")
-	setAIUsageBarConfig(t, "")
 
 	sessReset := time.Date(2026, 12, 7, 15, 0, 0, 0, time.UTC)
 	weekReset := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
@@ -160,5 +159,19 @@ func TestRunQuotaStatusBindingWindow(t *testing.T) {
 	}
 	if gotSnap.BindingWindow.Label != "Weekly" || gotSnap.BindingWindow.UsedPercent != 100 || gotSnap.BindingWindow.WindowMinutes != 10080 {
 		t.Errorf("binding_window = %+v, want Weekly 100%% 10080m", gotSnap.BindingWindow)
+	}
+}
+
+func TestQuotaServiceDefaultsYoloHostTrue(t *testing.T) {
+	if unit := quota.GenerateUnit("/usr/local/bin/tokenbadger", 30); !strings.Contains(unit, "yolo host --credentials-only --with-credentials all") {
+		t.Errorf("quota.GenerateUnit must default to yolo host wrapper, got:\n%s", unit)
+	}
+
+	var out, diag bytes.Buffer
+	if code := runQuotaService([]string{"cat"}, &out, &diag); code != 0 {
+		t.Fatalf("quota service cat failed: %d (%s)", code, diag.String())
+	}
+	if !strings.Contains(out.String(), "yolo host --credentials-only --with-credentials all") {
+		t.Errorf("quota service cat must default --yolo-host to true, got:\n%s", out.String())
 	}
 }

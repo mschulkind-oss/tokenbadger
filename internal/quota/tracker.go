@@ -697,19 +697,10 @@ func (t *Tracker) Tick(ctx context.Context) ([]*EdgeRecord, error) {
 		}
 	}
 
-	// ai-usagebar's config is the source of truth for which vendors exist: a
-	// plan it does not enable is not collectable, so the tick must neither probe
-	// it nor leave a skip marker for it, even when a bulk report mentions it.
-	// The config is resolved per tick (short TTL cache), so a vendor removed
-	// from config.toml stops being collected without a restart and a vendor
-	// added back resumes; an unreadable config leaves every target in place.
-	aiUsageBarCfg, _ := LoadAIUsageBarConfig()
-
-	// 1. Bulk query via AllProber if available (e.g. AIUsageBarProber usage --json)
+	// 1. Bulk query via AllProber if available (e.g. NativeProber.ProbeAll)
 	if _, ok := t.prober.(AllProber); ok {
 		snaps, bulkDbg := t.probeAllWithDebug(ctx)
 		var bulkOutcomes []PlanDebugOutcome
-		var bulkExcluded []string
 		for _, snap := range snaps {
 			plan, ok := resolvePlan(snap.Plan)
 			if !ok {
@@ -725,15 +716,6 @@ func (t *Tracker) Tick(ctx context.Context) ([]*EdgeRecord, error) {
 				if err := t.appendTelemetry(&unknownSnap); err != nil {
 					telemErrs = append(telemErrs, snap.Plan+": "+err.Error())
 				}
-				bulkExcluded = append(bulkExcluded, snap.Plan)
-				continue
-			}
-			if !IsPlanEnabledInAIUsageBar(plan.ID, plan.Vendor, aiUsageBarCfg) {
-				// The report named a vendor ai-usagebar does not enable: the
-				// tick collects nothing from it, and the attempt record names
-				// the drop so plans_found and plan_outcomes cannot silently
-				// disagree.
-				bulkExcluded = append(bulkExcluded, plan.ID)
 				continue
 			}
 			handledPlans[plan.ID] = true
@@ -742,11 +724,11 @@ func (t *Tracker) Tick(ctx context.Context) ([]*EdgeRecord, error) {
 			allOutcomes = append(allOutcomes, out)
 			countIngested(snap)
 		}
-		writeAttempt(newBulkDebugRecord(seq, bulkDbg, bulkOutcomes, bulkExcluded, len(snaps)))
+		writeAttempt(newBulkDebugRecord(seq, bulkDbg, bulkOutcomes, len(snaps)))
 	}
 
 	// 2. Query any remaining enabled plans not covered by bulk probe
-	for _, plan := range FilterCollectablePlans(t.registry.EnabledPlans(), aiUsageBarCfg) {
+	for _, plan := range t.registry.EnabledPlans() {
 		if handledPlans[plan.ID] {
 			continue
 		}

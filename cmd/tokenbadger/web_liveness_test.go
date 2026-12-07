@@ -35,23 +35,10 @@ func (f *fixedProber) Probe(_ context.Context, plan *quota.Plan) (*quota.QuotaSn
 
 var livenessFixedNow = time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
 
-// livenessTestRegistry builds a registry rooted in a temp durable dir and
-// neutralises host AI Usage Bar filtering (empty config => no vendors =>
-// the builder's filter is inactive), so every registered plan is returned.
+// livenessTestRegistry builds a registry rooted in a temp durable dir.
 func livenessTestRegistry(t *testing.T, intervalSec ...int) (*quota.Registry, string) {
 	t.Helper()
-	// The AIUsageBar config cache is process-global: reset it so this
-	// test's AI_USAGEBAR_CONFIG is what gets loaded, and so the empty
-	// config resolved here cannot leak into (and mask failures in)
-	// later tests in the same process.
-	quota.ResetAIUsageBarConfigCacheForTest()
-	t.Cleanup(quota.ResetAIUsageBarConfigCacheForTest)
 	tmpDir := t.TempDir()
-	emptyCfg := filepath.Join(tmpDir, "ai-usagebar-empty.toml")
-	if err := os.WriteFile(emptyCfg, []byte(""), 0644); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("AI_USAGEBAR_CONFIG", emptyCfg)
 	cfgPath := filepath.Join(tmpDir, "config.json")
 	cfgJSON := fmt.Sprintf(`{"durable_dir": %q}`, tmpDir)
 	if len(intervalSec) > 0 && intervalSec[0] > 0 {

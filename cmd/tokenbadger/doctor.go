@@ -103,6 +103,7 @@ func buildDoctorReport(fix bool) DoctorReport {
 	results = append(results, checkPlanRegistry(durableDir))
 
 	// Category 4: Quota Probers
+	results = append(results, checkNativeCredentialProvenance())
 	results = append(results, checkCodexProber())
 	results = append(results, checkMetamuseProber(durableDir))
 	results = append(results, checkOpenRouterProber())
@@ -1049,13 +1050,8 @@ func checkPlanRegistry(durableDir string) DoctorCheckResult {
 			RawCode:  StatusFail,
 		}
 	}
-	split := quota.PlanCollectionFor(reg.EnabledPlans())
-	details := fmt.Sprintf("%d active plans enabled: [%s]", len(split.Collectable), planIDList(split.Collectable))
-	if len(split.Excluded) > 0 {
-		// The active count alone cannot show a vendor set that shrank; name
-		// the excluded plans and the config file that excluded them.
-		details += fmt.Sprintf("; excluded by ai-usagebar config (%s): [%s]", split.ConfigSource, planIDList(split.Excluded))
-	}
+	enabled := reg.EnabledPlans()
+	details := fmt.Sprintf("%d active plans enabled: [%s]", len(enabled), planIDList(enabled))
 	return DoctorCheckResult{
 		Category: "Storage & Logs",
 		Name:     "Plan Registry",
@@ -1101,6 +1097,41 @@ func doctorQuotaText(snap *quota.QuotaSnapshot) string {
 	return fmt.Sprintf("%.1f%%", snap.UsedPercent)
 }
 
+// checkNativeCredentialProvenance reports env/yolo credential provenance for
+// all six native quota vendors, explicitly flagging any Claude .credentials.json
+// read-only fallback (P2, OQ-NQ4).
+func checkNativeCredentialProvenance() DoctorCheckResult {
+	statuses := quota.NewNativeProber(nil).CredentialProvenance(time.Now().UTC())
+	parts := make([]string, 0, len(statuses))
+	claudeFallback := false
+	availableCount := 0
+	for _, st := range statuses {
+		if st.Available {
+			availableCount++
+		}
+		if st.Fallback {
+			claudeFallback = true
+		}
+		parts = append(parts, fmt.Sprintf("%s: %s", st.PlanID, st.Detail))
+	}
+	status := StatusPass
+	remedy := ""
+	if claudeFallback {
+		status = StatusWarn
+		remedy = "Inject ANTHROPIC_OAUTH_TOKEN via yolo host --credentials-only --with-credentials all (read-only .credentials.json fallback does not refresh tokens)"
+	} else if availableCount == 0 {
+		remedy = "Run daemon under 'yolo host --credentials-only --with-credentials all' to inject vendor credentials"
+	}
+	return DoctorCheckResult{
+		Category: "Quota Probers",
+		Name:     "Native Credential Provenance",
+		Status:   status.String(),
+		Details:  strings.Join(parts, "; "),
+		Remedy:   remedy,
+		RawCode:  status,
+	}
+}
+
 func checkCodexProber() DoctorCheckResult {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -1117,14 +1148,12 @@ func checkCodexProber() DoctorCheckResult {
 		}
 	}
 	// Fallback check
-	_, errAppServer := exec.LookPath("codex")
-	_, errUsagebar := exec.LookPath("ai-usagebar")
-	if errAppServer == nil || errUsagebar == nil {
+	if _, errAppServer := exec.LookPath("codex"); errAppServer == nil {
 		return DoctorCheckResult{
 			Category: "Quota Probers",
 			Name:     "OpenAI Codex Prober",
 			Status:   StatusPass.String(),
-			Details:  "prober binary available (live quota pending query or subscription ended)",
+			Details:  "codex CLI available (native collector awaits OPENAI_CODEX_ACCESS_TOKEN / CODEX_ACCESS_TOKEN)",
 			RawCode:  StatusPass,
 		}
 	}
@@ -1132,8 +1161,8 @@ func checkCodexProber() DoctorCheckResult {
 		Category: "Quota Probers",
 		Name:     "OpenAI Codex Prober",
 		Status:   StatusPass.String(),
-		Details:  "codex / ai-usagebar not directly accessible inside jail",
-		Remedy:   "Host daemon queries ai-usagebar on host directly",
+		Details:  "OPENAI_CODEX_ACCESS_TOKEN / CODEX_ACCESS_TOKEN not set in current environment",
+		Remedy:   "Host daemon runs under 'yolo host --credentials-only --with-credentials all'",
 		RawCode:  StatusPass,
 	}
 }
@@ -1165,36 +1194,12 @@ func checkMetamuseProber(durableDir string) DoctorCheckResult {
 	}
 }
 
-// checkPlanHealth fails loudly when a plan's probe is broken while the
-// daemon keeps ticking: ticks proceeding (some plan fresh) plus recent
-// tick_skip/probe-failure markers or >15m without successful telemetry for
-// this plan. Before this check the metamuse-coder outage (host ai-usagebar
-// config.toml unknown field 'muse', exit 2 every probe) was invisible in
-// doctor/UI, surviving only as tick_skip rows in the gap/debug logs.
-//
-// An EMPTY health list has three distinct causes, and reporting them the same
-// way is how an all-excluded config hid an outage: no evidence at all (pending
-// first daemon poll), every known plan excluded by the ai-usagebar config
-// (nothing will ever be collected until the vendor is enabled - WARN naming the
-// exclusion and the config file), or no known plan at all. A genuinely failing
-// ENABLED plan still fails in every one of them.
 func checkPlanHealth(durableDir string) DoctorCheckResult {
 	const name = "Plan Probe Health"
 	report := quota.PlanHealthReportForDir(durableDir, time.Now().UTC())
 	health := report.Health
 	if len(health) == 0 {
-		switch {
-		case len(report.ExcludedPlans) > 0 && len(report.CollectablePlans) == 0:
-			return DoctorCheckResult{
-				Category: "Quota Probers",
-				Name:     name,
-				Status:   StatusWarn.String(),
-				Details: fmt.Sprintf("every known plan (%d) is excluded by the ai-usagebar config (%s): [%s]; nothing is being collected",
-					len(report.ExcludedPlans), report.ConfigSource, strings.Join(report.ExcludedPlans, ", ")),
-				Remedy:  aiUsageBarExclusionFix(report.ConfigSource) + "; 'tokenbadger quota status' lists the active set",
-				RawCode: StatusWarn,
-			}
-		case len(report.KnownPlans) == 0:
+		if len(report.KnownPlans) == 0 {
 			return DoctorCheckResult{
 				Category: "Quota Probers",
 				Name:     name,
@@ -1240,7 +1245,7 @@ func checkPlanHealth(durableDir string) DoctorCheckResult {
 			Name:     name,
 			Status:   StatusFail.String(),
 			Details:  fmt.Sprintf("%d plan(s) failing: %s", len(failing), strings.Join(failing, " | ")),
-			Remedy:   "Inspect quota_gaps.jsonl (tick_skip rows) and quota_probe_debug.jsonl for the probe error; fix the probe source (e.g. host ai-usagebar config), daemon needs no restart",
+			Remedy:   "Inspect quota_gaps.jsonl (tick_skip rows) and quota_probe_debug.jsonl for the probe error; check vendor credentials/connectivity",
 			RawCode:  StatusFail,
 		}
 	}

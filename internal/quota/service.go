@@ -34,7 +34,7 @@ func GenerateUnit(execPath string, intervalSec int) string {
 	return GenerateUnitWithOptions(UnitOptions{
 		ExecPath:    execPath,
 		IntervalSec: intervalSec,
-		UseYoloHost: false,
+		UseYoloHost: true,
 	})
 }
 

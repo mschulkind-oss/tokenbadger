@@ -148,51 +148,8 @@ func allPlansDisabledRegistry(t *testing.T, dir string) {
 	}
 }
 
-// Every plan excluded by the ai-usagebar config must WARN and name the fact and
-// the config file. A PASS here would be indistinguishable from a daemon that
-// has not polled yet, which is how a real outage stayed masked exactly when
-// collection went quiet.
-func TestCheckPlanHealthWarnsWhenEveryPlanExcluded(t *testing.T) {
-	dir := writeExcludedPlanHealthFixture(t)
-	cfgPath := setAIUsageBarConfig(t, "[zai]\nenabled = true\n")
-
-	got := checkPlanHealth(dir)
-
-	if got.RawCode != StatusWarn {
-		t.Fatalf("status = %s (%s), want WARN when every plan is excluded", got.Status, got.Details)
-	}
-	for _, want := range []string{"excluded by the ai-usagebar config", cfgPath, "anthropic-claude"} {
-		if !containsStr(got.Details, want) {
-			t.Errorf("details %q must name %q", got.Details, want)
-		}
-	}
-	if containsStr(got.Details, "pending first daemon poll") {
-		t.Errorf("details %q must not claim a pending first poll when every plan is excluded", got.Details)
-	}
-	if got.Remedy == "" {
-		t.Errorf("a WARN must tell the operator what to change")
-	}
-}
-
-// The same all-excluded state before any evidence exists must warn too: no
-// plan is collectable, so nothing is pending.
-func TestCheckPlanHealthWarnsWhenEveryPlanExcludedBeforeFirstPoll(t *testing.T) {
-	cfgPath := setAIUsageBarConfig(t, "[zai]\nenabled = true\n")
-
-	got := checkPlanHealth(t.TempDir())
-
-	if got.RawCode != StatusWarn {
-		t.Fatalf("status = %s (%s), want WARN when every plan is excluded", got.Status, got.Details)
-	}
-	if !containsStr(got.Details, cfgPath) {
-		t.Errorf("details %q must name the excluding config %s", got.Details, cfgPath)
-	}
-}
-
-// No evidence and nothing excluded keeps the exact pending-first-poll PASS.
-func TestCheckPlanHealthPendingFirstPollWhenNothingExcluded(t *testing.T) {
-	setAIUsageBarConfig(t, "")
-
+// No evidence keeps the exact pending-first-poll PASS.
+func TestCheckPlanHealthPendingFirstPoll(t *testing.T) {
 	got := checkPlanHealth(t.TempDir())
 
 	if got.RawCode != StatusPass {
@@ -208,7 +165,6 @@ func TestCheckPlanHealthPendingFirstPollWhenNothingExcluded(t *testing.T) {
 func TestCheckPlanHealthWarnsWhenNoPlansKnown(t *testing.T) {
 	dir := t.TempDir()
 	allPlansDisabledRegistry(t, dir)
-	setAIUsageBarConfig(t, "")
 
 	got := checkPlanHealth(dir)
 
@@ -228,7 +184,6 @@ func TestCheckPlanHealthWarnsWhenNoPlansKnown(t *testing.T) {
 // a 48h-old reading is stale, never a PASS claiming a pending first poll.
 func TestCheckPlanHealthEvaluatesStateOnlyDirectory(t *testing.T) {
 	dir := t.TempDir()
-	setAIUsageBarConfig(t, "")
 	readAt := time.Now().UTC().Add(-48 * time.Hour)
 	state := `{"last_snapshots":{` +
 		`"openai-codex":{"plan":"openai-codex","timestamp":"` + readAt.Format(time.RFC3339) + `","used_percent":42,"window_minutes":10080,"source":"ai-usagebar"}` +

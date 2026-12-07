@@ -39,7 +39,7 @@ func runQuota(args []string, out, diag io.Writer) int {
 		return 1
 	}
 
-	prober := quota.NewDefaultProber(reg.WindowMinutes)
+	prober := quota.NewDefaultProberForRegistry(reg)
 
 	tracker, err := quota.NewTracker(reg, prober)
 	if err != nil {
@@ -212,8 +212,6 @@ func runQuotaStatus(args []string, out, diag io.Writer, reg *quota.Registry, pro
 	defer cancel()
 
 	var targets []*quota.Plan
-	var excludedPlans []*quota.Plan
-	excludedConfig := ""
 	targetPlan := *planFlag
 	if targetPlan == "" && len(fs.Args()) > 0 {
 		targetPlan = fs.Args()[0]
@@ -226,28 +224,11 @@ func runQuotaStatus(args []string, out, diag io.Writer, reg *quota.Registry, pro
 		}
 		targets = []*quota.Plan{p}
 	} else {
-		split := quota.PlanCollectionFor(reg.EnabledPlans())
-		targets = split.Collectable
-		excludedPlans = split.Excluded
-		excludedConfig = split.ConfigSource
+		targets = reg.EnabledPlans()
 	}
 
 	if len(targets) == 0 {
-		if len(excludedPlans) > 0 {
-			fmt.Fprintf(diag, "no active plans enabled: every registry-enabled plan (%d) is excluded by the ai-usagebar config (%s): [%s]\n",
-				len(excludedPlans), excludedConfig, strings.Join(planIDs(excludedPlans), ", "))
-			fmt.Fprintln(diag, aiUsageBarExclusionFix(excludedConfig))
-			// EnabledPlans() is the registry-enabled set, so a plan disabled in
-			// the registry is in neither half of the split. Name that second,
-			// independently fixable cause instead of hiding it behind the
-			// config exclusion.
-			if locallyDisabled := registryDisabledPlanIDs(reg, excludedPlans); len(locallyDisabled) > 0 {
-				fmt.Fprintf(diag, "%d other plan(s) are disabled in the local registry ([%s]); use 'tokenbadger quota plans --enable <id>' for those\n",
-					len(locallyDisabled), strings.Join(locallyDisabled, ", "))
-			}
-		} else {
-			fmt.Fprintln(diag, "no active plans enabled in the local registry; use 'tokenbadger quota plans --enable <id>'")
-		}
+		fmt.Fprintln(diag, "no active plans enabled in the local registry; use 'tokenbadger quota plans --enable <id>'")
 		return 1
 	}
 
@@ -344,69 +325,7 @@ func runQuotaStatus(args []string, out, diag io.Writer, reg *quota.Registry, pro
 		}
 		fmt.Fprintf(out, "%-18s | %-10s | %-12s | %-25s | %s\n", r.Plan, quotaVal, win, resetStr, s.Source)
 	}
-	if len(excludedPlans) > 0 {
-		// Same clause doctor's Plan Registry carries, so both surfaces agree
-		// about which plans are known but not collected, plus the fix that
-		// clause leaves implicit. Written to stderr so stdout stays the plan
-		// table machine consumers read.
-		fmt.Fprintf(diag, "excluded by ai-usagebar config (%s): [%s]\n", excludedConfig, strings.Join(planIDs(excludedPlans), ", "))
-		fmt.Fprintln(diag, aiUsageBarExclusionFix(excludedConfig))
-	}
 	return 0
-}
-
-// planIDs renders plan ids as the comma-separated list the quota surfaces use.
-func planIDs(plans []*quota.Plan) []string {
-	names := make([]string, 0, len(plans))
-	for _, p := range plans {
-		names = append(names, p.ID)
-	}
-	return names
-}
-
-// aiUsageBarExclusionFix is the actionable half of every "excluded by the
-// ai-usagebar config" message. A plan the ai-usagebar config does not enable is
-// not collected whatever the local registry says: enabling it there is the fix,
-// because 'tokenbadger quota plans' only toggles that local registry and cannot
-// override the gate (advice to run it again for an excluded vendor is the loop
-// this message exists to stop). configSource is the resolved config file, so the
-// operator edits the file that actually decided the exclusion.
-func aiUsageBarExclusionFix(configSource string) string {
-	where := "the ai-usagebar config"
-	if configSource != "" {
-		where = configSource
-	}
-	return "To collect them, enable the vendor(s) in " + where +
-		" (a vendor absent from it, or with enabled = false, is not collected) or remove them from its excluded set;" +
-		" the local registry toggle 'tokenbadger quota plans' cannot override the ai-usagebar gate"
-}
-
-// registryDisabledPlanIDs lists the locally disabled plans that the collection
-// split cannot mention: it starts from EnabledPlans(), so a plan disabled in the
-// local registry is absent from both the collectable and the excluded half.
-// Without this list a message about the config exclusion would hide a second,
-// independently fixable cause.
-func registryDisabledPlanIDs(reg *quota.Registry, excluded []*quota.Plan) []string {
-	if reg == nil {
-		return nil
-	}
-	excludedIDs := make(map[string]struct{}, len(excluded))
-	for _, p := range excluded {
-		if p != nil {
-			excludedIDs[p.ID] = struct{}{}
-		}
-	}
-	var ids []string
-	for _, p := range reg.List() {
-		if p == nil || p.Enabled {
-			continue
-		}
-		if _, doubled := excludedIDs[p.ID]; doubled {
-			continue
-		}
-		ids = append(ids, p.ID)
-	}
-	return ids
 }
 
 func runQuotaWatch(args []string, out, diag io.Writer, tracker *quota.Tracker) int {
@@ -534,9 +453,7 @@ func runQuotaWatch(args []string, out, diag io.Writer, tracker *quota.Tracker) i
 // reportProbeFailures makes a broken probe loud at watcher start-up. Tick
 // stays green by contract even when every probe fails, so without this the
 // first failure would be invisible until someone read the gap/debug logs. It
-// names each failed plan with its redacted error (which now carries the tool's
-// stderr) and the resolved ai-usagebar config path, so a bad config.toml is
-// diagnosed in one line (the 2026-10-16 metamuse outage shape).
+// names each failed plan with its redacted error.
 func reportProbeFailures(diag io.Writer, sum quota.TickSummary) {
 	if len(sum.GapWriteErrors) > 0 {
 		fmt.Fprintf(diag, "⚠️  quota_gaps.jsonl write error(s): %s\n", strings.Join(sum.GapWriteErrors, "; "))
@@ -547,9 +464,6 @@ func reportProbeFailures(diag io.Writer, sum quota.TickSummary) {
 	fmt.Fprintf(diag, "⚠️  quota probe preflight: %d of %d plan probe(s) failed\n", sum.Failed, sum.Total)
 	for _, f := range sum.Failures {
 		fmt.Fprintf(diag, "    %s\n", f)
-	}
-	if cfg := quota.FindAIUsageBarConfigFile(); cfg != "" {
-		fmt.Fprintf(diag, "    ai-usagebar config: %s\n", cfg)
 	}
 	fmt.Fprintln(diag, "    Full probe output: quota_probe_debug.jsonl; failure markers: quota_gaps.jsonl")
 }
@@ -1102,7 +1016,7 @@ func runQuotaService(args []string, out, diag io.Writer) int {
 		interval := fs.Int("interval", 30, "polling interval seconds")
 		restart := fs.Bool("restart", true, "restart service after installing")
 		start := fs.Bool("start", false, "start service after installing")
-		useYoloHost := fs.Bool("yolo-host", false, "wrap ExecStart with yolo host --with-credentials all")
+		useYoloHost := fs.Bool("yolo-host", true, "wrap ExecStart with yolo host --credentials-only --with-credentials all")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 1
 		}
@@ -1166,7 +1080,7 @@ func runQuotaService(args []string, out, diag io.Writer) int {
 		return 0
 	case "cat":
 		fs := flag.NewFlagSet("service cat", flag.ContinueOnError)
-		useYoloHost := fs.Bool("yolo-host", false, "show unit with yolo host wrapper")
+		useYoloHost := fs.Bool("yolo-host", true, "show unit with yolo host wrapper")
 		_ = fs.Parse(args[1:])
 		unit := quota.GenerateUnitWithOptions(quota.UnitOptions{
 			ExecPath:    "%h/.local/bin/tokenbadger",

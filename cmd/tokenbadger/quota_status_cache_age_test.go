@@ -37,7 +37,6 @@ func writeStatusState(t *testing.T, dir string, readAt time.Time) {
 // column must say so, or a days-old reading passes as current.
 func TestRunQuotaStatusLabelsCachedFallbackWithAge(t *testing.T) {
 	reg := planRegistryWithEnabled(t, "openai-codex")
-	setAIUsageBarConfig(t, "")
 	writeStatusState(t, reg.DurableDir(), time.Now().UTC().Add(-12*time.Hour-time.Minute))
 	prober := &fixedProber{errs: map[string]error{"openai-codex": errors.New("probe down")}}
 
@@ -54,7 +53,6 @@ func TestRunQuotaStatusLabelsCachedFallbackWithAge(t *testing.T) {
 // cached.
 func TestRunQuotaStatusLiveRowIsNotLabeledCached(t *testing.T) {
 	reg := planRegistryWithEnabled(t, "openai-codex")
-	setAIUsageBarConfig(t, "")
 	prober := &fixedProber{snaps: map[string]*quota.QuotaSnapshot{
 		"openai-codex": {Plan: "openai-codex", Timestamp: time.Now().UTC(), UsedPercent: 7, Source: "fixture"},
 	}}
@@ -76,7 +74,6 @@ func TestRunQuotaStatusLiveRowIsNotLabeledCached(t *testing.T) {
 // show, so the row rendered a measured 0.0%. It must read unknown instead.
 func TestRunQuotaStatusRendersLiveSentinelAsUnknown(t *testing.T) {
 	reg := planRegistryWithEnabled(t, "openai-codex")
-	setAIUsageBarConfig(t, "")
 	prober := &fixedProber{snaps: map[string]*quota.QuotaSnapshot{
 		"openai-codex": {Plan: "openai-codex", Timestamp: time.Now().UTC(), UsedPercent: 0, Source: "ai-usagebar", RawText: "\u26a0"},
 	}}
@@ -97,7 +94,6 @@ func TestRunQuotaStatusRendersLiveSentinelAsUnknown(t *testing.T) {
 // reading of 0 keeps its number.
 func TestRunQuotaStatusRendersReportedZeroPercent(t *testing.T) {
 	reg := planRegistryWithEnabled(t, "antigravity")
-	setAIUsageBarConfig(t, "")
 	prober := &fixedProber{snaps: map[string]*quota.QuotaSnapshot{
 		"antigravity": {Plan: "antigravity", Timestamp: time.Now().UTC(), UsedPercent: 0, WindowMinutes: 300, ResetsIn: "Resets in 4h 59m", Source: "ai-usagebar"},
 	}}
@@ -119,7 +115,6 @@ func TestRunQuotaStatusRendersReportedZeroPercent(t *testing.T) {
 // as a measurement. Only the sentinel shape was pinned before.
 func TestRunQuotaStatusRendersIdentitylessRowAsUnknown(t *testing.T) {
 	reg := planRegistryWithEnabled(t, "deepseek")
-	setAIUsageBarConfig(t, "")
 	prober := &fixedProber{snaps: map[string]*quota.QuotaSnapshot{
 		"deepseek": {Plan: "deepseek", Timestamp: time.Now().UTC(), UsedPercent: 40, Source: "ai-usagebar"},
 	}}
