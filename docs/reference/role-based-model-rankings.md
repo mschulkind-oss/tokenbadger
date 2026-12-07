@@ -12,10 +12,10 @@ vantage:
 # Role-Based Model Rankings and Portfolio Strategy
 
 **Status:** CURRENT — ratified 2026-10-15, refreshed 2026-10-18.  
-**Companion Design:** [role-based-model-indices.md](../design/role-based-model-indices.md)  
+**Companion Reference:** [role-based-model-indices.md](role-based-model-indices.md)  
 **Dataset:** [role-model-indices.json](../../data/benchmarks/role-model-indices.json) (51 models, from [data/livebench/2026-10-18](../../data/livebench/2026-10-18))
 
-This reference document summarizes the bottom-line rankings and operational portfolio strategy for the four operator roles defined in the role-based model index design. All rankings are calculated mechanically from LiveBench 2.0 raw scores using `scripts/calculate-role-indices.py`.
+This reference document summarizes the bottom-line rankings and operational portfolio strategy for the four operator roles defined in [role-based-model-indices.md](role-based-model-indices.md). All rankings are calculated mechanically from LiveBench 2.0 raw scores using `scripts/calculate-role-indices.py`.
 
 > [!IMPORTANT]
 > **The 2026-10-18 refresh, model canonicalization, and date/version labeling.** LiveBench revises its LiveBench 2.0 dataset **in place**: the asset slug is still `2026_09_02`, but the site added three model rows and re-ran or re-graded many existing ones between the 2026-10-14 capture and the 2026-10-18 capture. To avoid conflation between releases, **all Flash models are explicitly labeled with their date/version** across this document:
@@ -179,7 +179,7 @@ Autonomous web exploration, competitor feature analysis, and live application pr
 
 ### 2.5 Role 4: Bounded Leaf Worker (`I_worker`)
 
-Short-lived (1–3 turn), low-context (<8k token) subagents dispatched by the lead for isolated boilerplate, regexes, and syntax transforms. **Ordering, not a threshold gate** (owner ruling 2026-10-16, [OQ-3](../design/role-based-model-indices.md#7-decision-ledger)): the table orders candidates by leaf score and shows both price legs plus a blended effective cost at the stated 80% input / 20% output leaf mix. Speed is not in the LiveBench assets (shown as —) and is measured by the local benchmark. The pick is the highest-ordered candidate with a route the operator can actually dispatch; a high score on an undispatchable or frontier-priced route does not win the seat. Cost / 1k is output price only, asserted list price.
+Short-lived (1–3 turn), low-context (<8k token) subagents dispatched by the lead for isolated boilerplate, regexes, and syntax transforms. **Ordering, not a threshold gate** (owner ruling 2026-10-16, [OQ-3](role-based-model-indices.md#why-its-this-way)): the table orders candidates by leaf score and shows both price legs plus a blended effective cost at the stated 80% input / 20% output leaf mix. Speed is not in the LiveBench assets (shown as —) and is measured by the local benchmark. The pick is the highest-ordered candidate with a route the operator can actually dispatch; a high score on an undispatchable or frontier-priced route does not win the seat. Cost / 1k is output price only, asserted list price.
 
 The **Leaf order** column is the calculator's ordering (leaf EB score first, then blended effective cost, with an unknown price ordered after every known price at the same score), so equal scores are broken by cost. The integer is the model's position in that full ordering, not a dense row number.
 
@@ -320,7 +320,7 @@ Depending on which subscription is held as primary, model routing adjusts as fol
    - **$100/mo Pro Tier:** Unlocks `gemini-4-argon` directly inside AGY today. However, because Argon is primarily used as an architectural and physical-modeling reviewer for passing documents back and forth at design milestones, the web interface already fulfills this role at $0 marginal cost. Paying an extra $80/mo simply to avoid copying markdown into the web UI is uneconomic, especially given that Argon will roll into base tiers over time.
 
 ### 3.2 Claude Sonnet 5.5 Deprecation (corrected 2026-10-16)
-- **Decision:** Removed from default agent routing configurations per [`OQ-2`](../design/role-based-model-indices.md#7-decision-ledger).
+- **Decision:** Removed from default agent routing configurations per [`OQ-2`](role-based-model-indices.md#why-its-this-way).
 - **Rationale (corrected):** Capability is not the problem — Sonnet 5.5 ranks **3rd on Implementer (76.9)**, scores **88.1 on Scout**, and its Long-Run Operations sub-score is **36.1**. (The 5.6 figure quoted in earlier editions belongs to Sonnet 5, not 5.5.) The deprecation rests on **cost at implementation volume**: at $2.00/$10.00 per Mtok (input/output, LiveBench card) it is far more expensive than DeepSeek V4.1 Flash ($0.15/$0.60) for work DeepSeek does adequately, and it trails the frontier leads (Wonder 92.9 Architect) for design work. Revisit if its effective route price falls.
 
 ---

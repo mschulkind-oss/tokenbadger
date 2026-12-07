@@ -28,7 +28,7 @@ Obsolete and superseded design docs (`quota-web-frontend.md`, `quota-web-fronten
 | **Speed/context/TTFT performance analytics** (timing grains never pooled) | ✅ live | [`internal/aggregate/speed.go`](internal/aggregate/speed.go), [`cmd/tokenbadger/performance.go`](cmd/tokenbadger/performance.go), [`docs/reference/performance-analytics.md`](docs/reference/performance-analytics.md) |
 | **Live activity observation, bounded discovery & optional observer pack** | ✅ live | [`internal/activity/`](internal/activity/), [`internal/collector/`](internal/collector/), [`internal/discovery/`](internal/discovery/), [`pack/`](pack/), [`docs/reference/activity-v1.md`](docs/reference/activity-v1.md) |
 | **Web dashboards** (embedded Explore/Quota/Performance UI + React Activity/Usage/Coordinators UI) | ✅ live | [`cmd/tokenbadger/web/`](cmd/tokenbadger/web/), [`frontend/`](frontend/), [`web/`](web/), [`docs/design/web-experienced-user.md`](docs/design/web-experienced-user.md) |
-| **Role-based model indices (LiveBench 2.0)** | ✅ live | [`scripts/calculate-role-indices.py`](scripts/calculate-role-indices.py), [`docs/design/role-based-model-indices.md`](docs/design/role-based-model-indices.md) |
+| **Role-based model indices (LiveBench 2.0)** | ✅ live | [`scripts/calculate-role-indices.py`](scripts/calculate-role-indices.py), [`docs/reference/role-based-model-indices.md`](docs/reference/role-based-model-indices.md), [`docs/reference/role-based-model-rankings.md`](docs/reference/role-based-model-rankings.md) |
 
 ---
 

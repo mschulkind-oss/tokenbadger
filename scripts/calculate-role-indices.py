@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Calculate the Four Role-Based Model Indices from LiveBench 2.0 assets.
 
+Architecture and invariants: docs/reference/role-based-model-indices.md
+
 Computes:
 1. Architect Partner Index (General baseline and UX-heavy variant)
 2. Autonomous Implementer Index (mechanical; no asserted penalties)
 3. Agentic Scout Index (web research and app testing)
-4. Bounded Leaf Worker Index (syntax infilling, speed, and cost gating)
+4. Bounded Leaf Worker Index (syntax infilling, ordered by score and blended cost)
 
 Usage:
     python3 scripts/calculate-role-indices.py [--livebench-dir DIR] [--out FILE] [--top N]
@@ -257,8 +259,8 @@ def compute_role_indices(
     # No confabulation penalty is applied to any mechanical score. Escalation
     # honesty is a governance concern with no event log, rubric, or measured
     # per-model rate behind it; embedding an asserted deduction in a
-    # calculated index would present an opinion as a measurement. It is
-    # measured separately by the local benchmark (docs/design/local-benchmark.md).
+    # calculated index would present an opinion as a measurement
+    # (docs/reference/role-based-model-indices.md#why-its-this-way, OQ-4).
     if contributor_quota_models is None:
         contributor_quota_models = {"muse-spark-1.3"}
 
