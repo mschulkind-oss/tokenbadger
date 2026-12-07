@@ -1,0 +1,383 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mschulkind-oss/tokenbadger/internal/quota"
+)
+
+type panicProber struct {
+	t *testing.T
+}
+
+func (p *panicProber) Probe(_ context.Context, plan *quota.Plan) (*quota.QuotaSnapshot, error) {
+	p.t.Fatalf("unexpected live Probe(%q) call in state-backed export mode", plan.ID)
+	return nil, nil
+}
+
+func writeExportStateFile(t *testing.T, dir string, st quota.TrackerState) {
+	t.Helper()
+	data, err := json.Marshal(st)
+	if err != nil {
+		t.Fatalf("marshal state: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "quota_state.json"), data, 0o644); err != nil {
+		t.Fatalf("write quota_state.json: %v", err)
+	}
+}
+
+func floatPtr(v float64) *float64 { return &v }
+
+func TestQuotaExportStateBackedContract(t *testing.T) {
+	reg := planRegistryWithEnabled(t,
+		"openrouter",
+		"anthropic-claude",
+		"deepseek",
+		"openai-codex",
+	)
+
+	now := time.Date(2026, 12, 7, 20, 30, 0, 0, time.UTC)
+	freshAt := now.Add(-2 * time.Minute)
+	staleAt := now.Add(-20 * time.Minute)
+	sessReset := now.Add(3 * time.Hour)
+	weekReset := now.Add(96 * time.Hour)
+	codexReset := now.Add(4 * time.Hour)
+
+	writeExportStateFile(t, reg.DurableDir(), quota.TrackerState{
+		Updated: freshAt,
+		LastSnapshots: map[string]*quota.QuotaSnapshot{
+			"anthropic-claude": {
+				Plan:      "anthropic-claude",
+				Timestamp: freshAt,
+				PlanType:  "max",
+				Source:    "native:anthropic",
+				Windows: []quota.QuotaWindow{
+					{Label: "Session (5h)", UsedPercent: 12.5, WindowMinutes: 300, ResetsAt: &sessReset},
+					{Label: "Weekly (7d)", UsedPercent: 100.0, WindowMinutes: 10080, ResetsAt: &weekReset},
+				},
+			},
+			"openrouter": {
+				Plan:       "openrouter",
+				Timestamp:  freshAt,
+				PlanType:   "credits",
+				Source:     "native:openrouter",
+				BalanceUSD: floatPtr(42.50),
+				UsedUSD:    floatPtr(7.50),
+				LimitUSD:   floatPtr(50.00),
+				Currency:   "USD",
+				RawText:    "prose $999.99 should never be scraped",
+				Windows:    []quota.QuotaWindow{{Label: "Credits", UsedPercent: 15.0}},
+			},
+			"deepseek": {
+				Plan:       "deepseek",
+				Timestamp:  staleAt,
+				PlanType:   "prepaid",
+				Source:     "native:deepseek",
+				BalanceUSD: floatPtr(18.75),
+				Currency:   "USD",
+				Windows:    []quota.QuotaWindow{{Label: "Balance", NoPercent: true}},
+			},
+			// Legacy single-window snapshot without Windows slice.
+			"openai-codex": {
+				Plan:                "openai-codex",
+				Timestamp:           freshAt,
+				UsedPercent:         35.0,
+				WindowMinutes:       300,
+				HeadlineWindowLabel: "Session",
+				ResetsAt:            &codexReset,
+				Source:              "native:openai",
+			},
+		},
+		LastEdgeTimes: map[string]time.Time{},
+	})
+
+	var out, diag bytes.Buffer
+	code := runQuotaExportWithNow(
+		[]string{"--json"},
+		&out,
+		&diag,
+		reg,
+		&panicProber{t: t},
+		func() time.Time { return now },
+	)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (diag: %s)", code, diag.String())
+	}
+
+	var env QuotaExportEnvelope
+	if err := json.Unmarshal(out.Bytes(), &env); err != nil {
+		t.Fatalf("unmarshal envelope: %v\n%s", err, out.String())
+	}
+
+	if env.SchemaVersion != 1 {
+		t.Errorf("schema_version = %d, want 1", env.SchemaVersion)
+	}
+	if env.GeneratedAt != "2026-12-07T20:30:00Z" {
+		t.Errorf("generated_at = %q, want 2026-12-07T20:30:00Z", env.GeneratedAt)
+	}
+	if env.WebURL != "http://127.0.0.1:8099/#quota" {
+		t.Errorf("web_url = %q, want http://127.0.0.1:8099/#quota", env.WebURL)
+	}
+
+	wantOrder := []string{"anthropic-claude", "deepseek", "openai-codex", "openrouter"}
+	if len(env.Plans) != len(wantOrder) {
+		t.Fatalf("len(plans) = %d, want %d (%+v)", len(env.Plans), len(wantOrder), env.Plans)
+	}
+	for i, wantID := range wantOrder {
+		if env.Plans[i].ID != wantID {
+			t.Errorf("plans[%d].id = %q, want %q (sorted ascending)", i, env.Plans[i].ID, wantID)
+		}
+	}
+
+	// Verify anthropic-claude: Weekly 100% beats Session 12.5% as binding window.
+	claude := env.Plans[0]
+	if claude.Vendor != "anthropic" || claude.Plan != "max" || !claude.Enabled || claude.Status != "ok" || claude.Stale {
+		t.Errorf("claude metadata mismatch: %+v", claude)
+	}
+	if claude.FetchedAt != freshAt.Format(time.RFC3339) {
+		t.Errorf("claude.fetched_at = %q, want %q", claude.FetchedAt, freshAt.Format(time.RFC3339))
+	}
+	if claude.Binding == nil {
+		t.Fatalf("claude.binding = nil, want Weekly (7d)")
+	}
+	if claude.Binding.Label != "Weekly (7d)" || claude.Binding.Percent != 100.0 || claude.Binding.WindowSecs != 604800 || claude.Binding.ResetAt != weekReset.Format(time.RFC3339) {
+		t.Errorf("claude.binding = %+v, want Weekly (7d) 100%% 604800s", claude.Binding)
+	}
+	if len(claude.Metrics) != 2 {
+		t.Fatalf("len(claude.metrics) = %d, want 2", len(claude.Metrics))
+	}
+	if claude.Metrics[0].Label != "Session (5h)" || claude.Metrics[0].WindowSecs != 18000 || claude.Metrics[0].Value != "12.5%" {
+		t.Errorf("claude.metrics[0] = %+v", claude.Metrics[0])
+	}
+	if len(claude.Balances) != 0 {
+		t.Errorf("claude.balances = %+v, want empty", claude.Balances)
+	}
+
+	// Verify deepseek: stale (>10m), balance-only (no binding, empty metrics, structured balance).
+	ds := env.Plans[1]
+	if ds.Status != "ok" || !ds.Stale {
+		t.Errorf("deepseek status=%q stale=%v, want ok/true", ds.Status, ds.Stale)
+	}
+	if ds.Binding != nil {
+		t.Errorf("deepseek.binding = %+v, want nil for NoPercent balance plan", ds.Binding)
+	}
+	if len(ds.Metrics) != 0 {
+		t.Errorf("deepseek.metrics = %+v, want empty for NoPercent balance plan", ds.Metrics)
+	}
+	if len(ds.Balances) != 1 || ds.Balances[0].Amount != 18.75 || ds.Balances[0].Currency != "USD" || ds.Balances[0].Formatted != "$18.75" {
+		t.Errorf("deepseek.balances = %+v, want $18.75", ds.Balances)
+	}
+
+	// Verify openai-codex: legacy single-window snapshot gets qualifier label and binding.
+	codex := env.Plans[2]
+	if codex.Binding == nil || codex.Binding.Label != "Session (5h)" || codex.Binding.WindowSecs != 18000 {
+		t.Errorf("codex.binding = %+v, want Session (5h) 18000s", codex.Binding)
+	}
+	if len(codex.Metrics) != 1 || codex.Metrics[0].Label != "Session (5h)" {
+		t.Errorf("codex.metrics = %+v, want 1 Session (5h) metric", codex.Metrics)
+	}
+
+	// Verify openrouter: balances come from typed fields, never RawText prose.
+	or := env.Plans[3]
+	if len(or.Balances) != 3 || or.Balances[0].Formatted != "$42.50" || or.Balances[1].Formatted != "$7.50" || or.Balances[2].Formatted != "$50.00" {
+		t.Errorf("openrouter.balances = %+v", or.Balances)
+	}
+}
+
+func TestQuotaExportMissingStateDegenerate(t *testing.T) {
+	reg := planRegistryWithEnabled(t, "anthropic-claude", "openrouter")
+	now := time.Date(2026, 12, 7, 21, 0, 0, 0, time.UTC)
+
+	var out, diag bytes.Buffer
+	code := runQuotaExportWithNow(
+		[]string{"--web-url", "http://localhost:9999/#quota"},
+		&out,
+		&diag,
+		reg,
+		&panicProber{t: t},
+		func() time.Time { return now },
+	)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 when quota_state.json is missing (%s)", code, diag.String())
+	}
+
+	var env QuotaExportEnvelope
+	if err := json.Unmarshal(out.Bytes(), &env); err != nil {
+		t.Fatalf("unmarshal: %v\n%s", err, out.String())
+	}
+	if env.WebURL != "http://localhost:9999/#quota" {
+		t.Errorf("web_url = %q, want custom --web-url", env.WebURL)
+	}
+	if len(env.Plans) != 2 {
+		t.Fatalf("len(plans) = %d, want 2", len(env.Plans))
+	}
+	for _, pl := range env.Plans {
+		if pl.Status != "unavailable" || !pl.Stale {
+			t.Errorf("plan %s: status=%q stale=%v, want unavailable/true", pl.ID, pl.Status, pl.Stale)
+		}
+		if pl.Metrics == nil || len(pl.Metrics) != 0 {
+			t.Errorf("plan %s: metrics = %#v, want non-nil empty slice", pl.ID, pl.Metrics)
+		}
+		if pl.Balances == nil || len(pl.Balances) != 0 {
+			t.Errorf("plan %s: balances = %#v, want non-nil empty slice", pl.ID, pl.Balances)
+		}
+	}
+
+	// Ensure raw JSON has [] (not null) for metrics and balances.
+	raw := out.String()
+	if strings.Contains(raw, `"metrics": null`) || strings.Contains(raw, `"balances": null`) {
+		t.Errorf("expected [] instead of null for metrics/balances:\n%s", raw)
+	}
+}
+
+func TestQuotaExportIncludeDisabledAndMaxAge(t *testing.T) {
+	reg := planRegistryWithEnabled(t, "anthropic-claude")
+	now := time.Date(2026, 12, 7, 21, 0, 0, 0, time.UTC)
+	readAt := now.Add(-4 * time.Minute)
+
+	writeExportStateFile(t, reg.DurableDir(), quota.TrackerState{
+		Updated: readAt,
+		LastSnapshots: map[string]*quota.QuotaSnapshot{
+			"anthropic-claude": {
+				Plan:      "anthropic-claude",
+				Timestamp: readAt,
+				Source:    "native:anthropic",
+				Windows:   []quota.QuotaWindow{{Label: "Session (5h)", UsedPercent: 0, WindowMinutes: 300}},
+			},
+		},
+	})
+
+	// With --max-age 3m, a 4m-old reading is stale; --include-disabled brings in all 6 plans.
+	var out, diag bytes.Buffer
+	code := runQuotaExportWithNow(
+		[]string{"--max-age", "3m", "--include-disabled"},
+		&out,
+		&diag,
+		reg,
+		&panicProber{t: t},
+		func() time.Time { return now },
+	)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (%s)", code, diag.String())
+	}
+
+	var env QuotaExportEnvelope
+	if err := json.Unmarshal(out.Bytes(), &env); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(env.Plans) != 6 {
+		t.Fatalf("len(plans) = %d, want 6 with --include-disabled", len(env.Plans))
+	}
+
+	// Genuine 0% reading is preserved as 0, not omitted or treated as unavailable.
+	claude := env.Plans[0]
+	if claude.ID != "anthropic-claude" || !claude.Enabled || claude.Status != "ok" || !claude.Stale {
+		t.Fatalf("claude = %+v, want enabled/ok/stale", claude)
+	}
+	if claude.Binding == nil || claude.Binding.Percent != 0 {
+		t.Errorf("claude.binding = %+v, want genuine 0%% binding", claude.Binding)
+	}
+
+	disabledFound := 0
+	for _, pl := range env.Plans[1:] {
+		if !pl.Enabled && pl.Status == "unavailable" && pl.Stale {
+			disabledFound++
+		}
+	}
+	if disabledFound != 5 {
+		t.Errorf("disabled unavailable plans = %d, want 5", disabledFound)
+	}
+}
+
+func TestQuotaExportLiveMode(t *testing.T) {
+	reg := planRegistryWithEnabled(t, "anthropic-claude", "deepseek", "openai-codex")
+	now := time.Date(2026, 12, 7, 21, 0, 0, 0, time.UTC)
+
+	prober := &fixedProber{
+		snaps: map[string]*quota.QuotaSnapshot{
+			"anthropic-claude": {
+				Plan:      "anthropic-claude",
+				Timestamp: now,
+				Source:    "native:anthropic",
+				Windows:   []quota.QuotaWindow{{Label: "Session (5h)", UsedPercent: 25, WindowMinutes: 300}},
+			},
+		},
+		errs: map[string]error{
+			"deepseek":     &quota.UnavailableError{PlanID: "deepseek", Vendor: "deepseek", Reason: "missing DEEPSEEK_API_KEY"},
+			"openai-codex": errors.New("http 503"),
+		},
+	}
+
+	var out, diag bytes.Buffer
+	code := runQuotaExportWithNow(
+		[]string{"--live"},
+		&out,
+		&diag,
+		reg,
+		prober,
+		func() time.Time { return now },
+	)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (%s)", code, diag.String())
+	}
+
+	var env QuotaExportEnvelope
+	if err := json.Unmarshal(out.Bytes(), &env); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(env.Plans) != 3 {
+		t.Fatalf("len(plans) = %d, want 3", len(env.Plans))
+	}
+
+	if env.Plans[0].ID != "anthropic-claude" || env.Plans[0].Status != "ok" || env.Plans[0].Stale {
+		t.Errorf("claude = %+v, want ok/not-stale", env.Plans[0])
+	}
+	if env.Plans[1].ID != "deepseek" || env.Plans[1].Status != "unavailable" || !env.Plans[1].Stale {
+		t.Errorf("deepseek = %+v, want unavailable/stale", env.Plans[1])
+	}
+	if env.Plans[2].ID != "openai-codex" || env.Plans[2].Status != "error" || !env.Plans[2].Stale {
+		t.Errorf("openai-codex = %+v, want error/stale", env.Plans[2])
+	}
+}
+
+func TestQuotaExportCorruptStateFailsVisibly(t *testing.T) {
+	reg := planRegistryWithEnabled(t, "anthropic-claude")
+	if err := os.WriteFile(filepath.Join(reg.DurableDir(), "quota_state.json"), []byte("{corrupt"), 0o644); err != nil {
+		t.Fatalf("write corrupt state: %v", err)
+	}
+
+	var out, diag bytes.Buffer
+	code := runQuotaExportWithNow(nil, &out, &diag, reg, &panicProber{t: t}, time.Now)
+	if code == 0 {
+		t.Fatalf("expected non-zero exit for corrupt quota_state.json")
+	}
+	if !strings.Contains(diag.String(), "quota_state.json") {
+		t.Errorf("diag = %q, want error naming quota_state.json", diag.String())
+	}
+}
+
+func TestQuotaExportCLIDispatch(t *testing.T) {
+	var out, diag bytes.Buffer
+	code := runQuota([]string{"help"}, &out, &diag)
+	if code != 0 {
+		t.Fatalf("quota help exit = %d, want 0", code)
+	}
+	if !strings.Contains(out.String(), "export") {
+		t.Errorf("quota help should document export subcommand:\n%s", out.String())
+	}
+
+	out.Reset()
+	diag.Reset()
+	code = runQuota([]string{"export", "--help"}, &out, &diag)
+	if code != 0 {
+		t.Fatalf("quota export --help exit = %d, want 0 (%s)", code, diag.String())
+	}
+}

@@ -76,6 +76,8 @@ func runQuota(args []string, out, diag io.Writer) int {
 	switch sub {
 	case "status", "probe":
 		return runQuotaStatus(subArgs, out, diag, reg, prober)
+	case "export":
+		return runQuotaExport(subArgs, out, diag, reg, prober)
 	case "watch":
 		return runQuotaWatch(subArgs, out, diag, tracker)
 	case "edges":
@@ -131,6 +133,7 @@ func printQuotaHelp(w io.Writer) {
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Subcommands:")
 	fmt.Fprintln(w, "  status [--plan ID] [--json]         Query live zero-token quota across active plans")
+	fmt.Fprintln(w, "  export [--json] [--live] [--max-age DUR] [--web-url URL] [--include-disabled]  Export all-plans quota JSON v1 contract")
 	fmt.Fprintln(w, "  watch  [--interval SECS] [--no-probe-debug]  Run foreground daemon watching quota and logging edges")
 	fmt.Fprintln(w, "  edges  [--limit N] [--plan ID]      Show recorded monotonic quota transitions")
 	fmt.Fprintln(w, "  resets [--plan ID] [--since T]      Show windows that reset before the instant they announced")
