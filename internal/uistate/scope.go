@@ -1,7 +1,7 @@
 // Package uistate is the one URL-state grammar (design §2): the scope a
 // browser hash and an API query both carry, with the same parse rules.
-// It imports stdlib only; web/static/url_state.js mirrors it against the
-// shared vectors in web/static/uistate_vectors.json.
+// It imports stdlib only; frontend/src/urlState.ts mirrors it against the
+// shared vectors in internal/uistate/uistate_vectors.json.
 package uistate
 
 import (
@@ -17,6 +17,7 @@ import (
 // browser resolves it to a concrete since/as_of and the server rejects it.
 const (
 	RangeLastSeen = "last-seen"
+	RangeToday    = "today"
 	Range8h       = "8h"
 	Range24h      = "24h"
 	Range7d       = "7d"
@@ -25,6 +26,18 @@ const (
 
 	// DefaultRange is the absent-range default.
 	DefaultRange = Range24h
+)
+
+// Converged route page names (design §3).
+const (
+	PageToday        = "today"
+	PageActivity     = "activity"
+	PageQuota        = "quota"
+	PageProjects     = "projects"
+	PageModels       = "models"
+	PageCache        = "cache"
+	PageCoordination = "coordination"
+	PageSessions     = "sessions"
 )
 
 // Error codes. They are the JSON `error` value a handler returns, and the
@@ -48,15 +61,18 @@ func (e *Error) Error() string { return e.Code }
 
 func codeError(code string) error { return &Error{Code: code} }
 
-// Scope is the global range + dimension scope (design §2.1). Empty lists
-// mean "all"; a zero Since means "open start"; a zero AsOf means "now".
+// Scope is the global range + dimension scope (design §2.1, redesign §4.1).
+// Empty Profile means the server's active/default profile; empty lists mean
+// "all"; a zero Since means "open start"; a zero AsOf means "now".
 type Scope struct {
+	Profile   string
 	Range     string
 	Since     time.Time
 	AsOf      time.Time
 	Projects  []string
 	Models    []string
 	Providers []string
+	Harnesses []string
 	Tags      []string
 }
 
@@ -68,9 +84,41 @@ type Route struct {
 	Key  string
 }
 
+// convergedPages are the top-level converged routes plus session drill.
+var convergedPages = map[string]bool{
+	PageToday:        true,
+	PageActivity:     true,
+	PageQuota:        true,
+	PageProjects:     true,
+	PageModels:       true,
+	PageCache:        true,
+	PageCoordination: true,
+	PageSessions:     true,
+}
+
+// legacyPages are retained for redirect compatibility in the browser shell.
+var legacyPages = map[string]bool{
+	"brief":       true,
+	"explore":     true,
+	"breakdown":   true,
+	"performance": true,
+	"calibration": true,
+	"edges":       true,
+	"sources":     true,
+}
+
+// IsConvergedPage reports whether page is one of the converged route names.
+func IsConvergedPage(page string) bool { return convergedPages[page] }
+
+// IsLegacyPage reports whether page is a legacy route retained for redirects.
+func IsLegacyPage(page string) bool { return legacyPages[page] }
+
+// IsValidPage reports whether page is either a converged or legacy route.
+func IsValidPage(page string) bool { return convergedPages[page] || legacyPages[page] }
+
 // routeKeyPages are the pages whose path may carry an identity tail. A tail
 // on any other page is a route error, not a silently ignored segment.
-var routeKeyPages = map[string]bool{"sessions": true}
+var routeKeyPages = map[string]bool{PageSessions: true}
 
 // routeKeyShape is the only identity a route accepts: the 24 lowercase hex
 // characters derive.SessionKey emits. A raw session id never appears in a
@@ -79,6 +127,7 @@ var routeKeyShape = regexp.MustCompile(`^[0-9a-f]{24}$`)
 
 var rangeTokens = map[string]bool{
 	RangeLastSeen: true,
+	RangeToday:    true,
 	Range8h:       true,
 	Range24h:      true,
 	Range7d:       true,
@@ -89,8 +138,8 @@ var rangeTokens = map[string]bool{
 // ParseQuery parses the API query form. `repo` is the API name for the
 // browser's `project`; that is the only renamed pair.
 func ParseQuery(v url.Values) (Scope, error) {
-	return parse(v.Get("range"), v.Get("since"), v.Get("as_of"),
-		v["repo"], v["model"], v["provider"], v["tag"])
+	return parse(v.Get("profile"), v.Get("range"), v.Get("since"), v.Get("as_of"),
+		v["repo"], v["model"], v["provider"], v["harness"], v["tag"])
 }
 
 // EncodeQuery serializes a scope in the API query form. Defaults are
@@ -132,6 +181,9 @@ func ParseHash(hash string) (Route, Scope, error) {
 			return Route{}, Scope{}, codeError(CodeRouteInvalid)
 		}
 	}
+	if !IsValidPage(page) {
+		return Route{}, Scope{}, codeError(CodeRouteInvalid)
+	}
 	v := url.Values{}
 	for _, kv := range strings.Split(rawQuery, "&") {
 		if kv == "" {
@@ -151,8 +203,8 @@ func ParseHash(hash string) (Route, Scope, error) {
 		}
 		v.Add(dk, dv)
 	}
-	scope, err := parse(v.Get("range"), v.Get("since"), v.Get("as_of"),
-		v["project"], v["model"], v["provider"], v["tag"])
+	scope, err := parse(v.Get("profile"), v.Get("range"), v.Get("since"), v.Get("as_of"),
+		v["project"], v["model"], v["provider"], v["harness"], v["tag"])
 	if err != nil {
 		return Route{}, Scope{}, err
 	}
@@ -201,14 +253,18 @@ func escapeParam(s string) string {
 }
 
 // paramOrder is the canonical serialization order shared with the JS mirror.
-var paramOrder = []string{"range", "project", "model", "provider", "tag", "since", "as_of"}
+var paramOrder = []string{"profile", "range", "project", "model", "provider", "harness", "tag", "since", "as_of"}
 
 // scopeFields renders a scope as param-name -> string. projectKey is
 // "project" for the hash form and "repo" for the API form.
 func scopeFields(s Scope, projectKey string) map[string]string {
 	f := map[string]string{projectKey: strings.Join(normalize(s.Projects), ",")}
+	if p := strings.TrimSpace(s.Profile); p != "" {
+		f["profile"] = p
+	}
 	f["model"] = strings.Join(normalize(s.Models), ",")
 	f["provider"] = strings.Join(normalize(s.Providers), ",")
+	f["harness"] = strings.Join(normalize(s.Harnesses), ",")
 	f["tag"] = strings.Join(normalize(s.Tags), ",")
 	rng := s.Range
 	if rng == "" {
@@ -227,12 +283,14 @@ func scopeFields(s Scope, projectKey string) map[string]string {
 	return f
 }
 
-func parse(rangeToken, since, asOf string, projects, models, providers, tags []string) (Scope, error) {
+func parse(profile, rangeToken, since, asOf string, projects, models, providers, harnesses, tags []string) (Scope, error) {
 	s := Scope{
+		Profile:   strings.TrimSpace(profile),
 		Range:     strings.TrimSpace(rangeToken),
 		Projects:  normalize(projects),
 		Models:    normalize(models),
 		Providers: normalize(providers),
+		Harnesses: normalize(harnesses),
 		Tags:      normalize(tags),
 	}
 	if s.Range == "" {

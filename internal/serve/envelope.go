@@ -31,12 +31,14 @@ type AgentLink struct {
 // ScopeView is the wire form of the global scope. It mirrors
 // uistate.Scope's grammar: empty lists mean "all", zero times are omitted.
 type ScopeView struct {
+	Profile   string   `json:"profile,omitempty"`
 	Range     string   `json:"range"`
 	Since     string   `json:"since,omitempty"`
 	AsOf      string   `json:"as_of,omitempty"`
 	Projects  []string `json:"project"`
 	Models    []string `json:"model"`
 	Providers []string `json:"provider"`
+	Harnesses []string `json:"harness"`
 	Tags      []string `json:"tag"`
 }
 
@@ -44,12 +46,14 @@ type ScopeView struct {
 // consumer never has to distinguish null from "all".
 func View(s uistate.Scope) ScopeView {
 	return ScopeView{
+		Profile:   s.Profile,
 		Range:     s.Range,
 		Since:     formatTime(s.Since),
 		AsOf:      formatTime(s.AsOf),
 		Projects:  list(s.Projects),
 		Models:    list(s.Models),
 		Providers: list(s.Providers),
+		Harnesses: list(s.Harnesses),
 		Tags:      list(s.Tags),
 	}
 }
@@ -82,6 +86,7 @@ type Envelope struct {
 	SDKLimited               bool       `json:"sdk_limited"`
 	Partial                  bool       `json:"partial"`
 	AsOf                     time.Time  `json:"as_of"`
+	Profile                  string     `json:"profile"`
 	Scope                    ScopeView  `json:"scope"`
 	Grain                    string     `json:"grain"`
 	N                        int        `json:"n"`
@@ -103,6 +108,7 @@ type Params struct {
 	SDKLimited               bool
 	Partial                  bool
 	AsOf                     time.Time
+	Profile                  string
 	Scope                    uistate.Scope
 	Grain                    string
 	N                        int
@@ -127,6 +133,7 @@ func Build(data any, p Params) Envelope {
 		SDKLimited:               p.SDKLimited,
 		Partial:                  p.Partial,
 		AsOf:                     p.AsOf,
+		Profile:                  p.Profile,
 		Scope:                    View(p.Scope),
 		Grain:                    p.Grain,
 		N:                        p.N,

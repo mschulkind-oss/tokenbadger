@@ -4,27 +4,28 @@ import (
 	"encoding/json"
 	"net/url"
 	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 )
 
 // vectorsPath is the shared vector file both this package and
-// web/static/uistate.test.mjs load, so the Go grammar and its JS mirror
+// frontend/src/urlState.test.ts load, so the Go grammar and its TS mirror
 // cannot drift.
 func vectorsPath(t *testing.T) string {
 	t.Helper()
-	return filepath.Join("..", "..", "cmd", "tokenbadger", "web", "static", "uistate_vectors.json")
+	return "uistate_vectors.json"
 }
 
 type vectorScope struct {
+	Profile   string   `json:"profile"`
 	Range     string   `json:"range"`
 	Since     string   `json:"since"`
 	AsOf      string   `json:"as_of"`
 	Projects  []string `json:"project"`
 	Models    []string `json:"model"`
 	Providers []string `json:"provider"`
+	Harnesses []string `json:"harness"`
 	Tags      []string `json:"tag"`
 }
 
@@ -56,10 +57,12 @@ func loadVectors(t *testing.T) []vectorCase {
 
 func asVectorScope(s Scope) vectorScope {
 	v := vectorScope{
+		Profile:   s.Profile,
 		Range:     s.Range,
 		Projects:  nonNil(s.Projects),
 		Models:    nonNil(s.Models),
 		Providers: nonNil(s.Providers),
+		Harnesses: nonNil(s.Harnesses),
 		Tags:      nonNil(s.Tags),
 	}
 	if !s.Since.IsZero() {
@@ -241,5 +244,61 @@ func TestRouteKey(t *testing.T) {
 	}
 	if enc := EncodeQuery(Scope{Range: Range24h}); enc.Has("key") {
 		t.Fatalf("EncodeQuery grew a key param: %v", enc)
+	}
+}
+
+// TestQueryProfileHarnessToday verifies profile, multi-value harness, and
+// RangeToday in ParseQuery and EncodeQuery.
+func TestQueryProfileHarnessToday(t *testing.T) {
+	v := url.Values{
+		"profile": {"all"},
+		"range":   {RangeToday},
+		"harness": {"pi,claude-code", "codex"},
+	}
+	s, err := ParseQuery(v)
+	if err != nil {
+		t.Fatalf("ParseQuery: %v", err)
+	}
+	if s.Profile != "all" {
+		t.Fatalf("Profile = %q, want %q", s.Profile, "all")
+	}
+	if s.Range != RangeToday {
+		t.Fatalf("Range = %q, want %q", s.Range, RangeToday)
+	}
+	if want := []string{"claude-code", "codex", "pi"}; !reflect.DeepEqual(s.Harnesses, want) {
+		t.Fatalf("Harnesses = %v, want %v", s.Harnesses, want)
+	}
+	enc := EncodeQuery(s)
+	if enc.Get("profile") != "all" || enc.Get("range") != "today" || enc.Get("harness") != "claude-code,codex,pi" {
+		t.Fatalf("EncodeQuery = %v", enc)
+	}
+}
+
+// TestConvergedAndLegacyPages verifies converged route page classification
+// and legacy redirect compatibility.
+func TestConvergedAndLegacyPages(t *testing.T) {
+	converged := []string{
+		PageToday, PageActivity, PageQuota, PageProjects,
+		PageModels, PageCache, PageCoordination, PageSessions,
+	}
+	for _, p := range converged {
+		if !IsConvergedPage(p) || !IsValidPage(p) || IsLegacyPage(p) {
+			t.Fatalf("page %q classification wrong: converged=%v legacy=%v valid=%v",
+				p, IsConvergedPage(p), IsLegacyPage(p), IsValidPage(p))
+		}
+		if _, _, err := ParseHash("#/" + p); err != nil {
+			t.Fatalf("ParseHash(#/%s): %v", p, err)
+		}
+	}
+	for _, p := range []string{"brief", "explore", "breakdown", "performance", "calibration", "edges", "sources"} {
+		if IsConvergedPage(p) || !IsLegacyPage(p) || !IsValidPage(p) {
+			t.Fatalf("legacy page %q classification wrong", p)
+		}
+		if _, _, err := ParseHash("#/" + p); err != nil {
+			t.Fatalf("ParseHash(#/%s): %v", p, err)
+		}
+	}
+	if _, _, err := ParseHash("#/unknown-page"); err == nil || err.Error() != CodeRouteInvalid {
+		t.Fatalf("ParseHash(#/unknown-page) err = %v, want %s", err, CodeRouteInvalid)
 	}
 }

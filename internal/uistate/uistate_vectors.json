@@ -1,0 +1,177 @@
+{
+  "comment": "Shared URL-state vectors: internal/uistate/scope_test.go and frontend/src/urlState.test.ts both load this file, so the Go grammar and its TS mirror cannot drift. Scope keys mirror the envelope's scope object; times are RFC3339 UTC at second precision. Canonical order is profile, range, project, model, provider, harness, tag, since, as_of; defaults are omitted.",
+  "cases": [
+    {
+      "name": "plain page hash parses as the 24h default",
+      "hash": "#/brief",
+      "scope": {"profile": "", "range": "24h", "since": "", "as_of": "", "project": [], "model": [], "provider": [], "harness": [], "tag": []},
+      "canonical": "#/brief"
+    },
+    {
+      "name": "preset range round-trips",
+      "hash": "#/explore?range=8h",
+      "scope": {"profile": "", "range": "8h", "since": "", "as_of": "", "project": [], "model": [], "provider": [], "harness": [], "tag": []},
+      "canonical": "#/explore?range=8h"
+    },
+    {
+      "name": "custom range carries since and as_of",
+      "hash": "#/brief?range=custom&since=2026-10-01T00:00:00Z&as_of=2026-10-02T00:00:00Z",
+      "scope": {"profile": "", "range": "custom", "since": "2026-10-01T00:00:00Z", "as_of": "2026-10-02T00:00:00Z", "project": [], "model": [], "provider": [], "harness": [], "tag": []},
+      "canonical": "#/brief?range=custom&since=2026-10-01T00:00:00Z&as_of=2026-10-02T00:00:00Z"
+    },
+    {
+      "name": "custom without as_of fails closed",
+      "hash": "#/brief?range=custom&since=2026-10-01T00:00:00Z",
+      "error": "custom_range_incomplete"
+    },
+    {
+      "name": "custom without since fails closed",
+      "hash": "#/brief?range=custom&as_of=2026-10-02T00:00:00Z",
+      "error": "custom_range_incomplete"
+    },
+    {
+      "name": "custom with since at as_of fails closed",
+      "hash": "#/brief?range=custom&since=2026-10-01T00:00:00Z&as_of=2026-10-01T00:00:00Z",
+      "error": "since_not_before_as_of"
+    },
+    {
+      "name": "custom with since after as_of fails closed",
+      "hash": "#/brief?range=custom&since=2026-10-02T00:00:00Z&as_of=2026-10-01T00:00:00Z",
+      "error": "since_not_before_as_of"
+    },
+    {
+      "name": "comma form and repeated keys are one scope",
+      "hash": "#/brief?project=a&project=b&model=m1",
+      "scope": {"profile": "", "range": "24h", "since": "", "as_of": "", "project": ["a", "b"], "model": ["m1"], "provider": [], "harness": [], "tag": []},
+      "canonical": "#/brief?project=a,b&model=m1"
+    },
+    {
+      "name": "comma form parses identically",
+      "hash": "#/brief?project=a,b&model=m1",
+      "scope": {"profile": "", "range": "24h", "since": "", "as_of": "", "project": ["a", "b"], "model": ["m1"], "provider": [], "harness": [], "tag": []},
+      "canonical": "#/brief?project=a,b&model=m1"
+    },
+    {
+      "name": "last-seen is client-only",
+      "hash": "#/brief?range=last-seen",
+      "error": "last_seen_client_only"
+    },
+    {
+      "name": "unknown tag is accepted by the parser",
+      "hash": "#/brief?tag=x",
+      "scope": {"profile": "", "range": "24h", "since": "", "as_of": "", "project": [], "model": [], "provider": [], "harness": [], "tag": ["x"]},
+      "canonical": "#/brief?tag=x"
+    },
+    {
+      "name": "as_of pins a preset's evaluation instant",
+      "hash": "#/brief?range=7d&as_of=2026-10-21T00:00:00Z",
+      "scope": {"profile": "", "range": "7d", "since": "", "as_of": "2026-10-21T00:00:00Z", "project": [], "model": [], "provider": [], "harness": [], "tag": []},
+      "canonical": "#/brief?range=7d&as_of=2026-10-21T00:00:00Z"
+    },
+    {
+      "name": "since outside custom is ignored",
+      "hash": "#/brief?range=24h&since=2026-10-01T00:00:00Z",
+      "scope": {"profile": "", "range": "24h", "since": "", "as_of": "", "project": [], "model": [], "provider": [], "harness": [], "tag": []},
+      "canonical": "#/brief"
+    },
+    {
+      "name": "the acceptance-1 scope round-trips verbatim",
+      "hash": "#/brief?range=8h&project=alpha,beta&model=deepseek-floor&tag=streamlake-pinned&as_of=2026-10-21T00:00:00Z",
+      "scope": {"profile": "", "range": "8h", "since": "", "as_of": "2026-10-21T00:00:00Z", "project": ["alpha", "beta"], "model": ["deepseek-floor"], "provider": [], "harness": [], "tag": ["streamlake-pinned"]},
+      "canonical": "#/brief?range=8h&project=alpha,beta&model=deepseek-floor&tag=streamlake-pinned&as_of=2026-10-21T00:00:00Z"
+    },
+    {
+      "name": "provider and every dimension together",
+      "hash": "#/explore?range=30d&project=p&model=m&provider=StreamLake&tag=t",
+      "scope": {"profile": "", "range": "30d", "since": "", "as_of": "", "project": ["p"], "model": ["m"], "provider": ["StreamLake"], "harness": [], "tag": ["t"]},
+      "canonical": "#/explore?range=30d&project=p&model=m&provider=StreamLake&tag=t"
+    },
+    {
+      "name": "unknown range token fails closed",
+      "hash": "#/brief?range=bogus",
+      "error": "range_invalid"
+    },
+    {
+      "name": "unparseable timestamp fails closed",
+      "hash": "#/brief?range=custom&since=yesterday&as_of=2026-10-02T00:00:00Z",
+      "error": "timestamp_invalid"
+    },
+    {
+      "name": "the session list is a page with no identity",
+      "hash": "#/sessions",
+      "scope": {"profile": "", "range": "24h", "since": "", "as_of": "", "project": [], "model": [], "provider": [], "harness": [], "tag": []},
+      "canonical": "#/sessions"
+    },
+    {
+      "name": "a session detail carries its key in the path tail, scope intact",
+      "hash": "#/sessions/0123456789abcdef01234567?range=7d&project=a",
+      "scope": {"profile": "", "range": "7d", "since": "", "as_of": "", "project": ["a"], "model": [], "provider": [], "harness": [], "tag": []},
+      "canonical": "#/sessions/0123456789abcdef01234567?range=7d&project=a"
+    },
+    {
+      "name": "the coordination page owns only sort and dir",
+      "hash": "#/coordination?sort=cost&dir=asc",
+      "scope": {"profile": "", "range": "24h", "since": "", "as_of": "", "project": [], "model": [], "provider": [], "harness": [], "tag": []},
+      "canonical": "#/coordination"
+    },
+    {
+      "name": "the session list's at instant is page-local, not scope",
+      "hash": "#/sessions?at=2026-10-15T09:30:00Z&range=7d",
+      "scope": {"profile": "", "range": "7d", "since": "", "as_of": "", "project": [], "model": [], "provider": [], "harness": [], "tag": []},
+      "canonical": "#/sessions?range=7d"
+    },
+    {
+      "name": "empty values mean all",
+      "hash": "#/brief?project=&model=",
+      "scope": {"profile": "", "range": "24h", "since": "", "as_of": "", "project": [], "model": [], "provider": [], "harness": [], "tag": []},
+      "canonical": "#/brief"
+    },
+    {
+      "name": "today range preset round-trips on converged today page",
+      "hash": "#/today?range=today",
+      "scope": {"profile": "", "range": "today", "since": "", "as_of": "", "project": [], "model": [], "provider": [], "harness": [], "tag": []},
+      "canonical": "#/today?range=today"
+    },
+    {
+      "name": "named profile and today range round-trip",
+      "hash": "#/today?profile=personal&range=today",
+      "scope": {"profile": "personal", "range": "today", "since": "", "as_of": "", "project": [], "model": [], "provider": [], "harness": [], "tag": []},
+      "canonical": "#/today?profile=personal&range=today"
+    },
+    {
+      "name": "profile=all with harness multi-value filter round-trips",
+      "hash": "#/activity?profile=all&harness=pi&harness=claude-code",
+      "scope": {"profile": "all", "range": "24h", "since": "", "as_of": "", "project": [], "model": [], "provider": [], "harness": ["claude-code", "pi"], "tag": []},
+      "canonical": "#/activity?profile=all&harness=claude-code,pi"
+    },
+    {
+      "name": "comma-separated harness filter and all converged dimensions",
+      "hash": "#/models?profile=work&range=7d&project=web&model=claude&provider=bedrock&harness=codex,pi&tag=prod",
+      "scope": {"profile": "work", "range": "7d", "since": "", "as_of": "", "project": ["web"], "model": ["claude"], "provider": ["bedrock"], "harness": ["codex", "pi"], "tag": ["prod"]},
+      "canonical": "#/models?profile=work&range=7d&project=web&model=claude&provider=bedrock&harness=codex,pi&tag=prod"
+    },
+    {
+      "name": "converged quota route parses with profile",
+      "hash": "#/quota?profile=personal",
+      "scope": {"profile": "personal", "range": "24h", "since": "", "as_of": "", "project": [], "model": [], "provider": [], "harness": [], "tag": []},
+      "canonical": "#/quota?profile=personal"
+    },
+    {
+      "name": "converged projects route parses",
+      "hash": "#/projects?range=today",
+      "scope": {"profile": "", "range": "today", "since": "", "as_of": "", "project": [], "model": [], "provider": [], "harness": [], "tag": []},
+      "canonical": "#/projects?range=today"
+    },
+    {
+      "name": "converged cache route parses with harness",
+      "hash": "#/cache?harness=pi",
+      "scope": {"profile": "", "range": "24h", "since": "", "as_of": "", "project": [], "model": [], "provider": [], "harness": ["pi"], "tag": []},
+      "canonical": "#/cache?harness=pi"
+    },
+    {
+      "name": "unknown route page fails closed",
+      "hash": "#/nonexistent?range=24h",
+      "error": "route_invalid"
+    }
+  ]
+}
