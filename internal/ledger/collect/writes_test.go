@@ -377,8 +377,12 @@ func dumpLedger(t *testing.T, state string) map[string][]string {
 	out := map[string][]string{}
 	for _, tb := range tables {
 		q := `SELECT * FROM ` + tb
-		if tb == "meta" {
+		switch tb {
+		case "meta":
 			q += ` WHERE key NOT IN ('generation', 'last_commit_ms', 'created_ms')`
+		case "fact_price_history":
+			// recorded_at_ms records the wall-clock commit instant, like meta.last_commit_ms.
+			q = `SELECT id, fact_id, catalog_revision, priced, cost_pico, reason, rate_id, route, route_assumed, duration_inferred, long_context FROM fact_price_history`
 		}
 		rows, err := db.Query(q)
 		if err != nil {
