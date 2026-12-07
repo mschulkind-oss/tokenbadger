@@ -27,7 +27,7 @@ Precedence: the design wins on behavior, the tree wins on fact, this file is the
 | `internal/usage/*.go` (legacy engine & tests) | Delete `defaults.go`, `discovery.go`, `evidence.go`, `generations.go`, `projection.go`, `service.go`, `status.go`, and all 18 legacy ingestion/repair/replay/publication/oracle tests. |
 | `internal/activitycli/defaults.go`, `internal/activitycli/main.go` | Remove `cache status` / `cache rebuild` subcommand routing, `publicCache(bridge.UpdateState, ...)`, and `usage.Rebuild` / `usage.CacheStatus` / `usage.CacheProjection` calls; update `--history-db` deprecation message to reference `ledger.sqlite` / `ledger sync`. |
 | `internal/activitycli/*_test.go` | Update `defaults_test.go`, `presentation_test.go`, `placement_preflight_test.go`, and `repair_test.go` to remove `cache` subcommand and `bridge.Open` assertions while keeping `inventory`, `report`, and `serve`-never-creates-`usage.sqlite` coverage. |
-| `frontend/src/decimalProducer.test.ts` | Point the Go decimal-wire fixture producer away from legacy `usage.Refresh` / `usage.ReadReport` (`TestFocusedDecimalProducerWire`) to a lightweight pure-Go `usage.Snapshot` wire test. |
+| `frontend/src/decimalProducer.test.ts`, `internal/ledger/usagev1/wire_test.go` | Restore the Go-to-frontend decimal-wire round-trip test against a lightweight pure-Go `usagev1.Snapshot` fixture test (`TestFocusedDecimalProducerWire`) in `internal/ledger/usagev1/` (replacing the retired `internal/usage` shell-out). |
 | `docs/design/sqlite-usage-ledger.md`, `roadmap.md` | Stamp design `stage: BUILT`, mark `OQ-L4` built in the Decision Ledger, and mark roadmap P2 #5 complete. |
 
 ## Reuse and boundaries
@@ -83,14 +83,15 @@ Scope:
 - **After:** s1
 - **Seat:** build
 - **Waits on questions:** none
-- **Creates:** `internal/usage/wire_test.go`
+- **Creates:** `internal/ledger/usagev1/wire_test.go`
 - **Criteria:**
-  - **c1:** `frontend/src/decimalProducer.test.ts` no longer invokes `usage.Refresh`, `usage.ReadReport`, or `usage.sqlite`.
-  - **c2:** `internal/usage/wire_test.go` emits a bounded-decimal `usage.Snapshot` fixture from pure wire/projection code and `npm --prefix frontend test -- decimalProducer.test.ts` passes.
+  - **c1:** `frontend/src/decimalProducer.test.ts` runs `go test ./internal/ledger/usagev1 -run ^TestFocusedDecimalProducerWire$ -count=1` with `ACTIVITY_DECIMAL_WIRE_FIXTURE` (with zero references to `internal/usage`, `usage.Refresh`, `usage.ReadReport`, or `usage.sqlite`) and verifies `parseUsageSnapshot` preserves the emitted 4098-char `clientCost.knownUSD` (`records: 4`) without rounding.
+  - **c2:** `internal/ledger/usagev1/wire_test.go` implements `TestFocusedDecimalProducerWire` in package `usagev1`, emitting a bounded-decimal `usagev1.Snapshot` fixture from pure wire types (`usagev1.Demo` + `usagev1.ClientCost`, with zero SQLite DB or `bridge` imports), and both `go test -timeout 60s ./internal/ledger/usagev1` and `npm --prefix frontend test -- decimalProducer.test.ts` pass.
 
 Scope:
-- Add a focused wire-contract test in `internal/usage/wire_test.go` that builds a `usage.Snapshot` carrying the exact 4098-char bounded decimal `ClientCost.KnownUSD` (`Records: 4`) and writes it when `ACTIVITY_DECIMAL_WIRE_FIXTURE` is set, without opening any SQLite DB or importing `bridge`.
-- Update `frontend/src/decimalProducer.test.ts` to run that test name under `./internal/usage` and verify `parseUsageSnapshot` accepts the emitted JSON without rounding.
+- Trunk commit `43d0c0f` retired `internal/usage/`, moved `model.go`, `demo.go`, and `demo_test.go` to `internal/ledger/usagev1/`, and deleted the legacy `go test ./internal/usage` shell-out from `frontend/src/decimalProducer.test.ts`.
+- Add `TestFocusedDecimalProducerWire` in `internal/ledger/usagev1/wire_test.go` that constructs a `usagev1.Snapshot` (from `usagev1.Demo(...)` with `Windows.Today.ClientCost` carrying a 4098-char bounded decimal `KnownUSD`, `Records: 4`, `Missing: 0`, `NonAdditive: true`), marshals it to JSON, and writes it to `ACTIVITY_DECIMAL_WIRE_FIXTURE` when set, without opening any SQLite DB or importing `bridge`.
+- Update `frontend/src/decimalProducer.test.ts` to invoke `go test ./internal/ledger/usagev1 -run ^TestFocusedDecimalProducerWire$ -count=1` with `ACTIVITY_DECIMAL_WIRE_FIXTURE` pointing to a temp file and verify `parseUsageSnapshot` accepts the emitted JSON without rounding, keeping the existing pure-JS boundary test intact.
 
 ### Task s4: Delete legacy internal/usage ingestion engine and its tests
 
