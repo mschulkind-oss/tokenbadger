@@ -2,7 +2,7 @@
 title: "Web UI for the experienced user: stories first, then surfaces"
 date: 2026-10-20
 status: accepted
-stage: DECIDED
+stage: BUILT
 tags: [design, tokenbadger, web, ux]
 summary: "The experienced-user stories, the five surfaces they force, and the backend derivation architecture the UI plugs into; the source of the R0–R6 slices."
 vantage:
@@ -11,9 +11,15 @@ vantage:
 
 # Web UI for the experienced user: stories first, then surfaces
 
-**Status:** accepted, 2026-10-24. This document is the exercise the owner asked
-for: start from what an experienced user wants to know, derive user stories,
-and only then propose an interface. Slices R0–R6 shipped from it; [§7](#7-backend-architecture-data-derivations-and-flow)
+**Status:** accepted, 2026-10-24; **built** 2026-12-07 (verified against `ee0720f`).
+This document is the exercise the owner asked for: start from what an
+experienced user wants to know, derive user stories, and only then propose an
+interface. Slices R0–R6 (stories S1–S10) and the 2026-10-24 extension (stories
+S11–S14: queue stalls & decode bandwidth degradation, counterfactual reprice &
+peak schedule exposure, compaction prefix breaks, quota continuity hysteresis &
+`tokenbadger doctor quota-continuity`, and their Brief/Models/Cache/Session
+widgets and CLI/JSON parity per [`web-experienced-user-plan.md`](web-experienced-user-plan.md))
+are complete and built; [§7](#7-backend-architecture-data-derivations-and-flow)
 is the backend architecture the surfaces consume.
 
 Evidence base (2026-10-20 scouts, synthesized in
