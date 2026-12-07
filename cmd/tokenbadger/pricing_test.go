@@ -1,0 +1,246 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mschulkind-oss/tokenbadger/internal/discovery"
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger"
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger/collect"
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger/ledgertest"
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger/price"
+	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
+	"github.com/mschulkind-oss/tokenbadger/internal/provider"
+)
+
+func TestPricingDispatchAndHelp(t *testing.T) {
+	var out, diag bytes.Buffer
+	if code := run([]string{"pricing"}, &out, &diag, provider.Reader{}); code != 1 {
+		t.Fatalf("pricing with no args = %d, want 1", code)
+	}
+	if !strings.Contains(diag.String(), "tokenbadger pricing index") {
+		t.Fatalf("expected pricing usage on diag, got %q", diag.String())
+	}
+
+	out.Reset()
+	diag.Reset()
+	if code := run([]string{"pricing", "help"}, &out, &diag, provider.Reader{}); code != 0 {
+		t.Fatalf("pricing help = %d, want 0 (diag=%q)", code, diag.String())
+	}
+	if !strings.Contains(out.String(), "tokenbadger pricing index") {
+		t.Fatalf("expected pricing usage on out, got %q", out.String())
+	}
+
+	out.Reset()
+	diag.Reset()
+	if code := run([]string{"pricing", "bogus"}, &out, &diag, provider.Reader{}); code != 1 {
+		t.Fatalf("pricing bogus = %d, want 1", code)
+	}
+	if !strings.Contains(diag.String(), "unknown pricing subcommand") {
+		t.Fatalf("expected unknown subcommand error, got %q", diag.String())
+	}
+}
+
+func TestPricingIndexFlagValidation(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "unknown flag", args: []string{"pricing", "index", "--bogus"}},
+		{name: "positional arg", args: []string{"pricing", "index", "extra"}, want: "unexpected positional arguments"},
+		{name: "invalid shape", args: []string{"pricing", "index", "--shape", "bogus"}, want: "invalid --shape"},
+		{name: "invalid as-of", args: []string{"pricing", "index", "--as-of", "not-a-date"}, want: "invalid --as-of"},
+		{name: "profile and shape", args: []string{"pricing", "index", "--profile", "work", "--shape", "corpus"}, want: "cannot combine --profile and --shape"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, diag bytes.Buffer
+			if code := run(tc.args, &out, &diag, provider.Reader{}); code != 1 {
+				t.Fatalf("%v = %d, want 1 (out=%q diag=%q)", tc.args, code, out.String(), diag.String())
+			}
+			if tc.want != "" && !strings.Contains(diag.String(), tc.want) {
+				t.Fatalf("diag = %q, want substring %q", diag.String(), tc.want)
+			}
+		})
+	}
+}
+
+func TestPricingIndexTableOutput(t *testing.T) {
+	var out, diag bytes.Buffer
+	code := run([]string{"pricing", "index", "--as-of", "2026-11-18T00:00:00Z"}, &out, &diag, provider.Reader{})
+	if code != 0 {
+		t.Fatalf("pricing index table failed (%d): %s", code, diag.String())
+	}
+	got := out.String()
+	for _, want := range []string{
+		"Pricing Index (shape=workhorse, as_of=2026-11-18T00:00:00Z, anchor=sol-6.1@2.00)",
+		"Workload Mix:",
+		"SOURCE",
+		"EFF $/M",
+		"LIST $/M",
+		"bedrock",
+		"copilot",
+		"claude_subscription",
+		"rate_card",
+		"Claude Subscription List-Equivalent Quota:",
+		"WK $/1%",
+		"WK $/100%",
+		"SUB FACTOR",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("table output missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestPricingIndexJSONOutput(t *testing.T) {
+	var out, diag bytes.Buffer
+	code := run([]string{"pricing", "index", "--json", "--as-of", "2026-11-18T00:00:00Z"}, &out, &diag, provider.Reader{})
+	if code != 0 {
+		t.Fatalf("pricing index json failed (%d): %s", code, diag.String())
+	}
+	var payload pricingIndexOutput
+	if err := json.Unmarshal(out.Bytes(), &payload); err != nil {
+		t.Fatalf("unmarshal json: %v\n%s", err, out.String())
+	}
+	if payload.ShapeSource != "workhorse" {
+		t.Fatalf("ShapeSource = %q, want workhorse", payload.ShapeSource)
+	}
+	if payload.Anchor.ModelKey != "sol-6.1" || payload.Anchor.ReferenceIndex != 2.0 {
+		t.Fatalf("unexpected anchor: %+v", payload.Anchor)
+	}
+	if len(payload.Comparisons) == 0 {
+		t.Fatal("expected non-empty comparisons")
+	}
+
+	seen := map[pricing.SourceKind]bool{}
+	for i, c := range payload.Comparisons {
+		seen[c.Source] = true
+		if i > 0 && payload.Comparisons[i-1].MPI > c.MPI {
+			t.Fatalf("comparisons not sorted by MPI ascending at %d: %v > %v", i, payload.Comparisons[i-1].MPI, c.MPI)
+		}
+	}
+	for _, src := range []pricing.SourceKind{
+		pricing.SourceBedrock,
+		pricing.SourceCopilot,
+		pricing.SourceClaudeSubscription,
+		pricing.SourceRateCard,
+	} {
+		if !seen[src] {
+			t.Fatalf("missing source %q in comparisons", src)
+		}
+	}
+
+	if len(payload.SubscriptionQuotas) < 4 {
+		t.Fatalf("got %d subscription_quotas, want >= 4", len(payload.SubscriptionQuotas))
+	}
+	for _, sq := range payload.SubscriptionQuotas {
+		if sq.SeatPriceUSDPerMonth <= 0 || sq.WeeklySeatUSD <= 0 {
+			t.Fatalf("invalid seat pricing on %s: %+v", sq.Model, sq)
+		}
+		if sq.Weekly == nil || sq.Weekly.ListUSDPer1PctBar == nil || sq.Weekly.SubscriptionFactor == nil {
+			t.Fatalf("missing weekly quota metrics on %s: %+v", sq.Model, sq)
+		}
+	}
+
+	// Verify --shape corpus changes the workload shape.
+	out.Reset()
+	diag.Reset()
+	if code := run([]string{"pricing", "index", "--json", "--shape", "corpus", "--as-of", "2026-11-18T00:00:00Z"}, &out, &diag, provider.Reader{}); code != 0 {
+		t.Fatalf("pricing index corpus json failed (%d): %s", code, diag.String())
+	}
+	var corpusPayload pricingIndexOutput
+	if err := json.Unmarshal(out.Bytes(), &corpusPayload); err != nil {
+		t.Fatalf("unmarshal corpus json: %v", err)
+	}
+	if corpusPayload.ShapeSource != "corpus" || corpusPayload.Shape == payload.Shape {
+		t.Fatalf("expected corpus shape to differ from workhorse: got %+v", corpusPayload.Shape)
+	}
+}
+
+func TestPricingIndexProfileLedgerMix(t *testing.T) {
+	home := t.TempDir()
+	cfgHome := filepath.Join(home, "cfg")
+	stateHome := filepath.Join(home, "state")
+	ws := filepath.Join(home, "ws")
+	for _, dir := range []string{cfgHome, stateHome, ws} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	t.Setenv("XDG_STATE_HOME", stateHome)
+
+	claudeRoot := filepath.Join(ws, ".yolo", "home", "claude", "projects")
+	ledgertest.WriteClaudeTree(t, claudeRoot, time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC))
+
+	prof := discovery.Profile{
+		Version:    1,
+		Timezone:   "UTC",
+		Workspaces: []string{ws},
+	}
+	if err := discovery.Save("work", prof); err != nil {
+		t.Fatalf("save profile: %v", err)
+	}
+	loaded, err := discovery.Load("work")
+	if err != nil {
+		t.Fatalf("load profile: %v", err)
+	}
+
+	cat, err := price.Load(nil)
+	if err != nil {
+		t.Fatalf("price.Load: %v", err)
+	}
+	store, err := ledger.Open(context.Background(), loaded.StateDir, cat)
+	if err != nil {
+		t.Fatalf("ledger.Open: %v", err)
+	}
+	c := collect.New(collect.Options{
+		Store:      store,
+		Roots:      func() []collect.Root { return collect.HistoryRoots([]string{ws}, nil) },
+		Workspaces: func() []string { return []string{ws} },
+		Pace:       false,
+	})
+	if _, err := c.Sync(context.Background()); err != nil {
+		store.Close()
+		t.Fatalf("collect.Sync: %v", err)
+	}
+	store.Close()
+
+	var out, diag bytes.Buffer
+	code := run([]string{"pricing", "index", "--profile", "work", "--json", "--as-of", "2026-11-18T00:00:00Z"}, &out, &diag, provider.Reader{})
+	if code != 0 {
+		t.Fatalf("pricing index --profile work failed (%d): %s", code, diag.String())
+	}
+	var payload pricingIndexOutput
+	if err := json.Unmarshal(out.Bytes(), &payload); err != nil {
+		t.Fatalf("unmarshal profile json: %v\n%s", err, out.String())
+	}
+	if payload.ShapeSource != "profile" || payload.Profile != "work" {
+		t.Fatalf("unexpected profile metadata: %q / %q", payload.ShapeSource, payload.Profile)
+	}
+	if payload.Shape.TotalTokens() <= 0 {
+		t.Fatalf("expected positive observed token mix, got %+v", payload.Shape)
+	}
+	if len(payload.Comparisons) == 0 {
+		t.Fatal("expected comparisons for profile mix")
+	}
+
+	// Missing ledger for an existing profile with no synced state returns exit 1.
+	if err := discovery.Save("empty", discovery.Profile{Version: 1, Timezone: "UTC"}); err != nil {
+		t.Fatalf("save empty profile: %v", err)
+	}
+	out.Reset()
+	diag.Reset()
+	if code := run([]string{"pricing", "index", "--profile", "empty"}, &out, &diag, provider.Reader{}); code != 1 {
+		t.Fatalf("expected missing ledger to return 1, got %d", code)
+	}
+}
