@@ -1,6 +1,15 @@
 # TokenBadger
 
-Post-hoc accounting, pricing, and spend optimization for LLM inference: several agents, several providers, several payment regimes, on one machine or on several. See [the charter](docs/charter.md) for the four pillars and scope boundaries.
+**A live, performant, ongoing SQLite indexer and query engine for LLM spend, quota, and inference performance** — across agents, providers, payment regimes, and machines.
+
+TokenBadger is **not** a one-shot log-scraping script. A background indexer incrementally tails local agent stores into a persistent WAL-mode SQLite ledger (`ledger.sqlite`), keeping usage, pricing, quota windows, and coordinator attribution continuously up to date so CLI dashboards (`spend today --watch`), time-series queries (`ledger series`), and web views answer in milliseconds without rescanning disk.
+
+- **Live & incremental**: file-watching collector (`fsnotify` + byte-offset cursors) with coalesced single-writer SQLite commits and zero-flicker live TUI/CLI watchers.
+- **Queryable & portable**: SQL-backed usage ledger supporting instant breakdowns by project, repo, coordinator, model, billing channel, and time window — plus portable `ledger export` / `ledger merge` across machines.
+- **Multi-regime accounting**: models metered APIs (Bedrock, OpenRouter, DeepSeek), subscription quotas (Claude 5h/weekly, Copilot, Codex, Gemini, Antigravity, Meta Muse), and gateways on one normalized scale.
+- **Content-free & zero-interception**: observes only metadata and usage records already on disk — no proxy in the request path, no prompts or responses stored.
+
+See [the charter](docs/charter.md) for the four pillars and scope boundaries.
 
 ![TokenBadger spend today CLI watcher showing live billed USD across Bedrock and GitHub Copilot, Claude plan 5-hour and weekly quota bars, project and model rankings, share bars, and hourly sparklines](docs/assets/spend-today-hero.png)
 
@@ -54,10 +63,11 @@ The approach is deliberately offline: read what the agents have already written 
 
 ## Status
 
-**Read-only usage report implemented; persistent event store remains a design.** The Go CLI scans known local stores and can optionally fetch fresh provider observations. Coverage is visible, not proof of complete account traffic. Pricing ships as `internal/pricing` (rate cards, blended actual + subscription shadow cost); the only unbuilt part of the ledger is the persistent SQLite store.
+**Live and in daily use.** Both the persistent SQLite usage ledger (`internal/ledger`, `spend`, `spend today --watch`, `ledger sync/status/series/coordinators/export/merge/reconcile`) and the offline multi-store collector (`collect`, `report`, `performance`, `quota`, `pricing`, `web`) ship in a single Go binary. Pricing runs through `internal/pricing` (schedule-aware rate cards, Bedrock CUR2 backtesting, Personal Pricing Index, and blended actual + subscription shadow cost).
 
-- **[docs/reference/usage-ledger.md](docs/reference/usage-ledger.md)** — the usage-ledger reference: the event model, per-field fidelity, reconciliation, and multi-machine portability; the read-only collector that implements its offline reporting half is [usage report reference](docs/reference/usage-report.md).
-- **[roadmap.md](roadmap.md)** — the routing table: what is being worked, what is parked, what was ruled out.
+- **[docs/reference/sqlite-usage-ledger.md](docs/reference/sqlite-usage-ledger.md)** — the persistent SQLite usage ledger reference (schema, incremental sync, single-writer lock, repricing, export/merge).
+- **[docs/reference/usage-ledger.md](docs/reference/usage-ledger.md)** — the event model, per-field fidelity, reconciliation, and multi-machine portability; the offline reporting surface is in [usage report reference](docs/reference/usage-report.md).
+- **[roadmap.md](roadmap.md)** — the routing table: what is shipped, what is active, what is parked.
 
 The only prior work on this project is a 2026-09-20 research prospectus written in a single Claude Code session. [docs/research/prior-prospectus.md](docs/research/prior-prospectus.md) preserves it verbatim and marks the body unverified; the session transcript it was extracted from is inventoried in [docs/reference/local-sources.md](docs/reference/local-sources.md).
 
