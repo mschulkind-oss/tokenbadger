@@ -78,7 +78,7 @@ func TestProjectsEnvelope(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"agent_link", "as_of", "coverage", "data", "grain", "limited", "matched",
-		"n", "n_unit", "partial", "rate_card_version", "scope", "sdk_limited", "stale",
+		"n", "n_unit", "partial", "profile", "rate_card_version", "scope", "sdk_limited", "stale",
 		"subscription_model_version", "tag_scope", "warnings"}
 	got := make([]string, 0, len(top))
 	for k := range top {

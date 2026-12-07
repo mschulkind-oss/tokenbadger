@@ -193,7 +193,7 @@ func TestCoordinationEnvelope(t *testing.T) {
 	if view.Empty {
 		t.Fatal("empty = true for a populated window")
 	}
-	for _, key := range []string{"coverage", "warnings", "stale", "matched", "limited", "sdk_limited", "partial", "as_of", "grain", "n", "n_unit", "rate_card_version", "subscription_model_version", "tag_scope", "agent_link", "scope"} {
+	for _, key := range []string{"coverage", "warnings", "stale", "matched", "limited", "sdk_limited", "partial", "as_of", "profile", "grain", "n", "n_unit", "rate_card_version", "subscription_model_version", "tag_scope", "agent_link", "scope"} {
 		if _, ok := env[key]; !ok {
 			t.Fatalf("envelope lost %q:\n%s", key, body)
 		}

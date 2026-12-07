@@ -286,7 +286,7 @@ func TestEnvelopeOnEveryDerivationEndpoint(t *testing.T) {
 	}
 	for _, key := range []string{
 		"data", "coverage", "warnings", "matched", "limited", "sdk_limited",
-		"partial", "as_of", "grain", "rate_card_version", "tag_scope",
+		"partial", "as_of", "profile", "grain", "rate_card_version", "tag_scope",
 		"stale", "scope", "n", "n_unit", "subscription_model_version", "agent_link",
 	} {
 		if _, ok := keys[key]; !ok {

@@ -22,7 +22,7 @@ import (
 // envelopeKeys is the plan §7.1 key list stated once.
 var envelopeKeys = []string{
 	"data", "coverage", "warnings", "matched", "limited", "sdk_limited",
-	"partial", "as_of", "grain", "rate_card_version", "tag_scope",
+	"partial", "as_of", "profile", "grain", "rate_card_version", "tag_scope",
 	"stale", "scope", "n", "n_unit", "subscription_model_version", "agent_link",
 }
 
