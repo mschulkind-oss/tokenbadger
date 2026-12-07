@@ -1,7 +1,7 @@
 ---
 title: "Role-Based Model Indices — Implementation Sketch"
 status: draft
-stage: SKETCH
+stage: BUILT
 depends-on: [role-based-model-indices.md#7-decision-ledger]
 ---
 

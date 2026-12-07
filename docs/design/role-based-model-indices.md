@@ -1,7 +1,7 @@
 ---
 title: "Four roles, four indices: scoring models by how we actually work"
 status: accepted
-stage: DECIDED
+stage: BUILT
 next: "Corrections of 2026-10-16 landed in calculator and Rankings; open empirical questions move to local-benchmark.md"
 ---
 
