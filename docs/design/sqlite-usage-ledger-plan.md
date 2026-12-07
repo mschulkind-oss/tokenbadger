@@ -118,16 +118,16 @@ Scope:
 - **Criteria:**
   - **c1:** `docs/design/sqlite-usage-ledger.md` is updated to `stage: BUILT` with `OQ-L4` marked `yes` in the Decision Ledger and Slice 3 recorded as completed in Status, §4.4, §8, and §11.
   - **c2:** `roadmap.md` marks P2 #5 complete.
-  - **c3:** `just check-doc-anchors` and `just check-ci` pass.
+  - **c3:** `just check-ci` passes, and `python3 scripts/check-doc-anchors.py` reports zero failures for `docs/design/sqlite-usage-ledger.md`, `docs/design/sqlite-usage-ledger-plan.md`, and `roadmap.md` (pre-existing stale anchors in unrelated `docs/` files are out of scope for Slice 3).
 
 Scope:
 - Update `docs/design/sqlite-usage-ledger.md` frontmatter (`stage: BUILT`, updated `next:` pointing to graduation to `docs/reference/`), Status paragraph, §4.4 (remove "and, until it is removed, the earlier usage index" and `cache rebuild`), §8, §11, and Decision Ledger row `OQ-L4` (`Built: yes`).
 - Update `roadmap.md` to record P2 #5 (retire legacy `internal/usage`) as done.
-- Run `just check-doc-anchors` to confirm no broken line-anchored code references remain.
+- Run `python3 scripts/check-doc-anchors.py` and confirm zero failures are reported for `docs/design/sqlite-usage-ledger.md`, `docs/design/sqlite-usage-ledger-plan.md`, and `roadmap.md` (do not fix pre-existing stale anchors in unrelated docs).
 
 ## Verification
 
 - `go test -timeout 120s ./internal/usage ./internal/ledger/... ./internal/server ./internal/activitycli/...`
 - `npm --prefix frontend test -- decimalProducer.test.ts`
-- `just check-doc-anchors`
+- `! (python3 scripts/check-doc-anchors.py || true) | grep -E '^\s+(docs/design/sqlite-usage-ledger(-plan)?\.md|roadmap\.md):'` (zero doc-anchor failures in files touched by this plan; repo-wide `just check-doc-anchors` has unrelated failures in other `docs/` files)
 - `just check-ci` (at landing / Task `s5`)
