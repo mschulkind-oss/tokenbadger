@@ -1,9 +1,11 @@
 package activitycli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
+	"io"
 	"net/url"
 	"strings"
 	"testing"
@@ -243,6 +245,7 @@ func TestSpendTodayTopFoldsTheRest(t *testing.T) {
 func TestSpendTodayUsage(t *testing.T) {
 	for _, args := range [][]string{
 		{"today", "--top", "0"},
+		{"today", "--watch", "--interval", "500ms"},
 		{"today", "--days", "2"},
 		{"today", "extra"},
 		{"today", "--color", "sometimes"},
@@ -259,7 +262,7 @@ func TestSpendTodayUsage(t *testing.T) {
 		}
 	}
 	out, err := runSpendCmd(t, todayEnv(t, nil), "today", "--help")
-	if !errors.Is(err, flag.ErrHelp) || !strings.Contains(out, "watch -c -n 30") {
+	if !errors.Is(err, flag.ErrHelp) || !strings.Contains(out, "--watch") {
 		t.Fatalf("today help: %v\n%s", err, out)
 	}
 	main, _ := runSpendCmd(t, todayEnv(t, nil), "--help")
@@ -319,5 +322,34 @@ func TestSpendTodayWithoutQuotaReadings(t *testing.T) {
 	}
 	if !strings.Contains(out, "no quota reading recorded") {
 		t.Fatalf("missing the no-reading line:\n%s", out)
+	}
+}
+
+func TestSpendTodayWatchRendersInPlaceAndExitsOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	env := todayEnv(t, nil)
+	var out bytes.Buffer
+	origOpen := env.openReader
+	calls := 0
+	env.openReader = func(c context.Context, p config.Profile) (ledgerReader, func() error, error) {
+		calls++
+		if calls >= 2 {
+			cancel()
+		}
+		return origOpen(c, p)
+	}
+	err := runSpend(ctx, env, []string{"today", "--watch", "--interval", "1s", "--color", "never"}, &out, io.Discard)
+	if err != nil {
+		t.Fatalf("watch exited with error: %v", err)
+	}
+	s := out.String()
+	for _, seq := range []string{"\x1b[?1049h\x1b[?25l", "\x1b[H", "\x1b[K", "\x1b[J", "refreshing every 1s", "\x1b[?25h\x1b[?1049l"} {
+		if !strings.Contains(s, seq) {
+			t.Fatalf("watch output missing %q:\n%q", seq, s)
+		}
+	}
+	if calls < 2 {
+		t.Fatalf("expected at least 2 refreshes, got %d", calls)
 	}
 }

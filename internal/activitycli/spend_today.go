@@ -1,6 +1,7 @@
 package activitycli
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -22,6 +23,7 @@ import (
 )
 
 const spendTodayDefaultTop = 12
+const spendTodayDefaultInterval = 30 * time.Second
 
 const spendTodayHelp = `Usage: tokenbadger spend today [flags]
 
@@ -40,10 +42,8 @@ buckets. It only reads; it never changes anything.
 Examples:
   tokenbadger spend today
   tokenbadger spend today --top 5        five rows per table, the rest folded
-  watch -c -n 30 tokenbadger spend today --color always
-                                            refresh every 30 seconds, in color
-                                            (watch is not a terminal, so color
-                                            must be forced, and -c shows it)
+  tokenbadger spend today --watch        flicker-free in-place refresh (30s)
+  tokenbadger spend today --watch --interval 10s
 
 Columns:
   TODAY / LAST HOUR  billed USD since midnight / in the last four 15-minute
@@ -68,6 +68,8 @@ collector commits in between, both are read again so they agree.
 
 Flags:
   --top N                rows per table before the rest fold into one (default 12)
+  --watch                refresh in place with zero flicker until Ctrl-C
+  --interval DURATION    refresh interval for --watch (default 30s, minimum 1s)
   --timezone ZONE        IANA zone where today starts (default the profile's)
   --color auto|always|never
                          auto colors a terminal unless NO_COLOR is set (default auto)
@@ -75,8 +77,8 @@ Flags:
   --timeout DURATION     give up after this long; 0 means never (default 10s)
 `
 
-// runSpendToday answers "tokenbadger spend today": today so far by project and by model, small enough to
-// refresh under watch.
+// runSpendToday answers "tokenbadger spend today": today so far by project and by model, with optional
+// flicker-free in-place refresh (--watch).
 func runSpendToday(ctx context.Context, env ledgerEnv, args []string, stdout io.Writer) error {
 	usage := func(msg string) error {
 		return exitError{exitUsage, "spend today: " + msg + "; see tokenbadger spend today --help"}
@@ -84,11 +86,14 @@ func runSpendToday(ctx context.Context, env ledgerEnv, args []string, stdout io.
 	var (
 		profilePath, timezone, color string
 		top                          int
-		timeout                      time.Duration
+		timeout, interval            time.Duration
+		watch                        bool
 	)
 	f := flag.NewFlagSet("tokenbadger spend today", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	f.IntVar(&top, "top", spendTodayDefaultTop, "")
+	f.BoolVar(&watch, "watch", false, "")
+	f.DurationVar(&interval, "interval", spendTodayDefaultInterval, "")
 	f.StringVar(&timezone, "timezone", "", "")
 	f.StringVar(&color, "color", "auto", "")
 	f.StringVar(&profilePath, "profile", "", "")
@@ -105,6 +110,9 @@ func runSpendToday(ctx context.Context, env ledgerEnv, args []string, stdout io.
 	}
 	if top < 1 {
 		return usage("top must be at least 1")
+	}
+	if watch && interval < time.Second {
+		return usage("interval must be at least 1s")
 	}
 	if color != "auto" && color != "always" && color != "never" {
 		return usage("color must be auto, always or never")
@@ -126,6 +134,14 @@ func runSpendToday(ctx context.Context, env ledgerEnv, args []string, stdout io.
 	if err != nil {
 		return usage(err.Error())
 	}
+	profile := spendColorProfile(color, stdout, os.Getenv)
+	if !watch {
+		return readAndRenderSpendToday(ctx, env, p, zone, loc, top, timeout, profile, stdout)
+	}
+	return watchSpendToday(ctx, env, p, zone, loc, top, timeout, interval, profile, stdout)
+}
+
+func readAndRenderSpendToday(ctx context.Context, env ledgerEnv, p config.Profile, zone string, loc *time.Location, top int, timeout time.Duration, profile termenv.Profile, dst io.Writer) error {
 	now := env.now()
 	local := now.In(loc)
 	midnight := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
@@ -140,6 +156,7 @@ func runSpendToday(ctx context.Context, env ledgerEnv, args []string, stdout io.
 			"layout":   {"columns"},
 			"columns":  {"billedCostUSD,billedUnpriced,responses,subscriptionResponses,subscriptionWeeklyPercent,subscriptionWeeklyUnweighted,subscriptionFiveHourPercent,subscriptionPlanListUSD,subscriptionPlanUnpriced"},
 		}
+		var err error
 		if queries[i], err = env.parse.series(values, now); err != nil {
 			return exitError{exitUsage, "spend today: " + err.Error()}
 		}
@@ -170,7 +187,52 @@ func runSpendToday(ctx context.Context, env ledgerEnv, args []string, stdout io.
 	if env.quota != nil {
 		readings = env.quota(p, now)
 	}
-	return renderSpendToday(stdout, todayAnswer{answers[0], answers[1], readings, settled}, loc, top, spendColorProfile(color, stdout, os.Getenv))
+	return renderSpendToday(dst, todayAnswer{answers[0], answers[1], readings, settled}, loc, top, profile)
+}
+
+func watchSpendToday(ctx context.Context, env ledgerEnv, p config.Profile, zone string, loc *time.Location, top int, timeout, interval time.Duration, profile termenv.Profile, stdout io.Writer) error {
+	// Enter alternate screen buffer and hide cursor; always restore on exit.
+	if _, err := io.WriteString(stdout, "\x1b[?1049h\x1b[?25l"); err != nil {
+		return err
+	}
+	defer func() {
+		_, _ = io.WriteString(stdout, "\x1b[?25h\x1b[?1049l")
+	}()
+
+	draw := func() error {
+		var raw bytes.Buffer
+		if err := readAndRenderSpendToday(ctx, env, p, zone, loc, top, timeout, profile, &raw); err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			fmt.Fprintf(&raw, "spend today: %v\n", err)
+		}
+		var frame bytes.Buffer
+		frame.WriteString("\x1b[H")
+		for _, line := range strings.Split(strings.TrimSuffix(raw.String(), "\n"), "\n") {
+			frame.WriteString(line)
+			frame.WriteString("\x1b[K\n")
+		}
+		fmt.Fprintf(&frame, "\nrefreshing every %s · Ctrl-C to quit\x1b[K\n\x1b[J", interval)
+		_, err := stdout.Write(frame.Bytes())
+		return err
+	}
+
+	if err := draw(); err != nil {
+		return err
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			if err := draw(); err != nil {
+				return err
+			}
+		}
+	}
 }
 
 // todayAnswer is what spend today shows: the two series, the retained quota readings, and whether both
