@@ -559,6 +559,76 @@ func TestModelsAssemblerOneGrain(t *testing.T) {
 	}
 }
 
+func TestModelsCounterfactualAndPeakScheduleExposure(t *testing.T) {
+	c := card(t)
+	since := time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC) // Monday
+	asOf := time.Date(2026, 10, 6, 0, 0, 0, 0, time.UTC)
+	f := Filter{Since: since, AsOf: asOf}
+
+	res := local.Result{Observations: []local.Observation{
+		// Mon 02:00Z falls inside DeepSeek UTC weekday peak (01:00-04:00Z).
+		row("2026-10-05T02:00:00Z", "alpha", "s1", "deepseek", marketModel, 1_000_000, 500_000, 9_000_000),
+		// Mon 14:00Z is off-peak on DeepSeek, flat 24/7 on deepinfra.
+		row("2026-10-05T14:00:00Z", "alpha", "s2", "deepinfra", marketModel, 1_000_000, 500_000, 9_000_000),
+	}}
+
+	parity := 0.98
+	missingCacheCard := pricing.CandidateCard{
+		Version:       "missing-cache@2026-10-21",
+		Route:         "openrouter:unknown",
+		InputPerM:     f64(0.15),
+		OutputPerM:    f64(0.60),
+		CacheReadPerM: nil,
+	}
+	kiloCard, err := pricing.ResolveCard("kilo@2026-10-21")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	payload := Models(res, f, &c, nil, ModelsInputs{
+		Upstream: true,
+		Generations: []GenerationDay{
+			{Provider: "deepseek", Model: marketModel, Day: since},
+			{Provider: "deepinfra", Model: marketModel, Day: since},
+		},
+		CandidateCards:     []pricing.CandidateCard{kiloCard.ToCandidateCard(), missingCacheCard},
+		ParityCacheHitRate: &parity,
+	})
+
+	if payload.Counterfactuals.ParityCacheHitRate == nil || *payload.Counterfactuals.ParityCacheHitRate != parity {
+		t.Fatalf("ParityCacheHitRate = %v, want %v", payload.Counterfactuals.ParityCacheHitRate, parity)
+	}
+	if len(payload.Counterfactuals.Candidates) != 2 {
+		t.Fatalf("expected 2 candidate results, got %d", len(payload.Counterfactuals.Candidates))
+	}
+	if payload.Counterfactuals.Candidates[0].NullReason != "" || payload.Counterfactuals.Candidates[0].BlendedPerMUSD == nil {
+		t.Fatalf("expected priced kilo candidate, got %+v", payload.Counterfactuals.Candidates[0])
+	}
+	if payload.Counterfactuals.Candidates[1].NullReason != pricing.ReasonRateUnknown || payload.Counterfactuals.Candidates[1].BlendedPerMUSD != nil {
+		t.Fatalf("expected rate_unknown with nil cost on missing cache card, got %+v", payload.Counterfactuals.Candidates[1])
+	}
+
+	if len(payload.PeakScheduleExposures) != 2 {
+		t.Fatalf("expected 2 peak schedule exposures, got %d", len(payload.PeakScheduleExposures))
+	}
+	// Sorted by provider: deepinfra, deepseek
+	if payload.PeakScheduleExposures[0].Provider != "deepinfra" || payload.PeakScheduleExposures[0].Exposed {
+		t.Fatalf("deepinfra should not be exposed: %+v", payload.PeakScheduleExposures[0])
+	}
+	if payload.PeakScheduleExposures[1].Provider != "deepseek" || !payload.PeakScheduleExposures[1].Exposed || payload.PeakScheduleExposures[1].PeakCount != 1 {
+		t.Fatalf("deepseek should be exposed with PeakCount=1: %+v", payload.PeakScheduleExposures[1])
+	}
+	// ProviderChoice rows also carry PeakSchedule.
+	for _, pr := range payload.Providers.Rows {
+		if pr.PeakSchedule == nil {
+			t.Fatalf("provider row %s missing PeakSchedule", pr.Provider)
+		}
+		if pr.Provider == "deepseek" && !pr.PeakSchedule.Exposed {
+			t.Fatalf("provider row deepseek should be exposed: %+v", pr.PeakSchedule)
+		}
+	}
+}
+
 func f64(v float64) *float64 { return &v }
 
 func TestModelsEndpointHealthPassthrough(t *testing.T) {

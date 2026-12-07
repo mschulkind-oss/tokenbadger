@@ -151,6 +151,7 @@ const (
 	EventMultiProvider         = "multi_provider_session"
 	EventTagCreated            = "tag_created"
 	EventCompactionPrefixBreak = "compaction_prefix_break"
+	EventPeakScheduleExposure  = "peak_schedule_exposure"
 )
 
 // Event source labels: every row says which evidence produced it.
@@ -160,6 +161,7 @@ const (
 	SourceObservationsProvider   = "observations_provider"
 	SourceObservationsCompaction = "observations_compaction"
 	SourceTimingObservations     = "timing_observations"
+	SourceObservationsSchedule   = "observations_schedule"
 	SourceTagStore               = "tag_store"
 )
 
@@ -289,6 +291,7 @@ type BriefEvent struct {
 	DecodeMS          *float64 `json:"decode_ms,omitempty"`
 	StallCount        int      `json:"stall_count,omitempty"`
 	Grain             string   `json:"grain,omitempty"`
+	PeakSharePct      *float64 `json:"peak_share_pct,omitempty"`
 	Provider          string   `json:"provider,omitempty"`
 	Model             string   `json:"model,omitempty"`
 	SessionKey        string   `json:"session_key,omitempty"`

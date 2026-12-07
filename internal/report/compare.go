@@ -34,17 +34,19 @@ type ComparisonInput struct {
 	Warnings    []local.Warning        `json:"warnings"`
 }
 type CompareOptions struct {
-	Left         string    `json:"left_provider"`
-	Right        string    `json:"right_provider"`
-	Model        string    `json:"model_family"`
-	Grain        string    `json:"grain"`
-	Since        time.Time `json:"since"`
-	AsOf         time.Time `json:"as_of"`
-	PromptBin    int64     `json:"prompt_bin_tokens"`
-	OutputBin    int64     `json:"output_bin_tokens"`
-	CacheBin     float64   `json:"cache_share_bin"`
-	Min          int       `json:"minimum_per_route"`
-	AllowPartial bool      `json:"allow_partial"`
+	Left               string    `json:"left_provider"`
+	Right              string    `json:"right_provider"`
+	Model              string    `json:"model_family"`
+	Grain              string    `json:"grain"`
+	Since              time.Time `json:"since"`
+	AsOf               time.Time `json:"as_of"`
+	PromptBin          int64     `json:"prompt_bin_tokens"`
+	OutputBin          int64     `json:"output_bin_tokens"`
+	CacheBin           float64   `json:"cache_share_bin"`
+	Min                int       `json:"minimum_per_route"`
+	AllowPartial       bool      `json:"allow_partial"`
+	CardVersion        string    `json:"card_version,omitempty"`
+	ParityCacheHitRate *float64  `json:"parity_cache_hit_rate,omitempty"`
 }
 type Metric struct {
 	Eligible int      `json:"eligible"`
@@ -113,9 +115,11 @@ type Comparison struct {
 	// Cost is the window's canonical blended dollar from internal/pricing,
 	// with the card and subscription-model versions echoed. It is a window
 	// total, not a per-cohort price: cohorts keep their existing columns.
-	Cost                     *pricing.Cost `json:"cost,omitempty"`
-	RateCardVersion          string        `json:"rate_card_version,omitempty"`
-	SubscriptionModelVersion string        `json:"subscription_model_version,omitempty"`
+	Cost                     *pricing.Cost                  `json:"cost,omitempty"`
+	RateCardVersion          string                         `json:"rate_card_version,omitempty"`
+	SubscriptionModelVersion string                         `json:"subscription_model_version,omitempty"`
+	Counterfactuals          *pricing.CounterfactualSuite   `json:"counterfactuals,omitempty"`
+	PeakScheduleExposures    []pricing.PeakScheduleExposure `json:"peak_schedule_exposures,omitempty"`
 }
 
 // compareCost prices the compared window with the default pinned card and
@@ -123,7 +127,7 @@ type Comparison struct {
 // actual(metered)+shadow(subscription) rule every other dollar uses, never
 // a per-cohort price.
 func compareCost(in ComparisonInput, o CompareOptions) (*pricing.Cost, string, string) {
-	card, err := pricing.ResolveCard("")
+	card, err := pricing.ResolveCard(o.CardVersion)
 	if err != nil {
 		return nil, "", ""
 	}
@@ -136,6 +140,23 @@ func compareCost(in ComparisonInput, o CompareOptions) (*pricing.Cost, string, s
 	}
 	totals := pricing.Rollup(mixes, &card, nil)
 	return &totals.Cost, card.Version, pricing.SubscriptionModelVersion
+}
+
+func compareCounterfactualAndSchedule(in ComparisonInput, o CompareOptions) (*pricing.CounterfactualSuite, []pricing.PeakScheduleExposure) {
+	obs := make([]local.Observation, 0, len(in.Requests))
+	for _, req := range in.Requests {
+		if !o.Since.IsZero() && req.Time.Before(o.Since) || !o.AsOf.IsZero() && req.Time.After(o.AsOf) {
+			continue
+		}
+		obs = append(obs, req.Observation)
+	}
+	var cardPtr *pricing.Card
+	if c, err := pricing.ResolveCard(o.CardVersion); err == nil {
+		cardPtr = &c
+	}
+	cf := derive.CounterfactualsFromObservations(obs, cardPtr, nil, o.ParityCacheHitRate)
+	pk := derive.PeakScheduleExposuresFromObservations(obs)
+	return &cf, pk
 }
 
 // modelFamily is pricing.ModelFamily: one explicit alias table for every
@@ -317,6 +338,7 @@ func Compare(in ComparisonInput, o CompareOptions) (Comparison, int, error) {
 	}
 	r := Comparison{InputSchema: in.Schema, CollectedAt: in.CollectedAt, CollectedSince: in.Since, CollectedAsOf: in.AsOf, Collection: in.Collection, Schema: 2, Options: o, Status: "insufficient", Quantile: "nearest rank: sorted[ceil(q*n)-1]", Coverage: in.Coverage, Evidence: in.Evidence, Warnings: in.Warnings, Cohorts: []Cohort{}, Scope: []string{"route labels are requested provider, not upstream attribution", "SDK completion is client SDK result/message end, not server decode", "raw sessions with SDK evidence excluded conservatively; cumulative workflow accounting never added", "unknown prompt/cache/settings are not proven workload matches; reasoning is already a subset of output", "standalone transport attempts are nonadditive; hidden retries, durable recording completeness and upstream attribution remain unproven", "cohorts stratify UTC day, repo, source, grain/boundary, model aliases, returned model and workload bins; association is not causal speed"}}
 	r.Cost, r.RateCardVersion, r.SubscriptionModelVersion = compareCost(in, o)
+	r.Counterfactuals, r.PeakScheduleExposures = compareCounterfactualAndSchedule(in, o)
 	left, right := []sample{}, []sample{}
 	groups := map[string][]sample{}
 	templates := map[string]Cohort{}
@@ -478,6 +500,29 @@ func RenderComparisonText(r Comparison) string {
 	fmt.Fprintf(&b, "\nCoverage: workflow containers %d/%d recorded; paired %d open %d close-only %d conflicts %d. Transport: %s.\n\nLimitations: %s.\n", r.Evidence.RecordedWorkflows, r.Evidence.Workflows, r.Evidence.Paired, r.Evidence.Open, r.Evidence.CloseOnly, r.Evidence.Conflicts, r.Evidence.Transport, strings.Join(r.Scope, "; "))
 	for _, w := range r.Warnings {
 		fmt.Fprintf(&b, "warning %s %s: %d\n", w.Source, w.Code, w.Count)
+	}
+	if r.Counterfactuals != nil {
+		b.WriteString("\n## Counterfactual reprice\n\n")
+		if r.Counterfactuals.ParityCacheHitRate != nil {
+			fmt.Fprintf(&b, "Baseline card: %s (parity cache hit %.2f%%, basis %s).\n", r.Counterfactuals.BaselineCard, *r.Counterfactuals.ParityCacheHitRate*100, r.Counterfactuals.ParityBasis)
+		} else {
+			fmt.Fprintf(&b, "Baseline card: %s (basis %s).\n", r.Counterfactuals.BaselineCard, r.Counterfactuals.ParityBasis)
+		}
+		for _, c := range r.Counterfactuals.Candidates {
+			if c.NullReason != "" {
+				fmt.Fprintf(&b, "- %s (%s): %s\n", c.CardVersion, c.Route, c.NullReason)
+				continue
+			}
+			fmt.Fprintf(&b, "- %s (%s): blended $%.6f/Mtok (vs base %s%%), active $%.6f/Mtok (vs base %s%%)\n",
+				c.CardVersion, c.Route, *c.BlendedPerMUSD, value(c.VsBaselinePct), *c.ActiveBlendedPerMUSD, value(c.ActiveVsBaselinePct))
+		}
+	}
+	if len(r.PeakScheduleExposures) > 0 {
+		b.WriteString("\n## Peak schedule exposure\n\n")
+		for _, p := range r.PeakScheduleExposures {
+			fmt.Fprintf(&b, "- %s: kind=%s peak=%d/%d (%s%%) exposed=%t\n",
+				p.Provider, p.Rule.Kind, p.PeakCount, p.TotalTimestamps, value(p.PeakSharePct), p.Exposed)
+		}
 	}
 	return b.String()
 }

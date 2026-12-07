@@ -24,8 +24,10 @@ func runCompare(args []string, out, diag io.Writer) int {
 	cache := fs.Float64("cache-bin", .1, "cache share bin width")
 	min := fs.Int("min-count", 5, "minimum eligible calls per route in matched cohort")
 	partial := fs.Bool("allow-partial", false, "accept capped populations, always marked partial")
+	cardVersion := fs.String("card-version", "", "baseline rate card version for counterfactual reprice")
+	parityCacheHit := fs.Float64("parity-cache-hit", -1, "settled parity cache hit rate in [0,1] (negative uses observed rate)")
 	format := fs.String("format", "json", "json or text")
-	if fs.Parse(args) != nil || fs.NArg() != 0 || *input == "" || (*format != "json" && *format != "text") {
+	if fs.Parse(args) != nil || fs.NArg() != 0 || *input == "" || (*format != "json" && *format != "text") || (*parityCacheHit != -1 && (*parityCacheHit < 0 || *parityCacheHit > 1)) {
 		fmt.Fprintln(diag, "invalid flags")
 		return 1
 	}
@@ -55,7 +57,12 @@ func runCompare(args []string, out, diag io.Writer) int {
 		fmt.Fprintln(diag, "trailing input")
 		return 1
 	}
-	r, code, err := report.Compare(in, report.CompareOptions{Left: *left, Right: *right, Model: *model, Grain: *grain, Since: start, AsOf: end, PromptBin: *prompt, OutputBin: *output, CacheBin: *cache, Min: *min, AllowPartial: *partial})
+	var parityPtr *float64
+	if *parityCacheHit >= 0 {
+		v := *parityCacheHit
+		parityPtr = &v
+	}
+	r, code, err := report.Compare(in, report.CompareOptions{Left: *left, Right: *right, Model: *model, Grain: *grain, Since: start, AsOf: end, PromptBin: *prompt, OutputBin: *output, CacheBin: *cache, Min: *min, AllowPartial: *partial, CardVersion: *cardVersion, ParityCacheHitRate: parityPtr})
 	if err != nil {
 		fmt.Fprintln(diag, err)
 		return 1

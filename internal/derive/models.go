@@ -29,22 +29,25 @@ func Models(res local.Result, f Filter, card *pricing.Card, subs []pricing.Subsc
 		}
 	}
 
+	rows := additiveRows(res, f)
 	out := ModelsPayload{
-		Window:            windowOf(f),
-		BucketWidth:       mix.BucketWidth,
-		Mix:               mix,
-		Ledger:            modelLedger(res, f, card, subs, in.Speed),
-		EndpointHealth:    endpointHealthOf(in.EndpointHealth),
-		Waste:             WasteRanking(res, f, card, subs, in.Sense),
-		Providers:         ProviderChoice(res, f, card, subs, ProviderChoiceInput{Generations: in.Generations, Adherence: in.Adherence, Upstream: in.Upstream, Tags: in.Tags}),
-		WindowCost:        ModelCost{Blended: roll.Blended, Actual: roll.Actual, Shadow: roll.Shadow},
-		KnownCost:         known,
-		CostUnknownModels: strings0(roll.CostUnknownModels),
-		Sources:           panelSources(in.Sources),
-		Empty:             len(mix.Buckets) == 0,
-		matched:           roll.Matched,
-		grain:             roll.Grain,
-		cost:              roll.Cost,
+		Window:                windowOf(f),
+		BucketWidth:           mix.BucketWidth,
+		Mix:                   mix,
+		Ledger:                modelLedger(res, f, card, subs, in.Speed),
+		EndpointHealth:        endpointHealthOf(in.EndpointHealth),
+		Waste:                 WasteRanking(res, f, card, subs, in.Sense),
+		Providers:             ProviderChoice(res, f, card, subs, ProviderChoiceInput{Generations: in.Generations, Adherence: in.Adherence, Upstream: in.Upstream, Tags: in.Tags}),
+		Counterfactuals:       CounterfactualsFromObservations(rows, card, in.CandidateCards, in.ParityCacheHitRate),
+		PeakScheduleExposures: PeakScheduleExposuresFromObservations(rows),
+		WindowCost:            ModelCost{Blended: roll.Blended, Actual: roll.Actual, Shadow: roll.Shadow},
+		KnownCost:             known,
+		CostUnknownModels:     strings0(roll.CostUnknownModels),
+		Sources:               panelSources(in.Sources),
+		Empty:                 len(mix.Buckets) == 0,
+		matched:               roll.Matched,
+		grain:                 roll.Grain,
+		cost:                  roll.Cost,
 	}
 	out.Readiness = ComparisonReadiness(ReadinessInputs{
 		Compared:    readinessPair(out.Ledger),
@@ -61,15 +64,17 @@ func Models(res local.Result, f Filter, card *pricing.Card, subs []pricing.Subsc
 // generations log, the tag store and the shipped readiness into these typed
 // values, so this package never reads a file, a store or a report.
 type ModelsInputs struct {
-	Generations    []GenerationDay        // provider.ReadGenerationsLog, mapped by the caller
-	Adherence      []ProviderAdherence    // provider.ProviderStats.Adherence, mapped by the caller
-	Upstream       bool                   // a generations log was readable
-	Speed          ModelSpeedPayload      // aggregate.ModelSpeed, passed in (PA-1)
-	EndpointHealth EndpointHealthPayload  // aggregate.EndpointHealth, passed in (S11)
-	Tags           []TagRef               // tags.Current, mapped by the caller (R2's type)
-	Sources        map[string]PanelSource // per-panel CLI/endpoint pairs, built by the caller
-	Readiness      ShippedReadiness       // report.CaptureReadiness, mapped by the caller
-	Sense          string                 // waste ranking sense: shadow (default) or actual
+	Generations        []GenerationDay        // provider.ReadGenerationsLog, mapped by the caller
+	Adherence          []ProviderAdherence    // provider.ProviderStats.Adherence, mapped by the caller
+	Upstream           bool                   // a generations log was readable
+	Speed              ModelSpeedPayload      // aggregate.ModelSpeed, passed in (PA-1)
+	EndpointHealth     EndpointHealthPayload  // aggregate.EndpointHealth, passed in (S11)
+	Tags               []TagRef               // tags.Current, mapped by the caller (R2's type)
+	Sources            map[string]PanelSource // per-panel CLI/endpoint pairs, built by the caller
+	Readiness          ShippedReadiness       // report.CaptureReadiness, mapped by the caller
+	Sense              string                 // waste ranking sense: shadow (default) or actual
+	CandidateCards     []pricing.CandidateCard
+	ParityCacheHitRate *float64
 }
 
 // PanelSource is serve.AgentLink's two strings. derive cannot import serve
@@ -81,19 +86,21 @@ type PanelSource struct {
 
 // ModelsPayload is the wire shape. Each field has exactly one producer.
 type ModelsPayload struct {
-	Window            Window                 `json:"window"`
-	BucketWidth       string                 `json:"bucket_width"`
-	Mix               MixPayload             `json:"mix"`
-	Ledger            []ModelRow             `json:"ledger"`
-	EndpointHealth    EndpointHealthPayload  `json:"endpoint_health"`
-	Waste             WastePayload           `json:"waste"`
-	Providers         ProviderPayload        `json:"providers"`
-	Readiness         ReadinessPayload       `json:"readiness"`
-	WindowCost        ModelCost              `json:"window_cost"`
-	KnownCost         float64                `json:"known_cost"`
-	CostUnknownModels []string               `json:"cost_unknown_models"`
-	Sources           map[string]PanelSource `json:"sources"`
-	Empty             bool                   `json:"empty"`
+	Window                Window                         `json:"window"`
+	BucketWidth           string                         `json:"bucket_width"`
+	Mix                   MixPayload                     `json:"mix"`
+	Ledger                []ModelRow                     `json:"ledger"`
+	EndpointHealth        EndpointHealthPayload          `json:"endpoint_health"`
+	Waste                 WastePayload                   `json:"waste"`
+	Providers             ProviderPayload                `json:"providers"`
+	Counterfactuals       pricing.CounterfactualSuite    `json:"counterfactuals"`
+	PeakScheduleExposures []pricing.PeakScheduleExposure `json:"peak_schedule_exposures"`
+	Readiness             ReadinessPayload               `json:"readiness"`
+	WindowCost            ModelCost                      `json:"window_cost"`
+	KnownCost             float64                        `json:"known_cost"`
+	CostUnknownModels     []string                       `json:"cost_unknown_models"`
+	Sources               map[string]PanelSource         `json:"sources"`
+	Empty                 bool                           `json:"empty"`
 
 	matched int
 	grain   string
@@ -979,16 +986,17 @@ type ProviderPayload struct {
 
 // ProviderRow is one provider's share, rate and consequence.
 type ProviderRow struct {
-	Provider           string       `json:"provider"`
-	Generations        int          `json:"generations"`
-	Tokens             *int64       `json:"tokens"`
-	GenerationSharePct *float64     `json:"generation_share_pct"`
-	TokenSharePct      *float64     `json:"token_share_pct"`
-	Effective          EffectiveRow `json:"effective"`
-	CostConsequence    *float64     `json:"cost_consequence_usd"`
-	NullReason         string       `json:"null_reason,omitempty"`
-	FloorRequests      int64        `json:"floor_requests"`
-	AdherenceRate      *float64     `json:"adherence_rate"`
+	Provider           string                        `json:"provider"`
+	Generations        int                           `json:"generations"`
+	Tokens             *int64                        `json:"tokens"`
+	GenerationSharePct *float64                      `json:"generation_share_pct"`
+	TokenSharePct      *float64                      `json:"token_share_pct"`
+	Effective          EffectiveRow                  `json:"effective"`
+	CostConsequence    *float64                      `json:"cost_consequence_usd"`
+	NullReason         string                        `json:"null_reason,omitempty"`
+	FloorRequests      int64                         `json:"floor_requests"`
+	AdherenceRate      *float64                      `json:"adherence_rate"`
+	PeakSchedule       *pricing.PeakScheduleExposure `json:"peak_schedule,omitempty"`
 }
 
 // TagBand is one named tag range the panel shades.
@@ -1101,6 +1109,12 @@ func ProviderChoice(res local.Result, f Filter, card *pricing.Card, subs []prici
 			row.FloorRequests = ad.FloorRequests
 			row.AdherenceRate = ad.Rate
 		}
+		timestamps := make([]time.Time, 0, len(rows))
+		for _, o := range rows {
+			timestamps = append(timestamps, o.Time)
+		}
+		exp := pricing.EvaluatePeakSchedule(p, timestamps)
+		row.PeakSchedule = &exp
 		out.Rows = append(out.Rows, row)
 	}
 
@@ -1388,4 +1402,60 @@ func readinessPair(ledger []ModelRow) []ReadinessCohort {
 			ThinkingKnown: row.Speed.ThinkingKnown, ThinkingUniform: row.Speed.ThinkingKnown}
 	}
 	return []ReadinessCohort{cohort(rows[0]), cohort(rows[len(rows)-1])}
+}
+
+// CounterfactualsFromObservations aggregates rows into a WorkloadShape and
+// evaluates baseCard against candidates at parityCacheHitRate (§7.2). Both
+// ModelsPayload and `compare` CLI call this single function.
+func CounterfactualsFromObservations(rows []local.Observation, baseCard *pricing.Card, candidates []pricing.CandidateCard, parityCacheHitRate *float64) pricing.CounterfactualSuite {
+	var resolvedBase pricing.CandidateCard
+	if baseCard != nil {
+		resolvedBase = baseCard.ToCandidateCard()
+	} else if c, err := pricing.ResolveCard(""); err == nil {
+		resolvedBase = c.ToCandidateCard()
+	}
+	if len(candidates) == 0 {
+		candidates = pricing.DefaultCandidateCards()
+	}
+
+	if len(rows) == 0 {
+		return pricing.CompareCounterfactuals(pricing.WorkloadShape{}, resolvedBase, candidates, parityCacheHitRate)
+	}
+
+	var shape pricing.WorkloadShape
+	for _, o := range rows {
+		if o.Tokens.Input.Value == nil || o.Tokens.Output.Value == nil || o.Tokens.CacheRead.Value == nil {
+			return pricing.CompareCounterfactuals(pricing.WorkloadShape{}, resolvedBase, candidates, parityCacheHitRate)
+		}
+		shape.Input += float64(*o.Tokens.Input.Value)
+		shape.Output += float64(*o.Tokens.Output.Value)
+		shape.CacheRead += float64(*o.Tokens.CacheRead.Value)
+		if o.Tokens.CacheWrite.Value != nil {
+			shape.CacheWrite += float64(*o.Tokens.CacheWrite.Value)
+		}
+	}
+	return pricing.CompareCounterfactuals(shape, resolvedBase, candidates, parityCacheHitRate)
+}
+
+// PeakScheduleExposuresFromObservations evaluates peak-schedule surcharge
+// exposure per provider across rows (§7.2). Both ModelsPayload and `compare`
+// CLI call this single function.
+func PeakScheduleExposuresFromObservations(rows []local.Observation) []pricing.PeakScheduleExposure {
+	byProvider := map[string][]time.Time{}
+	for _, o := range rows {
+		if o.Provider == "" || o.Time.IsZero() {
+			continue
+		}
+		byProvider[o.Provider] = append(byProvider[o.Provider], o.Time)
+	}
+	providers := make([]string, 0, len(byProvider))
+	for p := range byProvider {
+		providers = append(providers, p)
+	}
+	sort.Strings(providers)
+	out := make([]pricing.PeakScheduleExposure, 0, len(providers))
+	for _, p := range providers {
+		out = append(out, pricing.EvaluatePeakSchedule(p, byProvider[p]))
+	}
+	return out
 }

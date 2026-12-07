@@ -951,3 +951,36 @@ func TestBriefCompactionPrefixBreakEvent(t *testing.T) {
 		t.Fatalf("link = %q, want deep link to session detail", ev.Link)
 	}
 }
+
+func TestBriefPeakScheduleExposureEvent(t *testing.T) {
+	c := card(t)
+	since := time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC) // Monday
+	asOf := time.Date(2026, 10, 6, 0, 0, 0, 0, time.UTC)
+	f := Filter{Since: since, AsOf: asOf}
+
+	res := local.Result{Observations: []local.Observation{
+		// 1 of 2 deepseek requests in UTC weekday peak (06:00-10:00Z).
+		row("2026-10-05T07:00:00Z", "alpha", "s1", "deepseek", marketModel, 1_000_000, 100_000, 5_000_000),
+		row("2026-10-05T15:00:00Z", "alpha", "s2", "deepseek", marketModel, 1_000_000, 100_000, 5_000_000),
+		// Flat 24/7 provider at 07:00Z must NOT emit peak_schedule_exposure.
+		row("2026-10-05T07:00:00Z", "alpha", "s3", "deepinfra", marketModel, 1_000_000, 100_000, 5_000_000),
+	}}
+
+	b := Brief(res, f, &c, nil, BriefInputs{})
+	var found []BriefEvent
+	for _, ev := range b.Events {
+		if ev.Type == EventPeakScheduleExposure {
+			found = append(found, ev)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("expected 1 peak_schedule_exposure event, got %+v", found)
+	}
+	ev := found[0]
+	if ev.Provider != "deepseek" || ev.PeakSharePct == nil || *ev.PeakSharePct != 50.0 {
+		t.Fatalf("unexpected event fields: %+v", ev)
+	}
+	if ev.Link == "" || !strings.Contains(ev.Link, "#/models") {
+		t.Fatalf("expected link to #/models, got %q", ev.Link)
+	}
+}

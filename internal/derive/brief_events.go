@@ -19,6 +19,7 @@ var eventRank = map[string]int{
 	EventMultiProvider:         4,
 	EventTagCreated:            5,
 	EventCompactionPrefixBreak: 6,
+	EventPeakScheduleExposure:  7,
 }
 
 // briefEvents computes the closed taxonomy from the inputs named in the
@@ -68,6 +69,9 @@ func briefEvents(b BriefPayload, res local.Result, rows []local.Observation, in 
 	// compaction_prefix_break: architectural prefix breaks above the PD cold-prefill floor.
 	events = append(events, compactionPrefixBreakEvents(rows, f, in)...)
 
+	// peak_schedule_exposure: windowed provider surcharge exposure.
+	events = append(events, peakScheduleEvents(rows, f, in)...)
+
 	// tag_created: a current tag created inside the window.
 	for _, tag := range in.Tags {
 		if tag.CreatedAt.IsZero() || !within(tag.CreatedAt, f) {
@@ -105,6 +109,8 @@ func magnitude(e BriefEvent) float64 {
 		return *e.TTFTMS / QueueStallTTFTMS
 	case e.ColdPrefillTokens != nil:
 		return float64(*e.ColdPrefillTokens)
+	case e.PeakSharePct != nil:
+		return *e.PeakSharePct
 	}
 	return 0
 }
@@ -121,6 +127,33 @@ func dedupeEvents(events []BriefEvent) []BriefEvent {
 		}
 		seen[k] = true
 		out = append(out, e)
+	}
+	return out
+}
+
+func peakScheduleEvents(rows []local.Observation, f Filter, in BriefInputs) []BriefEvent {
+	exposures := PeakScheduleExposuresFromObservations(rows)
+	out := make([]BriefEvent, 0, len(exposures))
+	for _, exp := range exposures {
+		if !exp.Exposed || exp.PeakSharePct == nil {
+			continue
+		}
+		when := exp.LatestPeakTime
+		if when == "" {
+			when = formatInstant(f.AsOf)
+		}
+		pct := *exp.PeakSharePct
+		out = append(out, BriefEvent{
+			Type:         EventPeakScheduleExposure,
+			Key:          exp.Provider,
+			Time:         when,
+			Source:       SourceObservationsSchedule,
+			Provider:     exp.Provider,
+			PeakSharePct: &pct,
+			Text: fmt.Sprintf("%s: %d of %d requests (%s%%) fell in %s.",
+				exp.Provider, exp.PeakCount, exp.TotalTimestamps, trimFloat(pct), exp.Rule.Description),
+			Link: briefLink("models", f, f.Since, f.AsOf, in.TagSlugs),
+		})
 	}
 	return out
 }
