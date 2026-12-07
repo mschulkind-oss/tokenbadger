@@ -265,21 +265,20 @@ dev port="8099" mode="demo":
         fi
     done
 
-# Capture README hero screenshot from `tokenbadger web --demo` via shot-scraper
-screenshot-hero out="docs/assets/hero.png" port="18099":
+# Spin up the flicker-free `spend today --watch` CLI watcher with synthetic demo data
+dev-spend interval="30s":
+    go run ./cmd/tokenbadger spend today --demo --watch --interval {{interval}}
+
+# Capture README hero screenshot of `tokenbadger spend today --demo` (full ANSI color)
+screenshot-hero out="docs/assets/hero.png":
     #!/usr/bin/env bash
     set -euo pipefail
     BIN=".yolo/durable/tokenbadger-dev"
+    HTML=".yolo/durable/hero-cli.html"
     mkdir -p .yolo/durable "$(dirname "{{out}}")"
     go build -o "$BIN" ./cmd/tokenbadger
-    "$BIN" web --demo --host 127.0.0.1 --port {{port}} --no-autosync >/dev/null 2>&1 &
-    SRV=$!
-    cleanup() { kill "$SRV" 2>/dev/null || true; wait "$SRV" 2>/dev/null || true; }
-    trap cleanup EXIT INT TERM
-    for _ in $(seq 1 40); do
-        if curl -fsS "http://127.0.0.1:{{port}}/healthz" >/dev/null 2>&1; then break; fi
-        sleep 0.1
-    done
+    "$BIN" spend today --demo --color always --timezone America/New_York \
+        | python3 scripts/render-cli-hero.py --title '$ tokenbadger spend today --watch' -o "$HTML"
     SHOT=(uvx shot-scraper)
     if command -v shot-scraper >/dev/null 2>&1; then SHOT=(shot-scraper); fi
     # On NixOS containers, Playwright's downloaded headless shell lacks FHS libs;
@@ -298,11 +297,11 @@ screenshot-hero out="docs/assets/hero.png" port="18099":
                 ;;
         esac
     fi
-    "${SHOT[@]}" "http://127.0.0.1:{{port}}/#/brief?range=7d" \
+    "${SHOT[@]}" "$HTML" \
         -o "{{out}}" \
-        --width 1440 \
-        --height 1080 \
-        --retina \
-        --wait 800 \
-        --wait-for "document.querySelectorAll('#brief-body .brief-skeleton').length === 0 && document.querySelectorAll('#brief-body .brief-card').length >= 4"
+        --selector "#hero" \
+        --omit-background \
+        --width 1600 \
+        --wait 600 \
+        --retina
     echo "✓ Captured {{out}}"

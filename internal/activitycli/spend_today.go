@@ -44,6 +44,7 @@ Examples:
   tokenbadger spend today --top 5        five rows per table, the rest folded
   tokenbadger spend today --watch        flicker-free in-place refresh (30s)
   tokenbadger spend today --watch --interval 10s
+  tokenbadger spend today --demo         deterministic synthetic data (no ledger read)
 
 Columns:
   TODAY / LAST HOUR  billed USD since midnight / in the last four 15-minute
@@ -70,6 +71,7 @@ Flags:
   --top N                rows per table before the rest fold into one (default 12)
   --watch                refresh in place with zero flicker until Ctrl-C
   --interval DURATION    refresh interval for --watch (default 30s, minimum 1s)
+  --demo                 render deterministic synthetic data without reading the ledger
   --timezone ZONE        IANA zone where today starts (default the profile's)
   --color auto|always|never
                          auto colors a terminal unless NO_COLOR is set (default auto)
@@ -87,12 +89,13 @@ func runSpendToday(ctx context.Context, env ledgerEnv, args []string, stdout io.
 		profilePath, timezone, color string
 		top                          int
 		timeout, interval            time.Duration
-		watch                        bool
+		watch, demo                  bool
 	)
 	f := flag.NewFlagSet("tokenbadger spend today", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	f.IntVar(&top, "top", spendTodayDefaultTop, "")
 	f.BoolVar(&watch, "watch", false, "")
+	f.BoolVar(&demo, "demo", false, "")
 	f.DurationVar(&interval, "interval", spendTodayDefaultInterval, "")
 	f.StringVar(&timezone, "timezone", "", "")
 	f.StringVar(&color, "color", "auto", "")
@@ -120,25 +123,36 @@ func runSpendToday(ctx context.Context, env ledgerEnv, args []string, stdout io.
 	if timeout < 0 {
 		return usage("timeout must not be negative")
 	}
-	var err error
-	if profilePath == "" {
-		if profilePath, err = config.DefaultPath(); err != nil {
+	var (
+		p   config.Profile
+		err error
+	)
+	if !demo {
+		if profilePath == "" {
+			if profilePath, err = config.DefaultPath(); err != nil {
+				return exitError{exitFailure, "spend today: " + err.Error()}
+			}
+		}
+		p, err = env.loadProfile(profilePath)
+		if err != nil {
 			return exitError{exitFailure, "spend today: " + err.Error()}
 		}
-	}
-	p, err := env.loadProfile(profilePath)
-	if err != nil {
-		return exitError{exitFailure, "spend today: " + err.Error()}
 	}
 	zone, loc, err := spendZone(timezone, p)
 	if err != nil {
 		return usage(err.Error())
 	}
 	profile := spendColorProfile(color, stdout, os.Getenv)
-	if !watch {
-		return readAndRenderSpendToday(ctx, env, p, zone, loc, top, timeout, profile, stdout)
+	render := func(dst io.Writer) error {
+		if demo {
+			return renderSpendToday(dst, spendTodayDemoAnswer(env.now(), zone, loc), loc, top, profile)
+		}
+		return readAndRenderSpendToday(ctx, env, p, zone, loc, top, timeout, profile, dst)
 	}
-	return watchSpendToday(ctx, env, p, zone, loc, top, timeout, interval, profile, stdout)
+	if !watch {
+		return render(stdout)
+	}
+	return watchSpendTodayFunc(ctx, interval, render, stdout)
 }
 
 func readAndRenderSpendToday(ctx context.Context, env ledgerEnv, p config.Profile, zone string, loc *time.Location, top int, timeout time.Duration, profile termenv.Profile, dst io.Writer) error {
@@ -190,7 +204,7 @@ func readAndRenderSpendToday(ctx context.Context, env ledgerEnv, p config.Profil
 	return renderSpendToday(dst, todayAnswer{answers[0], answers[1], readings, settled}, loc, top, profile)
 }
 
-func watchSpendToday(ctx context.Context, env ledgerEnv, p config.Profile, zone string, loc *time.Location, top int, timeout, interval time.Duration, profile termenv.Profile, stdout io.Writer) error {
+func watchSpendTodayFunc(ctx context.Context, interval time.Duration, render func(io.Writer) error, stdout io.Writer) error {
 	// Enter alternate screen buffer and hide cursor; always restore on exit.
 	if _, err := io.WriteString(stdout, "\x1b[?1049h\x1b[?25l"); err != nil {
 		return err
@@ -201,7 +215,7 @@ func watchSpendToday(ctx context.Context, env ledgerEnv, p config.Profile, zone 
 
 	draw := func() error {
 		var raw bytes.Buffer
-		if err := readAndRenderSpendToday(ctx, env, p, zone, loc, top, timeout, profile, &raw); err != nil {
+		if err := render(&raw); err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}

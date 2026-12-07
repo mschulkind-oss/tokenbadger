@@ -353,3 +353,34 @@ func TestSpendTodayWatchRendersInPlaceAndExitsOnCancel(t *testing.T) {
 		t.Fatalf("expected at least 2 refreshes, got %d", calls)
 	}
 }
+
+func TestSpendTodayDemo(t *testing.T) {
+	var out bytes.Buffer
+	env := ledgerEnv{
+		now: func() time.Time { return time.Date(2026, 12, 7, 11, 0, 0, 0, time.UTC) },
+	}
+	if err := runSpend(context.Background(), env, []string{"today", "--demo", "--timezone", "America/New_York", "--color", "never"}, &out, io.Discard); err != nil {
+		t.Fatalf("spend today --demo failed: %v", err)
+	}
+	s := out.String()
+	for _, want := range []string{
+		"Today · Mon 12/07 · to 16:45 America/New_York",
+		"acme-api",
+		"ledger-core",
+		"claude-opus-4-6",
+		"gpt-5.3-codex",
+		"five-hour bar 58%",
+		"weekly bar 41%",
+		"demo mode · synthetic data",
+	} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("demo output missing %q:\n%s", want, s)
+		}
+	}
+	lower := strings.ToLower(s)
+	for _, forbidden := range []string{"/home/matt", "/users/matt", "agent-activity", "swarf"} {
+		if strings.Contains(lower, forbidden) {
+			t.Fatalf("demo output contains forbidden personal string %q", forbidden)
+		}
+	}
+}
