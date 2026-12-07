@@ -25,3 +25,7 @@ See [docs/charter.md](docs/charter.md) for the four-pillar scope and non-goals.
 ## Quality Gate
 
 - Run `just check` locally (formats, vets, staticcheck, tests) or `just check-ci` (read-only).
+
+## Flapboard
+
+- Project: `tokenbadger` — run the `flapboard` skill to check in and absorb accepted tickets into `roadmap.md`.
