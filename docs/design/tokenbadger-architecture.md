@@ -3,7 +3,7 @@ title: "Tokenbadger architecture: one derivation for every number, two programs 
 date: 2026-12-07
 status: accepted
 stage: DECIDED
-next: "Write implementation plan and execute architecture convergence (unify duplicate packages, single derivation layer, single durable-root resolver, dead-state deletion)"
+next: "Execute docs/design/tokenbadger-architecture-plan.md (architecture convergence: single durable-root resolver, single-writer recorder & read-only web, honesty invariants & grain-pooling removal, single derivation layer, quota/accounting seam separation, mandatory envelope & dead-state deletion)"
 tags: [design, tokenbadger, architecture, accounting, quota, derivation, realignment]
 summary: "The target architecture for tokenbadger: a post-hoc accounting program (Collect, Reprice, Derive, Annotate, Serve) and a quota-recording program that meet only at a read-only evidence seam, one derivation per number with grains never pooled, honesty invariants stated as schema rules, one durable-root resolver, one writer per durable artifact, and a deletion policy that removes the duplicated derivations, parsers, rate sources, and dead state."
 vantage:
@@ -34,7 +34,9 @@ decisions (overturnable by the owner) in the [Decision Ledger](#decision-ledger)
 
 **Needs your ruling:** None.
 
-**Reads with:** [`sqlite-usage-ledger.md`](sqlite-usage-ledger.md) (the live persistent
+**Reads with:** [`tokenbadger-architecture-plan.md`](tokenbadger-architecture-plan.md) (the
+execution plan sequencing architecture convergence),
+[`sqlite-usage-ledger.md`](sqlite-usage-ledger.md) (the live persistent
 SQLite ledger for incremental per-file tracking and coordinator rollups),
 [`web-experienced-user.md`](web-experienced-user.md) (stories S1–S14, five surfaces,
 principles PA–PF, and [§7](web-experienced-user.md#7-backend-architecture-data-derivations-and-flow) derivation catalog), [`price-model.md`](price-model.md) (rate
