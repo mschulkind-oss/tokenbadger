@@ -24,7 +24,7 @@ const (
 )
 
 // QuotaExportEnvelope is the top-level JSON v1 contract emitted by
-// `tokenbadger quota export --json` (Slice 5 of docs/design/native-quota-source.md).
+// `tokenbadger quota export --json` (see docs/reference/native-quota-source.md).
 type QuotaExportEnvelope struct {
 	SchemaVersion int               `json:"schema_version"`
 	GeneratedAt   string            `json:"generated_at"`
