@@ -16,7 +16,7 @@
 // tag=. The canonical scope parses through internal/uistate (one grammar
 // with the browser hash), so range=last-seen and an unknown tag= are
 // 400s, never silent all-data. Bad values fail closed with 400, never a
-// partial aggregate. Every section answers in the one envelope (design §6).
+// partial derive. Every section answers in the one envelope (design §6).
 //
 // Scan-backed sections (speed/context/ttft) share one snapshot cache
 // with the Explore X-Snapshot-At pattern (120 s TTL); providers/matrix
@@ -30,7 +30,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mschulkind-oss/tokenbadger/internal/aggregate"
 	"github.com/mschulkind-oss/tokenbadger/internal/derive"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/provider"
@@ -49,11 +48,11 @@ func errInvalidGrain(grain string) error {
 // through internal/uistate; tag= intersects the window exactly as it does
 // on Explore and the cost rollup, and an unknown tag is a 400. defaultAsOf
 // is the snapshot instant the scan-backed handlers read.
-func parsePerformanceWebQuery(r *http.Request, providerSection bool, tagsPath string, defaultAsOf time.Time) (aggregate.SpeedFilter, provider.EraFilter, map[string]string, uistate.Scope, error) {
+func parsePerformanceWebQuery(r *http.Request, providerSection bool, tagsPath string, defaultAsOf time.Time) (derive.Filter, provider.EraFilter, map[string]string, uistate.Scope, error) {
 	q := r.URL.Query()
 	scope, err := uistate.ParseQuery(q)
 	if err != nil {
-		return aggregate.SpeedFilter{}, "", nil, uistate.Scope{}, err
+		return derive.Filter{}, "", nil, uistate.Scope{}, err
 	}
 	grain := q.Get("grain")
 	if grain == "" {
@@ -69,38 +68,38 @@ func parsePerformanceWebQuery(r *http.Request, providerSection bool, tagsPath st
 	}
 	era, err := provider.ParseEraFilter(eraStr)
 	if err != nil {
-		return aggregate.SpeedFilter{}, "", nil, uistate.Scope{}, err
+		return derive.Filter{}, "", nil, uistate.Scope{}, err
 	}
 	switch grain {
 	case "sdk", "tokstats", "legacy_tokrate", "core", "or-upstream", "all":
 	default:
-		return aggregate.SpeedFilter{}, "", nil, uistate.Scope{}, errInvalidGrain(grain)
+		return derive.Filter{}, "", nil, uistate.Scope{}, errInvalidGrain(grain)
 	}
 	since, asOf, err := scopeWindow(scope, q, defaultAsOf)
 	if err != nil {
-		return aggregate.SpeedFilter{}, "", nil, uistate.Scope{}, err
+		return derive.Filter{}, "", nil, uistate.Scope{}, err
 	}
 	if eraStr != "all" && !providerSection {
 		var err error
-		since, asOf, err = aggregate.EraWindowForLocal(eraStr, since, asOf)
+		since, asOf, err = derive.EraWindowForLocal(eraStr, since, asOf)
 		if err != nil {
-			return aggregate.SpeedFilter{}, "", nil, uistate.Scope{}, err
+			return derive.Filter{}, "", nil, uistate.Scope{}, err
 		}
 	}
 	if len(scope.Tags) > 0 {
 		records, _, err := tags.Load(tagsPath)
 		if err != nil {
-			return aggregate.SpeedFilter{}, "", nil, uistate.Scope{}, fmt.Errorf("tag_store_unreadable")
+			return derive.Filter{}, "", nil, uistate.Scope{}, fmt.Errorf("tag_store_unreadable")
 		}
 		from, to, unknown := tags.Window(tags.Current(records), scope.Tags, since, asOf)
 		if len(unknown) > 0 {
-			return aggregate.SpeedFilter{}, "", nil, uistate.Scope{}, fmt.Errorf("unknown_tag")
+			return derive.Filter{}, "", nil, uistate.Scope{}, fmt.Errorf("unknown_tag")
 		}
 		since, asOf = from, to
 	}
-	f := aggregate.SpeedFilter{
+	f := derive.Filter{
 		Since: since, AsOf: asOf,
-		Model: q.Get("model"), Provider: q.Get("provider"), Repo: q.Get("repo"),
+		Models: splitCSV(q.Get("model")), Providers: splitCSV(q.Get("provider")), Projects: splitCSV(q.Get("repo")),
 		Grain: grain,
 	}
 	filters := map[string]string{"grain": grain, "era": eraStr}
@@ -126,8 +125,8 @@ func parsePerformanceWebQuery(r *http.Request, providerSection bool, tagsPath st
 // grain is already single, an all-grains request is not a grain, so the
 // most-populated one is named (PickGrain, PA-6). No rows answers "" rather
 // than inventing a grain.
-func perfEnvelopeGrain(requested string, coverage []aggregate.SpeedGrainCoverage) string {
-	if requested != "" && requested != aggregate.SpeedGrainAll {
+func perfEnvelopeGrain(requested string, coverage []derive.SpeedGrainCoverage) string {
+	if requested != "" && requested != derive.SpeedGrainAll {
 		return requested
 	}
 	cands := make([]derive.GrainPopulation, 0, len(coverage))
@@ -140,7 +139,7 @@ func perfEnvelopeGrain(requested string, coverage []aggregate.SpeedGrainCoverage
 
 // perfEnvelope wraps one performance section in the one envelope every
 // derivation route carries (design §6, plan §7.1).
-func perfEnvelope(r *http.Request, f aggregate.SpeedFilter, scope uistate.Scope, res local.Result, at time.Time, grain string, n int, data any, section string) serve.Envelope {
+func perfEnvelope(r *http.Request, f derive.Filter, scope uistate.Scope, res local.Result, at time.Time, grain string, n int, data any, section string) serve.Envelope {
 	return serve.Build(data, serve.Params{
 		Coverage: res.Coverage, Warnings: res.Warnings,
 		Matched: n, Limited: res.Limited || res.GapLimited,
@@ -153,7 +152,7 @@ func perfEnvelope(r *http.Request, f aggregate.SpeedFilter, scope uistate.Scope,
 
 // performanceCLI is the command that reproduces one section. Every flag it
 // names is defined by `performance` in the same build.
-func performanceCLI(f aggregate.SpeedFilter, tagScope []string, section string) string {
+func performanceCLI(f derive.Filter, tagScope []string, section string) string {
 	parts := []string{"tokenbadger", "performance", "--section", section, "--format", "json", "--grain", f.Grain}
 	if !f.Since.IsZero() {
 		parts = append(parts, "--since", f.Since.UTC().Format(time.RFC3339))
@@ -161,7 +160,7 @@ func performanceCLI(f aggregate.SpeedFilter, tagScope []string, section string) 
 	if !f.AsOf.IsZero() {
 		parts = append(parts, "--as-of", f.AsOf.UTC().Format(time.RFC3339))
 	}
-	for _, kv := range [][2]string{{"--model", f.Model}, {"--provider", f.Provider}, {"--repo", f.Repo}} {
+	for _, kv := range [][2]string{{"--model", strings.Join(f.Models, ",")}, {"--provider", strings.Join(f.Providers, ",")}, {"--repo", strings.Join(f.Projects, ",")}} {
 		if kv[1] != "" {
 			parts = append(parts, kv[0], kv[1])
 		}
@@ -189,7 +188,7 @@ func servePerformanceSpeed(cache *exploreSnapshotCache, tagsPath string) http.Ha
 			writePerformanceError(w, err)
 			return
 		}
-		p, err := aggregate.BuildSpeedProfile(res, f)
+		p, err := derive.BuildSpeedProfile(res, f)
 		if err != nil {
 			writePerformanceError(w, err)
 			return
@@ -213,7 +212,7 @@ func servePerformanceContext(cache *exploreSnapshotCache, tagsPath string) http.
 			writePerformanceError(w, err)
 			return
 		}
-		c, err := aggregate.BuildContextEffect(res, f)
+		c, err := derive.BuildContextEffect(res, f)
 		if err != nil {
 			writePerformanceError(w, err)
 			return
@@ -237,7 +236,7 @@ func servePerformanceTTFT(cache *exploreSnapshotCache, tagsPath string) http.Han
 			writePerformanceError(w, err)
 			return
 		}
-		t, err := aggregate.BuildTTFTDecomposition(res, f)
+		t, err := derive.BuildTTFTDecomposition(res, f)
 		if err != nil {
 			writePerformanceError(w, err)
 			return
@@ -252,7 +251,7 @@ func servePerformanceTTFT(cache *exploreSnapshotCache, tagsPath string) http.Han
 			n += cnt
 			cands = append(cands, derive.GrainPopulation{Grain: g.Grain, N: cnt})
 		}
-		if grain == "" || grain == aggregate.SpeedGrainAll {
+		if grain == "" || grain == derive.SpeedGrainAll {
 			grain, _ = derive.PickGrain(cands)
 		}
 		w.Header().Set("X-Snapshot-At", at.UTC().Format(time.RFC3339Nano))
@@ -272,12 +271,12 @@ func servePerformanceProviders(durableDir, tagsPath string) http.HandlerFunc {
 			return
 		}
 		gens := provider.ReadGenerationsLog(durableDir)
-		p := aggregate.BuildProvidersSection(gens, era, filters)
+		p := derive.BuildProvidersSection(gens, era, filters)
 		n := 0
 		if p.Switching != nil {
 			n = int(p.Switching.Sessions)
 		}
-		env := perfEnvelope(r, f, scope, local.Result{}, time.Now().UTC(), aggregate.SpeedGrainUpstream, n, p, "providers")
+		env := perfEnvelope(r, f, scope, local.Result{}, time.Now().UTC(), derive.SpeedGrainUpstream, n, p, "providers")
 		env.NUnit = "sessions"
 		_ = json.NewEncoder(w).Encode(env)
 	}
@@ -296,8 +295,8 @@ func servePerformanceMatrix(durableDir, tagsPath string) http.HandlerFunc {
 		}
 		timing := provider.ReadTimingLog(durableDir)
 		gens := provider.ReadGenerationsLog(durableDir)
-		m := aggregate.BuildMatrixSection(timing, gens, era, filters)
-		env := perfEnvelope(r, f, scope, local.Result{}, time.Now().UTC(), aggregate.SpeedGrainUpstream, len(m.Cells), m, "matrix")
+		m := derive.BuildMatrixSection(timing, gens, era, filters)
+		env := perfEnvelope(r, f, scope, local.Result{}, time.Now().UTC(), derive.SpeedGrainUpstream, len(m.Cells), m, "matrix")
 		env.NUnit = "cells"
 		_ = json.NewEncoder(w).Encode(env)
 	}

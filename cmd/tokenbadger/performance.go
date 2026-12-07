@@ -9,8 +9,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/mschulkind-oss/tokenbadger/internal/aggregate"
 	"github.com/mschulkind-oss/tokenbadger/internal/config"
+	"github.com/mschulkind-oss/tokenbadger/internal/derive"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/provider"
 	"github.com/mschulkind-oss/tokenbadger/internal/tags"
@@ -167,7 +167,7 @@ func runPerformance(args []string, out, diag io.Writer) int {
 	needProvider := *section == "all" || *section == "providers" || *section == "matrix"
 	if needLocal && explicitEra && providerEra != provider.EraAll {
 		var err error
-		start, asOf, err = aggregate.EraWindowForLocal(string(providerEra), start, asOf)
+		start, asOf, err = derive.EraWindowForLocal(string(providerEra), start, asOf)
 		if err != nil {
 			fmt.Fprintf(diag, "invalid --era %q: want era1|era2|all\n", *era)
 			printPerformanceHelp(diag)
@@ -193,12 +193,12 @@ func runPerformance(args []string, out, diag io.Writer) int {
 		})
 	}
 	durableDir, _ := resolveCLIDurableDir(*durableFlag)
-	up := aggregate.UpstreamInputs{Era: providerEra}
+	up := derive.UpstreamInputs{Era: providerEra}
 	if needProvider {
 		up.Generations = provider.ReadGenerationsLog(durableDir)
 		up.Timing = provider.ReadTimingLog(durableDir)
 	}
-	f := aggregate.SpeedFilter{Since: start, AsOf: asOf, Model: *model, Provider: *providerName, Repo: *repo, Grain: *grain}
+	f := derive.Filter{Since: start, AsOf: asOf, Models: splitCSV(*model), Providers: splitCSV(*providerName), Projects: splitCSV(*repo), Grain: *grain}
 	filters := map[string]string{"section": *section, "grain": *grain, "era": eraForFilters}
 	if !start.IsZero() {
 		filters["since"] = start.UTC().Format(time.RFC3339)
@@ -213,7 +213,7 @@ func runPerformance(args []string, out, diag io.Writer) int {
 	if *repo != "" {
 		filters["repo"] = *repo
 	}
-	r, err := aggregate.BuildPerformance(res, *section, f, filters, up)
+	r, err := derive.BuildPerformance(res, *section, f, filters, up)
 	if err != nil {
 		fmt.Fprintf(diag, "invalid filter: %v\n", err)
 		printPerformanceHelp(diag)
@@ -239,7 +239,7 @@ func perfNum(v *float64) string {
 	return fmt.Sprintf("%.3f", *v)
 }
 
-func renderPerformanceText(w io.Writer, r aggregate.PerformanceReport) {
+func renderPerformanceText(w io.Writer, r derive.PerformanceReport) {
 	fmt.Fprintf(w, "Performance section %s (schema v%d)\n", r.Section, r.SchemaVersion)
 	for k, v := range r.Filters {
 		fmt.Fprintf(w, "filter %s=%s\n", k, v)

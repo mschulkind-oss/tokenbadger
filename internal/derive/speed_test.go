@@ -1,4 +1,4 @@
-package aggregate
+package derive
 
 import (
 	"math"
@@ -6,10 +6,8 @@ import (
 	"time"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
+	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
 )
-
-func i64(n int64) *int64     { return &n }
-func f64(n float64) *float64 { return &n }
 
 func sdkRow(model, provider string, tm time.Time, prompt, output, cacheRead, completed, first int64) local.SDKObservation {
 	return local.SDKObservation{
@@ -41,7 +39,7 @@ func TestSpeedKnownSlopeRegression(t *testing.T) {
 		ms := int64(2000 + 0.4*float64(prompt) + 25*float64(output) + 0.05*cached + float64(i%3))
 		res.SDKObservations = append(res.SDKObservations, sdkRow("m", "p", tm.Add(time.Duration(i)*time.Minute), prompt, output, cacheRead, ms, 500))
 	}
-	e, err := BuildContextEffect(res, SpeedFilter{Grain: SpeedGrainSDK})
+	e, err := BuildContextEffect(res, Filter{Grain: SpeedGrainSDK})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +92,7 @@ func TestSpeedGatesAndGrainsNeverPooled(t *testing.T) {
 		Tokens:   local.Tokens{Output: local.Token{Value: i64(10)}},
 		TokStats: &local.TokStats{Schema: 1, FirstDeltaInvalid: true},
 	})
-	p, err := BuildSpeedProfile(res, SpeedFilter{Grain: SpeedGrainAll})
+	p, err := BuildSpeedProfile(res, Filter{Grain: SpeedGrainAll})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +113,7 @@ func TestSpeedGatesAndGrainsNeverPooled(t *testing.T) {
 		t.Fatalf("tokstats coverage: %+v", byGrain[SpeedGrainTokstats])
 	}
 	// SDK-only view yields separate series for each producer SDK grain, excluding tokstats.
-	p, err = BuildSpeedProfile(res, SpeedFilter{Grain: SpeedGrainSDK})
+	p, err = BuildSpeedProfile(res, Filter{Grain: SpeedGrainSDK})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +126,7 @@ func TestSpeedGatesAndGrainsNeverPooled(t *testing.T) {
 		}
 	}
 	// Regression below fit size: insufficient_n with nil coefficients, one cohort per SDK producer grain.
-	e, err := BuildContextEffect(res, SpeedFilter{Grain: SpeedGrainSDK})
+	e, err := BuildContextEffect(res, Filter{Grain: SpeedGrainSDK})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +134,7 @@ func TestSpeedGatesAndGrainsNeverPooled(t *testing.T) {
 		t.Fatalf("small-n regression: %+v", e.Cohorts)
 	}
 	// Tokstats cohort (6 rows, 4 regressors): coefficients without SEs.
-	e, err = BuildContextEffect(res, SpeedFilter{Grain: SpeedGrainTokstats})
+	e, err = BuildContextEffect(res, Filter{Grain: SpeedGrainTokstats})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +154,7 @@ func TestSpeedTTFTDecomposition(t *testing.T) {
 		// completion 2000, first 500, output 100 -> gen 15 ms/tok, share 0.25.
 		res.SDKObservations = append(res.SDKObservations, sdkRow("m", "p", tm, 1000, 100, 0, 2000, 500))
 	}
-	d, err := BuildTTFTDecomposition(res, SpeedFilter{Grain: SpeedGrainSDK})
+	d, err := BuildTTFTDecomposition(res, Filter{Grain: SpeedGrainSDK})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +169,7 @@ func TestSpeedTTFTDecomposition(t *testing.T) {
 		t.Fatalf("share: %+v", r.FirstContentShare)
 	}
 	// or-upstream is not available in P1, with the reason.
-	d, err = BuildTTFTDecomposition(res, SpeedFilter{Grain: SpeedGrainUpstream})
+	d, err = BuildTTFTDecomposition(res, Filter{Grain: SpeedGrainUpstream})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,10 +179,10 @@ func TestSpeedTTFTDecomposition(t *testing.T) {
 }
 
 func TestSpeedQuantileAndSpearman(t *testing.T) {
-	if v := speedQuantile([]float64{3, 1, 2}, 0.5); v == nil || *v != 2 {
+	if v := quantile([]float64{3, 1, 2}, 0.5); v == nil || *v != 2 {
 		t.Fatalf("quantile: %+v", v)
 	}
-	if v := speedQuantile(nil, 0.5); v != nil {
+	if v := quantile(nil, 0.5); v != nil {
 		t.Fatal("empty quantile not nil")
 	}
 	if v := spearman([]float64{1, 2, 3, 4}, []float64{10, 20, 30, 40}); v == nil || math.Abs(*v-1) > 1e-9 {
@@ -193,22 +191,22 @@ func TestSpeedQuantileAndSpearman(t *testing.T) {
 	if v := spearman([]float64{1, 1, 1}, []float64{1, 2, 3}); v != nil {
 		t.Fatal("zero-variance spearman not nil")
 	}
-	if got := speedModelFamily("deepseek/deepseek-v4.1-flash"); got != "deepseek-v4.1-flash" {
+	if got := pricing.ModelFamily("deepseek/deepseek-v4.1-flash"); got != "deepseek-v4.1-flash" {
 		t.Fatalf("family: %q", got)
 	}
-	if got := speedModelFamily("other-model"); got != "other-model" {
+	if got := pricing.ModelFamily("other-model"); got != "other-model" {
 		t.Fatalf("family passthrough: %q", got)
 	}
 }
 
 func TestSpeedInvalidFilter(t *testing.T) {
-	if _, err := BuildSpeedProfile(local.Result{}, SpeedFilter{Grain: "bogus"}); err == nil {
+	if _, err := BuildSpeedProfile(local.Result{}, Filter{Grain: "bogus"}); err == nil {
 		t.Fatal("bad grain accepted")
 	}
-	if _, err := BuildContextEffect(local.Result{}, SpeedFilter{Grain: "bogus"}); err == nil {
+	if _, err := BuildContextEffect(local.Result{}, Filter{Grain: "bogus"}); err == nil {
 		t.Fatal("bad grain accepted")
 	}
-	if _, err := BuildTTFTDecomposition(local.Result{}, SpeedFilter{Grain: "bogus"}); err == nil {
+	if _, err := BuildTTFTDecomposition(local.Result{}, Filter{Grain: "bogus"}); err == nil {
 		t.Fatal("bad grain accepted")
 	}
 }
@@ -248,7 +246,7 @@ func TestEraWindowForLocal(t *testing.T) {
 }
 
 func TestSpeedOrUpstreamNotAvailable(t *testing.T) {
-	p, err := BuildSpeedProfile(local.Result{}, SpeedFilter{Grain: SpeedGrainUpstream})
+	p, err := BuildSpeedProfile(local.Result{}, Filter{Grain: SpeedGrainUpstream})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,13 +265,13 @@ func TestTTFTFirstContentSharePlausibilityNote(t *testing.T) {
 		// First content 1900 of 2000 completion: share 0.95, implausible.
 		res.SDKObservations = append(res.SDKObservations, sdkRow("m", "p", tm, 1000, 100, 0, 2000, 1900))
 	}
-	d, err := BuildTTFTDecomposition(res, SpeedFilter{Grain: SpeedGrainSDK})
+	d, err := BuildTTFTDecomposition(res, Filter{Grain: SpeedGrainSDK})
 	if err != nil {
 		t.Fatal(err)
 	}
 	found := false
 	for _, c := range d.Caveats {
-		if len(c) > 0 && contains(c, "> 0.9") {
+		if len(c) > 0 && strContains(c, "> 0.9") {
 			found = true
 		}
 	}
@@ -299,7 +297,7 @@ func TestSDKSpeedNeverPoolsProducerGrains(t *testing.T) {
 		res.SDKObservations = append(res.SDKObservations, msg)
 	}
 
-	p, err := BuildSpeedProfile(res, SpeedFilter{Grain: SpeedGrainSDK})
+	p, err := BuildSpeedProfile(res, Filter{Grain: SpeedGrainSDK})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +315,7 @@ func TestSDKSpeedNeverPoolsProducerGrains(t *testing.T) {
 		t.Fatalf("sdk_assistant_message rate = %+v, want 50", byGrain[SpeedGrainSDKMessage].OutputPerS)
 	}
 
-	d, err := BuildTTFTDecomposition(res, SpeedFilter{Grain: SpeedGrainSDK})
+	d, err := BuildTTFTDecomposition(res, Filter{Grain: SpeedGrainSDK})
 	if err != nil {
 		t.Fatal(err)
 	}

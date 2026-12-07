@@ -1,10 +1,11 @@
-package aggregate
+package derive
 
 import (
 	"sort"
 	"strings"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
+	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
 	"github.com/mschulkind-oss/tokenbadger/internal/provider"
 )
 
@@ -44,12 +45,12 @@ type TTFTDecomposition struct {
 
 // BuildTTFTDecomposition computes analysis C over local.Result. Pure: no
 // network, no disk. Grains are never pooled.
-func BuildTTFTDecomposition(res local.Result, f SpeedFilter) (TTFTDecomposition, error) {
-	if err := f.validate(); err != nil {
+func BuildTTFTDecomposition(res local.Result, f Filter) (TTFTDecomposition, error) {
+	if err := f.ValidateSpeed(); err != nil {
 		return TTFTDecomposition{}, err
 	}
 	d := TTFTDecomposition{SchemaVersion: PerformanceSchemaVersion, Grains: []TTFTGrain{}, Caveats: []string{}}
-	if f.grain() == SpeedGrainUpstream {
+	if f.SpeedGrain() == SpeedGrainUpstream {
 		d.Grains = append(d.Grains, TTFTGrain{Grain: SpeedGrainUpstream, Status: "not_available_for_grain",
 			Reason: "or-upstream timing needs the P2 OpenRouter analytics fetch; no local rows exist at this boundary"})
 		d.Caveats = append(d.Caveats, "or-upstream TTFT is unavailable until P2 provider analytics land")
@@ -64,12 +65,12 @@ func BuildTTFTDecomposition(res local.Result, f SpeedFilter) (TTFTDecomposition,
 			}
 		}
 	}
-	for _, grain := range selectedGrains(f.grain()) {
+	for _, grain := range selectedGrains(f.SpeedGrain()) {
 		g := TTFTGrain{Grain: grain, Status: "ok", Rows: []TTFTRow{}}
 		cov := SpeedGrainCoverage{Grain: grain, Boundary: speedBoundary(grain)}
 		groups := map[string][]speedSample{}
 		for _, s := range collectGrain(res, grain) {
-			if !f.matches(s) {
+			if !f.matchesSpeedSample(s) {
 				continue
 			}
 			cov.NTotal++
@@ -80,7 +81,7 @@ func BuildTTFTDecomposition(res local.Result, f SpeedFilter) (TTFTDecomposition,
 			if s.completion != nil && *s.completion > 0 && s.firstContent != nil && *s.firstContent >= 0 {
 				cov.NTimed++
 			}
-			k := speedModelFamily(s.model) + "\x00" + s.provider
+			k := pricing.ModelFamily(s.model) + "\x00" + s.provider
 			groups[k] = append(groups[k], s)
 		}
 		g.Coverage = &cov
@@ -111,7 +112,7 @@ func BuildTTFTDecomposition(res local.Result, f SpeedFilter) (TTFTDecomposition,
 }
 
 func ttftRow(ss []speedSample, grain string) TTFTRow {
-	r := TTFTRow{ModelFamily: speedModelFamily(ss[0].model), RequestedProvider: ss[0].provider,
+	r := TTFTRow{ModelFamily: pricing.ModelFamily(ss[0].model), RequestedProvider: ss[0].provider,
 		Grain: grain, Boundary: speedBoundary(grain), N: len(ss)}
 	ttft, gen, share := []float64{}, []float64{}, []float64{}
 	for _, s := range ss {
@@ -134,13 +135,13 @@ func ttftRow(ss []speedSample, grain string) TTFTRow {
 			gen = append(gen, genMS / *s.output)
 		}
 	}
-	if r.NTimed < SpeedMedianMinN {
+	if r.NTimed < MinMedianN {
 		r.InsufficientN = true
 		return r
 	}
 	r.TTFTMS = speedPair(ttft)
 	r.GenMSPerOutputTok = speedPair(gen)
-	r.FirstContentShare = speedQuantile(share, 0.5)
+	r.FirstContentShare = quantile(share, 0.5)
 	return r
 }
 
@@ -255,8 +256,8 @@ func BuildMatrixSection(timing []provider.UpstreamTimingRow, gens []*provider.Up
 
 // BuildPerformance dispatches one section (or all) over local.Result.
 // Pure: no network, no disk.
-func BuildPerformance(res local.Result, section string, f SpeedFilter, filters map[string]string, up UpstreamInputs) (PerformanceReport, error) {
-	if err := f.validate(); err != nil {
+func BuildPerformance(res local.Result, section string, f Filter, filters map[string]string, up UpstreamInputs) (PerformanceReport, error) {
+	if err := f.ValidateSpeed(); err != nil {
 		return PerformanceReport{}, err
 	}
 	r := PerformanceReport{SchemaVersion: PerformanceSchemaVersion, Section: section, Filters: filters, Caveats: []string{

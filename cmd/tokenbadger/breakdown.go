@@ -7,8 +7,8 @@ import (
 	"io"
 	"time"
 
-	"github.com/mschulkind-oss/tokenbadger/internal/aggregate"
 	"github.com/mschulkind-oss/tokenbadger/internal/config"
+	"github.com/mschulkind-oss/tokenbadger/internal/derive"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/tags"
 )
@@ -81,8 +81,8 @@ func runBreakdown(args []string, out, diag io.Writer) int {
 		printBreakdownHelp(diag)
 		return 1
 	}
-	f := aggregate.Filter{
-		Repo: *repo, Model: *model, Provider: *provider, Agent: *agent,
+	f := derive.Filter{
+		Projects: splitCSV(*repo), Models: splitCSV(*model), Providers: splitCSV(*provider), Agent: *agent,
 		Role: *role, ModelType: *modelType,
 		Granularity: *granularity, GroupBy: *groupBy,
 		CardVersion: *cardVersion,
@@ -123,7 +123,7 @@ func runBreakdown(args []string, out, diag io.Writer) int {
 		Homes: hsForBreakdown(roots, *noDefaults), NoDefaults: true,
 		Since: start, CacheDir: *cache, Revalidate: *full,
 	})
-	b, err := aggregate.BuildBreakdown(res, f)
+	b, err := derive.BuildBreakdown(res, f)
 	if err != nil {
 		fmt.Fprintf(diag, "invalid filter: %v\n", err)
 		printBreakdownHelp(diag)
@@ -153,7 +153,7 @@ func fmtTokens(v *int64, unavailable int) string {
 	return fmt.Sprint(*v)
 }
 
-func renderBreakdownText(w io.Writer, b aggregate.Breakdown) {
+func renderBreakdownText(w io.Writer, b derive.Breakdown) {
 	fmt.Fprintf(w, "Breakdown by %s per %s (schema v%d)\n", b.GroupBy, b.Granularity, b.SchemaVersion)
 	if len(b.Buckets) == 0 {
 		fmt.Fprintln(w, "No matching evidence. Loosen --since/--as-of or drop --repo/--model/--provider/--agent filters.")

@@ -1,4 +1,4 @@
-package aggregate
+package derive
 
 // R3 task 2: per-model speed within one named grain. Fixtures are built here
 // so grain populations can be tuned per case; every expectation is a literal
@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mschulkind-oss/tokenbadger/internal/derive"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
 )
 
@@ -44,7 +43,7 @@ func TestModelSpeedGrainDefaultMostPopulated(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		res.Observations = append(res.Observations, modelSpeedTokStatsRow("deepseek-v4.1-flash", tm, 100, 1000))
 	}
-	payload := ModelSpeed(res, SpeedFilter{}, "")
+	payload := ModelSpeed(res, Filter{}, "")
 	if payload.Grain != SpeedGrainSDKStream {
 		t.Fatalf("grain = %q, want the most-populated sdk_stream_invocation", payload.Grain)
 	}
@@ -63,7 +62,7 @@ func TestModelSpeedGrainDefaultMostPopulated(t *testing.T) {
 	}
 }
 
-// TestModelSpeedGrainTie: equal populations resolve by derive.PickGrain and
+// TestModelSpeedGrainTie: equal populations resolve by PickGrain and
 // the payload names both tied grains; no row carries a second grain.
 func TestModelSpeedGrainTie(t *testing.T) {
 	tm := time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC)
@@ -74,11 +73,11 @@ func TestModelSpeedGrainTie(t *testing.T) {
 	for i := 0; i < 6; i++ {
 		res.Observations = append(res.Observations, modelSpeedTokStatsRow("m-tok", tm, 100, 1000))
 	}
-	populations := modelSpeedPopulations(res, SpeedFilter{})
-	want, _ := derive.PickGrain(populations)
-	payload := ModelSpeed(res, SpeedFilter{}, "")
+	populations := modelSpeedPopulations(res, Filter{})
+	want, _ := PickGrain(populations)
+	payload := ModelSpeed(res, Filter{}, "")
 	if payload.Grain != want {
-		t.Fatalf("grain = %q, want derive.PickGrain's %q", payload.Grain, want)
+		t.Fatalf("grain = %q, want PickGrain's %q", payload.Grain, want)
 	}
 	if len(payload.TiedGrains) != 2 {
 		t.Fatalf("tied_grains = %v, want both tied grains named", payload.TiedGrains)
@@ -90,15 +89,15 @@ func TestModelSpeedGrainTie(t *testing.T) {
 	}
 }
 
-// TestModelSpeedInsufficientN: below derive.MinMedianN the cells are null and
+// TestModelSpeedInsufficientN: below MinMedianN the cells are null and
 // flagged; at the threshold they are numbers.
 func TestModelSpeedInsufficientN(t *testing.T) {
 	tm := time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC)
 	res := local.Result{}
-	for i := 0; i < derive.MinMedianN-1; i++ {
+	for i := 0; i < MinMedianN-1; i++ {
 		res.SDKObservations = append(res.SDKObservations, modelSpeedSDKRow("below", tm, 100, 1000))
 	}
-	payload := ModelSpeed(res, SpeedFilter{}, SpeedGrainSDK)
+	payload := ModelSpeed(res, Filter{}, SpeedGrainSDK)
 	if len(payload.Rows) != 1 {
 		t.Fatalf("rows = %+v, want one", payload.Rows)
 	}
@@ -107,10 +106,10 @@ func TestModelSpeedInsufficientN(t *testing.T) {
 	}
 
 	res = local.Result{}
-	for i := 0; i < derive.MinMedianN; i++ {
+	for i := 0; i < MinMedianN; i++ {
 		res.SDKObservations = append(res.SDKObservations, modelSpeedSDKRow("at", tm, 100, 1000))
 	}
-	payload = ModelSpeed(res, SpeedFilter{}, SpeedGrainSDK)
+	payload = ModelSpeed(res, Filter{}, SpeedGrainSDK)
 	if payload.Rows[0].InsufficientN || payload.Rows[0].P50 == nil {
 		t.Fatalf("row at the threshold = %+v, want numbers", payload.Rows[0])
 	}
@@ -129,7 +128,7 @@ func TestModelSpeedLegacyUnsupported(t *testing.T) {
 				TurnStartedAt: &start, EndedAt: &end},
 		})
 	}
-	payload := ModelSpeed(res, SpeedFilter{}, SpeedGrainLegacy)
+	payload := ModelSpeed(res, Filter{}, SpeedGrainLegacy)
 	if payload.Status != "unsupported_legacy_completion_boundary" {
 		t.Fatalf("status = %q, want unsupported_legacy_completion_boundary", payload.Status)
 	}
@@ -149,19 +148,12 @@ func TestModelSpeedNeverPoolsGrains(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		res.Observations = append(res.Observations, modelSpeedTokStatsRow("same-family", tm, 100, 1000))
 	}
-	payload := ModelSpeed(res, SpeedFilter{Grain: SpeedGrainAll}, SpeedGrainAll)
+	payload := ModelSpeed(res, Filter{Grain: SpeedGrainAll}, SpeedGrainAll)
 	if payload.Grain != SpeedGrainSDKStream {
 		t.Fatalf("grain = %q, want the resolved sdk_stream_invocation", payload.Grain)
 	}
 	if payload.Rows[0].N != 5 {
 		t.Fatalf("n = %d, want 5 (never the 2 tokstats samples added in)", payload.Rows[0].N)
-	}
-}
-
-// TestSpeedMedianMinNAliasesDerive: the median gate has one definition.
-func TestSpeedMedianMinNAliasesDerive(t *testing.T) {
-	if SpeedMedianMinN != derive.MinMedianN {
-		t.Fatalf("SpeedMedianMinN = %d, derive.MinMedianN = %d: one spelling only", SpeedMedianMinN, derive.MinMedianN)
 	}
 }
 
@@ -175,7 +167,7 @@ func TestPerformanceGroupingUnchanged(t *testing.T) {
 		res.SDKObservations = append(res.SDKObservations, modelSpeedSDKRow("deepseek-floor", tm, 100, 1000))
 		res.SDKObservations = append(res.SDKObservations, modelSpeedSDKRow("deepseek-v4.1-flash", tm, 100, 1000))
 	}
-	profile, err := BuildSpeedProfile(res, SpeedFilter{Grain: SpeedGrainSDK})
+	profile, err := BuildSpeedProfile(res, Filter{Grain: SpeedGrainSDK})
 	if err != nil {
 		t.Fatal(err)
 	}

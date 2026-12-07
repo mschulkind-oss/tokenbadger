@@ -4,7 +4,8 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"github.com/mschulkind-oss/tokenbadger/internal/report"
+	"github.com/mschulkind-oss/tokenbadger/internal/derive"
+	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"io"
 	"os"
 )
@@ -46,7 +47,7 @@ func runCompare(args []string, out, diag io.Writer) int {
 		return 1
 	}
 	defer f.Close()
-	var in report.ComparisonInput
+	var in local.ComparisonInput
 	d := json.NewDecoder(io.LimitReader(f, 512<<20))
 	if d.Decode(&in) != nil {
 		fmt.Fprintln(diag, "invalid collect JSON")
@@ -62,13 +63,13 @@ func runCompare(args []string, out, diag io.Writer) int {
 		v := *parityCacheHit
 		parityPtr = &v
 	}
-	r, code, err := report.Compare(in, report.CompareOptions{Left: *left, Right: *right, Model: *model, Grain: *grain, Since: start, AsOf: end, PromptBin: *prompt, OutputBin: *output, CacheBin: *cache, Min: *min, AllowPartial: *partial, CardVersion: *cardVersion, ParityCacheHitRate: parityPtr})
+	r, code, err := derive.Compare(in, derive.CompareOptions{Left: *left, Right: *right, Model: *model, Grain: *grain, Since: start, AsOf: end, PromptBin: *prompt, OutputBin: *output, CacheBin: *cache, Min: *min, AllowPartial: *partial, CardVersion: *cardVersion, ParityCacheHitRate: parityPtr})
 	if err != nil {
 		fmt.Fprintln(diag, err)
 		return 1
 	}
 	if *format == "text" {
-		_, err = io.WriteString(out, report.RenderComparisonText(r))
+		_, err = io.WriteString(out, derive.RenderComparisonText(r))
 	} else {
 		err = json.NewEncoder(out).Encode(r)
 	}

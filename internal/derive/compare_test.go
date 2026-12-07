@@ -1,4 +1,4 @@
-package report
+package derive
 
 import (
 	"encoding/json"
@@ -10,10 +10,10 @@ import (
 
 func count(n int64) local.Token   { return local.Token{Value: &n, Fidelity: "sdk_normalized"} }
 func duration(n float64) *float64 { return &n }
-func compareFixture() (ComparisonInput, CompareOptions) {
+func compareFixture() (local.ComparisonInput, CompareOptions) {
 	at, _ := time.Parse(time.RFC3339, "2026-10-03T00:00:00Z")
 	base := local.SDKObservation{Grain: "sdk_stream_invocation", Role: "request_evidence", Disposition: "nonadditive_evidence", Pairing: "paired", Model: "deepseek-v4.1-flash", ReturnedModel: "unknown", Repo: "repo", Source: "pi-workflow-run-v2", Outcome: "success", Time: at, StartBoundary: "sdk_stream_invocation", CompletionBoundary: "sdk_stream_result", ReasoningSettings: "unknown", CompletedMS: duration(1000), FirstContentMS: duration(100), Tokens: local.Tokens{Input: count(100), Output: count(200), CacheRead: count(900), CacheWrite: count(0), Reasoning: count(100), Total: count(1200)}}
-	in := ComparisonInput{Schema: 3, SDK: []local.SDKObservation{}, Requests: []ComparisonRequest{}}
+	in := local.ComparisonInput{Schema: 3, SDK: []local.SDKObservation{}, Requests: []local.ComparisonRequest{}}
 	for _, route := range []string{"deepseek", "openrouter"} {
 		for i := 0; i < 5; i++ {
 			x := base
@@ -62,7 +62,7 @@ func TestCompareMatchedMechanicalMetrics(t *testing.T) {
 func TestCompareUnknownsOverlapAndBoundaries(t *testing.T) {
 	in, o := compareFixture()
 	in.SDK[0].SessionKey = "hashed-session"
-	in.Requests = append(in.Requests, ComparisonRequest{Observation: local.Observation{Provider: "deepseek", Model: "deepseek-v4.1-flash", Time: in.SDK[0].Time}, SessionKey: "hashed-session"})
+	in.Requests = append(in.Requests, local.ComparisonRequest{Observation: local.Observation{Provider: "deepseek", Model: "deepseek-v4.1-flash", Time: in.SDK[0].Time}, SessionKey: "hashed-session"})
 	in.SDK[1].Tokens.Output = local.Token{}
 	in.SDK[2].Tokens.CacheRead = local.Token{}
 	in.SDK[3].CompletedMS = nil
@@ -138,7 +138,7 @@ func TestCompareRawLegacyAndSDKNeverBlend(t *testing.T) {
 	in, o := compareFixture()
 	o.Grain = "all"
 	a, b := int64(1000), int64(3000)
-	in.Requests = []ComparisonRequest{{Observation: local.Observation{Provider: "deepseek", Model: o.Model, Time: in.SDK[0].Time, SourceKind: "pi_session", Tokens: in.SDK[0].Tokens, Performance: &local.Performance{RatesFrom: "usage", AnchoredBy: "turn_start", TurnStartedAt: &a, EndedAt: &b, TTFTMS: duration(80)}}}}
+	in.Requests = []local.ComparisonRequest{{Observation: local.Observation{Provider: "deepseek", Model: o.Model, Time: in.SDK[0].Time, SourceKind: "pi_session", Tokens: in.SDK[0].Tokens, Performance: &local.Performance{RatesFrom: "usage", AnchoredBy: "turn_start", TurnStartedAt: &a, EndedAt: &b, TTFTMS: duration(80)}}}}
 	r, _, e := Compare(in, o)
 	if e != nil || r.Left.Population != 6 || len(r.Cohorts) != 2 {
 		t.Fatal(r, e)
@@ -189,7 +189,7 @@ func TestRawComparisonRequestedSettingsProvenance(t *testing.T) {
 	known := &local.RequestedSettings{ThinkingLevel: &level, Provenance: "pi_parent_ancestry", Status: "known", Ancestry: "complete"}
 	conflict := *known
 	conflict.Status = "conflict"
-	in := ComparisonInput{Requests: []ComparisonRequest{
+	in := local.ComparisonInput{Requests: []local.ComparisonRequest{
 		{Observation: local.Observation{RequestedSettings: known}},
 		{Observation: local.Observation{RequestedSettings: &conflict}},
 		{Observation: local.Observation{}},

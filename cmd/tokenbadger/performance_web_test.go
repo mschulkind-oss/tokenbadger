@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mschulkind-oss/tokenbadger/internal/aggregate"
+	"github.com/mschulkind-oss/tokenbadger/internal/derive"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/provider"
 )
@@ -66,9 +66,9 @@ func TestPerformanceWebSpeedParityWithCore(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET %s status %d; expected 200 (body %s)", path, rec.Code, rec.Body.String())
 	}
-	var httpOut aggregate.SpeedProfile
+	var httpOut derive.SpeedProfile
 	decodeData(t, rec.Body.Bytes(), &httpOut)
-	coreOut, err := aggregate.BuildSpeedProfile(perfWebFixture(), aggregate.SpeedFilter{Grain: "sdk"})
+	coreOut, err := derive.BuildSpeedProfile(perfWebFixture(), derive.Filter{Grain: "sdk"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestPerformanceWebSpeedParityWithCore(t *testing.T) {
 	if string(hj) != string(cj) {
 		t.Fatalf("parity mismatch:\nhttp: %s\ncore: %s", hj, cj)
 	}
-	if httpOut.SchemaVersion != aggregate.PerformanceSchemaVersion || len(httpOut.Rows) == 0 {
+	if httpOut.SchemaVersion != derive.PerformanceSchemaVersion || len(httpOut.Rows) == 0 {
 		t.Fatalf("unexpected speed profile: %s", hj)
 	}
 	if rec.Header().Get("X-Snapshot-At") == "" {
@@ -93,9 +93,9 @@ func TestPerformanceWebContextParityWithCore(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET %s status %d; expected 200 (body %s)", path, rec.Code, rec.Body.String())
 	}
-	var httpOut aggregate.ContextEffect
+	var httpOut derive.ContextEffect
 	decodeData(t, rec.Body.Bytes(), &httpOut)
-	coreOut, err := aggregate.BuildContextEffect(perfWebFixture(), aggregate.SpeedFilter{Grain: "sdk"})
+	coreOut, err := derive.BuildContextEffect(perfWebFixture(), derive.Filter{Grain: "sdk"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,9 +120,9 @@ func TestPerformanceWebTTFTParityWithCore(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET %s status %d; expected 200 (body %s)", path, rec.Code, rec.Body.String())
 	}
-	var httpOut aggregate.TTFTDecomposition
+	var httpOut derive.TTFTDecomposition
 	decodeData(t, rec.Body.Bytes(), &httpOut)
-	coreOut, err := aggregate.BuildTTFTDecomposition(perfWebFixture(), aggregate.SpeedFilter{Grain: "sdk"})
+	coreOut, err := derive.BuildTTFTDecomposition(perfWebFixture(), derive.Filter{Grain: "sdk"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func TestPerformanceWebSpeedRepoFilter(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("repo=alpha status %d; expected 200 (%s)", rec.Code, rec.Body.String())
 	}
-	var hit aggregate.SpeedProfile
+	var hit derive.SpeedProfile
 	decodeData(t, rec.Body.Bytes(), &hit)
 	if len(hit.Rows) == 0 {
 		t.Fatalf("repo=alpha should keep fixture rows: %s", rec.Body.String())
@@ -157,7 +157,7 @@ func TestPerformanceWebSpeedRepoFilter(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("repo=no-such-repo status %d; expected 200 (%s)", rec.Code, rec.Body.String())
 	}
-	var miss aggregate.SpeedProfile
+	var miss derive.SpeedProfile
 	decodeData(t, rec.Body.Bytes(), &miss)
 	if len(miss.Rows) != 0 {
 		t.Fatalf("repo=no-such-repo should filter all rows: %s", rec.Body.String())
@@ -171,7 +171,7 @@ func TestPerformanceWebTTFTAndBadParams(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("ttft status %d; expected 200 (%s)", rec.Code, rec.Body.String())
 	}
-	var ttft aggregate.TTFTDecomposition
+	var ttft derive.TTFTDecomposition
 	decodeData(t, rec.Body.Bytes(), &ttft)
 	if rec.Header().Get("X-Snapshot-At") == "" {
 		t.Fatalf("ttft response missing X-Snapshot-At")
@@ -210,7 +210,7 @@ func TestPerformanceWebProvidersOnFixtureLogs(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("providers status %d; expected 200 (%s)", rec.Code, rec.Body.String())
 	}
-	var httpOut aggregate.ProvidersSection
+	var httpOut derive.ProvidersSection
 	decodeData(t, rec.Body.Bytes(), &httpOut)
 	if httpOut.Status != "ok" || httpOut.Switching == nil {
 		t.Fatalf("expected ok providers section: %s", rec.Body.String())
@@ -259,7 +259,7 @@ func TestPerformanceWebMatrixOnFixtureLogs(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("matrix status %d; expected 200 (%s)", rec.Code, rec.Body.String())
 	}
-	var httpOut aggregate.MatrixSection
+	var httpOut derive.MatrixSection
 	decodeData(t, rec.Body.Bytes(), &httpOut)
 	if httpOut.Status != "ok" || len(httpOut.Cells) == 0 {
 		t.Fatalf("expected ok matrix section with cells: %s", rec.Body.String())
@@ -299,7 +299,7 @@ func TestPerformanceWebMatrixCacheTokens(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("matrix status %d; expected 200 (%s)", rec.Code, rec.Body.String())
 	}
-	var httpOut aggregate.MatrixSection
+	var httpOut derive.MatrixSection
 	decodeData(t, rec.Body.Bytes(), &httpOut)
 	if httpOut.Status != "ok" || len(httpOut.Cells) != 1 {
 		t.Fatalf("expected one ok cell: %s", rec.Body.String())

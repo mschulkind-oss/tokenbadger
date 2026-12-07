@@ -16,7 +16,6 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/derive"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/provider"
-	"github.com/mschulkind-oss/tokenbadger/internal/report"
 	"github.com/mschulkind-oss/tokenbadger/internal/tags"
 )
 
@@ -201,7 +200,7 @@ func run(args []string, out, diag io.Writer, reader provider.Reader) int {
 		filter = ""
 	}
 	hs := sourceHomes(roots, *noDefaults, *repo)
-	cost := report.CostOptions{
+	cost := derive.CostOptions{
 		Enabled:     *showCost,
 		CardVersion: *cardVersion,
 		Filter: derive.Filter{
@@ -230,10 +229,10 @@ func run(args []string, out, diag io.Writer, reader provider.Reader) int {
 			cost.Filter.Since, cost.Filter.AsOf = from, to
 		}
 	}
-	r, code := report.BuildPriced(context.Background(), local.Options{PerformanceDirs: selectedPerformanceDirs(performanceDirs), PerformanceRepo: *performanceRepo, Repo: *repo, Homes: hs, NoDefaults: true, Since: start, AsOf: now, CacheDir: *cache, Revalidate: *full, Agent: filter}, *include, now, reader, cost)
+	r, code := derive.BuildPriced(context.Background(), local.Options{PerformanceDirs: selectedPerformanceDirs(performanceDirs), PerformanceRepo: *performanceRepo, Repo: *repo, Homes: hs, NoDefaults: true, Since: start, AsOf: now, CacheDir: *cache, Revalidate: *full, Agent: filter}, *include, now, reader, cost)
 	r.Scope.Defaults = includeDefaultHomes(roots, *noDefaults)
 	if *path == "" {
-		if err := report.Render(out, r, *format); err != nil {
+		if err := derive.RenderReport(out, r, *format); err != nil {
 			fmt.Fprintln(diag, "output failed")
 			return 1
 		}
@@ -247,7 +246,7 @@ func run(args []string, out, diag io.Writer, reader provider.Reader) int {
 	}
 	defer os.Remove(f.Name())
 	if err = f.Chmod(0600); err == nil {
-		err = report.Render(f, r, *format)
+		err = derive.RenderReport(f, r, *format)
 	}
 	if err == nil {
 		err = f.Sync()

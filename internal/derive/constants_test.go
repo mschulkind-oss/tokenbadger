@@ -75,9 +75,8 @@ func TestPickGrainEmpty(t *testing.T) {
 	}
 }
 
-// TestModelsConstants pins the two constants R3 adds and proves the median
-// gate has one spelling (aggregate.SpeedMedianMinN aliases MinMedianN; that
-// assertion lives in internal/aggregate, which may import this package).
+// TestModelsConstants pins the constants R3 adds and proves the median
+// gate has one spelling (MinMedianN).
 func TestModelsConstants(t *testing.T) {
 	if MinMedianN != 5 {
 		t.Fatalf("MinMedianN = %d, want the design's 5", MinMedianN)

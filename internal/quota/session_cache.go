@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
 )
 
 // CachedTurn represents one parsed assistant message token record.
@@ -875,27 +877,6 @@ func parseAnyTimestamp(v any) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// ClassifyModelType classifies a model identifier into a canonical model family.
-func ClassifyModelType(model string) string {
-	m := strings.ToLower(model)
-	switch {
-	case strings.Contains(m, "gpt-6") || strings.Contains(m, "astra") || strings.Contains(m, "sol") || strings.Contains(m, "luna") || strings.Contains(m, "codex"):
-		return "gpt-6"
-	case strings.Contains(m, "deepseek"):
-		return "deepseek"
-	case strings.Contains(m, "mimo") || strings.Contains(m, "muse") || strings.Contains(m, "meta"):
-		return "muse"
-	case strings.Contains(m, "claude") || strings.Contains(m, "sonnet") || strings.Contains(m, "haiku") || strings.Contains(m, "opus"):
-		return "claude"
-	case strings.Contains(m, "gemini"):
-		return "gemini"
-	case strings.Contains(m, "qwen"):
-		return "qwen"
-	default:
-		return "other"
-	}
-}
-
 // TimeIncrementModelStats holds model token and cost details within a time increment.
 type TimeIncrementModelStats struct {
 	Model    string  `json:"model"`
@@ -1042,7 +1023,7 @@ func (sc *SessionCache) TimeBreakdown(q TimeBreakdownFilter) *TimeBreakdownRespo
 			}
 			if turn.Model != "" {
 				modelsSet[turn.Model] = struct{}{}
-				mType := ClassifyModelType(turn.Model)
+				mType := pricing.ClassifyModelType(turn.Model)
 				modelTypesSet[mType] = struct{}{}
 			}
 			if turn.Provider != "" {
@@ -1062,7 +1043,7 @@ func (sc *SessionCache) TimeBreakdown(q TimeBreakdownFilter) *TimeBreakdownRespo
 			if q.Model != "" && !strings.Contains(turn.Model, q.Model) {
 				continue
 			}
-			if q.ModelType != "" && ClassifyModelType(turn.Model) != q.ModelType {
+			if q.ModelType != "" && pricing.ClassifyModelType(turn.Model) != q.ModelType {
 				continue
 			}
 			if q.Provider != "" && !strings.Contains(turn.Provider, q.Provider) {
@@ -1359,7 +1340,7 @@ func (sc *SessionCache) TimeIncrementDetail(period string, q TimeBreakdownFilter
 			if q.Model != "" && !strings.Contains(turn.Model, q.Model) {
 				continue
 			}
-			if q.ModelType != "" && ClassifyModelType(turn.Model) != q.ModelType {
+			if q.ModelType != "" && pricing.ClassifyModelType(turn.Model) != q.ModelType {
 				continue
 			}
 			if q.Provider != "" && !strings.Contains(turn.Provider, q.Provider) {

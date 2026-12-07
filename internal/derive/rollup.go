@@ -9,9 +9,9 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
 )
 
-// Filter is the resolved window and dimensions a priced rollup covers.
+// Filter is the resolved window and dimensions a derivation covers.
 // The URL grammar that produces it lives in internal/uistate; tag windows
-// are resolved before the rollup, so this package never reads a tag store.
+// are resolved before the derivation, so this package never reads a tag store.
 type Filter struct {
 	Since, AsOf                 time.Time
 	Projects, Models, Providers []string
@@ -20,6 +20,17 @@ type Filter struct {
 	// Every bucketed pass carries the same bounds, so a tagged prior cannot
 	// leak into an untagged median.
 	TagSince, TagUntil time.Time
+	// Breakdown / insights / speed / performance dimensions:
+	Agent         string
+	Role          string
+	ModelType     string
+	Tags          []string
+	CardVersion   string
+	Subscriptions []pricing.Subscription
+	Granularity   string // month|day|hour|minute
+	GroupBy       string // repo|model|provider|agent|role|model-type
+	ThenBy        string // optional second dimension, same values, must differ from GroupBy
+	Grain         string // sdk|sdk_stream_invocation|sdk_assistant_message|tokstats|legacy_tokrate|core|or-upstream|all|""
 }
 
 func (f Filter) matches(o local.Observation) bool {
@@ -42,6 +53,15 @@ func (f Filter) matches(o local.Observation) bool {
 		return false
 	}
 	if len(f.Providers) > 0 && !contains(f.Providers, o.Provider) {
+		return false
+	}
+	if f.Agent != "" && o.Agent != f.Agent {
+		return false
+	}
+	if f.Role != "" && groupKey(o, "role") != f.Role {
+		return false
+	}
+	if f.ModelType != "" && pricing.ClassifyModelType(o.Model) != f.ModelType {
 		return false
 	}
 	return true

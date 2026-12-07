@@ -7,7 +7,7 @@ import (
 	"io"
 	"time"
 
-	"github.com/mschulkind-oss/tokenbadger/internal/aggregate"
+	"github.com/mschulkind-oss/tokenbadger/internal/derive"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
 )
 
@@ -98,9 +98,9 @@ func runInsights(args []string, out, diag io.Writer) int {
 		Homes: sourceHomes(roots, *noDefaults, ""), NoDefaults: true,
 		Since: start, CacheDir: *cache, Revalidate: *full,
 	})
-	in, err := aggregate.BuildInsights(res, aggregate.Filter{
-		Since: start, AsOf: asOf, Repo: *repo, Model: *model,
-		Provider: *provider, Agent: *agent, Role: *role, ModelType: *modelType,
+	in, err := derive.BuildInsights(res, derive.Filter{
+		Since: start, AsOf: asOf, Projects: splitCSV(*repo), Models: splitCSV(*model),
+		Providers: splitCSV(*provider), Agent: *agent, Role: *role, ModelType: *modelType,
 		Granularity: *granularity, GroupBy: *groupBy,
 	})
 	if err != nil {
@@ -121,7 +121,7 @@ func runInsights(args []string, out, diag io.Writer) int {
 	return 0
 }
 
-func renderInsightsText(w io.Writer, in aggregate.Insights) {
+func renderInsightsText(w io.Writer, in derive.Insights) {
 	fmt.Fprintf(w, "Insights (schema v%d, primary drivers: %s)\n", in.SchemaVersion, in.GroupBy)
 	drivers := in.TopRepos
 	other := in.TopModels

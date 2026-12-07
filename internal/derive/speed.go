@@ -1,26 +1,24 @@
 // Architecture and invariants: docs/reference/performance-analytics.md
 //
 // Speed analytics core (P1): pure functions over local.Result plus a
-// SpeedFilter. No network, no disk. The CLI projects from here so parity
+// Filter. No network, no disk. The CLI projects from here so parity
 // holds by construction (design D3/P6). Grains (sdk / tokstats /
 // legacy_tokrate / core / or-upstream) are never pooled: every builder
 // computes per-grain views, and grain=all concatenates separate views.
 //
-// Small math helpers below (speedModelFamily, speedQuantile) duplicate
+// Small math helpers below (pricing.ModelFamily, quantile) duplicate
 // internal/report/compare.go (~30 lines, noted at each site) because those
 // helpers are unexported and exporting them would widen the schema
 // package's API for analytics use. Import direction (aggregate -> report)
 // is acyclic, but reuse is impossible without an export, so local copies
 // with a source comment are the cleaner seam.
-package aggregate
+package derive
 
 import (
 	"fmt"
 	"math"
-	"sort"
 	"time"
 
-	"github.com/mschulkind-oss/tokenbadger/internal/derive"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
 	"github.com/mschulkind-oss/tokenbadger/internal/provider"
@@ -47,27 +45,9 @@ const (
 // No other bin scheme is used in speed analysis.
 var SpeedContextBins = []string{"<10k", "10-50k", "50-100k", "100-200k", "200k+"}
 
-const (
-	// SpeedMedianMinN gates binned medians and per-cell profile rows. It is
-	// derive.MinMedianN: one definition, no second spelling of the gate.
-	SpeedMedianMinN = derive.MinMedianN
-	// SpeedRegressionMinN gates robust-SE reporting for OLS fits.
-	SpeedRegressionMinN = 30
-)
+const SpeedRegressionMinN = 30
 
-// SpeedFilter selects speed evidence. Empty Model/Provider/Repo means all;
-// Model matches the explicit model family (no substring matching);
-// Provider and Repo match exact stored labels.
-type SpeedFilter struct {
-	Since    time.Time
-	AsOf     time.Time
-	Model    string
-	Provider string
-	Repo     string
-	Grain    string
-}
-
-func (f SpeedFilter) validate() error {
+func (f Filter) ValidateSpeed() error {
 	switch f.Grain {
 	case SpeedGrainSDK, SpeedGrainSDKStream, SpeedGrainSDKMessage, SpeedGrainTokstats, SpeedGrainLegacy, SpeedGrainCore, SpeedGrainUpstream, SpeedGrainAll, "":
 	default:
@@ -79,73 +59,18 @@ func (f SpeedFilter) validate() error {
 	return nil
 }
 
-func (f SpeedFilter) grain() string {
+func (f Filter) SpeedGrain() string {
 	if f.Grain == "" {
 		return SpeedGrainAll
 	}
 	return f.Grain
 }
 
-// speedModelFamily is pricing.ModelFamily: one explicit alias table, never
-// substring matching, so this section and report.modelFamily cannot drift.
-func speedModelFamily(s string) string { return pricing.ModelFamily(s) }
-
-// speedQuantile mirrors report.quantile (internal/report/compare.go):
-// nearest rank sorted[ceil(q*n)-1]. The input is copied so caller order
-// is preserved.
-func speedQuantile(v []float64, q float64) *float64 {
-	if len(v) == 0 {
-		return nil
-	}
-	c := append([]float64(nil), v...)
-	sort.Float64s(c)
-	n := int(math.Ceil(q*float64(len(c)))) - 1
-	if n < 0 {
-		n = 0
-	}
-	if n >= len(c) {
-		n = len(c) - 1
-	}
-	x := c[n]
-	return &x
-}
-
-func speedNum(n *int64) *float64 {
-	if n == nil {
-		return nil
-	}
-	v := float64(*n)
-	return &v
-}
-
-// speedPrompt mirrors report.promptCounts (internal/report/compare.go) for
-// transcript/SDK token shapes: uncached input plus cache parts recovers
-// total prompt context; the SDK openai-completions convention (cache
-// excluded from input) is handled by the same sum.
-func speedPrompt(t local.Tokens) (*float64, *float64) {
-	var p float64
-	if t.Input.Value != nil && t.CacheRead.Value != nil && t.CacheWrite.Value != nil {
-		p = float64(*t.Input.Value) + float64(*t.CacheRead.Value) + float64(*t.CacheWrite.Value)
-	} else if t.Total.Value != nil && t.Output.Value != nil && *t.Total.Value >= *t.Output.Value {
-		p = float64(*t.Total.Value - *t.Output.Value)
-	} else {
-		return nil, nil
-	}
-	if t.CacheRead.Value == nil {
-		return &p, nil
-	}
-	if p <= 0 {
-		return &p, nil
-	}
-	c := float64(*t.CacheRead.Value) / p
-	return &p, &c
-}
-
 // EraWindowForLocal maps a non-all era to a local time window so --era
 // scopes the local sections (speed/context/ttft): era2 sets since=cutoff,
 // era1 sets as-of=cutoff, intersected with any explicit --since/--as-of.
 // The era value "all" (or empty) leaves the window unchanged. An invalid
-// era errors; an inverted window surfaces from SpeedFilter validation.
+// era errors; an inverted window surfaces from Filter validation.
 func EraWindowForLocal(era string, since, asOf time.Time) (time.Time, time.Time, error) {
 	switch era {
 	case "", string(provider.EraAll):
@@ -176,20 +101,36 @@ type speedSample struct {
 	invalid                          bool
 }
 
-func (f SpeedFilter) matches(s speedSample) bool {
+func (f Filter) matchesSpeedSample(s speedSample) bool {
 	if !f.Since.IsZero() && s.time.Before(f.Since) {
 		return false
 	}
 	if !f.AsOf.IsZero() && s.time.After(f.AsOf) {
 		return false
 	}
-	if f.Model != "" && speedModelFamily(s.model) != speedModelFamily(f.Model) {
+	if !f.TagSince.IsZero() && s.time.Before(f.TagSince) {
 		return false
 	}
-	if f.Provider != "" && s.provider != f.Provider {
+	if !f.TagUntil.IsZero() && s.time.After(f.TagUntil) {
 		return false
 	}
-	if f.Repo != "" && s.repo != f.Repo {
+	if len(f.Models) > 0 {
+		fam := pricing.ModelFamily(s.model)
+		matched := false
+		for _, m := range f.Models {
+			if fam == pricing.ModelFamily(m) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	if len(f.Providers) > 0 && !contains(f.Providers, s.provider) {
+		return false
+	}
+	if len(f.Projects) > 0 && !contains(f.Projects, s.repo) {
 		return false
 	}
 	return true
@@ -262,9 +203,9 @@ func sdkSpeedRows(res local.Result, producerGrain string) []speedSample {
 		if x.Grain != producerGrain {
 			continue
 		}
-		p, c := speedPrompt(x.Tokens)
+		p, c := promptCounts(x.Tokens)
 		s := speedSample{model: x.Model, provider: x.Provider, repo: x.Repo, time: x.Time,
-			prompt: p, output: speedNum(x.Tokens.Output.Value), cache: c, reasoning: speedNum(x.Tokens.Reasoning.Value)}
+			prompt: p, output: numPtr(x.Tokens.Output.Value), cache: c, reasoning: numPtr(x.Tokens.Reasoning.Value)}
 		if x.Disposition == "excluded_conflict" || x.Pairing == "conflict" {
 			s.invalid = true
 			out = append(out, s)
@@ -289,9 +230,9 @@ func tokstatsSpeedRows(res local.Result) []speedSample {
 		if x.TokStats == nil {
 			continue
 		}
-		p, c := speedPrompt(x.Tokens)
+		p, c := promptCounts(x.Tokens)
 		s := speedSample{model: x.Model, provider: x.Provider, repo: x.Repo, time: x.Time,
-			prompt: p, output: speedNum(x.Tokens.Output.Value), cache: c, reasoning: speedNum(x.Tokens.Reasoning.Value)}
+			prompt: p, output: numPtr(x.Tokens.Output.Value), cache: c, reasoning: numPtr(x.Tokens.Reasoning.Value)}
 		t := x.TokStats
 		if t.FirstDeltaInvalid {
 			s.invalid = true
@@ -320,9 +261,9 @@ func legacySpeedRows(res local.Result) []speedSample {
 		if x.Performance == nil {
 			continue
 		}
-		p, c := speedPrompt(x.Tokens)
+		p, c := promptCounts(x.Tokens)
 		s := speedSample{model: x.Model, provider: x.Provider, repo: x.Repo, time: x.Time,
-			prompt: p, output: speedNum(x.Tokens.Output.Value), cache: c, reasoning: speedNum(x.Tokens.Reasoning.Value)}
+			prompt: p, output: numPtr(x.Tokens.Output.Value), cache: c, reasoning: numPtr(x.Tokens.Reasoning.Value)}
 		t := x.Performance
 		if t.RatesFrom != "usage" || t.AnchoredBy != "turn_start" || t.TurnStartedAt == nil || t.EndedAt == nil || *t.EndedAt <= *t.TurnStartedAt {
 			out = append(out, s)
@@ -424,7 +365,7 @@ type QuantilePair struct {
 }
 
 func speedPair(v []float64) QuantilePair {
-	return QuantilePair{P50: speedQuantile(v, 0.5), P90: speedQuantile(v, 0.9)}
+	return QuantilePair{P50: quantile(v, 0.5), P90: quantile(v, 0.9)}
 }
 
 // outputRate returns output tokens per second at a client completion

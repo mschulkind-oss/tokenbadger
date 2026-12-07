@@ -1,4 +1,4 @@
-package report
+package derive
 
 import (
 	"encoding/json"
@@ -8,31 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mschulkind-oss/tokenbadger/internal/derive"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
 )
 
-// ComparisonInput is the complete schema-3 collect projection, never a transcript.
-type ComparisonRequest struct {
-	local.Observation
-	SessionKey string `json:"session_key"`
-}
-type ComparisonInput struct {
-	local.CoreEvidence
-	CollectedAt time.Time              `json:"collected_at"`
-	Collection  local.Collection       `json:"collection"`
-	Schema      int                    `json:"schema"`
-	Limited     bool                   `json:"limited"`
-	SDKLimited  bool                   `json:"sdk_limited"`
-	Since       time.Time              `json:"since"`
-	AsOf        time.Time              `json:"as_of"`
-	Requests    []ComparisonRequest    `json:"requests"`
-	SDK         []local.SDKObservation `json:"sdk_observations"`
-	Evidence    local.EvidenceCoverage `json:"evidence_coverage"`
-	Coverage    []local.Coverage       `json:"coverage"`
-	Warnings    []local.Warning        `json:"warnings"`
-}
 type CompareOptions struct {
 	Left               string    `json:"left_provider"`
 	Right              string    `json:"right_provider"`
@@ -48,12 +27,14 @@ type CompareOptions struct {
 	CardVersion        string    `json:"card_version,omitempty"`
 	ParityCacheHitRate *float64  `json:"parity_cache_hit_rate,omitempty"`
 }
+
 type Metric struct {
 	Eligible int      `json:"eligible"`
 	Excluded int      `json:"excluded"`
 	P50      *float64 `json:"p50"`
 	P90      *float64 `json:"p90"`
 }
+
 type RouteStats struct {
 	Population       int            `json:"population"`
 	Exclusions       map[string]int `json:"exclusions"`
@@ -67,6 +48,7 @@ type RouteStats struct {
 	CacheShare       Metric         `json:"cache_share"`
 	WeightedRate     *float64       `json:"weighted_output_tokens_per_completion_second"`
 }
+
 type Cohort struct {
 	Boundary        string     `json:"boundary"`
 	Repo            string     `json:"repo"`
@@ -85,11 +67,13 @@ type Cohort struct {
 	Left            RouteStats `json:"left"`
 	Right           RouteStats `json:"right"`
 }
+
 type BoundarySummary struct {
 	Boundary string     `json:"boundary"`
 	Left     RouteStats `json:"left"`
 	Right    RouteStats `json:"right"`
 }
+
 type Comparison struct {
 	Readiness       Readiness              `json:"comparison_readiness"`
 	InputSchema     int                    `json:"input_schema"`
@@ -126,7 +110,7 @@ type Comparison struct {
 // no configured capacity. It is a window total: the same disjoint
 // actual(metered)+shadow(subscription) rule every other dollar uses, never
 // a per-cohort price.
-func compareCost(in ComparisonInput, o CompareOptions) (*pricing.Cost, string, string) {
+func compareCost(in local.ComparisonInput, o CompareOptions) (*pricing.Cost, string, string) {
 	card, err := pricing.ResolveCard(o.CardVersion)
 	if err != nil {
 		return nil, "", ""
@@ -136,13 +120,13 @@ func compareCost(in ComparisonInput, o CompareOptions) (*pricing.Cost, string, s
 		if !o.Since.IsZero() && req.Time.Before(o.Since) || !o.AsOf.IsZero() && req.Time.After(o.AsOf) {
 			continue
 		}
-		mixes = append(mixes, derive.MixOf(req.Observation))
+		mixes = append(mixes, MixOf(req.Observation))
 	}
 	totals := pricing.Rollup(mixes, &card, nil)
 	return &totals.Cost, card.Version, pricing.SubscriptionModelVersion
 }
 
-func compareCounterfactualAndSchedule(in ComparisonInput, o CompareOptions) (*pricing.CounterfactualSuite, []pricing.PeakScheduleExposure) {
+func compareCounterfactualAndSchedule(in local.ComparisonInput, o CompareOptions) (*pricing.CounterfactualSuite, []pricing.PeakScheduleExposure) {
 	obs := make([]local.Observation, 0, len(in.Requests))
 	for _, req := range in.Requests {
 		if !o.Since.IsZero() && req.Time.Before(o.Since) || !o.AsOf.IsZero() && req.Time.After(o.AsOf) {
@@ -154,14 +138,10 @@ func compareCounterfactualAndSchedule(in ComparisonInput, o CompareOptions) (*pr
 	if c, err := pricing.ResolveCard(o.CardVersion); err == nil {
 		cardPtr = &c
 	}
-	cf := derive.CounterfactualsFromObservations(obs, cardPtr, nil, o.ParityCacheHitRate)
-	pk := derive.PeakScheduleExposuresFromObservations(obs)
+	cf := CounterfactualsFromObservations(obs, cardPtr, nil, o.ParityCacheHitRate)
+	pk := PeakScheduleExposuresFromObservations(obs)
 	return &cf, pk
 }
-
-// modelFamily is pricing.ModelFamily: one explicit alias table for every
-// surface, so `compare`, `performance` and the Models ledger agree (PA-11).
-func modelFamily(s string) string { return pricing.ModelFamily(s) }
 
 type sample struct {
 	provider, repo, model, returned, source, grain, boundary, settings, outcome string
@@ -171,36 +151,7 @@ type sample struct {
 	reason                                                                      string
 }
 
-func number(t local.Token) *float64 {
-	if t.Value == nil {
-		return nil
-	}
-	v := float64(*t.Value)
-	return &v
-}
-func promptCounts(t local.Tokens) (*float64, *float64) {
-	// SDK openai-completions excludes BOTH cache read and write from input.
-	var p float64
-	if t.Input.Value != nil && t.CacheRead.Value != nil && t.CacheWrite.Value != nil {
-		p = float64(*t.Input.Value) + float64(*t.CacheRead.Value) + float64(*t.CacheWrite.Value)
-	} else if t.Total.Value != nil && t.Output.Value != nil && *t.Total.Value >= *t.Output.Value {
-		// Verified SDK normalized total includes uncached input, output, cache read
-		// and write (reasoning is a subset of output). This recovers total context,
-		// not the unknown individual zero counters.
-		p = float64(*t.Total.Value - *t.Output.Value)
-	} else {
-		return nil, nil
-	}
-	if t.CacheRead.Value == nil {
-		return &p, nil
-	}
-	if p <= 0 {
-		return &p, nil
-	}
-	c := float64(*t.CacheRead.Value) / p
-	return &p, &c
-}
-func samples(in ComparisonInput) []sample {
+func samples(in local.ComparisonInput) []sample {
 	out := []sample{}
 	sessions := map[string]bool{}
 	for _, x := range in.SDK {
@@ -208,7 +159,7 @@ func samples(in ComparisonInput) []sample {
 			sessions[x.SessionKey] = true
 		}
 		p, c := promptCounts(x.Tokens)
-		s := sample{provider: x.Provider, repo: x.Repo, model: x.Model, returned: x.ReturnedModel, source: x.Source, grain: x.Grain, boundary: x.StartBoundary + "->" + x.CompletionBoundary, settings: x.ReasoningSettings, outcome: x.Outcome, time: x.Time, prompt: p, cache: c, output: number(x.Tokens.Output), completed: x.CompletedMS, content: x.FirstContentMS, reasoning: x.FirstReasoningMS, visible: x.FirstVisibleMS}
+		s := sample{provider: x.Provider, repo: x.Repo, model: x.Model, returned: x.ReturnedModel, source: x.Source, grain: x.Grain, boundary: x.StartBoundary + "->" + x.CompletionBoundary, settings: x.ReasoningSettings, outcome: x.Outcome, time: x.Time, prompt: p, cache: c, output: numPtr(x.Tokens.Output.Value), completed: x.CompletedMS, content: x.FirstContentMS, reasoning: x.FirstReasoningMS, visible: x.FirstVisibleMS}
 		if x.Disposition == "excluded_conflict" {
 			s.reason = "identity_conflict"
 		} else if x.Pairing == "open" {
@@ -223,7 +174,7 @@ func samples(in ComparisonInput) []sample {
 	}
 	for _, x := range in.Requests {
 		p, c := promptCounts(x.Tokens)
-		s := sample{provider: x.Provider, repo: x.Repo, model: x.Model, returned: "unknown", source: x.SourceKind, grain: "legacy_tokrate", settings: x.RequestedSettings.CohortKey(), outcome: "unknown", time: x.Time, prompt: p, cache: c, output: number(x.Tokens.Output)}
+		s := sample{provider: x.Provider, repo: x.Repo, model: x.Model, returned: "unknown", source: x.SourceKind, grain: "legacy_tokrate", settings: x.RequestedSettings.CohortKey(), outcome: "unknown", time: x.Time, prompt: p, cache: c, output: numPtr(x.Tokens.Output.Value)}
 		if sessions[x.SessionKey] && x.SessionKey != "" {
 			s.reason = "raw_session_sdk_overlap_unresolved"
 		} else if x.Disposition == "ambiguous_identity" {
@@ -249,21 +200,11 @@ func samples(in ComparisonInput) []sample {
 	out = append(out, coreSamples(in.CoreEvidence)...)
 	return out
 }
-func quantile(v []float64, q float64) *float64 {
-	if len(v) == 0 {
-		return nil
-	}
-	sort.Float64s(v)
-	n := int(math.Ceil(q*float64(len(v)))) - 1
-	if n < 0 {
-		n = 0
-	}
-	x := v[n]
-	return &x
-}
+
 func metric(v []float64, n int) Metric {
 	return Metric{Eligible: len(v), Excluded: n - len(v), P50: quantile(v, .5), P90: quantile(v, .9)}
 }
+
 func stats(ss []sample) RouteStats {
 	r := RouteStats{Population: len(ss), Exclusions: map[string]int{}}
 	completion, rate, content, reasoning, visible, prompt, output, cache := []float64{}, []float64{}, []float64{}, []float64{}, []float64{}, []float64{}, []float64{}, []float64{}
@@ -316,6 +257,7 @@ func stats(ss []sample) RouteStats {
 	}
 	return r
 }
+
 func bin(v *float64, width float64) string {
 	if v == nil {
 		return "unknown"
@@ -323,7 +265,8 @@ func bin(v *float64, width float64) string {
 	lo := math.Floor(*v/width) * width
 	return fmt.Sprintf("[%g,%g)", lo, lo+width)
 }
-func Compare(in ComparisonInput, o CompareOptions) (Comparison, int, error) {
+
+func Compare(in local.ComparisonInput, o CompareOptions) (Comparison, int, error) {
 	if in.Schema != 3 {
 		return Comparison{}, 1, fmt.Errorf("input must be schema-3 collect JSON")
 	}
@@ -343,7 +286,7 @@ func Compare(in ComparisonInput, o CompareOptions) (Comparison, int, error) {
 	groups := map[string][]sample{}
 	templates := map[string]Cohort{}
 	for _, s := range samples(in) {
-		if s.provider != o.Left && s.provider != o.Right || modelFamily(s.model) != o.Model || !o.Since.IsZero() && s.time.Before(o.Since) || !o.AsOf.IsZero() && s.time.After(o.AsOf) {
+		if s.provider != o.Left && s.provider != o.Right || pricing.ModelFamily(s.model) != o.Model || !o.Since.IsZero() && s.time.Before(o.Since) || !o.AsOf.IsZero() && s.time.After(o.AsOf) {
 			continue
 		}
 		// Retain overlap/exclusion populations even when their grain isn't selected.
@@ -361,7 +304,7 @@ func Compare(in ComparisonInput, o CompareOptions) (Comparison, int, error) {
 		if s.reason != "" {
 			continue
 		}
-		c := Cohort{Boundary: s.grain + ":" + s.boundary, Repo: s.repo, RequestedModel: modelFamily(s.model), ReturnedModel: modelFamily(s.returned), PromptBin: bin(s.prompt, float64(o.PromptBin)), OutputBin: bin(s.output, float64(o.OutputBin)), CacheBin: bin(s.cache, o.CacheBin), Settings: s.settings, Source: s.source, Day: s.time.UTC().Format("2006-01-02"), Outcome: s.outcome}
+		c := Cohort{Boundary: s.grain + ":" + s.boundary, Repo: s.repo, RequestedModel: pricing.ModelFamily(s.model), ReturnedModel: pricing.ModelFamily(s.returned), PromptBin: bin(s.prompt, float64(o.PromptBin)), OutputBin: bin(s.output, float64(o.OutputBin)), CacheBin: bin(s.cache, o.CacheBin), Settings: s.settings, Source: s.source, Day: s.time.UTC().Format("2006-01-02"), Outcome: s.outcome}
 		b, _ := json.Marshal(c)
 		k := string(b)
 		groups[k] = append(groups[k], s)
@@ -462,9 +405,11 @@ func Compare(in ComparisonInput, o CompareOptions) (Comparison, int, error) {
 	}
 	return r, code, nil
 }
+
 func memberGrain(s string) bool {
 	return s == "sdk_stream_invocation" || s == "sdk_assistant_message" || s == "legacy_tokrate" || s == "transport_generation_attempt" || s == "all"
 }
+
 func RenderComparisonText(r Comparison) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Route comparison\n\nStatus: %s. No causal speed winner.\n\nRoutes: %s n=%d, %s n=%d; matched eligible %d / %d.\n\nWindow: %s — %s; grain %s; model %s. Bins prompt=%d output=%d cache=%g; minimum per route=%d.\n\nOverall boundary: %s. Quantiles: %s.\n", r.Status, r.Options.Left, r.Left.Population, r.Options.Right, r.Right.Population, r.MatchedLeft, r.MatchedRight, r.Options.Since.Format(time.RFC3339), r.Options.AsOf.Format(time.RFC3339), r.Options.Grain, r.Options.Model, r.Options.PromptBin, r.Options.OutputBin, r.Options.CacheBin, r.Options.Min, r.OverallBoundary, r.Quantile)

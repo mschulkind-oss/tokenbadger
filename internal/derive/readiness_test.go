@@ -1,4 +1,4 @@
-package report
+package derive
 
 import (
 	"encoding/json"
@@ -8,7 +8,7 @@ import (
 )
 
 func TestReadinessNoRoutesProminent(t *testing.T) {
-	r, code, err := Compare(ComparisonInput{Schema: 3}, CompareOptions{Left: "deepseek", Right: "openrouter", Model: "deepseek-v4.1-flash", Grain: "all", Min: 5, PromptBin: 100000, OutputBin: 1000, CacheBin: .1})
+	r, code, err := Compare(local.ComparisonInput{Schema: 3}, CompareOptions{Left: "deepseek", Right: "openrouter", Model: "deepseek-v4.1-flash", Grain: "all", Min: 5, PromptBin: 100000, OutputBin: 1000, CacheBin: .1})
 	if err != nil || code != 2 {
 		t.Fatalf("%v %d", err, code)
 	}
@@ -107,7 +107,7 @@ func TestCaptureReadinessPreCapCounts(t *testing.T) {
 func TestReadinessLegacyMetadataAndPartialRecording(t *testing.T) {
 	in, o := compareFixture()
 	in.Warnings = []local.Warning{{Code: "workflow_recording_unobserved", Count: 1}}
-	in.Requests = []ComparisonRequest{{Observation: local.Observation{Provider: "deepseek", Model: "deepseek-flash", Time: in.SDK[0].Time}}}
+	in.Requests = []local.ComparisonRequest{{Observation: local.Observation{Provider: "deepseek", Model: "deepseek-flash", Time: in.SDK[0].Time}}}
 	o.Grain = "all"
 	r, _, err := Compare(in, o)
 	if err != nil {

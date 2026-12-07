@@ -1,39 +1,33 @@
-package aggregate
+package derive
 
 import (
 	"sort"
 
-	"github.com/mschulkind-oss/tokenbadger/internal/derive"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
+	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
 )
-
-// ModelSpeedPayload and ModelSpeedRow are derive's Models-ledger speed types:
-// derive.Models carries them and derive cannot import aggregate, so the
-// payload's home is derive and this package fills it (PA-1).
-type ModelSpeedPayload = derive.ModelSpeedPayload
-type ModelSpeedRow = derive.ModelSpeedRow
 
 // ModelSpeed is catalog entry 5 for the Models ledger: completion tok/s
 // p50/p90 per model family within ONE named grain. grain=="" resolves by
-// derive.PickGrain over the grain populations (PD: one grain, all rows).
+// PickGrain over the grain populations (PD: one grain, all rows).
 //
 // No pooling: exactly one grain's samples are collected, so no row can carry
 // a second grain's evidence and grain=all never concatenates.
-func ModelSpeed(res local.Result, f SpeedFilter, grain string) ModelSpeedPayload {
+func ModelSpeed(res local.Result, f Filter, grain string) ModelSpeedPayload {
 	populations := modelSpeedPopulations(res, f)
-	resolved, n := derive.PickGrain(populations)
+	resolved, n := PickGrain(populations)
 	tied := tiedGrains(populations, n)
 
 	if grain == "" || grain == SpeedGrainAll {
 		grain = resolved
 	} else if grain == SpeedGrainSDK {
-		var sdkPops []derive.GrainPopulation
+		var sdkPops []GrainPopulation
 		for _, p := range populations {
 			if p.Grain == SpeedGrainSDKStream || p.Grain == SpeedGrainSDKMessage {
 				sdkPops = append(sdkPops, p)
 			}
 		}
-		if g, _ := derive.PickGrain(sdkPops); g != "" {
+		if g, _ := PickGrain(sdkPops); g != "" {
 			grain = g
 		} else {
 			grain = SpeedGrainSDKStream
@@ -65,13 +59,13 @@ func ModelSpeed(res local.Result, f SpeedFilter, grain string) ModelSpeedPayload
 
 	groups := map[string][]speedSample{}
 	for _, s := range collectGrain(res, grain) {
-		if !f.matches(s) || s.invalid {
+		if !f.matchesSpeedSample(s) || s.invalid {
 			continue
 		}
 		if s.completion == nil || *s.completion <= 0 {
 			continue
 		}
-		fam := speedModelFamily(s.model)
+		fam := pricing.ModelFamily(s.model)
 		groups[fam] = append(groups[fam], s)
 	}
 	families := make([]string, 0, len(groups))
@@ -86,27 +80,27 @@ func ModelSpeed(res local.Result, f SpeedFilter, grain string) ModelSpeedPayload
 }
 
 // modelSpeedPopulations counts each local grain's timed rows for the window,
-// which is what derive.PickGrain ranks.
-func modelSpeedPopulations(res local.Result, f SpeedFilter) []derive.GrainPopulation {
-	out := []derive.GrainPopulation{}
+// which is what PickGrain ranks.
+func modelSpeedPopulations(res local.Result, f Filter) []GrainPopulation {
+	out := []GrainPopulation{}
 	for _, grain := range selectedGrains(SpeedGrainAll) {
 		timed := 0
 		for _, s := range collectGrain(res, grain) {
-			if !f.matches(s) || s.invalid {
+			if !f.matchesSpeedSample(s) || s.invalid {
 				continue
 			}
 			if s.completion != nil && *s.completion > 0 {
 				timed++
 			}
 		}
-		out = append(out, derive.GrainPopulation{Grain: grain, N: timed})
+		out = append(out, GrainPopulation{Grain: grain, N: timed})
 	}
 	return out
 }
 
 // tiedGrains names every grain sharing the chosen population, so the
 // tie-break that decided the surface is visible rather than implied.
-func tiedGrains(populations []derive.GrainPopulation, n int) []string {
+func tiedGrains(populations []GrainPopulation, n int) []string {
 	if n == 0 {
 		return nil
 	}
@@ -120,7 +114,7 @@ func tiedGrains(populations []derive.GrainPopulation, n int) []string {
 }
 
 // modelSpeedRow is one family's completion tok/s cells at the grain's own
-// boundary. Below derive.MinMedianN the quantiles are null and the row is
+// boundary. Below MinMedianN the quantiles are null and the row is
 // flagged, never ranked and never printed as a number.
 func modelSpeedRow(family, grain string, ss []speedSample) ModelSpeedRow {
 	row := ModelSpeedRow{Family: family, Grain: grain, Boundary: speedBoundary(grain),
@@ -135,13 +129,13 @@ func modelSpeedRow(family, grain string, ss []speedSample) ModelSpeedRow {
 		}
 	}
 	row.N = len(rate)
-	if row.N < derive.MinMedianN {
+	if row.N < MinMedianN {
 		row.InsufficientN = true
 		return row
 	}
 	pair := speedPair(rate)
 	row.P50, row.P90 = pair.P50, pair.P90
-	if len(first) >= derive.MinMedianN {
+	if len(first) >= MinMedianN {
 		fc := speedPair(first)
 		row.FirstContentP50, row.FirstContentP90 = fc.P50, fc.P90
 	}

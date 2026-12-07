@@ -1,5 +1,4 @@
-// Package report combines local observations and optional fresh account snapshots.
-package report
+package derive
 
 import (
 	"context"
@@ -11,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mschulkind-oss/tokenbadger/internal/derive"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
 	"github.com/mschulkind-oss/tokenbadger/internal/provider"
@@ -32,6 +30,7 @@ type FloatField struct {
 	Units       int      `json:"units"`
 	Unavailable int      `json:"unavailable"`
 }
+
 type Summary struct {
 	ConflictedViews int        `json:"conflicted_views"`
 	Provider        string     `json:"provider"`
@@ -50,11 +49,13 @@ type Summary struct {
 	Premium         FloatField `json:"premium_requests"`
 	ActualUSD       *string    `json:"actual_usd"`
 }
+
 type Scope struct {
 	Homes     []string `json:"homes"`
 	Defaults  bool     `json:"defaults"`
 	Providers bool     `json:"providers"`
 }
+
 type Local struct {
 	local.CoreEvidence
 	SDKRequestSummaries []SDKRequestSummary    `json:"sdk_request_summaries"`
@@ -67,7 +68,7 @@ type Local struct {
 	Duplicates          int                    `json:"duplicates"`
 	Conflicts           int                    `json:"conflicts"`
 	// Cost is the canonical priced rollup, present only when the caller asks
-	// for it (report --show-cost). It is computed by derive.PriceRollup over
+	// for it (report --show-cost). It is computed by PriceRollup over
 	// the same observations the report scanned, so the CLI and
 	// /api/v1/costs/price cannot disagree. Nil means "not requested", never
 	// $0.
@@ -75,6 +76,7 @@ type Local struct {
 	RateCardVersion          string        `json:"rate_card_version,omitempty"`
 	SubscriptionModelVersion string        `json:"subscription_model_version,omitempty"`
 }
+
 type Finding struct {
 	Day          string                `json:"day"`
 	Status       string                `json:"status"`
@@ -88,6 +90,7 @@ type Finding struct {
 	CostDriftUSD *float64              `json:"cost_drift_usd,omitempty"`
 	DriftRatio   *float64              `json:"drift_ratio,omitempty"`
 }
+
 type Report struct {
 	// AsOf is the build instant the payload describes. It is what acceptance
 	// check 3 compares against the endpoint's envelope: two payloads are only
@@ -97,13 +100,14 @@ type Report struct {
 	SchemaVersion  int              `json:"schema_version"`
 	GeneratedAt    string           `json:"generated_at"`
 	Scope          Scope            `json:"scope"`
-	Sources        []Source         `json:"sources"`
+	Sources        []ReportSource   `json:"sources"`
 	Local          Local            `json:"local"`
 	Providers      *provider.Result `json:"providers"`
 	Reconciliation []Finding        `json:"reconciliation"`
 	Warnings       []local.Warning  `json:"warnings"`
 }
-type Source struct {
+
+type ReportSource struct {
 	Name     string `json:"name"`
 	Status   string `json:"status"`
 	Files    int    `json:"files"`
@@ -172,10 +176,11 @@ func generationMatchCounts(observations []local.Observation, generations []provi
 	return counts
 }
 
-func Build(ctx context.Context, homes []local.Home, defaults, providers bool, asOf time.Time, reader provider.Reader) (Report, int) {
-	return BuildWithOptions(ctx, local.Options{Homes: homes, NoDefaults: !defaults, AsOf: asOf}, providers, asOf, reader)
+func BuildReport(ctx context.Context, homes []local.Home, defaults, providers bool, asOf time.Time, reader provider.Reader) (Report, int) {
+	return BuildReportWithOptions(ctx, local.Options{Homes: homes, NoDefaults: !defaults, AsOf: asOf}, providers, asOf, reader)
 }
-func BuildWithOptions(ctx context.Context, opts local.Options, providers bool, asOf time.Time, reader provider.Reader) (Report, int) {
+
+func BuildReportWithOptions(ctx context.Context, opts local.Options, providers bool, asOf time.Time, reader provider.Reader) (Report, int) {
 	return BuildPriced(ctx, opts, providers, asOf, reader, CostOptions{})
 }
 
@@ -185,7 +190,7 @@ func BuildWithOptions(ctx context.Context, opts local.Options, providers bool, a
 // configured capacity, never a code default.
 type CostOptions struct {
 	Enabled       bool
-	Filter        derive.Filter
+	Filter        Filter
 	CardVersion   string
 	Subscriptions []pricing.Subscription
 }
@@ -193,24 +198,24 @@ type CostOptions struct {
 // BuildPriced scans and prices in one pass, so report --show-cost and the
 // web endpoint read the same observations.
 func BuildPriced(ctx context.Context, opts local.Options, providers bool, asOf time.Time, reader provider.Reader, cost CostOptions) (Report, int) {
-	return build(ctx, local.Scan(opts), opts, providers, asOf, reader, cost)
+	return buildReport(ctx, local.Scan(opts), opts, providers, asOf, reader, cost)
 }
 
 // BuildPricedFromResult is the testable seam: it prices an already-scanned
 // result, which is what the HTTP parity test feeds both sides.
 func BuildPricedFromResult(ctx context.Context, lr local.Result, defaults bool, providers bool, asOf time.Time, reader provider.Reader, cost CostOptions) (Report, int) {
-	return build(ctx, lr, local.Options{NoDefaults: !defaults}, providers, asOf, reader, cost)
+	return buildReport(ctx, lr, local.Options{NoDefaults: !defaults}, providers, asOf, reader, cost)
 }
 
-func build(ctx context.Context, lr local.Result, opts local.Options, providers bool, asOf time.Time, reader provider.Reader, cost CostOptions) (Report, int) {
+func buildReport(ctx context.Context, lr local.Result, opts local.Options, providers bool, asOf time.Time, reader provider.Reader, cost CostOptions) (Report, int) {
 	homes, defaults := opts.Homes, !opts.NoDefaults
-	r := Report{AsOf: asOf.UTC().Format(time.RFC3339), Readiness: CaptureReadiness(lr), SchemaVersion: 3, GeneratedAt: asOf.UTC().Format(time.RFC3339), Scope: Scope{Homes: []string{}, Defaults: defaults, Providers: providers}, Sources: []Source{}, Local: Local{CoreEvidence: lr.CoreEvidence, SDKRequestSummaries: SummarizeSDK(lr.SDKObservations), SDKObservations: lr.SDKObservations, Evidence: lr.Evidence, Collection: lr.Collection, WorkflowAgents: lr.WorkflowAgents, Summaries: []Summary{}, Coverage: lr.Coverage, Duplicates: lr.Duplicates, Conflicts: lr.Conflicts}, Reconciliation: []Finding{}, Warnings: lr.Warnings}
+	r := Report{AsOf: asOf.UTC().Format(time.RFC3339), Readiness: CaptureReadiness(lr), SchemaVersion: 3, GeneratedAt: asOf.UTC().Format(time.RFC3339), Scope: Scope{Homes: []string{}, Defaults: defaults, Providers: providers}, Sources: []ReportSource{}, Local: Local{CoreEvidence: lr.CoreEvidence, SDKRequestSummaries: SummarizeSDK(lr.SDKObservations), SDKObservations: lr.SDKObservations, Evidence: lr.Evidence, Collection: lr.Collection, WorkflowAgents: lr.WorkflowAgents, Summaries: []Summary{}, Coverage: lr.Coverage, Duplicates: lr.Duplicates, Conflicts: lr.Conflicts}, Reconciliation: []Finding{}, Warnings: lr.Warnings}
 	if cost.Enabled {
 		card, err := pricing.ResolveCard(cost.CardVersion)
 		if err != nil {
 			return r, 1
 		}
-		roll := derive.PriceRollup(lr, cost.Filter, &card, cost.Subscriptions)
+		roll := PriceRollup(lr, cost.Filter, &card, cost.Subscriptions)
 		r.Local.Cost = &roll.Totals.Cost
 		r.Local.RateCardVersion = roll.CardVersion
 		r.Local.SubscriptionModelVersion = roll.SubscriptionModelVersion
@@ -220,11 +225,11 @@ func build(ctx context.Context, lr local.Result, opts local.Options, providers b
 	}
 	sort.Strings(r.Scope.Homes)
 	r.Local.Summaries = Summarize(lr.Observations)
-	sources := map[string]*Source{}
+	sources := map[string]*ReportSource{}
 	for _, c := range lr.Coverage {
 		s := sources[c.Agent]
 		if s == nil {
-			s = &Source{Name: c.Agent, Status: "available"}
+			s = &ReportSource{Name: c.Agent, Status: "available"}
 			sources[c.Agent] = s
 		}
 		s.Files += c.Files
@@ -325,10 +330,12 @@ func build(ctx context.Context, lr local.Result, opts local.Options, providers b
 	}
 	return r, 0
 }
+
 func pUnavailable(p *provider.Result) bool {
 	return p == nil || p.Kilo.Status != "available" && p.OpenRouter.Status != "available" && p.DeepSeek.Status != "available"
 }
-func Render(w io.Writer, r Report, format string) error {
+
+func RenderReport(w io.Writer, r Report, format string) error {
 	if format == "json" {
 		e := json.NewEncoder(w)
 		e.SetIndent("", "  ")
@@ -454,7 +461,7 @@ func Summarize(observations []local.Observation) []Summary {
 	return summaries
 }
 
-// SDK summaries are independent nonadditive evidence, not ledger additions.
+// SDKRequestSummary is independent nonadditive evidence, not a ledger addition.
 type SDKRequestSummary struct {
 	Summary
 	Role        string `json:"accounting_role"`
@@ -493,7 +500,7 @@ func reconcileProviders(observations []local.Observation, p provider.Result, com
 		observedProviders[prov] = true
 		var shadowCost *float64
 		if cardErr == nil {
-			c := pricing.Price(derive.MixOf(o), &card, cost.Subscriptions)
+			c := pricing.Price(MixOf(o), &card, cost.Subscriptions)
 			if c.Actual != nil {
 				v := *c.Actual
 				shadowCost = &v

@@ -1,14 +1,4 @@
-// Package aggregate is the shared Token Badger aggregation core (S2).
-// It is a pure, side-effect-free function of local.Result plus a Filter:
-// no network, no disk. Web handlers and CLI commands project from it
-// so parity holds by construction (design D3/P6).
-//
-// Additive totals cover transcript observations only. Conflicting
-// (ambiguous_identity) views are excluded and counted; SDK request
-// observations are nonadditive cross-checks, excluded and counted.
-// Token fields mirror the report.Field shape so unavailable-vs-zero
-// survives aggregation.
-package aggregate
+package derive
 
 import (
 	"fmt"
@@ -17,53 +7,19 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mschulkind-oss/tokenbadger/internal/derive"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
-	"github.com/mschulkind-oss/tokenbadger/internal/quota"
-	"github.com/mschulkind-oss/tokenbadger/internal/report"
 )
 
 // SchemaVersion versions the breakdown/insights JSON contract. Version 2
 // changed `cost.usd` from actual-spend-only to the canonical blended dollar
-// and added the additive components: a consumer that read `usd` as spend now
-// reads blended, and the version is the only honest signal for that. Version
-// 3 removed the `cache` key: its rate used a rival denominator
-// (input + output + cache_read), and the one cache rate is now
-// derive.CacheRate, served by `tokenbadger cache` and GET /api/v1/cache.
+// and added the additive components. Version 3 removed the `cache` key:
+// the one cache rate is CacheRate, served by `tokenbadger cache` and GET /api/v1/cache.
 const SchemaVersion = 3
 
 // EraSplitBoundary is the OpenRouter Era 1 / Era 2 cutover: samples from
-// the two eras are never mixed in one rate claim (see AGENTS.md).
+// the two eras are never mixed in one rate claim.
 const EraSplitBoundary = "2026-10-07T18:12:00Z"
-
-// Filter selects and slices evidence. Empty Repo/Model/Provider/Agent/
-// Role/ModelType means all; matches are exact (substring matching is a
-// known bleed vector and is not offered here). Role compares against the
-// same role bucketing group-by uses (transcript observations bucket as
-// "unassigned"); ModelType compares against the shared
-// quota.ClassifyModelType path group-by uses.
-type Filter struct {
-	Since     time.Time
-	AsOf      time.Time
-	Repo      string
-	Model     string
-	Provider  string
-	Agent     string
-	Role      string
-	ModelType string
-	// Tags is the tag scope the caller already resolved into Since/AsOf; it
-	// is echoed in Filters, never re-resolved here (the store is the
-	// caller's to read).
-	Tags []string
-	// CardVersion pins the card the per-bucket dollars are priced with.
-	// Empty means the default card.
-	CardVersion   string
-	Subscriptions []pricing.Subscription
-	Granularity   string // month|day|hour|minute
-	GroupBy       string // repo|model|provider|agent|role|model-type
-	ThenBy        string // optional second dimension, same values, must differ from GroupBy
-}
 
 var validGranularities = map[string]bool{"month": true, "day": true, "hour": true, "minute": true}
 var validGroupBys = map[string]bool{
@@ -71,7 +27,7 @@ var validGroupBys = map[string]bool{
 	"agent": true, "role": true, "model-type": true,
 }
 
-// Validate rejects an unusable filter before any aggregate is presented.
+// Validate rejects an unusable breakdown/insights filter before any aggregate is presented.
 func (f Filter) Validate() error {
 	if !validGranularities[f.Granularity] {
 		return fmt.Errorf("invalid granularity %q: want month|day|hour|minute", f.Granularity)
@@ -102,14 +58,14 @@ func (f Filter) FiltersEcho() map[string]string {
 	if !f.AsOf.IsZero() {
 		out["as-of"] = f.AsOf.UTC().Format(time.RFC3339)
 	}
-	if f.Repo != "" {
-		out["repo"] = f.Repo
+	if len(f.Projects) > 0 {
+		out["repo"] = strings.Join(f.Projects, ",")
 	}
-	if f.Model != "" {
-		out["model"] = f.Model
+	if len(f.Models) > 0 {
+		out["model"] = strings.Join(f.Models, ",")
 	}
-	if f.Provider != "" {
-		out["provider"] = f.Provider
+	if len(f.Providers) > 0 {
+		out["provider"] = strings.Join(f.Providers, ",")
 	}
 	if f.Agent != "" {
 		out["agent"] = f.Agent
@@ -129,38 +85,9 @@ func (f Filter) FiltersEcho() map[string]string {
 	return out
 }
 
-func (f Filter) matches(o local.Observation) bool {
-	if !f.Since.IsZero() && o.Time.Before(f.Since) {
-		return false
-	}
-	if !f.AsOf.IsZero() && o.Time.After(f.AsOf) {
-		return false
-	}
-	if f.Repo != "" && o.Repo != f.Repo {
-		return false
-	}
-	if f.Model != "" && o.Model != f.Model {
-		return false
-	}
-	if f.Provider != "" && o.Provider != f.Provider {
-		return false
-	}
-	if f.Agent != "" && o.Agent != f.Agent {
-		return false
-	}
-	if f.Role != "" && groupKey(o, "role") != f.Role {
-		return false
-	}
-	if f.ModelType != "" && quota.ClassifyModelType(o.Model) != f.ModelType {
-		return false
-	}
-	return true
-}
-
 // groupKey resolves the group-by dimension. Transcript observations carry
 // no coordinator/worker role, so role always buckets as "unassigned"
-// rather than inventing attribution. Model-type reuses the shared
-// quota.ClassifyModelType classifier (quota tests stay green; no fork).
+// rather than inventing attribution. Model-type uses pricing.ClassifyModelType.
 func groupKey(o local.Observation, dim string) string {
 	switch dim {
 	case "repo":
@@ -186,33 +113,21 @@ func groupKey(o local.Observation, dim string) string {
 	case "role":
 		return "unassigned"
 	case "model-type":
-		return quota.ClassifyModelType(o.Model)
+		return pricing.ClassifyModelType(o.Model)
 	}
 	return "unknown"
 }
 
-func accumulate(f *report.Field, v *int64) {
-	if v == nil {
-		f.Unavailable++
-		return
-	}
-	if f.Value == nil {
-		f.Value = new(int64)
-	}
-	*f.Value += *v
-	f.Units++
-}
-
-// TokenTotals mirrors report.Field per token stream so unavailable-vs-zero
+// TokenTotals mirrors Field per token stream so unavailable-vs-zero
 // survives aggregation: a nil Value with Unavailable > 0 means unknown,
 // a non-nil Value of 0 means observed zero.
 type TokenTotals struct {
-	Input      report.Field `json:"input"`
-	Output     report.Field `json:"output"`
-	CacheRead  report.Field `json:"cache_read"`
-	CacheWrite report.Field `json:"cache_write"`
-	Reasoning  report.Field `json:"reasoning"`
-	Total      report.Field `json:"total"`
+	Input      Field `json:"input"`
+	Output     Field `json:"output"`
+	CacheRead  Field `json:"cache_read"`
+	CacheWrite Field `json:"cache_write"`
+	Reasoning  Field `json:"reasoning"`
+	Total      Field `json:"total"`
 }
 
 func (t *TokenTotals) add(o local.Observation) {
@@ -231,10 +146,7 @@ func (t TokenTotals) grandTotal() int64 {
 	return *t.Total.Value
 }
 
-// CostTotal is one bucket's priced dollar. `usd` is the canonical blended
-// component (internal/pricing), with the additive actual/shadow beside it
-// and a named null reason when a contributing row is unknown. Nothing
-// unavailable becomes 0: an unpriced bucket is null with its reason.
+// CostTotal is one bucket's priced dollar, derived via PriceRollup.
 type CostTotal struct {
 	USD         *float64              `json:"usd"`
 	ActualUSD   *float64              `json:"actual_usd"`
@@ -244,111 +156,71 @@ type CostTotal struct {
 	ByGrain     map[string]*CostTotal `json:"by_grain,omitempty"`
 	Units       int                   `json:"units"`
 	Unavailable int                   `json:"unavailable"`
-
-	actualSum, shadowSum     float64
-	actualKnown, shadowKnown bool
-	actualBad, shadowBad     string
-	poisoned                 bool
-	byGrain                  map[string]*CostTotal
 }
 
-// add prices one observation through the one implementation and accumulates
-// the disjoint components per grain. Observations from distinct grains are
-// never pooled into one dollar total.
-func (c *CostTotal) add(o local.Observation, card *pricing.Card, subs []pricing.Subscription) {
-	g := o.Grain
-	if g == "" {
-		g = "transcript"
+func costTotalFromObservations(obs []local.Observation, card *pricing.Card, subs []pricing.Subscription) CostTotal {
+	if len(obs) == 0 {
+		return CostTotal{}
 	}
-	if c.byGrain == nil {
-		c.byGrain = map[string]*CostTotal{}
+	normalized := make([]local.Observation, len(obs))
+	copy(normalized, obs)
+	for i := range normalized {
+		if normalized[i].Grain == "" {
+			normalized[i].Grain = "transcript"
+		}
 	}
-	gc := c.byGrain[g]
-	if gc == nil {
-		gc = &CostTotal{Grain: g}
-		c.byGrain[g] = gc
-	}
-	gc.addSingle(o, card, subs)
-	c.addSingle(o, card, subs)
+	roll := PriceRollup(local.Result{Observations: normalized}, Filter{}, card, subs)
+	return costTotalFromRollup(roll)
 }
 
-func (c *CostTotal) addSingle(o local.Observation, card *pricing.Card, subs []pricing.Subscription) {
-	mix := derive.MixOf(o)
-	cost := pricing.Price(mix, card, subs)
-	switch mix.Regime {
-	case pricing.RegimeMetered, pricing.RegimeMarketplace:
-		if cost.Actual == nil {
-			c.Unavailable++
-			if c.actualBad == "" {
-				c.actualBad = cost.ActualNull
+func costTotalFromRollup(roll Rollup) CostTotal {
+	if len(roll.ByGrain) == 0 {
+		return CostTotal{}
+	}
+	toCostTotal := func(g GrainRollup) CostTotal {
+		unavail := g.CostUnknownN + g.RegimeUnknownN
+		units := g.Matched - unavail
+		if units < 0 {
+			units = 0
+		}
+		nullReason := ""
+		if g.Blended == nil {
+			switch {
+			case len(g.Unknown) > 0:
+				nullReason = g.Unknown[0]
+			case g.ActualNull != "":
+				nullReason = g.ActualNull
+			case g.ShadowNull != "":
+				nullReason = g.ShadowNull
 			}
-			break
 		}
-		c.actualSum += *cost.Actual
-		c.actualKnown = true
-		c.Units++
-	case pricing.RegimeSubscription:
-		if cost.Shadow == nil {
-			c.Unavailable++
-			if c.shadowBad == "" {
-				c.shadowBad = cost.ShadowNull
-			}
-			break
+		return CostTotal{
+			USD:         g.Blended,
+			ActualUSD:   g.Actual,
+			ShadowUSD:   g.Shadow,
+			NullReason:  nullReason,
+			Grain:       g.Grain,
+			Units:       units,
+			Unavailable: unavail,
 		}
-		c.shadowSum += *cost.Shadow
-		c.shadowKnown = true
-		c.Units++
-	default:
-		c.Unavailable++
-		c.poisoned = true
 	}
-	c.finish()
-}
-
-// finish recomputes the exposed pointers from the accumulators.
-func (c *CostTotal) finish() {
-	if len(c.byGrain) > 1 {
-		c.Grain = "mixed_grains_not_pooled"
-		c.ByGrain = c.byGrain
-		c.ActualUSD = nil
-		c.ShadowUSD = nil
-		c.USD = nil
-		c.NullReason = "mixed_grains_not_pooled"
-		return
+	if len(roll.ByGrain) == 1 {
+		return toCostTotal(roll.ByGrain[0])
 	}
-	if len(c.byGrain) == 1 {
-		for g := range c.byGrain {
-			c.Grain = g
-		}
-		c.ByGrain = nil
+	byGrain := make(map[string]*CostTotal, len(roll.ByGrain))
+	var units, unavail int
+	for _, g := range roll.ByGrain {
+		ct := toCostTotal(g)
+		units += ct.Units
+		unavail += ct.Unavailable
+		byGrain[g.Grain] = &ct
 	}
-	c.ActualUSD, c.ShadowUSD = nil, nil
-	if c.actualKnown {
-		c.ActualUSD = new(float64)
-		*c.ActualUSD = c.actualSum
-	}
-	if c.shadowKnown {
-		c.ShadowUSD = new(float64)
-		*c.ShadowUSD = c.shadowSum
-	}
-	c.USD, c.NullReason = nil, ""
-	switch {
-	case c.poisoned:
-		c.NullReason = pricing.ReasonRegimeUnknown
-	case c.actualBad != "":
-		c.NullReason = c.actualBad
-	case c.shadowBad != "":
-		c.NullReason = c.shadowBad
-	case c.ActualUSD != nil || c.ShadowUSD != nil:
-		sum := 0.0
-		if c.ActualUSD != nil {
-			sum += *c.ActualUSD
-		}
-		if c.ShadowUSD != nil {
-			sum += *c.ShadowUSD
-		}
-		c.USD = new(float64)
-		*c.USD = sum
+	return CostTotal{
+		Grain:       "mixed_grains_not_pooled",
+		ByGrain:     byGrain,
+		NullReason:  "mixed_grains_not_pooled",
+		Units:       units,
+		Unavailable: unavail,
 	}
 }
 
@@ -372,8 +244,8 @@ func conflicted(res local.Result) map[string]bool {
 	return out
 }
 
-// additive returns matched observations in insertion order.
-func additive(res local.Result, f Filter) ([]local.Observation, int) {
+// additiveWithExcluded returns matched observations in insertion order and the excluded conflict count.
+func additiveWithExcluded(res local.Result, f Filter) ([]local.Observation, int) {
 	obs := []local.Observation{}
 	excluded := 0
 	for _, o := range res.Observations {
@@ -407,10 +279,7 @@ func bucketBounds(ts time.Time, granularity string) (period, start, end string) 
 	}
 }
 
-// GroupRow is one dimension row inside a bucket. SubGroups is present
-// only on a two-level (ThenBy) breakdown: each subgroup carries the
-// second dimension's key, so a parent row plus a subgroup row together
-// carry both keys. Omitted (omitempty) for single-dimension results.
+// GroupRow is one dimension row inside a bucket.
 type GroupRow struct {
 	Key       string      `json:"key"`
 	Units     int         `json:"units"`
@@ -464,16 +333,21 @@ func BuildBreakdown(res local.Result, f Filter) (Breakdown, error) {
 	if err != nil {
 		return Breakdown{}, err
 	}
-	obs, excluded := additive(res, f)
+	obs, excluded := additiveWithExcluded(res, f)
+	type subAccum struct {
+		row GroupRow
+		obs []local.Observation
+	}
 	type groupAccum struct {
 		row  *GroupRow
-		subs map[string]*GroupRow
+		obs  []local.Observation
+		subs map[string]*subAccum
 	}
 	type accum struct {
 		period, start, end string
 		units              int
 		tokens             TokenTotals
-		cost               CostTotal
+		obs                []local.Observation
 		groups             map[string]*groupAccum
 	}
 	buckets := map[string]*accum{}
@@ -488,27 +362,27 @@ func BuildBreakdown(res local.Result, f Filter) (Breakdown, error) {
 		}
 		b.units++
 		b.tokens.add(o)
-		b.cost.add(o, &card, f.Subscriptions)
+		b.obs = append(b.obs, o)
 		k := groupKey(o, f.GroupBy)
 		ga := b.groups[k]
 		if ga == nil {
-			ga = &groupAccum{row: &GroupRow{Key: k}, subs: map[string]*GroupRow{}}
+			ga = &groupAccum{row: &GroupRow{Key: k}, subs: map[string]*subAccum{}}
 			b.groups[k] = ga
 		}
 		g := ga.row
 		g.Units++
 		g.Tokens.add(o)
-		g.Cost.add(o, &card, f.Subscriptions)
+		ga.obs = append(ga.obs, o)
 		if f.ThenBy != "" {
 			sk := groupKey(o, f.ThenBy)
 			sg := ga.subs[sk]
 			if sg == nil {
-				sg = &GroupRow{Key: sk}
+				sg = &subAccum{row: GroupRow{Key: sk}}
 				ga.subs[sk] = sg
 			}
-			sg.Units++
-			sg.Tokens.add(o)
-			sg.Cost.add(o, &card, f.Subscriptions)
+			sg.row.Units++
+			sg.row.Tokens.add(o)
+			sg.obs = append(sg.obs, o)
 		}
 	}
 	sort.Strings(order)
@@ -528,10 +402,13 @@ func BuildBreakdown(res local.Result, f Filter) (Breakdown, error) {
 		groups := make([]GroupRow, 0, len(b.groups))
 		for _, ga := range b.groups {
 			row := *ga.row
+			row.Cost = costTotalFromObservations(ga.obs, &card, f.Subscriptions)
 			if f.ThenBy != "" {
 				subs := make([]GroupRow, 0, len(ga.subs))
 				for _, sg := range ga.subs {
-					subs = append(subs, *sg)
+					sr := sg.row
+					sr.Cost = costTotalFromObservations(sg.obs, &card, f.Subscriptions)
+					subs = append(subs, sr)
 				}
 				sortGroupRows(subs)
 				row.SubGroups = subs
@@ -541,7 +418,9 @@ func BuildBreakdown(res local.Result, f Filter) (Breakdown, error) {
 		sortGroupRows(groups)
 		out.Buckets = append(out.Buckets, Bucket{
 			Period: b.period, Start: b.start, End: b.end,
-			Units: b.units, Tokens: b.tokens, Cost: b.cost, Groups: groups,
+			Units: b.units, Tokens: b.tokens,
+			Cost:   costTotalFromObservations(b.obs, &card, f.Subscriptions),
+			Groups: groups,
 		})
 	}
 	out.Caveats = caveats(res, len(obs), excluded)
@@ -556,8 +435,8 @@ type Driver struct {
 	SharePct    *float64 `json:"share_pct"`
 }
 
-// MixPoint is one bucket's top-dimension shares.
-type MixPoint struct {
+// InsightsMixPoint is one bucket's top-dimension shares.
+type InsightsMixPoint struct {
 	Period string             `json:"period"`
 	Shares map[string]float64 `json:"shares"`
 }
@@ -571,9 +450,7 @@ type AnomalyDay struct {
 	Ratio          float64 `json:"ratio"`
 }
 
-// ExpensiveSession ranks session groups by additive total tokens. Refs
-// are rank ordinals ("session-N"): raw session identities are internal
-// matching keys and are never serialized.
+// ExpensiveSession ranks session groups by additive total tokens.
 type ExpensiveSession struct {
 	Ref         string   `json:"ref"`
 	Repo        string   `json:"repo"`
@@ -590,8 +467,8 @@ type Insights struct {
 	Filters               map[string]string  `json:"filters"`
 	TopRepos              []Driver           `json:"top_repos"`
 	TopModels             []Driver           `json:"top_models"`
-	ModelMix              []MixPoint         `json:"model_mix"`
-	ProviderMix           []MixPoint         `json:"provider_mix"`
+	ModelMix              []InsightsMixPoint `json:"model_mix"`
+	ProviderMix           []InsightsMixPoint `json:"provider_mix"`
 	AnomalyDays           []AnomalyDay       `json:"anomaly_days"`
 	ExpensiveSessions     []ExpensiveSession `json:"expensive_sessions"`
 	Units                 int                `json:"units"`
@@ -652,7 +529,7 @@ func drivers(obs []local.Observation, dim string, grand int64) []Driver {
 	return out
 }
 
-func median(vals []int64) int64 {
+func medianInt64(vals []int64) int64 {
 	cp := append([]int64{}, vals...)
 	sort.Slice(cp, func(i, j int) bool { return cp[i] < cp[j] })
 	return cp[(len(cp)-1)/2]
@@ -666,15 +543,15 @@ func BuildInsights(res local.Result, f Filter) (Insights, error) {
 	if f.ThenBy != "" {
 		return Insights{}, fmt.Errorf("then-by %q is only supported for breakdown, not insights", f.ThenBy)
 	}
-	obs, excluded := additive(res, f)
+	obs, excluded := additiveWithExcluded(res, f)
 	out := Insights{
 		SchemaVersion:         SchemaVersion,
 		GroupBy:               f.GroupBy,
 		Filters:               f.FiltersEcho(),
 		TopRepos:              []Driver{},
 		TopModels:             []Driver{},
-		ModelMix:              []MixPoint{},
-		ProviderMix:           []MixPoint{},
+		ModelMix:              []InsightsMixPoint{},
+		ProviderMix:           []InsightsMixPoint{},
 		AnomalyDays:           []AnomalyDay{},
 		ExpensiveSessions:     []ExpensiveSession{},
 		Units:                 len(obs),
@@ -719,7 +596,7 @@ func BuildInsights(res local.Result, f Filter) (Insights, error) {
 		if len(priors) < 3 {
 			continue
 		}
-		m := median(priors)
+		m := medianInt64(priors)
 		if m > 0 && float64(dayTotals[d]) >= 2*float64(m) {
 			out.AnomalyDays = append(out.AnomalyDays, AnomalyDay{
 				Day:            d,
@@ -817,16 +694,16 @@ func BuildInsights(res local.Result, f Filter) (Insights, error) {
 		})
 	}
 
-	mix := func(dim string) []MixPoint {
+	mix := func(dim string) []InsightsMixPoint {
 		bm, err := BuildBreakdown(res, Filter{
-			Since: f.Since, AsOf: f.AsOf, Repo: f.Repo, Model: f.Model,
-			Provider: f.Provider, Agent: f.Agent,
+			Since: f.Since, AsOf: f.AsOf, Projects: f.Projects, Models: f.Models,
+			Providers: f.Providers, Agent: f.Agent,
 			Granularity: f.Granularity, GroupBy: dim,
 		})
 		if err != nil {
-			return []MixPoint{}
+			return []InsightsMixPoint{}
 		}
-		pts := []MixPoint{}
+		pts := []InsightsMixPoint{}
 		for _, b := range bm.Buckets {
 			var tot int64
 			for _, g := range b.Groups {
@@ -846,7 +723,7 @@ func BuildInsights(res local.Result, f Filter) (Insights, error) {
 			for _, g := range top {
 				sh[g.Key] = float64(g.Tokens.grandTotal()) / float64(tot) * 100.0
 			}
-			pts = append(pts, MixPoint{Period: b.Period, Shares: sh})
+			pts = append(pts, InsightsMixPoint{Period: b.Period, Shares: sh})
 		}
 		return pts
 	}

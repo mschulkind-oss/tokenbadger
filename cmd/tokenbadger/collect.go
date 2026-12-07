@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"github.com/mschulkind-oss/tokenbadger/internal/derive"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
-	"github.com/mschulkind-oss/tokenbadger/internal/report"
 	"io"
 	"time"
 )
@@ -67,8 +67,8 @@ func runCollect(args []string, out, diag io.Writer) int {
 	}
 	payload := struct {
 		local.CoreEvidence
-		Readiness      report.Readiness           `json:"comparison_readiness"`
-		SDKSummaries   []report.SDKRequestSummary `json:"sdk_request_summaries"`
+		Readiness      derive.Readiness           `json:"comparison_readiness"`
+		SDKSummaries   []derive.SDKRequestSummary `json:"sdk_request_summaries"`
 		SDK            []local.SDKObservation     `json:"sdk_observations"`
 		Evidence       local.EvidenceCoverage     `json:"evidence_coverage"`
 		SDKLimited     bool                       `json:"sdk_limited"`
@@ -76,7 +76,7 @@ func runCollect(args []string, out, diag io.Writer) int {
 		AsOf           time.Time                  `json:"as_of"`
 		Matched        int                        `json:"matched_local_units"`
 		Limited        bool                       `json:"limited"`
-		Summaries      []report.Summary           `json:"request_summaries"`
+		Summaries      []derive.Summary           `json:"request_summaries"`
 		Schema         int                        `json:"schema"`
 		CollectedAt    time.Time                  `json:"collected_at"`
 		Collection     local.Collection           `json:"collection"`
@@ -86,7 +86,7 @@ func runCollect(args []string, out, diag io.Writer) int {
 		Warnings       []local.Warning            `json:"warnings"`
 		Duplicates     int                        `json:"duplicates"`
 		Conflicts      int                        `json:"conflicts"`
-	}{r.CoreEvidence.Capped(*limit), report.CaptureReadiness(r), report.SummarizeSDK(r.SDKObservations), sdk, r.Evidence, sdkLimited, start, end, len(r.Observations), len(requests) < len(r.Observations), report.Summarize(r.Observations), 3, now, r.Collection, requests, r.WorkflowAgents, r.Coverage, r.Warnings, r.Duplicates, r.Conflicts}
+	}{r.CoreEvidence.Capped(*limit), derive.CaptureReadiness(r), derive.SummarizeSDK(r.SDKObservations), sdk, r.Evidence, sdkLimited, start, end, len(r.Observations), len(requests) < len(r.Observations), derive.Summarize(r.Observations), 3, now, r.Collection, requests, r.WorkflowAgents, r.Coverage, r.Warnings, r.Duplicates, r.Conflicts}
 	elapsed := time.Since(now).Milliseconds()
 	payload.Collection.ElapsedMS = &elapsed
 	payload.Collection.VerifiedAt = now

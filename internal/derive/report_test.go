@@ -1,4 +1,4 @@
-package report
+package derive
 
 import (
 	"bytes"
@@ -64,7 +64,7 @@ func TestPartialDayNeverReconciled(t *testing.T) {
 	}))
 	defer srv.Close()
 	now := time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)
-	r, code := Build(context.Background(), nil, false, true, now, provider.Reader{KiloURL: srv.URL, OpenRouterURL: srv.URL, DeepSeekURL: srv.URL, Lookup: func(string) string { return "fixture" }})
+	r, code := BuildReport(context.Background(), nil, false, true, now, provider.Reader{KiloURL: srv.URL, OpenRouterURL: srv.URL, DeepSeekURL: srv.URL, Lookup: func(string) string { return "fixture" }})
 	if code != 2 || len(r.Reconciliation) != 1 || r.Reconciliation[0].Status != "partial_day" || r.Reconciliation[0].BilledUSD != nil {
 		t.Fatalf("bad partial day: %d %+v", code, r.Reconciliation)
 	}
@@ -77,7 +77,7 @@ func TestPartialDayNeverReconciled(t *testing.T) {
 func TestWorkflowTextIsNotRequestTiming(t *testing.T) {
 	var b bytes.Buffer
 	r := Report{Local: Local{WorkflowAgents: []local.WorkflowAgent{{Disposition: "included", Tokens: local.Tokens{Output: local.Token{Value: new(int64)}}}, {Disposition: "ambiguous_overlap"}}}}
-	if Render(&b, r, "text") != nil || !strings.Contains(b.String(), "Workflow cumulative agents: 1 included, 1 nonadditive/unavailable") || !strings.Contains(b.String(), "request timing unavailable") {
+	if RenderReport(&b, r, "text") != nil || !strings.Contains(b.String(), "Workflow cumulative agents: 1 included, 1 nonadditive/unavailable") || !strings.Contains(b.String(), "request timing unavailable") {
 		t.Fatal(b.String())
 	}
 }

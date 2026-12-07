@@ -13,7 +13,6 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/derive"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
-	"github.com/mschulkind-oss/tokenbadger/internal/report"
 )
 
 func TestCompareModelsBriefCounterfactualAndScheduleParity(t *testing.T) {
@@ -45,12 +44,12 @@ func TestCompareModelsBriefCounterfactualAndScheduleParity(t *testing.T) {
 	}
 
 	// 1. Build schema-3 collect input for `compare` CLI.
-	in := report.ComparisonInput{
+	in := local.ComparisonInput{
 		Schema:      3,
 		CollectedAt: asOf,
 		Since:       since,
 		AsOf:        asOf,
-		Requests: []report.ComparisonRequest{
+		Requests: []local.ComparisonRequest{
 			{Observation: obs[0], SessionKey: "k1"},
 			{Observation: obs[1], SessionKey: "k2"},
 		},
@@ -78,7 +77,7 @@ func TestCompareModelsBriefCounterfactualAndScheduleParity(t *testing.T) {
 		t.Fatalf("runCompare failed with code 1: %s", diag.String())
 	}
 
-	var cmp report.Comparison
+	var cmp derive.Comparison
 	if err := json.Unmarshal(out.Bytes(), &cmp); err != nil {
 		t.Fatalf("decode compare JSON: %v\n%s", err, out.String())
 	}

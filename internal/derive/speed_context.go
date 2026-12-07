@@ -1,10 +1,11 @@
-package aggregate
+package derive
 
 import (
 	"math"
 	"sort"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
+	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
 )
 
 // speedContextBin assigns a prompt-token count to one of the printed
@@ -29,7 +30,7 @@ func speedContextBin(prompt *float64) string {
 }
 
 // ContextBinCell holds binned medians for one bin in one cohort cell.
-// Cells below SpeedMedianMinN report counts with nil summaries.
+// Cells below MinMedianN report counts with nil summaries.
 type ContextBinCell struct {
 	Bin             string   `json:"bin"`
 	N               int      `json:"n"`
@@ -80,19 +81,19 @@ type ContextEffect struct {
 
 // BuildContextEffect computes analysis B over local.Result. Pure: no
 // network, no disk. Grain=all yields per-grain cohorts, never pooled.
-func BuildContextEffect(res local.Result, f SpeedFilter) (ContextEffect, error) {
-	if err := f.validate(); err != nil {
+func BuildContextEffect(res local.Result, f Filter) (ContextEffect, error) {
+	if err := f.ValidateSpeed(); err != nil {
 		return ContextEffect{}, err
 	}
 	e := ContextEffect{SchemaVersion: PerformanceSchemaVersion, Bins: SpeedContextBins,
 		Coverage: []SpeedGrainCoverage{}, Cohorts: []ContextCohort{}, Caveats: []string{}}
 	seen := map[string]bool{}
-	for _, grain := range selectedGrains(f.grain()) {
+	for _, grain := range selectedGrains(f.SpeedGrain()) {
 		rows := collectGrain(res, grain)
 		cov := SpeedGrainCoverage{Grain: grain, Boundary: speedBoundary(grain)}
 		groups := map[string][]speedSample{}
 		for _, s := range rows {
-			if !f.matches(s) {
+			if !f.matchesSpeedSample(s) {
 				continue
 			}
 			cov.NTotal++
@@ -103,7 +104,7 @@ func BuildContextEffect(res local.Result, f SpeedFilter) (ContextEffect, error) 
 			if s.completion != nil && *s.completion > 0 {
 				cov.NTimed++
 			}
-			k := speedModelFamily(s.model) + "\x00" + s.provider
+			k := pricing.ModelFamily(s.model) + "\x00" + s.provider
 			groups[k] = append(groups[k], s)
 		}
 		e.Coverage = append(e.Coverage, cov)
@@ -126,7 +127,7 @@ func BuildContextEffect(res local.Result, f SpeedFilter) (ContextEffect, error) 
 }
 
 func contextCohort(ss []speedSample, grain string) ContextCohort {
-	c := ContextCohort{ModelFamily: speedModelFamily(ss[0].model), RequestedProvider: ss[0].provider, Grain: grain}
+	c := ContextCohort{ModelFamily: pricing.ModelFamily(ss[0].model), RequestedProvider: ss[0].provider, Grain: grain}
 	byBin := map[string][]speedSample{}
 	for _, s := range ss {
 		if s.invalid || s.completion == nil || *s.completion <= 0 || s.prompt == nil {
@@ -136,7 +137,7 @@ func contextCohort(ss []speedSample, grain string) ContextCohort {
 	}
 	for _, b := range SpeedContextBins {
 		cell := ContextBinCell{Bin: b, N: len(byBin[b])}
-		if cell.N < SpeedMedianMinN {
+		if cell.N < MinMedianN {
 			cell.InsufficientN = true
 			c.Bins = append(c.Bins, cell)
 			continue
@@ -148,8 +149,8 @@ func contextCohort(ss []speedSample, grain string) ContextCohort {
 				rate = append(rate, *v)
 			}
 		}
-		cell.CompletionMSP50 = speedQuantile(ms, 0.5)
-		cell.OutputPerSP50 = speedQuantile(rate, 0.5)
+		cell.CompletionMSP50 = quantile(ms, 0.5)
+		cell.OutputPerSP50 = quantile(rate, 0.5)
 		c.Bins = append(c.Bins, cell)
 	}
 	c.Regression = olsRegression(ss, grain)
@@ -161,7 +162,7 @@ func contextCohort(ss []speedSample, grain string) ContextCohort {
 // errors. Rows missing any regressor are excluded from the fit.
 func olsRegression(ss []speedSample, grain string) ContextRegression {
 	useReasoning := grain == SpeedGrainTokstats
-	r := ContextRegression{ModelFamily: speedModelFamily(ss[0].model),
+	r := ContextRegression{ModelFamily: pricing.ModelFamily(ss[0].model),
 		RequestedProvider: ss[0].provider, Grain: grain, Status: "insufficient_n", UsesReasoning: useReasoning}
 	rows := []olsRow{}
 	prompts, completions := []float64{}, []float64{}

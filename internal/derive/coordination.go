@@ -1,7 +1,6 @@
 package derive
 
 import (
-	"math"
 	"sort"
 	"time"
 
@@ -858,26 +857,6 @@ func peakRunLanes(intervals []sessionInterval) (int, time.Time) {
 		consider(iv.end)
 	}
 	return peak, at
-}
-
-// quantile is the nearest-rank p-quantile: the smallest value at or above
-// rank ceil(p*n). aggregate's speed quantile is unexported and this package
-// must not import aggregate, so the rule lives here once.
-func quantile(values []float64, p float64) *float64 {
-	if len(values) == 0 {
-		return nil
-	}
-	sorted := append([]float64(nil), values...)
-	sort.Float64s(sorted)
-	rank := int(math.Ceil(p * float64(len(sorted))))
-	if rank < 1 {
-		rank = 1
-	}
-	if rank > len(sorted) {
-		rank = len(sorted)
-	}
-	v := sorted[rank-1]
-	return &v
 }
 
 // pctOf is part ÷ whole × 100 as a percentage, nil when the denominator is

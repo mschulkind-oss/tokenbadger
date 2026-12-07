@@ -22,7 +22,6 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/localfixture"
 	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
 	"github.com/mschulkind-oss/tokenbadger/internal/provider"
-	"github.com/mschulkind-oss/tokenbadger/internal/report"
 )
 
 const costTagFixture = `{"slug":"streamlake-pinned","label":"Pinned to StreamLake","since":"2026-10-07T18:12:00Z","until":null,"created_by":"owner","created_at":"2026-10-08T00:00:00Z","supersedes":null,"tombstone":false}
@@ -108,8 +107,8 @@ func TestCostParityReportAndHTTP(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 	}
-	rep, code := report.BuildPricedFromResult(context.Background(), fixture, false, false, asOf,
-		provider.Reader{}, report.CostOptions{
+	rep, code := derive.BuildPricedFromResult(context.Background(), fixture, false, false, asOf,
+		provider.Reader{}, derive.CostOptions{
 			Enabled: true, Filter: derive.Filter{Since: since, AsOf: asOf},
 			Subscriptions: subs,
 		})

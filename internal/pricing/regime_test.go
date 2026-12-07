@@ -58,3 +58,30 @@ func TestModelFamilyTableIsLiteral(t *testing.T) {
 		}
 	}
 }
+
+func TestClassifyModelType(t *testing.T) {
+	cases := []struct {
+		model    string
+		expected string
+	}{
+		{"gpt-6.1-sol", "gpt-6"},
+		{"gpt-6-astra", "gpt-6"},
+		{"openai-codex", "gpt-6"},
+		{"deepseek/deepseek-v4.1-flash:floor", "deepseek"},
+		{"deepseek-chat", "deepseek"},
+		{"metamuse/mimo-coder", "muse"},
+		{"meta-muse/muse", "muse"},
+		{"claude-3-7-sonnet", "claude"},
+		{"claude-3-5-haiku", "claude"},
+		{"gemini-2.5-pro", "gemini"},
+		{"qwen/qwen3.8-27b", "qwen"},
+		{"random-custom-model", "other"},
+	}
+
+	for _, c := range cases {
+		got := ClassifyModelType(c.model)
+		if got != c.expected {
+			t.Errorf("model %q: got %q, want %q", c.model, got, c.expected)
+		}
+	}
+}

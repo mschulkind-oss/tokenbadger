@@ -1,36 +1,29 @@
-package aggregate
+package derive
 
 import (
 	"sort"
 
-	"github.com/mschulkind-oss/tokenbadger/internal/derive"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
+	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
 )
-
-// EndpointHealthPayload and EndpointHealthRow are derive's Models-surface
-// S11 health/degradation types: derive.Models carries them and derive cannot
-// import aggregate, so the payload's home is derive and this package fills it.
-type EndpointHealthPayload = derive.EndpointHealthPayload
-type EndpointHealthRow = derive.EndpointHealthRow
-type EndpointContextBin = derive.EndpointContextBin
 
 // EndpointHealth computes per-endpoint health, queue-stall (TTFT > QueueStallTTFTMS),
 // and decode-bandwidth degradation (output tok/s collapse vs prompt context depth)
 // within ONE named grain by consuming BuildTTFTDecomposition and BuildContextEffect.
 // Grains are never pooled.
-func EndpointHealth(res local.Result, f SpeedFilter, grain string) EndpointHealthPayload {
+func EndpointHealth(res local.Result, f Filter, grain string) EndpointHealthPayload {
 	populations := modelSpeedPopulations(res, f)
-	resolved, _ := derive.PickGrain(populations)
+	resolved, _ := PickGrain(populations)
 	if grain == "" || grain == SpeedGrainAll {
 		grain = resolved
 	} else if grain == SpeedGrainSDK {
-		var sdkPops []derive.GrainPopulation
+		var sdkPops []GrainPopulation
 		for _, p := range populations {
 			if p.Grain == SpeedGrainSDKStream || p.Grain == SpeedGrainSDKMessage {
 				sdkPops = append(sdkPops, p)
 			}
 		}
-		if g, _ := derive.PickGrain(sdkPops); g != "" {
+		if g, _ := PickGrain(sdkPops); g != "" {
 			grain = g
 		} else {
 			grain = SpeedGrainSDKStream
@@ -113,17 +106,17 @@ func EndpointHealth(res local.Result, f SpeedFilter, grain string) EndpointHealt
 	// Scan the single grain's samples for queue-stall counts, max TTFT, and
 	// uptime/success counts.
 	for _, s := range collectGrain(res, grain) {
-		if !gf.matches(s) || s.invalid {
+		if !gf.matchesSpeedSample(s) || s.invalid {
 			continue
 		}
-		c := ensureCell(speedModelFamily(s.model), s.provider)
+		c := ensureCell(pricing.ModelFamily(s.model), s.provider)
 		c.n++
 		if s.completion != nil && *s.completion > 0 {
 			c.nSuccess++
 		}
 		if s.firstContent != nil && *s.firstContent >= 0 {
 			c.nTTFT++
-			if *s.firstContent > derive.QueueStallTTFTMS {
+			if *s.firstContent > QueueStallTTFTMS {
 				c.stalls++
 			}
 			if c.maxTTFT == nil || *s.firstContent > *c.maxTTFT {
@@ -194,7 +187,7 @@ func EndpointHealth(res local.Result, f SpeedFilter, grain string) EndpointHealt
 			if row.BaselineTokS != nil && *row.BaselineTokS > 0 && row.DeepContextTokS != nil {
 				ratio := *row.DeepContextTokS / *row.BaselineTokS
 				row.DecodeRatio = &ratio
-				row.DecodeDegraded = ratio <= derive.DecodeCollapseRatio
+				row.DecodeDegraded = ratio <= DecodeCollapseRatio
 			}
 		}
 		out.Rows = append(out.Rows, row)

@@ -1,4 +1,4 @@
-package report
+package derive
 
 import (
 	"encoding/json"
@@ -18,7 +18,8 @@ type ReadinessCount struct {
 	NotApplicable int            `json:"not_applicable"`
 	Reasons       map[string]int `json:"reasons"`
 }
-type ReadinessGap struct {
+
+type CaptureReadinessGap struct {
 	Field        string `json:"field"`
 	Severity     string `json:"severity"`
 	Affected     int    `json:"affected"`
@@ -28,17 +29,19 @@ type ReadinessGap struct {
 	Recoverable  string `json:"history_recoverable"`
 	Availability string `json:"evidence_availability"`
 }
+
 type RouteReadiness struct {
 	Route       string                    `json:"route"`
 	Grain       string                    `json:"grain"`
 	Denominator int                       `json:"denominator"`
 	Fields      map[string]ReadinessCount `json:"fields"`
-	Gaps        []ReadinessGap            `json:"gaps"`
+	Gaps        []CaptureReadinessGap     `json:"gaps"`
 	Descriptive string                    `json:"descriptive_client_speed"`
 	Settings    string                    `json:"settings_workload_matched"`
 	Attribution string                    `json:"exact_sdk_attempt_attribution"`
 	Upstream    string                    `json:"upstream_provider_readiness"`
 }
+
 type Readiness struct {
 	Status           string           `json:"status"`
 	Partial          bool             `json:"partial"`
@@ -67,6 +70,7 @@ func baseFields(s sample) map[string]string {
 	f["upstream_attribution"] = "provider_analytics_not_supplied"
 	return f
 }
+
 func sdkFields(x local.SDKObservation, s sample) map[string]string {
 	f := baseFields(s)
 	switch x.Activation {
@@ -79,7 +83,8 @@ func sdkFields(x local.SDKObservation, s sample) map[string]string {
 	}
 	return f
 }
-func rawFields(x ComparisonRequest, s sample) map[string]string {
+
+func rawFields(x local.ComparisonRequest, s sample) map[string]string {
 	f := baseFields(s)
 	if x.RequestedSettings == nil {
 		f["requested_thinking"] = "collector_omitted_existing_metadata"
@@ -99,21 +104,6 @@ func rawFields(x ComparisonRequest, s sample) map[string]string {
 	return f
 }
 
-// CoreRecord maps arrive both directly and through JSON; normalize nested maps identically.
-func record(v any) map[string]any {
-	b, _ := json.Marshal(v)
-	var m map[string]any
-	json.Unmarshal(b, &m)
-	return m
-}
-func label(m map[string]any, k string) string { s, _ := m[k].(string); return s }
-func numeric(m map[string]any, k string) *float64 {
-	n, ok := m[k].(float64)
-	if !ok {
-		return nil
-	}
-	return &n
-}
 func coreSamples(e local.CoreEvidence) []sample {
 	out := []sample{}
 	for _, x := range e.Attempts {
@@ -176,6 +166,7 @@ func coreSamples(e local.CoreEvidence) []sample {
 	}
 	return out
 }
+
 func availability(field, grain string, c ReadinessCount) string {
 	if c.Reasons["collector_omitted_existing_metadata"] > 0 {
 		return "existing_producer_metadata_requires_recollection"
@@ -194,6 +185,7 @@ func availability(field, grain string, c ReadinessCount) string {
 	}
 	return "not_available_on_this_grain_no_temporal_attachment"
 }
+
 func gapFix(field, grain string) (string, string, string) {
 	switch field {
 	case "requested_thinking":
@@ -213,6 +205,7 @@ func gapFix(field, grain string) (string, string, string) {
 		return "producer", "Supply standalone core attempts with serialized payload settings; producer must attest field presence/API capability. Requested levels are not effective settings; generic sampling needs allowlisted producer extension.", "only if original attempts survive"
 	}
 }
+
 func readiness(ss []sample, routes []string, grain string, min int, partial, hasSource bool) Readiness {
 	r := Readiness{Status: "NOT settings-ready", Partial: partial, DenominatorScope: "selected window/model/routes/grains; exported rows (capped inputs are lower bounds); grains nonadditive", Routes: []RouteReadiness{}, Checklist: []string{
 		"For future capture only: umask 077; mkdir -p -m 0700 \"$HOME/pi/agent/performance\"; chmod 0700 \"$HOME/pi/agent/performance\"; export PI_API_PERFORMANCE_DIR=\"$HOME/pi/agent/performance\". Use the actual writable jail HOME; restart the actual Pi/workflow process in this environment. performanceDirectory:null disables capture. Collection never activates recording.",
@@ -236,7 +229,7 @@ func readiness(ss []sample, routes []string, grain string, min int, partial, has
 	sort.Strings(keys)
 	for _, route := range routes {
 		for _, g := range keys {
-			v := RouteReadiness{Route: route, Grain: g, Fields: map[string]ReadinessCount{}, Gaps: []ReadinessGap{}, Descriptive: "unavailable", Settings: "blocked", Attribution: "unavailable", Upstream: "unavailable"}
+			v := RouteReadiness{Route: route, Grain: g, Fields: map[string]ReadinessCount{}, Gaps: []CaptureReadinessGap{}, Descriptive: "unavailable", Settings: "blocked", Attribution: "unavailable", Upstream: "unavailable"}
 			for _, k := range readinessFields {
 				v.Fields[k] = ReadinessCount{Reasons: map[string]int{}}
 			}
@@ -297,10 +290,10 @@ func readiness(ss []sample, routes []string, grain string, min int, partial, has
 				if k == "requested_thinking" && c.Reasons["collector_omitted_existing_metadata"] > 0 {
 					owner = "consumer"
 				}
-				v.Gaps = append(v.Gaps, ReadinessGap{k, severity, missing, v.Denominator, owner, action, recoverable, availability(k, g, c)})
+				v.Gaps = append(v.Gaps, CaptureReadinessGap{k, severity, missing, v.Denominator, owner, action, recoverable, availability(k, g, c)})
 			}
 			if v.Denominator < min {
-				v.Gaps = append(v.Gaps, ReadinessGap{"route_samples", "hard_settings_match", v.Denominator, v.Denominator, "deployment", fmt.Sprintf("Capture at least %d eligible samples per route in the same settings/workload cohort; available %d.", min, v.Denominator), "new capture required", "insufficient_route_samples"})
+				v.Gaps = append(v.Gaps, CaptureReadinessGap{"route_samples", "hard_settings_match", v.Denominator, v.Denominator, "deployment", fmt.Sprintf("Capture at least %d eligible samples per route in the same settings/workload cohort; available %d.", min, v.Denominator), "new capture required", "insufficient_route_samples"})
 			}
 			r.Routes = append(r.Routes, v)
 		}
@@ -310,13 +303,13 @@ func readiness(ss []sample, routes []string, grain string, min int, partial, has
 
 // CaptureReadiness uses complete pre-cap rows, so collect/report denominators survive detail caps.
 func CaptureReadiness(r local.Result) Readiness {
-	in := ComparisonInput{CoreEvidence: r.CoreEvidence, SDK: r.SDKObservations}
+	in := local.ComparisonInput{CoreEvidence: r.CoreEvidence, SDK: r.SDKObservations}
 	for _, x := range r.Observations {
 		session := ""
 		if x.Session != "" {
 			session = local.SessionKey(x.Session)
 		}
-		in.Requests = append(in.Requests, ComparisonRequest{Observation: x, SessionKey: session})
+		in.Requests = append(in.Requests, local.ComparisonRequest{Observation: x, SessionKey: session})
 	}
 	ss := samples(in)
 	set := map[string]bool{}
@@ -336,6 +329,7 @@ func CaptureReadiness(r local.Result) Readiness {
 	}
 	return readiness(ss, routes, "all", 5, partial, len(r.CoreEvidence.Sources) > 0)
 }
+
 func RenderReadiness(r Readiness) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n## Comparison readiness: %s\n\nPartial evidence: %t. %s. Requested matching is not serialized/server-applied parity. Unknown settings are never equivalent.\n", r.Status, r.Partial, r.DenominatorScope)

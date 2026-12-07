@@ -1,13 +1,14 @@
-package aggregate
+package derive
 
 import (
 	"sort"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
+	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
 )
 
 // SpeedRow is one model-family x requested-provider cell in a single
-// grain's boundary. Medians require SpeedMedianMinN timed rows; smaller
+// grain's boundary. Medians require MinMedianN timed rows; smaller
 // cells report counts with nil summaries (insufficient_n), never a rank.
 type SpeedRow struct {
 	ModelFamily       string       `json:"model_family"`
@@ -38,12 +39,12 @@ type SpeedProfile struct {
 
 // BuildSpeedProfile computes analysis A over local.Result. Pure: no
 // network, no disk. Grain=all yields one row set per grain, never pooled.
-func BuildSpeedProfile(res local.Result, f SpeedFilter) (SpeedProfile, error) {
-	if err := f.validate(); err != nil {
+func BuildSpeedProfile(res local.Result, f Filter) (SpeedProfile, error) {
+	if err := f.ValidateSpeed(); err != nil {
 		return SpeedProfile{}, err
 	}
 	p := SpeedProfile{SchemaVersion: PerformanceSchemaVersion, Status: "ok", Rows: []SpeedRow{}, Caveats: []string{}}
-	if f.grain() == SpeedGrainUpstream {
+	if f.SpeedGrain() == SpeedGrainUpstream {
 		p.Status = "not_available_for_grain"
 		p.Reason = "or-upstream timing needs the OpenRouter analytics fetch; no local rows exist at this boundary (see matrix section)"
 		p.Coverage = []SpeedGrainCoverage{}
@@ -51,12 +52,12 @@ func BuildSpeedProfile(res local.Result, f SpeedFilter) (SpeedProfile, error) {
 		return p, nil
 	}
 	seen := map[string]bool{}
-	for _, grain := range selectedGrains(f.grain()) {
+	for _, grain := range selectedGrains(f.SpeedGrain()) {
 		rows := collectGrain(res, grain)
 		cov := SpeedGrainCoverage{Grain: grain, Boundary: speedBoundary(grain)}
 		groups := map[string][]speedSample{}
 		for _, s := range rows {
-			if !f.matches(s) {
+			if !f.matchesSpeedSample(s) {
 				continue
 			}
 			cov.NTotal++
@@ -67,7 +68,7 @@ func BuildSpeedProfile(res local.Result, f SpeedFilter) (SpeedProfile, error) {
 			if s.completion != nil && *s.completion > 0 {
 				cov.NTimed++
 			}
-			k := speedModelFamily(s.model) + "\x00" + s.provider
+			k := pricing.ModelFamily(s.model) + "\x00" + s.provider
 			groups[k] = append(groups[k], s)
 		}
 		p.Coverage = append(p.Coverage, cov)
@@ -93,7 +94,7 @@ func BuildSpeedProfile(res local.Result, f SpeedFilter) (SpeedProfile, error) {
 }
 
 func speedRow(ss []speedSample, grain string) SpeedRow {
-	r := SpeedRow{ModelFamily: speedModelFamily(ss[0].model), RequestedProvider: ss[0].provider,
+	r := SpeedRow{ModelFamily: pricing.ModelFamily(ss[0].model), RequestedProvider: ss[0].provider,
 		Grain: grain, Boundary: speedBoundary(grain), NTotal: len(ss)}
 	completion, first, rate := []float64{}, []float64{}, []float64{}
 	var tokSum, msSum float64
@@ -118,7 +119,7 @@ func speedRow(ss []speedSample, grain string) SpeedRow {
 			msSum += *s.completion
 		}
 	}
-	if r.NTimed < SpeedMedianMinN {
+	if r.NTimed < MinMedianN {
 		r.InsufficientN = true
 		return r
 	}

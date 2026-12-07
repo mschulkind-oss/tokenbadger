@@ -1,4 +1,4 @@
-package aggregate
+package derive
 
 import (
 	"testing"
@@ -102,7 +102,7 @@ func TestEndpointHealthQueueStallsAndDecodeDegradation(t *testing.T) {
 		}},
 	}
 
-	got := EndpointHealth(res, SpeedFilter{}, SpeedGrainTokstats)
+	got := EndpointHealth(res, Filter{}, SpeedGrainTokstats)
 	if got.Grain != SpeedGrainTokstats {
 		t.Fatalf("grain = %q, want tokstats", got.Grain)
 	}
@@ -126,7 +126,7 @@ func TestEndpointHealthQueueStallsAndDecodeDegradation(t *testing.T) {
 		t.Fatalf("deepinfra ratio = %v bin = %q, want <= 0.5 at 100-200k", di.DecodeRatio, di.DeepContextBin)
 	}
 
-	upstream := EndpointHealth(res, SpeedFilter{}, SpeedGrainUpstream)
+	upstream := EndpointHealth(res, Filter{}, SpeedGrainUpstream)
 	if upstream.Status != "not_available_for_grain" {
 		t.Fatalf("or-upstream status = %q, want not_available_for_grain", upstream.Status)
 	}

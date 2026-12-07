@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mschulkind-oss/tokenbadger/internal/aggregate"
+	"github.com/mschulkind-oss/tokenbadger/internal/derive"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/localfixture"
 )
@@ -91,11 +91,11 @@ func TestExploreBreakdownParityWithCore(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET %s status %d; expected 200 (body %s)", path, rec.Code, rec.Body.String())
 	}
-	var httpOut aggregate.Breakdown
+	var httpOut derive.Breakdown
 	decodeData(t, rec.Body.Bytes(), &httpOut)
 	since, _ := time.Parse(time.RFC3339, "2026-10-10T00:00:00Z")
 	asOf, _ := time.Parse(time.RFC3339, "2026-10-12T00:00:00Z")
-	coreOut, err := aggregate.BuildBreakdown(res, aggregate.Filter{
+	coreOut, err := derive.BuildBreakdown(res, derive.Filter{
 		Since: since, AsOf: asOf, Granularity: "day", GroupBy: "repo",
 	})
 	if err != nil {
@@ -106,7 +106,7 @@ func TestExploreBreakdownParityWithCore(t *testing.T) {
 	if string(hj) != string(cj) {
 		t.Fatalf("parity mismatch:\nhttp: %s\ncore: %s", hj, cj)
 	}
-	if httpOut.SchemaVersion != aggregate.SchemaVersion || len(httpOut.Buckets) != 2 {
+	if httpOut.SchemaVersion != derive.SchemaVersion || len(httpOut.Buckets) != 2 {
 		t.Fatalf("unexpected buckets: %s", hj)
 	}
 	if len(httpOut.Caveats) == 0 {
@@ -124,11 +124,11 @@ func TestExploreInsightsParityWithCore(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET %s status %d; expected 200 (body %s)", path, rec.Code, rec.Body.String())
 	}
-	var httpOut aggregate.Insights
+	var httpOut derive.Insights
 	decodeData(t, rec.Body.Bytes(), &httpOut)
 	since, _ := time.Parse(time.RFC3339, "2026-10-10T00:00:00Z")
 	asOf, _ := time.Parse(time.RFC3339, "2026-10-12T00:00:00Z")
-	coreOut, err := aggregate.BuildInsights(res, aggregate.Filter{
+	coreOut, err := derive.BuildInsights(res, derive.Filter{
 		Since: since, AsOf: asOf, Granularity: "day", GroupBy: "repo",
 	})
 	if err != nil {
@@ -139,7 +139,7 @@ func TestExploreInsightsParityWithCore(t *testing.T) {
 	if string(hj) != string(cj) {
 		t.Fatalf("parity mismatch:\nhttp: %s\ncore: %s", hj, cj)
 	}
-	if httpOut.SchemaVersion != aggregate.SchemaVersion || len(httpOut.TopRepos) == 0 {
+	if httpOut.SchemaVersion != derive.SchemaVersion || len(httpOut.TopRepos) == 0 {
 		t.Fatalf("unexpected insights: %s", hj)
 	}
 }
@@ -153,7 +153,7 @@ func TestExploreBreakdownThenBy(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET %s status %d; expected 200 (body %s)", path, rec.Code, rec.Body.String())
 	}
-	var httpOut aggregate.Breakdown
+	var httpOut derive.Breakdown
 	decodeData(t, rec.Body.Bytes(), &httpOut)
 	// An open window (no bound, no range) still applies the snapshot instant
 	// it read, so the core filter is given that same as_of (PA-12, plan §7.1).
@@ -163,7 +163,7 @@ func TestExploreBreakdownThenBy(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
 		t.Fatal(err)
 	}
-	coreOut, err := aggregate.BuildBreakdown(res, aggregate.Filter{Granularity: "day", GroupBy: "repo", ThenBy: "model", AsOf: env.AsOf})
+	coreOut, err := derive.BuildBreakdown(res, derive.Filter{Granularity: "day", GroupBy: "repo", ThenBy: "model", AsOf: env.AsOf})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +178,7 @@ func TestExploreBreakdownThenBy(t *testing.T) {
 	// 2026-10-10: alpha splits into m2 (50) + m1 (20) on the same
 	// bucket; beta has the single subgroup m1 (30).
 	day := httpOut.Buckets[0]
-	byKey := map[string]aggregate.GroupRow{}
+	byKey := map[string]derive.GroupRow{}
 	for _, g := range day.Groups {
 		byKey[g.Key] = g
 		// Parent reconciliation and descending subgroup order.
@@ -251,17 +251,17 @@ func exploreCostedFixtureResult() local.Result {
 	}}
 }
 
-func decodeExploreBreakdown(t *testing.T, rec *httptest.ResponseRecorder, path string) aggregate.Breakdown {
+func decodeExploreBreakdown(t *testing.T, rec *httptest.ResponseRecorder, path string) derive.Breakdown {
 	t.Helper()
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET %s status %d; expected 200 (body %s)", path, rec.Code, rec.Body.String())
 	}
-	var out aggregate.Breakdown
+	var out derive.Breakdown
 	decodeData(t, rec.Body.Bytes(), &out)
 	return out
 }
 
-func findGroupRow(t *testing.T, rows []aggregate.GroupRow, key string) aggregate.GroupRow {
+func findGroupRow(t *testing.T, rows []derive.GroupRow, key string) derive.GroupRow {
 	t.Helper()
 	for _, r := range rows {
 		if r.Key == key {
@@ -269,10 +269,10 @@ func findGroupRow(t *testing.T, rows []aggregate.GroupRow, key string) aggregate
 		}
 	}
 	t.Fatalf("group %q not in %+v", key, rows)
-	return aggregate.GroupRow{}
+	return derive.GroupRow{}
 }
 
-func assertCost(t *testing.T, label string, got aggregate.CostTotal, wantUSD float64, wantUnits int) {
+func assertCost(t *testing.T, label string, got derive.CostTotal, wantUSD float64, wantUnits int) {
 	t.Helper()
 	if got.USD == nil || math.Abs(*got.USD-wantUSD) > 1e-9 || got.Units != wantUnits || got.Unavailable != 0 {
 		t.Fatalf("%s cost want $%.2f/%du/0-unavailable, got %+v", label, wantUSD, wantUnits, got)
@@ -281,7 +281,7 @@ func assertCost(t *testing.T, label string, got aggregate.CostTotal, wantUSD flo
 
 // assertTwoLevelReconciles checks descending order at both levels and
 // that subgroup units, token totals AND cost sums reconcile to parent.
-func assertTwoLevelReconciles(t *testing.T, out aggregate.Breakdown) {
+func assertTwoLevelReconciles(t *testing.T, out derive.Breakdown) {
 	t.Helper()
 	for _, bk := range out.Buckets {
 		for gi, g := range bk.Groups {
@@ -476,7 +476,7 @@ func TestExploreAliasesMatchBreakdown(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET %s status %d; expected 200", alias, rec.Code)
 		}
-		var got, want aggregate.Breakdown
+		var got, want derive.Breakdown
 		decodeData(t, rec.Body.Bytes(), &got)
 		decodeData(t, base.Body.Bytes(), &want)
 		gj, _ := json.Marshal(got)
@@ -525,7 +525,7 @@ func TestExploreEmptyWindow(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("empty window status %d; expected 200", rec.Code)
 	}
-	var out aggregate.Breakdown
+	var out derive.Breakdown
 	decodeData(t, rec.Body.Bytes(), &out)
 	if len(out.Buckets) != 0 || out.Units != 0 {
 		t.Fatalf("want explainable empty result, got %+v", out)
@@ -537,7 +537,7 @@ func TestExploreEmptyWindow(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("insights empty window status %d; expected 200", rec.Code)
 	}
-	var in aggregate.Insights
+	var in derive.Insights
 	decodeData(t, rec.Body.Bytes(), &in)
 	if in.Units != 0 || len(in.Caveats) == 0 {
 		t.Fatalf("want explainable empty insights, got %+v", in)
@@ -739,7 +739,7 @@ func TestExploreSnapshotStaleWhileRevalidateInFlight(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/api/v1/explore/breakdown?granularity=day", nil)
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
-			var b aggregate.Breakdown
+			var b derive.Breakdown
 			var env struct {
 				Data json.RawMessage `json:"data"`
 			}
@@ -793,7 +793,7 @@ func TestExploreSnapshotStaleWhileRevalidateInFlight(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/explore/breakdown?granularity=day", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-	var b aggregate.Breakdown
+	var b derive.Breakdown
 	var env struct {
 		Data json.RawMessage `json:"data"`
 	}

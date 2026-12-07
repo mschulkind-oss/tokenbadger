@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mschulkind-oss/tokenbadger/internal/aggregate"
+	"github.com/mschulkind-oss/tokenbadger/internal/derive"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/provider"
 )
@@ -39,7 +39,7 @@ func TestBreakdownParityWithCore(t *testing.T) {
 	if code := runBreakdown(args[1:], &out, &diag); code != 0 {
 		t.Fatalf("exit %d: %s", code, diag.String())
 	}
-	var cliOut aggregate.Breakdown
+	var cliOut derive.Breakdown
 	if err := json.Unmarshal(out.Bytes(), &cliOut); err != nil {
 		t.Fatalf("CLI JSON invalid: %v\n%s", err, out.String())
 	}
@@ -50,7 +50,7 @@ func TestBreakdownParityWithCore(t *testing.T) {
 	sinceT := mustParseTime(t, since)
 	res := local.Scan(local.Options{Homes: sourceHomes(homes{root}, true, ""), NoDefaults: true, Since: sinceT})
 	asOfT := mustParseTime(t, asOf)
-	coreOut, err := aggregate.BuildBreakdown(res, aggregate.Filter{Since: sinceT, AsOf: asOfT, Granularity: "day", GroupBy: "repo"})
+	coreOut, err := derive.BuildBreakdown(res, derive.Filter{Since: sinceT, AsOf: asOfT, Granularity: "day", GroupBy: "repo"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestBreakdownParityWithCore(t *testing.T) {
 	if string(cj) != string(lj) {
 		t.Fatalf("parity mismatch:\ncore: %s\ncli:  %s", cj, lj)
 	}
-	if cliOut.SchemaVersion != aggregate.SchemaVersion || len(cliOut.Buckets) == 0 {
+	if cliOut.SchemaVersion != derive.SchemaVersion || len(cliOut.Buckets) == 0 {
 		t.Fatalf("unexpected CLI output: %s", lj)
 	}
 }
@@ -73,7 +73,7 @@ func TestInsightsParityWithCore(t *testing.T) {
 	if code := runInsights(args[1:], &out, &diag); code != 0 {
 		t.Fatalf("exit %d: %s", code, diag.String())
 	}
-	var cliOut aggregate.Insights
+	var cliOut derive.Insights
 	if err := json.Unmarshal(out.Bytes(), &cliOut); err != nil {
 		t.Fatalf("CLI JSON invalid: %v\n%s", err, out.String())
 	}
@@ -82,7 +82,7 @@ func TestInsightsParityWithCore(t *testing.T) {
 	sinceT := mustParseTime(t, since)
 	res := local.Scan(local.Options{Homes: sourceHomes(homes{root}, true, ""), NoDefaults: true, Since: sinceT})
 	asOfT := mustParseTime(t, asOf)
-	coreOut, err := aggregate.BuildInsights(res, aggregate.Filter{Since: sinceT, AsOf: asOfT, Granularity: "day", GroupBy: "repo"})
+	coreOut, err := derive.BuildInsights(res, derive.Filter{Since: sinceT, AsOf: asOfT, Granularity: "day", GroupBy: "repo"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestInsightsParityWithCore(t *testing.T) {
 	if string(cj) != string(lj) {
 		t.Fatalf("parity mismatch:\ncore: %s\ncli:  %s", cj, lj)
 	}
-	if cliOut.SchemaVersion != aggregate.SchemaVersion || len(cliOut.TopRepos) == 0 {
+	if cliOut.SchemaVersion != derive.SchemaVersion || len(cliOut.TopRepos) == 0 {
 		t.Fatalf("unexpected CLI output: %s", lj)
 	}
 }
@@ -158,11 +158,11 @@ func TestInsightsHelpFormatAndErrors(t *testing.T) {
 	if code := runInsights(args, &out, &diag); code != 0 {
 		t.Fatalf("exit %d: %s", code, diag.String())
 	}
-	var in aggregate.Insights
+	var in derive.Insights
 	if err := json.Unmarshal(out.Bytes(), &in); err != nil {
 		t.Fatalf("insights JSON invalid: %v", err)
 	}
-	if in.SchemaVersion != aggregate.SchemaVersion || len(in.TopRepos) == 0 || len(in.Caveats) < 3 {
+	if in.SchemaVersion != derive.SchemaVersion || len(in.TopRepos) == 0 || len(in.Caveats) < 3 {
 		t.Fatalf("insights output: %s", out.String())
 	}
 	out.Reset()

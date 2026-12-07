@@ -12,12 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mschulkind-oss/tokenbadger/internal/aggregate"
 	"github.com/mschulkind-oss/tokenbadger/internal/derive"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
 	"github.com/mschulkind-oss/tokenbadger/internal/provider"
-	"github.com/mschulkind-oss/tokenbadger/internal/report"
 	"github.com/mschulkind-oss/tokenbadger/internal/serve"
 	"github.com/mschulkind-oss/tokenbadger/internal/tags"
 	"github.com/mschulkind-oss/tokenbadger/internal/uistate"
@@ -77,8 +75,8 @@ func serveModels(w http.ResponseWriter, r *http.Request, cache *exploreSnapshotC
 func modelsPageParams(q url.Values) (grain, sense, code string) {
 	grain = q.Get("grain")
 	switch grain {
-	case "", aggregate.SpeedGrainSDK, aggregate.SpeedGrainTokstats, aggregate.SpeedGrainLegacy,
-		aggregate.SpeedGrainCore, aggregate.SpeedGrainUpstream, aggregate.SpeedGrainAll:
+	case "", derive.SpeedGrainSDK, derive.SpeedGrainTokstats, derive.SpeedGrainLegacy,
+		derive.SpeedGrainCore, derive.SpeedGrainUpstream, derive.SpeedGrainAll:
 	default:
 		return "", "", "invalid_grain"
 	}
@@ -161,8 +159,8 @@ func buildModels(res local.Result, scope uistate.Scope, since, asOf time.Time, g
 	// (custom once the tag union narrowed it), so the CLI and the endpoint
 	// cannot spell a different URL for the same payload.
 	reportScope := reportScopeOf(scope, resolved.Since, resolved.AsOf)
-	inputs.Speed = aggregate.ModelSpeed(res, modelsSpeedFilter(scope, resolved, grain), grain)
-	inputs.EndpointHealth = aggregate.EndpointHealth(res, modelsSpeedFilter(scope, resolved, grain), grain)
+	inputs.Speed = derive.ModelSpeed(res, modelsSpeedFilter(scope, resolved, grain), grain)
+	inputs.EndpointHealth = derive.EndpointHealth(res, modelsSpeedFilter(scope, resolved, grain), grain)
 	// The assembler's payload does not repeat the speed envelope; the caller
 	// keeps the grain the ledger cells were computed in for the envelope and
 	// the text renderer.
@@ -189,19 +187,19 @@ func buildModels(res local.Result, scope uistate.Scope, since, asOf time.Time, g
 // That filter names one model, provider and project; a dimension the scope
 // narrows to several values is left unfiltered for the speed cells (the
 // ledger's own rows still follow the full scope).
-func modelsSpeedFilter(scope uistate.Scope, resolved modelsResolved, grain string) aggregate.SpeedFilter {
-	return aggregate.SpeedFilter{
+func modelsSpeedFilter(scope uistate.Scope, resolved modelsResolved, grain string) derive.Filter {
+	return derive.Filter{
 		Since: resolved.Since, AsOf: resolved.AsOf,
-		Model: singleScopeValue(scope.Models), Provider: singleScopeValue(scope.Providers),
-		Repo: singleScopeValue(scope.Projects), Grain: grain,
+		Models: singleScopeSlice(scope.Models), Providers: singleScopeSlice(scope.Providers),
+		Projects: singleScopeSlice(scope.Projects), Grain: grain,
 	}
 }
 
-func singleScopeValue(values []string) string {
+func singleScopeSlice(values []string) []string {
 	if len(values) == 1 {
-		return values[0]
+		return values
 	}
-	return ""
+	return nil
 }
 
 // modelsGenerationDays maps the generations log into derive's typed input,
@@ -306,7 +304,7 @@ func modelsWindowedCoreRecords(records []local.CoreRecord, since, asOf time.Time
 // no per-family RequestedMatch, so Cohorts stays empty: the slot then names
 // unmatched_cohorts rather than assuming settings matched.
 func modelsShippedReadiness(res local.Result) derive.ShippedReadiness {
-	r := report.CaptureReadiness(res)
+	r := derive.CaptureReadiness(res)
 	out := derive.ShippedReadiness{Gaps: []derive.ReadinessGap{}, Upstream: "provider_analytics_not_supplied"}
 	for _, route := range r.Routes {
 		c := route.Fields["requested_thinking"]

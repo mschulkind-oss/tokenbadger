@@ -63,12 +63,31 @@ var modelAliases = map[string]string{
 
 // ModelFamily maps one model string to its family by exact alias lookup, never
 // substring matching: "deepseek-floor" and "deepseek/deepseek-v4.1-flash:floor"
-// pass through as their own families. report.modelFamily and
-// aggregate.speedModelFamily delegate here, so the Models ledger, `compare` and
-// `performance` cannot disagree about a family.
+// pass through as their own families.
 func ModelFamily(model string) string {
 	if fam, ok := modelAliases[model]; ok {
 		return fam
 	}
 	return model
+}
+
+// ClassifyModelType classifies a model identifier into a canonical model family.
+func ClassifyModelType(model string) string {
+	m := strings.ToLower(model)
+	switch {
+	case strings.Contains(m, "gpt-6") || strings.Contains(m, "astra") || strings.Contains(m, "sol") || strings.Contains(m, "luna") || strings.Contains(m, "codex"):
+		return "gpt-6"
+	case strings.Contains(m, "deepseek"):
+		return "deepseek"
+	case strings.Contains(m, "mimo") || strings.Contains(m, "muse") || strings.Contains(m, "meta"):
+		return "muse"
+	case strings.Contains(m, "claude") || strings.Contains(m, "sonnet") || strings.Contains(m, "haiku") || strings.Contains(m, "opus"):
+		return "claude"
+	case strings.Contains(m, "gemini"):
+		return "gemini"
+	case strings.Contains(m, "qwen"):
+		return "qwen"
+	default:
+		return "other"
+	}
 }

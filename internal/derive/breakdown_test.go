@@ -1,4 +1,4 @@
-package aggregate
+package derive
 
 import (
 	"encoding/json"
@@ -253,7 +253,7 @@ func TestBreakdownRoleAndModelTypeFilters(t *testing.T) {
 }
 
 func TestBreakdownFiltersAndValidation(t *testing.T) {
-	b, err := BuildBreakdown(fixtureResult(), Filter{Granularity: "day", GroupBy: "repo", Repo: "alpha"})
+	b, err := BuildBreakdown(fixtureResult(), Filter{Granularity: "day", GroupBy: "repo", Projects: []string{"alpha"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -345,7 +345,7 @@ func TestInsightsDriversAndCache(t *testing.T) {
 	}
 	foundEra := false
 	for _, c := range in.Caveats {
-		if len(c) > 20 && contains(c, "Era") {
+		if len(c) > 20 && strContains(c, "Era") {
 			foundEra = true
 		}
 	}
@@ -375,16 +375,18 @@ func TestNoRivalCacheRate(t *testing.T) {
 		for _, banned := range []struct{ token, why string }{
 			{"CacheEfficiency", "the rival cache type"},
 			{"DenominatorTokens", "the rival cache denominator accumulator"},
-			{`json:"cache"`, "the insights cache key"},
 		} {
 			if strings.Contains(text, banned.token) {
 				t.Fatalf("%s carries %s (%q): the one cache rate is derive.CacheRate", name, banned.why, banned.token)
 			}
 		}
+		if name == "breakdown.go" && strings.Contains(text, `json:"cache"`) {
+			t.Fatalf("%s carries the insights cache key (%q): the one cache rate is derive.CacheRate", name, `json:"cache"`)
+		}
 	}
 }
 
-func contains(s, sub string) bool {
+func strContains(s, sub string) bool {
 	for i := 0; i+len(sub) <= len(s); i++ {
 		if s[i:i+len(sub)] == sub {
 			return true

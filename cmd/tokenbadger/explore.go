@@ -15,7 +15,7 @@
 // The canonical scope (range/since/as_of/repo/model/provider/tag) parses
 // through internal/uistate — the same grammar the browser hash uses — so
 // range=last-seen and an unknown tag= are 400s, never silent all-data.
-// Bad values fail closed with 400, never a partial aggregate.
+// Bad values fail closed with 400, never a partial derive.
 package main
 
 import (
@@ -28,7 +28,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mschulkind-oss/tokenbadger/internal/aggregate"
+	"github.com/mschulkind-oss/tokenbadger/internal/derive"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/serve"
 	"github.com/mschulkind-oss/tokenbadger/internal/tags"
@@ -254,30 +254,30 @@ func (c *exploreSnapshotCache) getWithTime() (local.Result, time.Time) {
 // `until` is the older time-breakdown alias for the canonical as_of.
 // defaultAsOf is the snapshot instant the handler read, used when the
 // request names no bound.
-func parseExploreFilter(r *http.Request, tagsPath string, defaultAsOf time.Time) (aggregate.Filter, uistate.Scope, error) {
+func parseExploreFilter(r *http.Request, tagsPath string, defaultAsOf time.Time) (derive.Filter, uistate.Scope, error) {
 	q := r.URL.Query()
 	scope, err := uistate.ParseQuery(q)
 	if err != nil {
-		return aggregate.Filter{}, uistate.Scope{}, err
+		return derive.Filter{}, uistate.Scope{}, err
 	}
 	if scope.AsOf.IsZero() && q.Get("until") != "" {
 		until, err := time.Parse(time.RFC3339Nano, q.Get("until"))
 		if err != nil {
-			return aggregate.Filter{}, uistate.Scope{}, fmt.Errorf("timestamp_invalid")
+			return derive.Filter{}, uistate.Scope{}, fmt.Errorf("timestamp_invalid")
 		}
 		scope.AsOf = until.UTC()
 	}
 	since, asOf, err := scopeWindow(scope, q, defaultAsOf)
 	if err != nil {
-		return aggregate.Filter{}, uistate.Scope{}, err
+		return derive.Filter{}, uistate.Scope{}, err
 	}
-	f := aggregate.Filter{
+	f := derive.Filter{
 		Granularity: q.Get("granularity"),
 		GroupBy:     q.Get("group_by"),
 		ThenBy:      q.Get("then_by"),
-		Repo:        q.Get("repo"),
-		Model:       q.Get("model"),
-		Provider:    q.Get("provider"),
+		Projects:    splitCSV(q.Get("repo")),
+		Models:      splitCSV(q.Get("model")),
+		Providers:   splitCSV(q.Get("provider")),
 		Agent:       q.Get("agent"),
 		Role:        q.Get("role"),
 		ModelType:   q.Get("model_type"),
@@ -297,16 +297,16 @@ func parseExploreFilter(r *http.Request, tagsPath string, defaultAsOf time.Time)
 	if len(scope.Tags) > 0 {
 		records, _, err := tags.Load(tagsPath)
 		if err != nil {
-			return aggregate.Filter{}, uistate.Scope{}, fmt.Errorf("tag_store_unreadable")
+			return derive.Filter{}, uistate.Scope{}, fmt.Errorf("tag_store_unreadable")
 		}
 		from, to, unknown := tags.Window(tags.Current(records), scope.Tags, f.Since, f.AsOf)
 		if len(unknown) > 0 {
-			return aggregate.Filter{}, uistate.Scope{}, fmt.Errorf("unknown_tag")
+			return derive.Filter{}, uistate.Scope{}, fmt.Errorf("unknown_tag")
 		}
 		f.Tags, f.Since, f.AsOf = scope.Tags, from, to
 	}
 	if err := f.Validate(); err != nil {
-		return aggregate.Filter{}, uistate.Scope{}, err
+		return derive.Filter{}, uistate.Scope{}, err
 	}
 	return f, scope, nil
 }
@@ -314,7 +314,7 @@ func parseExploreFilter(r *http.Request, tagsPath string, defaultAsOf time.Time)
 // exploreEnvelope wraps an Explore payload in the one envelope every
 // derivation route carries (design §6, plan §7.1). The handler supplies the
 // numbers the core already computed; it derives none of them.
-func exploreEnvelope(r *http.Request, f aggregate.Filter, scope uistate.Scope, res local.Result, at time.Time, units int, data any, cli string) serve.Envelope {
+func exploreEnvelope(r *http.Request, f derive.Filter, scope uistate.Scope, res local.Result, at time.Time, units int, data any, cli string) serve.Envelope {
 	return serve.Build(data, serve.Params{
 		Coverage: res.Coverage, Warnings: res.Warnings,
 		Matched: units, Limited: res.Limited || res.GapLimited,
@@ -328,7 +328,7 @@ func exploreEnvelope(r *http.Request, f aggregate.Filter, scope uistate.Scope, r
 
 // breakdownCLI is the command that reproduces an Explore window. Every flag
 // it names is defined by `breakdown` in the same build.
-func breakdownCLI(f aggregate.Filter) string {
+func breakdownCLI(f derive.Filter) string {
 	parts := []string{"tokenbadger", "breakdown", "--format", "json",
 		"--granularity", f.Granularity, "--group-by", f.GroupBy}
 	if f.ThenBy != "" {
@@ -340,7 +340,7 @@ func breakdownCLI(f aggregate.Filter) string {
 	if !f.AsOf.IsZero() {
 		parts = append(parts, "--as-of", f.AsOf.UTC().Format(time.RFC3339))
 	}
-	for _, kv := range [][2]string{{"--repo", f.Repo}, {"--model", f.Model}, {"--provider", f.Provider},
+	for _, kv := range [][2]string{{"--repo", strings.Join(f.Projects, ",")}, {"--model", strings.Join(f.Models, ",")}, {"--provider", strings.Join(f.Providers, ",")},
 		{"--agent", f.Agent}, {"--role", f.Role}, {"--model-type", f.ModelType}} {
 		if kv[1] != "" {
 			parts = append(parts, kv[0], kv[1])
@@ -375,7 +375,7 @@ func serveExploreBreakdown(cache *exploreSnapshotCache, tagsPath string) http.Ha
 			writeExploreError(w, err)
 			return
 		}
-		b, err := aggregate.BuildBreakdown(res, f)
+		b, err := derive.BuildBreakdown(res, f)
 		if err != nil {
 			writeExploreError(w, err)
 			return
@@ -396,7 +396,7 @@ func serveExploreInsights(cache *exploreSnapshotCache, tagsPath string) http.Han
 			writeExploreError(w, err)
 			return
 		}
-		in, err := aggregate.BuildInsights(res, f)
+		in, err := derive.BuildInsights(res, f)
 		if err != nil {
 			writeExploreError(w, err)
 			return
