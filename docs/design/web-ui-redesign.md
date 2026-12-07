@@ -3,7 +3,7 @@ title: "One web server, one React shell, one canonical Today view"
 date: 2026-12-07
 status: accepted
 stage: DECIDED
-next: "Hold implementation until P0 #1 (multi-profile) and P0 #2 (unified Go pricing layer) settle data shapes, then write the implementation plan and execute P2 #6 convergence"
+next: "Execute docs/design/web-ui-redesign-plan.md (P0 #1 multi-profile and P0 #2 unified Go pricing layer have landed)"
 depends-on: [tokenbadger-architecture.md, sqlite-usage-ledger.md, web-experienced-user.md, activity-architecture.md]
 tags: [design, web-ui, frontend, server, convergence]
 summary: "Target architecture for converging TokenBadger's two HTTP servers (:8080 and :8310) and two web frontends (cmd/tokenbadger/web/static/ and frontend/) into one hardened read-only server and one profile-aware React/TypeScript dashboard."
@@ -13,7 +13,7 @@ vantage:
 
 # One web server, one React shell, one canonical Today view
 
-**Status:** 2026-12-07 (verified against `167a0d5`). Unbuilt; implementation is intentionally held until P0 #1 (named multi-profile model) and P0 #2 (unified Go pricing layer) settle the underlying data shapes. All six convergence decisions ([OQ-UI1](#decision-ledger)–[OQ-UI6](#decision-ledger)) are settled as designer decisions (overturnable by the owner) in the [Decision Ledger](#decision-ledger).
+**Status:** 2026-12-07 (design verified against `167a0d5`; implementation plan written against `5abbeaa` in [`web-ui-redesign-plan.md`](web-ui-redesign-plan.md)). Unbuilt; P0 #1 (named multi-profile model: `4cdbeb9`, `e430731`) and P0 #2 (unified Go pricing layer: `be090ed`, `3317ff8`, `05f16d9`) have landed. All six convergence decisions ([OQ-UI1](#decision-ledger)–[OQ-UI6](#decision-ledger)) are settled as designer decisions (overturnable by the owner) in the [Decision Ledger](#decision-ledger).
 
 > **In short.** TokenBadger currently ships two separate HTTP servers, two separate frontends, and two real-time transports that split the operator's mental model. Converging them onto one hardened read-only server (`internal/server`, default `127.0.0.1:8310`), one SSE-backed `/api/v1/` envelope contract, and one design-system-driven React shell (`frontend/`) anchored by a scannable **Today** landing view eliminates duplicate plumbing while preserving every honesty invariant and offline snapshot workflow.
 
