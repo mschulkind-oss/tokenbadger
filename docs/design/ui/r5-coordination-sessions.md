@@ -1,6 +1,6 @@
 # R5: Coordination rollups + shared session-detail drill (S6, S7)
 
-Status: per-item design under `docs/design/web-experienced-user.md` [§5](../web-experienced-user.md#5-roadmap-sequenced-slices) R5 / [§6.5](../web-experienced-user.md#65-coordination--session-detail--s6-s7).
+Status: per-item design under [`docs/reference/web-experienced-user.md`](../../reference/web-experienced-user.md#five-surfaces-and-shared-session-drill) (R5: Coordination + shared session detail).
 Scope: generic Coordination surface (rollup strip + per-run table with in-place lane
 expansion) and the shared session-detail drill target. Generic vocabulary only.
 Depends on R0 (global range/tag/project scope in URL, blended-cost implementation,
@@ -40,7 +40,7 @@ Exact derivation:
   `sdk_observations`/`sdk_request_summaries` for pairing/retries/outcomes/timing.
   SDK vs transcript NEVER summed: the strip states which cell uses which ("split
   from transcript ancestry; retries/outcomes from SDK pairs").
-- Cost on this surface (Principle 2, [§7.2](../web-experienced-user.md#72-derivation-catalog-one-definition-per-number) Blended cost): per-lane/run cost = one blended dollar — actual metered $ where billed + subscription shadow $ (fully-loaded/full-utilization model) otherwise — always labeled blended and drillable into components. Unknown only when rate/model unknown → null ("cost unknown"), never $0.
+- Cost on this surface (Principle 2, [Blended cost](../../reference/web-experienced-user.md#backend-derivation-pipeline-and-catalog)): per-lane/run cost = one blended dollar — actual metered $ where billed + subscription shadow $ (fully-loaded/full-utilization model) otherwise — always labeled blended and drillable into components. Unknown only when rate/model unknown → null ("cost unknown"), never $0.
 
 States: empty = "No coordinated runs in window." (not zeros); no-role-data = split
 cell reads "role unknown for N/M runs" with the rest of the strip intact; partial

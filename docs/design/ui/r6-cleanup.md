@@ -1,9 +1,9 @@
 # R6 Cleanup — design (runs LAST, after R1–R5)
 
-Source: `docs/design/web-experienced-user.md` [§1](../web-experienced-user.md#1-principles-the-stories-forced),[§3](../web-experienced-user.md#3-proposed-surfaces-story--surface-exactly-one-primary-each),[§5](../web-experienced-user.md#5-roadmap-sequenced-slices),[§6.6](../web-experienced-user.md#66-measurement-debugging--clidoctor-only-no-web-surface) + Decision Ledger; `docs/research/ux-research-synthesis-2026-10-20.md` [§2](../../research/ux-research-synthesis-2026-10-20.md#2-current-tokenbadger-ui); `cmd/tokenbadger/web/static/index.html` tabs (lines 27–61, panels 66–~950).
+Source: [`docs/reference/web-experienced-user.md`](../../reference/web-experienced-user.md) ([principles](../../reference/web-experienced-user.md#principles-and-honesty-invariants), [five surfaces](../../reference/web-experienced-user.md#five-surfaces-and-shared-session-drill), [settled rulings](../../reference/web-experienced-user.md#settled-rulings-and-provenance)); `docs/research/ux-research-synthesis-2026-10-20.md` [§2](../../research/ux-research-synthesis-2026-10-20.md#2-current-tokenbadger-ui); `cmd/tokenbadger/web/static/index.html` tabs (lines 27–61, panels 66–~950).
 Status: design only. R6 starts only when R1–R5 are landed. Safety rule governs everything below: **nothing removed until its replacement answers its story**.
 
-Existing tabs (9): Explore `#/explore`, Breakdown `#/breakdown`, Sessions `#/sessions`, Sources `#/sources`, Quota `#/quota`, Edges `#/edges`, Performance `#/performance`, Calibration `#/calibration`, Cache Lifetimes `#/cache`. Target: 5 surfaces (Brief, Projects, Models, Coordination, Cache) + shared session-detail drill target. Per PF ruling ([§4](../web-experienced-user.md#4-open-questions-for-the-owner), [§6.6](../web-experienced-user.md#66-measurement-debugging--clidoctor-only-no-web-surface)): measurement debugging is CLI/doctor only — no Operator drawer. This overrules the earlier drawer recommendation in [§2](#2-cli-only-disposition-pf-ruling--overrules-earlier-drawer-recommendation) below.
+Existing tabs (9): Explore `#/explore`, Breakdown `#/breakdown`, Sessions `#/sessions`, Sources `#/sources`, Quota `#/quota`, Edges `#/edges`, Performance `#/performance`, Calibration `#/calibration`, Cache Lifetimes `#/cache`. Target: 5 surfaces (Brief, Projects, Models, Coordination, Cache) + shared session-detail drill target. Per PF ruling ([settled rulings](../../reference/web-experienced-user.md#settled-rulings-and-provenance)): measurement debugging is CLI/doctor only — no Operator drawer. This overrules the earlier drawer recommendation in [§2](#2-cli-only-disposition-pf-ruling--overrules-earlier-drawer-recommendation) below.
 
 ## 1. Disposition table (per existing tab/widget)
 
@@ -20,7 +20,7 @@ Existing tabs (9): Explore `#/explore`, Breakdown `#/breakdown`, Sessions `#/ses
 | Performance Providers/Matrix (flapping half) | **Move** | Cache flapping events: sessions-with->1-provider + lower-bound switches (R4) | S5/S8: count+list with day-precision caveat inline |
 | Performance Providers/Matrix (choice half) | **Move** | Models provider-choice panel: share + blended-cost consequence (R3) | S8: "choice held 99.5%, 12/429 multi-provider" assertable with as-of date |
 | Cache Lifetimes panel | **Move** | Cache trend + total-vs-uncached split + savings card (R4); TTL/t½ vendor detail → CLI (`tokenbadger doctor`) if still needed | S5: single-denominator trend + savings $; the hardcoded "Nominal TTL 5.0m" is already absent at `32d04e2` (R4 removed the panel), and the panel left in `8ad5dd5` |
-| Quota tab (prober gauges) | **Remove from web; CLI/doctor internal commands** | Internal: `tokenbadger quota`, `tokenbadger doctor` | No [§2](../web-experienced-user.md#2-the-stories) story requires it (S8 ruling); verify: Brief/Projects/Models/Cache render with quota endpoints disabled |
+| Quota tab (prober gauges) | **Remove from web; CLI/doctor internal commands** | Internal: `tokenbadger quota`, `tokenbadger doctor` | No [experienced-user story](../../reference/web-experienced-user.md#five-surfaces-and-shared-session-drill) requires it (S8 ruling); verify: Brief/Projects/Models/Cache render with quota endpoints disabled |
 | Edges tab (1%-step edges) | **Remove from web; CLI/doctor internal commands** | Internal: `tokenbadger quota`, `tokenbadger doctor` | Same verification as Quota; edges remain queryable via API |
 | Calibration tab (regressions, economics — the pre-R6 panel, deleted in `8ad5dd5`) | **Split**: economics → **Move** to Models (R3); regressions → **Remove from web; CLI/doctor internal commands** | Models ledger effective $/Mtok + cost/output trend; regressions internal via `tokenbadger performance`/`compare` | S4: effective $/Mtok + waste ranking present before economics section deleted |
 | Sources tab + `/system/doctor` | **Remove from web; CLI/doctor internal commands** | Internal: `tokenbadger sources`, `tokenbadger doctor` | S10 trust: every surface still shows freshness/provenance without opening drawer |
@@ -36,7 +36,7 @@ Safety rule enforcement — each row ships in this order:
 
 ## 2. CLI-only disposition (PF ruling — overrules earlier drawer recommendation)
 
-Per PF ruling ([§4](../web-experienced-user.md#4-open-questions-for-the-owner), [§6.6](../web-experienced-user.md#66-measurement-debugging--clidoctor-only-no-web-surface)): measurement debugging is CLI/doctor ONLY — no Operator drawer, no `#/operator` route. The earlier recommendation in this section to keep a collapsed drawer is withdrawn.
+Per PF ruling ([settled rulings](../../reference/web-experienced-user.md#settled-rulings-and-provenance)): measurement debugging is CLI/doctor ONLY — no Operator drawer, no `#/operator` route. The earlier recommendation in this section to keep a collapsed drawer is withdrawn.
 
 - **Internal commands (not public surface):** `tokenbadger quota` (prober detail, edges), `tokenbadger sources` (source catalog), `tokenbadger doctor` (diagnostics/coverage), `tokenbadger performance` / `tokenbadger compare` (calibration regressions, multipliers/Wilson CIs).
 - **Data/endpoints retained** for agents + in-jail read-only snapshot use (see [§6](#6-what-must-not-be-deleted)).
@@ -79,7 +79,7 @@ Each item: grep banner text, confirm zero remaining references outside per-panel
 1. **Hardcoded "Nominal TTL 5.0m":** replace with measured t½/TTL from data or delete. Never ship a constant as a measurement. Already absent at `32d04e2` (R4 removed the Cache Lifetimes panel); R6 keeps it absent.
 2. **"Units":** every axis/column states its unit (tokens, $, %, tok/s, ms/1k) or the label goes.
 3. **Four cache denominators → one:** canonical = cached ÷ total input incl. cached, stated on the Cache trend; all other surfaces link to it instead of restating. SDK-convention rows carry the `compare.go:139` label.
-4. **Cost sense on every $ (Principle 2 + [§7.2](../web-experienced-user.md#72-derivation-catalog-one-definition-per-number)):** every $ figure labeled with its sense — actual, shadow, or blended — plus the rate-card version (and subscription-model version where shadow/blended) inline in the caption/label; blended figures drill to actual + shadow components. Unknown-rate models "cost unknown", never $0.
+4. **Cost sense on every $ (Principle 2 + [derivation catalog](../../reference/web-experienced-user.md#backend-derivation-pipeline-and-catalog)):** every $ figure labeled with its sense — actual, shadow, or blended — plus the rate-card version (and subscription-model version where shadow/blended) inline in the caption/label; blended figures drill to actual + shadow components. Unknown-rate models "cost unknown", never $0.
 5. **Coverage/freshness:** un-hide (the pre-R6 `display:none` is gone; `TestNoHiddenCoverage` asserts one visible strip per surface); always-visible strip "as of HH:MM · coverage X% · partial?" with stale sources named ("generations log: Oct 13").
 6. **Floor adherence `n/a`:** zero floor requests renders `n/a`, never 100%.
 
@@ -93,7 +93,7 @@ Each item: grep banner text, confirm zero remaining references outside per-panel
 ## 7. Acceptance checks
 
 1. 9 tabs → 5 surfaces, no drawer, no operator route (+ shared session detail): no top-level Quota/Edges/Calibration/Sources tab, no `#/operator` route, no Operator drawer.
-2. Every [§2](../web-experienced-user.md#2-the-stories) story S1–S8, S10 still answerable: run the story acceptance lines (30-sec brief, canonical totals match CLI, mix/efficiency/waste, cache trend + candidates, coordination rollups, drill-in-2-clicks) against new surfaces.
+2. Every [experienced-user story](../../reference/web-experienced-user.md#five-surfaces-and-shared-session-drill) S1–S8, S10 still answerable: run the story acceptance lines (30-sec brief, canonical totals match CLI, mix/efficiency/waste, cache trend + candidates, coordination rollups, drill-in-2-clicks) against new surfaces.
 3. Safety rule: each retired tab has a signed-off story-check ([§1](#1-disposition-table-per-existing-tabwidget) table) predating its deletion.
 4. No orphan endpoints: every API route has ≥1 consumer (surface or documented CLI/JSON agent contract); redirect map covers all old hashes; redirect-hit log reviewed before silent phase.
 5. No jargon banner text remains outside per-panel provenance captions (grep).
@@ -171,6 +171,6 @@ number for the same window:
 
 ## Settled (formerly open questions)
 
-- **Q5 — SETTLED (PF ruling):** CLI-only for measurement debugging; no Operator drawer ([§6.6](../web-experienced-user.md#66-measurement-debugging--clidoctor-only-no-web-surface)).
+- **Q5 — SETTLED (PF ruling):** CLI-only for measurement debugging; no Operator drawer ([settled rulings](../../reference/web-experienced-user.md#settled-rulings-and-provenance)).
 - URL param names for the R0 global range contract (R6 implements, doesn't invent — confirm with R0 design).
 - Legacy window settled: `?legacy=1` / redirect notices live for 2 releases, then silent.

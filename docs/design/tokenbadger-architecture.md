@@ -38,8 +38,8 @@ decisions (overturnable by the owner) in the [Decision Ledger](#decision-ledger)
 execution plan sequencing architecture convergence),
 [`sqlite-usage-ledger.md`](sqlite-usage-ledger.md) (the live persistent
 SQLite ledger for incremental per-file tracking and coordinator rollups),
-[`web-experienced-user.md`](web-experienced-user.md) (stories S1–S14, five surfaces,
-principles PA–PF, and [§7](web-experienced-user.md#7-backend-architecture-data-derivations-and-flow) derivation catalog), [`price-model.md`](../reference/price-model.md) (rate
+[`web-experienced-user.md`](../reference/web-experienced-user.md) (as-built reference for stories S1–S14, five surfaces,
+principles PA–PF, and [derivation catalog](../reference/web-experienced-user.md#backend-derivation-pipeline-and-catalog)), [`price-model.md`](../reference/price-model.md) (rate
 cards and pricing rules), [`usage-ledger.md`](../reference/usage-ledger.md) (null, coverage, identity,
 and fidelity invariants), [`activity-architecture.md`](activity-architecture.md) (live
 read-only activity observation), and [`web-ui-redesign.md`](web-ui-redesign.md) (deferred
@@ -52,7 +52,7 @@ and marked as a violation to remove; the implementation plan that sequences
 that work is a separate document. Settled owner rulings are conformed to,
 not reopened: the stories S1–S14, the five surfaces, principles PA–PF, and
 the backend derivation architecture in
-[§7](web-experienced-user.md#7-backend-architecture-data-derivations-and-flow); the null, coverage,
+[`web-experienced-user.md`](../reference/web-experienced-user.md#backend-derivation-pipeline-and-catalog); the null, coverage,
 identity, and fidelity invariants in [usage-ledger](../reference/usage-ledger.md) and
 [price-model](../reference/price-model.md); and the operator hard rules in `AGENTS.md`.
 Original violation anchors were checked at `a62c66b` and reconciled against
@@ -197,7 +197,7 @@ dependency and authority boundary:
 ### 2.1 The five layers
 
 The accounting program is the five stages named in
-[§7.1](web-experienced-user.md#71-pipeline-existing-stages-named-as-architecture) — Collect, Reprice,
+[`web-experienced-user.md`](../reference/web-experienced-user.md#backend-derivation-pipeline-and-catalog) — Collect, Reprice,
 Derive, Annotate, Serve — stated here as an enforceable contract. Data
 flows one way: Collect → Reprice → Derive → Serve, with Annotate feeding
 Derive only. A layer may read only the outputs of the layers before it,
@@ -485,7 +485,7 @@ pooled.** Both halves are testable properties, stated here so a reviewer
 can check them mechanically:
 
 - For every number in the derivation catalog
-  ([§7.2](web-experienced-user.md#72-derivation-catalog-one-definition-per-number), incorporated by
+  ([`web-experienced-user.md`](../reference/web-experienced-user.md#backend-derivation-pipeline-and-catalog), incorporated by
   reference and not restated here), exactly one function in
   `internal/derive` computes it. CLI commands, web handlers, and text
   renderers project that function's result; a second implementation of
@@ -568,7 +568,7 @@ such tests today is part of the violation:
 
 Blending in this system applies to money senses, never to evidence
 grains. The canonical dollar (owner ruling 2026-10-21, Principle 2 of
-[web-experienced-user](web-experienced-user.md)) is the sum of actual
+[web-experienced-user](../reference/web-experienced-user.md)) is the sum of actual
 metered dollars and fully-loaded subscription shadow dollars over the
 same additive row set, always labeled `blended`, always drillable into
 its `metered` and `subscription (fee ÷ capacity)` components
@@ -942,8 +942,8 @@ The endpoint inventory therefore resolves as follows:
 
 (The seam's protocol details live in [§6](#6-the-quotaaccounting-seam); this section states what the
 surfaces and commands consume. It does not redesign any surface:
-[§3](web-experienced-user.md#3-proposed-surfaces-story--surface-exactly-one-primary-each) and [§6](web-experienced-user.md#6-ui-spec-widgets-controls-filters-states) remain the
-authority on widgets and layout.)
+[`web-experienced-user.md`](../reference/web-experienced-user.md#five-surfaces-and-shared-session-drill) remains the
+authority on surfaces, widgets, and layout.)
 
 ### 7.1 The contract every surface consumes
 
@@ -1131,7 +1131,7 @@ under test 4 even where the conclusions they recorded are superseded.
 | :--- | :--- | :--- | :--- |
 | D1 | 2026-11-01 | Tokenbadger is two programs — the post-hoc accounting program and the quota recorder — sharing one durable directory and a contract layer, with no cross-imports of internals (designer decision; owner may overturn). Answers A1 | [§1.3](#13-one-program-or-two-two-programs-answers-a1), [§2.2](#22-which-packages-own-the-layers-and-their-fates-answers-a4), [§6](#6-the-quotaaccounting-seam) |
 | D2 | 2026-11-01 | The two programs ship as one binary with disjoint subcommand trees until the import graph makes a split free; write authority and the dependency boundary are immediate (designer decision; owner may overturn) | [§1.3](#13-one-program-or-two-two-programs-answers-a1) |
-| D3 | 2026-10-21 | Canonical cost is one blended dollar (actual metered + fully-loaded subscription shadow), always labeled and drillable; the price model's blanket no-summing prohibition is superseded in its narrowed form (owner ruling, 2026-10-21, Principle 2 of [`web-experienced-user.md`](web-experienced-user.md)) | [§4.4](#44-the-canonical-dollar) |
+| D3 | 2026-10-21 | Canonical cost is one blended dollar (actual metered + fully-loaded subscription shadow), always labeled and drillable; the price model's blanket no-summing prohibition is superseded in its narrowed form (owner ruling, 2026-10-21, Principle 2 of [`web-experienced-user.md`](../reference/web-experienced-user.md#principles-and-honesty-invariants)) | [§4.4](#44-the-canonical-dollar) |
 | D4 | 2026-11-01 | One derivation layer: `internal/derive` computes every reported number; `internal/aggregate` and `internal/report` are retired as computing packages into it (designer decision; owner may overturn). Answers A4 | [§2.2](#22-which-packages-own-the-layers-and-their-fates-answers-a4), [§4.5](#45-what-happens-to-aggregate-derive-and-report) |
 | D5 | 2026-11-01 | One envelope is mandatory for every HTTP and CLI-JSON derivation result; no handler computes or hand-writes its own JSON (designer decision; owner may overturn). Answers A5 | [§2.3](#23-one-envelope-mandatory-answers-a5) |
 | D6 | 2026-11-01 | One durable-root resolver in `internal/config` with the five-step precedence of [§3.4](#34-one-durable-root-resolver); git probing, cwd candidates, and all alias spellings are deleted (designer decision; owner may overturn). Answers A2 (with [§3.3](#33-the-state-ownership-table)) | [§3.4](#34-one-durable-root-resolver) |
@@ -1153,5 +1153,5 @@ under test 4 even where the conclusions they recorded are superseded.
 | OQ-ARCH5 | 2026-12-07 | Tokenbadger is pull-only: no webhooks, notifications, or dispatched remediation; S11 and S14 alerts are Brief events and `doctor` findings, and any push channel is an external agent consuming the Brief envelope (designer decision aligned with post-hoc founding scope and S1; owner may overturn) | [§1.2](#12-what-this-project-is-not), [§7.3](#73-where-s11s14-live) |
 
 The settled rulings PA–PF and the story, surface, and derivation
-decisions of [web-experienced-user](web-experienced-user.md) remain in
-force as recorded in its Decision Ledger and are not restated here.
+decisions of [web-experienced-user](../reference/web-experienced-user.md#settled-rulings-and-provenance) remain in
+force as recorded in its provenance ledger and are not restated here.

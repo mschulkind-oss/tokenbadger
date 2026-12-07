@@ -1,6 +1,6 @@
 # R3 — Models Surface Design (S3 / S4 / S8-choice)
 
-Source requirements: `docs/design/web-experienced-user.md` [§1](../web-experienced-user.md#1-principles-the-stories-forced), [§2](../web-experienced-user.md#2-the-stories) (S3/S4/S8), [§5](../web-experienced-user.md#5-roadmap-sequenced-slices) (row R3), [§6.0](../web-experienced-user.md#60-global-chrome-every-surface), [§6.3](../web-experienced-user.md#63-models--s3-s4-s8-provider-choice); `docs/research/ux-research-synthesis-2026-10-20.md` [§2](../../research/ux-research-synthesis-2026-10-20.md#2-current-tokenbadger-ui)–[§3](../../research/ux-research-synthesis-2026-10-20.md#3-data-reality-per-question); [`docs/reference/performance-analytics.md`](../../reference/performance-analytics.md) (grains: `sdk` / `tokstats` / `legacy_tokrate` / `core` / `or-upstream`, never pooled).
+Source requirements: [`docs/reference/web-experienced-user.md`](../../reference/web-experienced-user.md) ([principles](../../reference/web-experienced-user.md#principles-and-honesty-invariants), [five surfaces](../../reference/web-experienced-user.md#five-surfaces-and-shared-session-drill), [global chrome](../../reference/web-experienced-user.md#global-chrome-and-design-system-constants)); `docs/research/ux-research-synthesis-2026-10-20.md` [§2](../../research/ux-research-synthesis-2026-10-20.md#2-current-tokenbadger-ui)–[§3](../../research/ux-research-synthesis-2026-10-20.md#3-data-reality-per-question); [`docs/reference/performance-analytics.md`](../../reference/performance-analytics.md) (grains: `sdk` / `tokstats` / `legacy_tokrate` / `core` / `or-upstream`, never pooled).
 Depends on: R0 (global state, canonical shadow cost, provenance/freshness, tags, agent contract); consumes R1 totals. Flapping belongs to R4 — this doc covers provider *choice* only.
 
 ## 1. Surface scope and layout
@@ -14,7 +14,7 @@ Models answers three stories, one primary widget each (plus readiness):
 | S8 provider-choice | Provider-choice panel ([§5](#5-provider-choice-panel-s8-choice-only)) | share + price consequence |
 | S4 honesty | Readiness slot ([§6](#6-readiness-slot-comparison-honesty)) | text in place of number |
 
-Layout order (single surface, top→bottom): mix trend → model ledger → waste ranking → provider-choice panel. Readiness slot renders inline wherever a head-to-head is not claimable (ledger cell or below waste ranking), never as a banner. Global chrome per [§6.0](../web-experienced-user.md#60-global-chrome-every-surface) (range, Project/Model/Provider/Tag scope, freshness strip, per-panel provenance line, agent link) applies to every widget. No Models-local time range; no built-in eras — tag bands only.
+Layout order (single surface, top→bottom): mix trend → model ledger → waste ranking → provider-choice panel. Readiness slot renders inline wherever a head-to-head is not claimable (ledger cell or below waste ranking), never as a banner. Global chrome per [`web-experienced-user.md`](../../reference/web-experienced-user.md#global-chrome-and-design-system-constants) (range, Project/Model/Provider/Tag scope, freshness strip, per-panel provenance line, agent link) applies to every widget. No Models-local time range; no built-in eras — tag bands only.
 
 ## 2. Mix trend (S3)
 

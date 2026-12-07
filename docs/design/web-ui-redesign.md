@@ -4,7 +4,7 @@ date: 2026-12-07
 status: accepted
 stage: DECIDED
 next: "Execute docs/design/web-ui-redesign-plan.md (P0 #1 multi-profile and P0 #2 unified Go pricing layer have landed)"
-depends-on: [tokenbadger-architecture.md, sqlite-usage-ledger.md, web-experienced-user.md, activity-architecture.md]
+depends-on: [tokenbadger-architecture.md, sqlite-usage-ledger.md, activity-architecture.md]
 tags: [design, web-ui, frontend, server, convergence]
 summary: "Target architecture for converging TokenBadger's two HTTP servers (:8080 and :8310) and two web frontends (cmd/tokenbadger/web/static/ and frontend/) into one hardened read-only server and one profile-aware React/TypeScript dashboard."
 vantage:
@@ -27,13 +27,13 @@ vantage:
 
 **Needs your ruling:** None.
 
-**Reads with:** [`roadmap.md`](../../roadmap.md) (P0–P2 sequencing; P2 #6 owns this convergence), [`tokenbadger-architecture.md`](tokenbadger-architecture.md) (single derivation layer and mandatory `serve.Envelope`), [`web-experienced-user.md`](web-experienced-user.md) (stories S1–S14, principles PA–PF, and [§7](web-experienced-user.md#7-backend-architecture-data-derivations-and-flow) derivation catalog), [`activity-architecture.md`](activity-architecture.md) (read-only live observation, SSE, and security boundaries), and [`sqlite-usage-ledger.md`](sqlite-usage-ledger.md) (persistent SQLite ledger and coordinator rollups).
+**Reads with:** [`roadmap.md`](../../roadmap.md) (P0–P2 sequencing; P2 #6 owns this convergence), [`tokenbadger-architecture.md`](tokenbadger-architecture.md) (single derivation layer and mandatory `serve.Envelope`), [`web-experienced-user.md`](../reference/web-experienced-user.md) (as-built reference for stories S1–S14, principles PA–PF, and [derivation catalog](../reference/web-experienced-user.md#backend-derivation-pipeline-and-catalog)), [`activity-architecture.md`](activity-architecture.md) (read-only live observation, SSE, and security boundaries), and [`sqlite-usage-ledger.md`](sqlite-usage-ledger.md) (persistent SQLite ledger and coordinator rollups).
 
 ---
 
 ## 1. Guiding principles and inherited invariants
 
-Every surface and endpoint in the converged web UI inherits the settled architectural constraints from [`web-experienced-user.md`](web-experienced-user.md), [`activity-architecture.md`](activity-architecture.md), and [`tokenbadger-architecture.md`](tokenbadger-architecture.md). Violating any of these is a correctness defect, not a styling choice.
+Every surface and endpoint in the converged web UI inherits the settled architectural constraints from [`web-experienced-user.md`](../reference/web-experienced-user.md), [`activity-architecture.md`](activity-architecture.md), and [`tokenbadger-architecture.md`](tokenbadger-architecture.md). Violating any of these is a correctness defect, not a styling choice.
 
 1. **P1 — Scannable hierarchy before chrome.** The landing view matches the information density and clarity of `tokenbadger spend today` (single-line KPI strip, ranked project and model tables with inline share bars and hourly sparklines, observed quota bars) before introducing secondary tables or collapsible drawers.
 2. **P2 — Design system first (`PD`).** Shared visual tokens, numeric formatting (`tabular-nums`), global constants (small-session floor, top-8 + Other cutoff, 8h since-last-seen floor), provenance strips, and hover/click number explanations (`PE`) are defined once in the shared design system — never invented per view.
@@ -98,7 +98,7 @@ The converged dashboard exposes **six top-level surfaces** in a compact left nav
 
 ### 3.2 Reconciling Quota display with `ee69a9cb` and `PF`
 
-In [`web-experienced-user.md`](web-experienced-user.md#decision-ledger), owner rulings `ee69a9cb` (2026-10-20) and `PF` (2026-10-21) removed speculative quota burn-rate projections and measurement-debugging tabs (quota prober internals, 1% step-edge regression logs, calibration diagnostics, source doctor) from the web UI. Meanwhile, [`activity-architecture.md`](activity-architecture.md#decision-ledger) (`D6`), `tokenbadger spend today`, and [`roadmap.md`](../../roadmap.md) (P2 #6) establish that observed provider allowance windows belong in the unified dashboard.
+In [`web-experienced-user.md`](../reference/web-experienced-user.md#settled-rulings-and-provenance), owner rulings `ee69a9cb` (2026-10-20) and `PF` (2026-10-21) removed speculative quota burn-rate projections and measurement-debugging tabs (quota prober internals, 1% step-edge regression logs, calibration diagnostics, source doctor) from the web UI. Meanwhile, [`activity-architecture.md`](activity-architecture.md#decision-ledger) (`D6`), `tokenbadger spend today`, and [`roadmap.md`](../../roadmap.md) (P2 #6) establish that observed provider allowance windows belong in the unified dashboard.
 
 The converged design reconciles both without contradiction ([OQ-UI4](#decision-ledger)):
 
@@ -282,7 +282,7 @@ The converged server and frontend must **never**:
 2. Render or transmit prompt text, assistant responses, tool arguments/outputs, credentials, or raw filesystem/home paths.
 3. Pool timing grains (`sdk`, `tokstats`, `legacy_tokrate`, `core`, `or-upstream`) in any chart, table, or rollup.
 4. Coerce unknown cost, unknown thinking level, or missing counters to `0` or `$0.00`.
-5. Display speculative quota burn-rate projections (`ee69a9cb`), 0–100 health grades ([`web-experienced-user.md`](web-experienced-user.md#3-proposed-surfaces-story--surface-exactly-one-primary-each)), whale-specific UI vocabulary (`S6`), built-in user-specific eras (`Principle 5`), or an A/B period-comparison view (`S9`).
+5. Display speculative quota burn-rate projections (`ee69a9cb`), 0–100 health grades ([`web-experienced-user.md`](../reference/web-experienced-user.md#principles-and-honesty-invariants)), whale-specific UI vocabulary (`S6`), built-in user-specific eras (`Principle 5`), or an A/B period-comparison view (`S9`).
 6. Bind a non-loopback address without explicit `--allow-non-loopback`.
 
 ---

@@ -1,6 +1,6 @@
 # R4 — Cache Surface: hit-rate trend, split, savings, flapping (S5 + S8-flapping)
 
-Status: per-item design under `docs/design/web-experienced-user.md` [§1](../web-experienced-user.md#1-principles-the-stories-forced), [§2](../web-experienced-user.md#2-the-stories) (S5/S8), [§5](../web-experienced-user.md#5-roadmap-sequenced-slices) (R4), [§6.0](../web-experienced-user.md#60-global-chrome-every-surface), [§6.4](../web-experienced-user.md#64-cache--s5-s8-flapping).
+Status: per-item design under [`docs/reference/web-experienced-user.md`](../../reference/web-experienced-user.md) ([principles](../../reference/web-experienced-user.md#principles-and-honesty-invariants), [five surfaces](../../reference/web-experienced-user.md#five-surfaces-and-shared-session-drill), [global chrome](../../reference/web-experienced-user.md#global-chrome-and-design-system-constants)).
 Depends on: R0 (global range/tag/project scope in URL, canonical shadow-cost, provenance/freshness component, append-only tag store). No built-in eras — owner's pinning history is tag data (e.g. `streamlake-pinned`), never hardcoded.
 Bucketing: shared with Models mix trend — hour buckets for windows <48h, else day buckets. No smoothing control ships.
 
@@ -23,7 +23,7 @@ Bucketing: shared with Models mix trend — hour buckets for windows <48h, else 
 - **Derivation:** same token sums as 1.1; bar total = denominator. SDK-convention rows footnoted per bucket tooltip.
 
 ### 1.3 Savings card
-- **Purpose:** "What was that hit rate worth?" under the blended model ([Principle 2 and §7](../web-experienced-user.md#7-backend-architecture-data-derivations-and-flow)): cache hits on metered routes save actual $; on subscription routes they save shadow $ / quota capacity, not cash.
+- **Purpose:** "What was that hit rate worth?" under the blended model ([Principle 2 and derivation catalog](../../reference/web-experienced-user.md#backend-derivation-pipeline-and-catalog)): cache hits on metered routes save actual $; on subscription routes they save shadow $ / quota capacity, not cash.
 - **Derivation:** per sense, `savings = Σ_cached_tokens × (uncached_rate − cached_rate)` at the **pinned rate-card version** named in the caption (e.g. "StreamLake floor card v<ver>: $0.150/$0.003/$0.600 per Mtok"). Models with unknown/no rate card are **excluded and counted**: caption reads "excl. N models, rate unknown" with the excluded cached-token volume stated. Unknown never renders as $0.
 - **Renders:** two labeled figures — **actual $ saved** (metered routes) · **shadow $ saved** (subscription routes) — never one unlabeled "savings $". Caption carries card version, excluded count/volume, window. Links to Models ledger for per-model effective $/Mtok.
 
@@ -39,7 +39,7 @@ Bucketing: shared with Models mix trend — hour buckets for windows <48h, else 
 - Removed only when the session-keyed route log lands; then this section becomes causal attribution by a new design decision, not by relabeling.
 
 ## 2. Bucketing, controls, shared chrome
-- Bucketing shared with trend ([§6.3](../web-experienced-user.md#63-models--s3-s4-s8-provider-choice) mix trend): hour <48h else day. Split bars share the trend's buckets and x-axis.
+- Bucketing shared with trend ([Models surface](../../reference/web-experienced-user.md#five-surfaces-and-shared-session-drill) mix trend): hour <48h else day. Split bars share the trend's buckets and x-axis.
 - Controls: global range chips + Custom datetime pair, Project/Model/Provider/Tag multi-selects, all URL-persisted (R0). No Cache-local filters except tag-band click-to-scope.
 - Per-panel provenance line (R0): window · tag scope · grain/cohort · n (e.g. "7d · tag:streamlake-pinned · SDK grain · n=3,204 sessions"). Freshness strip names staleness explicitly — **stale generations log named** ("generations log: Oct 13 — flapping data stale") rather than reading as zero.
 - Agent link per surface: exact CLI/JSON reproducing every number on screen (Principle 6).

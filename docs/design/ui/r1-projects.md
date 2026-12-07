@@ -1,8 +1,8 @@
 # R1 — Projects surface (S2)
 
-Slice: R1 of `docs/design/web-experienced-user.md` [§5](../web-experienced-user.md#5-roadmap-sequenced-slices). Story S2 (which projects use the most); per-project entry to S6. Depends on R0 (`docs/design/ui/r0-foundations.md` when it lands, else parent-doc [§6.0](../web-experienced-user.md#60-global-chrome-every-surface)); no R0 present at write time — this spec assumes R0 contracts by name and does not redefine them.
+Slice: R1 of [`docs/reference/web-experienced-user.md`](../../reference/web-experienced-user.md#five-surfaces-and-shared-session-drill). Story S2 (which projects use the most); per-project entry to S6. Depends on R0 (`docs/design/ui/r0-foundations.md` when it lands, else parent-doc [global chrome](../../reference/web-experienced-user.md#global-chrome-and-design-system-constants)); no R0 present at write time — this spec assumes R0 contracts by name and does not redefine them.
 
-Parent spec rows: [§6.0](../web-experienced-user.md#60-global-chrome-every-surface) global chrome, [§6.2](../web-experienced-user.md#62-projects--s2-and-s6-per-project-entry) Projects table + share bar. Research base: `docs/research/ux-research-synthesis-2026-10-20.md` [§2](../../research/ux-research-synthesis-2026-10-20.md#2-current-tokenbadger-ui)–[§3](../../research/ux-research-synthesis-2026-10-20.md#3-data-reality-per-question).
+Parent spec rows: [global chrome](../../reference/web-experienced-user.md#global-chrome-and-design-system-constants), [Projects surface](../../reference/web-experienced-user.md#five-surfaces-and-shared-session-drill) Projects table + share bar. Research base: `docs/research/ux-research-synthesis-2026-10-20.md` [§2](../../research/ux-research-synthesis-2026-10-20.md#2-current-tokenbadger-ui)–[§3](../../research/ux-research-synthesis-2026-10-20.md#3-data-reality-per-question).
 
 ## 1. What exists today (retire/reuse)
 

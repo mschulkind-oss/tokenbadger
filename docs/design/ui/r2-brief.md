@@ -9,7 +9,7 @@
 > `#/cache` until R3. Build plan and PA records:
 > [`r2-brief-plan.md`](r2-brief-plan.md#10-pa-provisional-decisions-recorded-here).
 
-Scope: implements S1 30-second answer + S10 trust on this surface. Layout per [§6.1](../web-experienced-user.md#61-brief-default-landing--s1-s10):
+Scope: implements S1 30-second answer + S10 trust on this surface. Layout per [`web-experienced-user.md`](../../reference/web-experienced-user.md#five-surfaces-and-shared-session-drill):
 single column, newest-first feed, one sparkline only (peak concurrency). No Brief-local
 filters. No clock/morning features (Decision 72350c72). No heuristic insight grades
 (never borrowed: no 0–100 health, no generated-insights).
@@ -131,7 +131,7 @@ Insights cards, `breakdown.go` (`?granularity=day|hour&since/as_of` buckets).
 3. Any outlier reaches its session detail in ≤2 clicks; Back restores Brief exactly.
 4. Agent reproduces every Brief number from the CLI/JSON contract alone.
 
-## Settled (parent [§4](../web-experienced-user.md#4-open-questions-for-the-owner) rulings 2026-10-21) / open questions
+## Settled (parent [rulings](../../reference/web-experienced-user.md#settled-rulings-and-provenance) 2026-10-21) / open questions
 - Settled Q7 (PD global constant): since-last-seen floor = 8h. Surface default
   (since-last-seen) was already settled; the 8h floor is now decided, not open.
 - Settled cache-drop threshold (PA decided-provisional): fixed >2 pts now, revisit

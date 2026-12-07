@@ -1,14 +1,14 @@
 # R0 Foundations — global state, canonical numbers, agent contract
 
-Status: design for roadmap slice R0 (`docs/design/web-experienced-user.md` [§5](../web-experienced-user.md#5-roadmap-sequenced-slices)).
+Status: design for roadmap slice R0 ([`docs/reference/web-experienced-user.md`](../../reference/web-experienced-user.md#global-chrome-and-design-system-constants)).
 R0 ships **no user surface**: no Brief, no Projects table, no charts. It ships
 the foundations every later slice builds on: shared global state, one
 shadow-cost implementation, a provenance/freshness component, a tags
 mechanism, and the agent (CLI/JSON) contract. Built-in eras are explicitly
 out of scope (parent Decision `51cdf2c1`).
 
-Grounding: parent doc `docs/design/web-experienced-user.md` ([§1](../web-experienced-user.md#1-principles-the-stories-forced) Principles,
-[§5](../web-experienced-user.md#5-roadmap-sequenced-slices) R0 row, [§6.0](../web-experienced-user.md#60-global-chrome-every-surface) global chrome, [§4](../web-experienced-user.md#4-open-questions-for-the-owner) open questions, honesty invariants);
+Grounding: parent doc [`docs/reference/web-experienced-user.md`](../../reference/web-experienced-user.md) ([Principles](../../reference/web-experienced-user.md#principles-and-honesty-invariants),
+[global chrome & constants](../../reference/web-experienced-user.md#global-chrome-and-design-system-constants), [settled rulings](../../reference/web-experienced-user.md#settled-rulings-and-provenance), honesty invariants);
 `docs/research/ux-research-synthesis-2026-10-20.md` [§3](../../research/ux-research-synthesis-2026-10-20.md#3-data-reality-per-question) (data reality);
 `docs/reference/price-model.md` (repricer, null-never-zero, blended cost);
 existing surfaces `cmd/tokenbadger/explore.go` (query params + snapshot),
@@ -54,7 +54,7 @@ them.
    (`docs/reference/provider-routing-eras.md`) is never hardcoded; it
    arrives as owner data via tags ([§5](#5-tags)).
 3. No quota gauge, burn-rate projection, health score, or A/B comparison
-   view (parent [§5](../web-experienced-user.md#5-roadmap-sequenced-slices) exclusions stand).
+   view (parent [non-feature exclusions](../../reference/web-experienced-user.md#principles-and-honesty-invariants) stand).
 4. No new timing instrumentation. Grains stay as-collected
    (sdk/tokstats/legacy_tokrate/core/or-upstream); R0 labels them, never
    pools them.
@@ -107,7 +107,7 @@ all (no `all` token).
    values within one dimension OR. Unknown values (no such repo/model in
    window) yield empty, not error.
 6. Every surface obeys global state; no surface-local range/filter except
-   R3's grain selector and Abs/% toggle (parent [§6.3](../web-experienced-user.md#63-models--s3-s4-s8-provider-choice)), which are display
+   R3's grain selector and Abs/% toggle (parent [Models surface](../../reference/web-experienced-user.md#five-surfaces-and-shared-session-drill)), which are display
    choices, not scope.
 
 ### 2.3 Defaults
@@ -117,7 +117,7 @@ all (no `all` token).
   length only (8h floor stands until the owner rules otherwise).
 - No dimension or tag scope (all).
 - Grain default per surface: most-populated grain where >1 exists (parent
-  [§6.3](../web-experienced-user.md#63-models--s3-s4-s8-provider-choice)); never pooled.
+  [design-system constants](../../reference/web-experienced-user.md#global-chrome-and-design-system-constants)); never pooled.
 
 ### 2.4 Deep-link / two-tab behavior
 
@@ -128,7 +128,7 @@ all (no `all` token).
 - Row-click scope (e.g. R1 project row) writes `project=X` to the URL and
   renders a visible `scoped: X ✕` chip; ✕ clears the param.
 - Session drill links carry a return pointer (hash snapshot) so Back
-  restores exact prior view including scroll (parent [§6.5](../web-experienced-user.md#65-coordination--session-detail--s6-s7)).
+  restores exact prior view including scroll (parent [Session detail](../../reference/web-experienced-user.md#five-surfaces-and-shared-session-drill)).
 
 ### 2.5 Since-last-seen storage
 
@@ -158,7 +158,7 @@ components. Pinned starting cards for metered pricing: StreamLake floor
 ($0.150 uncached input / $0.003 cached / $0.600 output) and Kilo
 ($0.30 / $1.20 / $0.006) per synthesis [§3](../../research/ux-research-synthesis-2026-10-20.md#3-data-reality-per-question)(a);
 card versions live in `docs/reference/rate-cards.md`. This section
-implements the parent derivation catalog ([§7.2](../web-experienced-user.md#72-derivation-catalog-one-definition-per-number));
+implements the parent derivation catalog ([`web-experienced-user.md`](../../reference/web-experienced-user.md#backend-derivation-pipeline-and-catalog));
 it does not redefine it.
 
 **Unknown = null.** Unavailable token fields or unmatched models/rates
@@ -185,14 +185,14 @@ displays server-computed blended cost (with components) only.
   `cost_null` per bucket, computed by the same package.
 - CLI: `tokenbadger report --show-cost --card-version <ver>`
   and `tokenbadger compare --format json` emit the identical fields;
-  Agent-link ([§6.0](../web-experienced-user.md#60-global-chrome-every-surface) parent) shows the exact CLI/endpoint per surface.
+  Agent-link ([serving contract](../../reference/web-experienced-user.md#serving-contract-tags-store-and-clijson-parity)) shows the exact CLI/endpoint per surface.
 - `card_version` omitted = current pinned default, always echoed back in
   the response so any dollar figure is traceable to its card.
 
 ## 4. Provenance / freshness component spec
 
 One shared component (server partial + JS renderer), mandatory on every
-panel — no panel ships without it (parent [§6.0](../web-experienced-user.md#60-global-chrome-every-surface)). Two lines:
+panel — no panel ships without it (parent [global chrome](../../reference/web-experienced-user.md#global-chrome-and-design-system-constants)). Two lines:
 
 **Freshness strip** (chrome-level, always visible, never collapsible;
 replaces today's `display:none` coverage at `index.html:167-171`):
@@ -305,9 +305,9 @@ exit-2 partials set `partial:true` and stay visible ([§7](#7-states-inherited-b
 | Partial | exit-2 evidence, capped scans, capped cohorts | data shown + `partial` in freshness strip + reason in provenance `title` |
 | Unknown | null price/thinking/usage (unmatched model, unmeasured capacity, uncollected field) | `unknown` with reason (`cost unknown · 2 models, rate unknown`); never 0 |
 | Stale | any backing log older than its freshness bound (e.g. generations Oct-13 on the mount) | named in freshness strip (`generations log: Oct 13 (stale)`); stale figures never presented as current zeros |
-| Unready | comparison not claimable (thinking unknown n=…, unmatched cohorts, missing join key) | readiness text naming the missing field + capture step, in place of the number (parent [§6.3](../web-experienced-user.md#63-models--s3-s4-s8-provider-choice) Readiness slot; synthesis [§4](../../research/ux-research-synthesis-2026-10-20.md#4-cross-cutting-tensions)) |
+| Unready | comparison not claimable (thinking unknown n=…, unmatched cohorts, missing join key) | readiness text naming the missing field + capture step, in place of the number (parent [Models surface](../../reference/web-experienced-user.md#five-surfaces-and-shared-session-drill) Readiness slot; synthesis [§4](../../research/ux-research-synthesis-2026-10-20.md#4-cross-cutting-tensions)) |
 
-Honesty invariants (parent [§3](../web-experienced-user.md#3-proposed-surfaces-story--surface-exactly-one-primary-each), binding on all slices): grains never pooled
+Honesty invariants (parent [principles and honesty invariants](../../reference/web-experienced-user.md#principles-and-honesty-invariants), binding on all slices): grains never pooled
 and always named; differently-tagged regimes never blended; SDK +
 transcript evidence never summed; unknown ≠ zero; provider switches are a
 day-precision lower bound (lead metric sessions-with->1-provider);
@@ -339,7 +339,7 @@ paths, or prompt/response bodies in UI or API output.
 8. `last-seen`: fresh profile degrades to 8h with notice; stored value
    caps at 7d; server never receives the token `last-seen`.
 
-**Open questions needing owner ruling** (from parent [§4](../web-experienced-user.md#4-open-questions-for-the-owner)):
+**Open questions needing owner ruling** (from parent [settled rulings](../../reference/web-experienced-user.md#settled-rulings-and-provenance)):
 
 - **Q1 (canonical cost).** Settled 2026-10-21 (parent Principle 2 + Decision Ledger): one blended
   dollar (actual metered + fully-loaded subscription shadow), identified and drillable. Q1-remainder settled by PE (provisional): hover = actual/shadow one-liner, click = calculation view with components, card+model versions, inputs link.
