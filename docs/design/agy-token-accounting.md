@@ -1,35 +1,41 @@
 ---
 title: "AGY Token Accounting: Containment, Totals, and Model Attribution"
-date: 2026-10-26
-status: in-review
+date: 2026-12-07
+status: accepted
+stage: DECIDED
+next: "Remove the antigravity-cli/settings.json fallback in internal/local/local.go, wire optional statusline conversation_id→model attribution join into local.Scan once live payloads confirm field paths, remove stale No-Total comments, then graduate to docs/reference/"
 tags: [design, antigravity, agy, tokens, accounting, collector]
-summary: "Settles Antigravity token containment semantics via multi-turn empirical proof, unblocks trusted total computation in the brain transcript collector, defines statusline model attribution correlation, and closes the AGY token visibility gap."
+summary: "Settles Antigravity token containment semantics via multi-turn empirical proof, records shipped total computation and warning retirement, settles model attribution integrity and unmetered session rollups, and specifies the remaining statusline attribution join."
 vantage:
   status-chip: true
 ---
 
 # AGY Token Accounting: Containment, Totals, and Model Attribution
 
-> **In short.** Antigravity (`agy`) brain transcripts report `input_tokens`, `cache_read_tokens`, and `output_tokens`. Multi-turn step analysis proves `input_tokens` is strictly **net uncached input tokens** and completely disjoint from `cache_read_tokens`. This unblocks calculating trusted total prompt and session token totals, lifting Tokenbadger's conservative `cache_read_containment_unverified` block.
+**Status:** 2026-12-07 (verified against `43cc26d`). Partially built: trusted total computation (`Total = Input + CacheRead + Output`, [`internal/local/local.go:604`](../../internal/local/local.go)), retirement of `cache_read_containment_unverified` ([`internal/local/antigravity_test.go:63`](../../internal/local/antigravity_test.go)), nil-never-zero unmetered session reporting and `Unavailable` coverage accounting ([`internal/aggregate/aggregate.go:205`](../../internal/aggregate/aggregate.go)), in-transcript `Model Selection` segment splitting ([`internal/local/antigravity.go:118`](../../internal/local/antigravity.go)), and standalone `"agy-statusline"` ingestion ([`internal/agy/statusline.go`](../../internal/agy/statusline.go)) are live. Unbuilt work remains: removing the `antigravity-cli/settings.json` silent fallback (`antigravitySettingsModel` at [`internal/local/local.go:517`](../../internal/local/local.go)), wiring the optional statusline `conversation_id → model` attribution join into `local.Scan` once live payloads confirm field paths, and cleaning up stale "No Total" comments in `internal/local/local.go` and `internal/local/antigravity.go`. Both open questions ([`OQ-AGY1`](#6-decision-ledger), [`OQ-AGY2`](#6-decision-ledger)) are settled as designer decisions (overturnable by the owner) in the [Decision Ledger](#6-decision-ledger).
 
-**Why it matters.** Historically, Tokenbadger marked Antigravity session totals as `unavailable` because Google API surfaces have varied between gross prompt reporting (including cache reads) and net uncached reporting. Summing without proof risked double-counting cache reads. Consequently, AGY usage could only report individual component fields, leaving Antigravity absent from total volume and comparative efficiency rollups across the fleet.
+> **In short.** Antigravity (`agy`) brain transcripts report `input_tokens`, `cache_read_tokens`, and `output_tokens` as strictly disjoint counts (`input_tokens` is net uncached input), which justifies additive session totals (`Input + CacheRead + Output`). Model attribution must rely only on immutable per-session evidence — in-transcript `Model Selection` directives and `conversation_id`-matched statusline captures — never mutable `settings.json` state, while unmetered sessions remain `nil` (never zero) and report an explicit coverage ratio.
 
-**The shape.** Update [`internal/local/antigravity.go`](../../internal/local/antigravity.go) to compute `Total = Input + CacheRead + Output`, retire the `cache_read_containment_unverified` warning on metered AGY stores, and define a join between transcript sessions and statusline captures on `conversation_id` to supply model attribution.
+**Why it matters.** Historically, Tokenbadger marked Antigravity session totals as `unavailable` because Google API surfaces varied between gross prompt reporting (including cache reads) and net uncached reporting. Empirical proof unlocks additive totals across the collector, CLI reports, and dashboards; enforcing positive-evidence-only model attribution eliminates observed mislabeling such as `gemini-4-argon-low` sessions being attributed to `Gemini 4 Hydrogen (Medium)` via drifted `settings.json` defaults ([Antigravity Quota Pool Model](../reference/antigravity-quota-model.md#5-open--caveats)).
 
-**Cost.** Zero wire overhead and zero API changes. The collector continues reading local JSONL files directly. Upgrading the calculation converts metered AGY sessions into fully additive token observations across the collector, CLI reports, and web dashboard.
+**The shape.** Brain transcripts (`transcript.jsonl` / `transcript_full.jsonl`) feed `parseBrainTranscript` for per-model segment token sums (`Total = Input + CacheRead + Output`), while an optional, read-only statusline index keyed by `conversation_id` supplies verified `model.id` attribution during `local.Scan` without pooling `"agy-statusline"` metrics into session-grain transcript observations.
 
-**Needs your ruling:** [`OQ-AGY1`](#OQ-AGY1), [`OQ-AGY2`](#OQ-AGY2).
+**Cost.** Removing the `settings.json` fallback means historical AGY sessions that contain neither an in-transcript `Model Selection` directive nor a matching statusline capture report `model: "unknown"` instead of a guessed model label. Zero wire overhead and zero API changes.
 
-**Reads with:** [AGY Brain Transcript QA](../qa/agy-brain-transcript-collector.md), [AGY Capture Evidence](../research/agy-capture-evidence.md), [AGY Statusline Capture Handoff](../handoffs/agy-statusline-capture.md), and [Tokenbadger Overhaul](token-badger-overhaul.md).
+**Start at [§2](#2-empirical-proof-of-token-disjointness)** — the multi-turn containment proof. Total derivation, unmetered semantics, and attribution boundaries follow from it.
+
+**Needs your ruling:** None.
+
+**Reads with:** [Antigravity Quota Pool Model](../reference/antigravity-quota-model.md) (quota pool fits and the observed `settings.json` misattribution caveat), [Tokenbadger Architecture](tokenbadger-architecture.md) (grain separation and never-guess total invariants), [Usage Ledger](usage-ledger.md) (event contract and AGY adapter context), and [`internal/agy/statusline.go`](../../internal/agy/statusline.go) (standalone `"agy-statusline"` ingestor and unconfirmed payload schema).
 
 ---
 
 ## 1. Principles and Invariants
 
-- **P1. Zero token fabrication.** Tokenbadger never guesses a formula or invents totals without empirical or architectural ground truth. Total tokens are derived only because containment is proven disjoint.
+- **P1. Zero token fabrication.** Tokenbadger never guesses a formula or invents totals without empirical or architectural ground truth. Total tokens are derived only because containment is proven disjoint; missing or unmetered token fields stay `nil` (`unknown`), never `0`.
 - **P2. Component preservation.** `input_tokens`, `cache_read_tokens`, and `output_tokens` remain first-class independent ground-truth fields in all raw and aggregate representations.
-- **P3. Whitelist extraction only.** As established in [AGY Brain Transcript QA](../qa/agy-brain-transcript-collector.md), transcript parsers inspect only step metadata and numeric token fields; `content`, `thinking`, and tool parameters are never read or stored.
-- **P4. Attribution integrity.** Model identity is attributed only when verified via statusline payload or explicit run metadata. In the absence of positive proof, model identity remains `unknown` rather than inferred from current workspace settings.
+- **P3. Whitelist extraction only.** Transcript parsers inspect only step metadata, numeric token fields, and the `Model Selection` directive on `USER_INPUT` lines (for per-model segment boundaries). Prompt `content`, `thinking`, and tool parameters are never persisted or emitted.
+- **P4. Attribution integrity.** Model identity is attributed only from positive per-session evidence: a `conversation_id`-matched statusline capture or an explicit in-transcript `Model Selection` directive. In the absence of positive proof, model identity remains `unknown` rather than being inferred from mutable `settings.json` configuration.
 
 ---
 
@@ -71,66 +77,76 @@ In Google Gemini and Vertex AI documentation, `promptTokenCount` has historicall
 flowchart TD
     subgraph AGY Storage
         Brain["brain/<id>/.system_generated/logs/transcript.jsonl"]
-        StatuslineLog["~/agy-capture/statusline.jsonl"]
+        StatuslineLog["Optional statusline capture JSONL"]
     end
 
     subgraph Tokenbadger Collector
         Parser["local.parseBrainTranscript()"]
-        Joiner["AGY Session & Attribution Linker"]
-        Emitter["LocalUnit & RequestSummary Emitter"]
+        Index["Statusline conversation_id → model index"]
+        Joiner["AGY Segment & Attribution Linker"]
+        Emitter["Observation & AntigravitySegment Emitter"]
     end
 
-    Brain -->|input, cache_read, output| Parser
-    StatuslineLog -->|conversation_id, model.id| Joiner
-    Parser -->|Total = In + Cache + Out| Joiner
-    Joiner -->|Additive Session & Token Totals| Emitter
+    Brain -->|input, cache_read, output, Model Selection| Parser
+    StatuslineLog -->|conversation_id, model.id, observed_at| Index
+    Parser -->|Per-segment sums + Total = In + Cache + Out| Joiner
+    Index -->|Verified initial/segment model| Joiner
+    Joiner -->|Session-grain observations + segments| Emitter
 ```
 
-### 3.1 Collector Updates (`internal/local/antigravity.go`)
+### 3.1 Token Derivation & Warning Retirement (Shipped)
 
-1. **Calculate `Total` on Metered Sessions:**
-   In [`parseBrainTranscript`](../../internal/local/antigravity.go), when all three fields (`input`, `cache_read`, `output`) are non-nil across metered lines:
-   ```go
-   tot := inSum + cacheSum + outSum
-   s.Total = &tot
-   ```
-2. **Retire Containment Warning:**
-   Remove `cache_read_containment_unverified` from metered AGY stores. Replace with clean `available` status when metered steps are present.
-3. **Preserve Unknown for Unmetered Sessions:**
-   Sessions without metered steps continue to report `Input`, `CacheRead`, `Output`, and `Total` as `nil` (unknown), ensuring historical unmetered files are never converted to spurious zero counts.
+At `43cc26d`, the collector already implements the core containment decisions:
+
+1. **Trusted `Total` on Metered Segments:** In [`internal/local/local.go:604`](../../internal/local/local.go), each emitted `Observation` computes `x.Tokens.Total = total(x.Tokens.Input, x.Tokens.CacheRead, x.Tokens.Output)`, yielding a non-nil total when all three component sums are present across every metered step in the segment.
+2. **Containment Warning Retired:** `cache_read_containment_unverified` is no longer emitted on metered AGY stores (verified by [`TestGeminiBrainMeteredSessionSums`](../../internal/local/antigravity_test.go)).
+3. **Stale Comment Cleanup (Remaining):** Remove the contradictory legacy comments claiming "No Total: whether input_tokens includes cache_read_tokens is unverified" in `internal/local/local.go:595-597` and `internal/local/antigravity.go:62-64`.
+
+### 3.2 Unmetered and Partially Metered Sessions (Shipped)
+
+Settled as a designer decision (owner may overturn) in [`OQ-AGY2`](#6-decision-ledger):
+
+- **Unmetered sessions (`Metered == 0`):** Emit `Input`, `CacheRead`, `Output`, and `Total` as `nil` (`unknown`), never `0`. They remain present in session counts and increment `Unavailable` on `report.Field` / `aggregate.TokenTotals` ([`internal/aggregate/aggregate.go:205-225`](../../internal/aggregate/aggregate.go)) so rollups expose an explicit metered coverage ratio (e.g., `Units` metered out of `Units + Unavailable` total) without fabricating zero-token executions.
+- **Partially metered segments:** A component sum (`Input`, `CacheRead`, or `Output`) is emitted only when every metered line in that segment carried that field; otherwise that component stays `nil` and `Total` stays `nil`.
 
 ---
 
 ## 4. Model and Provider Attribution
 
-While brain transcripts record step tokens with high precision, they record the actor generically as `"source": "MODEL"`. To supply model attribution:
+Settled as a designer decision (owner may overturn) in [`OQ-AGY1`](#6-decision-ledger): model identity is attributed strictly from positive per-session evidence, never from mutable workspace or home `settings.json` files.
 
-1. **Statusline Stream Correlation:**
-   AGY statusline captures ([`internal/agy/statusline.go`](../../internal/agy/statusline.go)) record:
-   - `conversation_id` (matching brain transcript directory UUID).
-   - `model.id` (e.g., `gemini-3.8-flash`, `gemini-4-argon`, or `Gemini 3.8 Flash (Medium)`).
-2. **Attribution Join:**
-   When ingesting a local store, Tokenbadger indexes statusline captures by `conversation_id`. If a matching statusline event exists, the session's model identity is populated from the observed `model.id`.
-3. **Fallback:**
-   If no statusline record exists for a conversation UUID, the model remains `unknown`.
+### 4.1 Positive-Evidence Precedence
+
+1. **In-Transcript `Model Selection` Directives (Shipped):** `USER_INPUT` lines matching `"Model Selection ... to <label>."` split a session into contiguous `brainModelSegment`s (`AntigravitySegment`) with trailing ` (High|Medium|Low)` split into `ReasoningLevel` ([`internal/local/antigravity.go:118-127`](../../internal/local/antigravity.go)). These directives are immutable per-session transcript records and remain authoritative for the steps that follow them.
+2. **Statusline Stream Correlation (Remaining):** When an optional statusline capture JSONL path is provided to `local.Scan`, Tokenbadger builds an in-memory index keyed by `conversation_id` using the field mapping isolated in [`internal/agy/statusline.go`](../../internal/agy/statusline.go) (currently marked unconfirmed until a live capture payload verifies the exact field paths):
+   - **Initial model:** If a conversation has statusline events with non-empty `model.id`, the earliest event (ordered by `observed_at` ascending, stable on file order) supplies the session's initial model before any in-transcript `Model Selection` directive.
+   - **Missing timestamps:** If statusline events for a `conversation_id` lack `observed_at`, use `model.id` only when all non-empty `model.id` values for that `conversation_id` agree; if they disagree without timestamps, emit `unknown` rather than guessing.
+   - **Grain isolation:** Only `model.id` (with reasoning level split consistently) crosses from the statusline index into `Observation.Model` / `AntigravitySegment.Model`. `"agy-statusline"` token deltas and quota readings are **never** pooled into session-grain transcript observations.
+3. **No Silent Fallback to `settings.json` (Remaining):** Remove `antigravitySettingsModel` ([`internal/local/local.go:517`](../../internal/local/local.go)). When neither a matching statusline record nor an in-transcript `Model Selection` directive names the model for a segment, `Model` remains `"unknown"`.
 
 ---
 
-## 5. Open Questions
+## 5. Operational Contract & Edge Cases
 
-<a id="OQ-AGY1"></a>
-<!-- vantage: question id=OQ-AGY1 leaning="Join on conversation_id against statusline logs when present; otherwise emit model unknown. Never infer model from current workspace settings.json." -->
-### 💬 [`OQ-AGY1`](#OQ-AGY1): How should model identity be attributed when statusline logs are absent?
-
-- **Option A (Leaning):** Retain `unknown` when no statusline capture matches `conversation_id`. Preserves the audit invariant that Tokenbadger never guesses.
-- **Option B:** Fallback to the model specified in `.gemini/antigravity-cli/settings.json` for that workspace. Fails if the user switched models mid-session or if global settings drifted.
-
-<a id="OQ-AGY2"></a>
-<!-- vantage: question id=OQ-AGY2 leaning="Exclude unmetered sessions from token sums; report them in session count with an explicit unmetered coverage ratio." -->
-### 💬 [`OQ-AGY2`](#OQ-AGY2): How should historical unmetered AGY sessions be represented in aggregate rollups?
-
-- **Option A (Leaning):** Treat unmetered sessions as non-contributing to token sums (nil, not zero). Display them in session counts with a coverage ratio (e.g. `217/499 metered`).
-- **Option B:** Coalesce unmetered sessions to zero tokens in totals with a prominent footnote. Violates P1 by implying free execution.
+- **Degenerate inputs:**
+  - Empty or absent statusline capture path: no error and no warning; the statusline index is empty and attribution uses in-transcript `Model Selection` or `"unknown"`.
+  - Malformed, oversized, or unterminated JSONL lines in statusline captures: skipped and counted without aborting `local.Scan` (matching `internal/agy/statusline.go` and `parseBrainTranscript`).
+  - Corrupt canonical `transcript.jsonl`: falls back to `transcript_full.jsonl` when present and yielding parseable/metered lines (already shipped at `internal/local/local.go:542-546`).
+  - Undated sessions (`sess.Last.IsZero()`): rejected with `missing_identity_or_usage` (already shipped at `internal/local/local.go:561-565`).
+- **Failure paths:** An unreadable statusline file (permission or I/O error) emits a `source_failure` warning and degrades to an empty statusline index so transcript scanning completes normally.
+- **Concurrency and ordering:** `local.Scan` is single-threaded and read-only. The statusline index is built once per `Scan` call before iterating brain directories and treated as immutable thereafter.
+- **Defaults and trigger:** Statusline join path defaults to empty string (disabled unless explicitly configured on `local.Options`). Runs on demand during `local.Scan`; no background polling or daemon.
+- **Existing state:** Brain transcripts and statusline captures on disk are never modified. Historical sessions lacking both statusline captures and in-transcript `Model Selection` lines transition from `settings.json`-inferred labels to `"unknown"` on subsequent scans.
+- **One writer:** AGY owns `transcript.jsonl` / `transcript_full.jsonl`; the external statusline capture recorder owns `statusline.jsonl`. Tokenbadger is strictly read-only on both.
+- **Forbidden behavior:**
+  - Never read `antigravity-cli/settings.json` to infer a session's model.
+  - Never persist prompt `content`, `thinking`, or tool parameters.
+  - Never coalesce `nil` (unmetered/unknown) token fields to `0`.
+  - Never pool `"agy-statusline"` token or quota metrics with session-grain brain transcript observations.
+- **What done looks like:**
+  - Scanning a fixture with `antigravity-cli/settings.json` set to a model, no statusline capture, and a brain transcript with no `Model Selection` line emits `Model: "unknown"` on both `Observation` and `AntigravitySegment`.
+  - Scanning a fixture with a statusline capture matching `conversation_id` attributes that observed `model.id` to the initial segment while preserving subsequent in-transcript `Model Selection` splits.
+  - Scanning metered transcripts computes `Total = Input + CacheRead + Output` with zero `cache_read_containment_unverified` warnings, and scanning unmetered transcripts keeps all token fields `nil` and increments `Unavailable` in aggregate rollups.
 
 ---
 
@@ -138,18 +154,7 @@ While brain transcripts record step tokens with high precision, they record the 
 
 | ID | Decision | Ruling | Context |
 | :--- | :--- | :--- | :--- |
-| **DL-AGY1** | Token Containment Semantics | `Total = Input + CacheRead + Output` | Two-turn step arithmetic across multi-turn sessions proves `input_tokens` is net uncached and disjoint from `cache_read_tokens`. |
-| **DL-AGY2** | Retiring Containment Warning | Retire `cache_read_containment_unverified` | The warning was an unverified-containment stopgap; empirical proof settles the boundary. |
-
----
-
-## 7. The Companion Seed — Implementation Staging
-
-- [ ] **S1: Parser Token Derivation**
-  - Update `internal/local/antigravity.go` to compute `s.Total = ptr(inSum + cacheSum + outSum)`.
-  - Update `internal/local/antigravity_test.go` with multi-turn disjoint fixtures.
-- [ ] **S2: Warning Retirement**
-  - Remove `cache_read_containment_unverified` emission from `antigravity.go` and `local.go`.
-  - Re-verify against test corpora (`example-repo`).
-- [ ] **S3: Statusline Attribution Join**
-  - Wire statusline index lookup into `Scan` to populate `model` on `LocalUnit` where `conversation_id` matches.
+| **DL-AGY1** | Token Containment Semantics | `Total = Input + CacheRead + Output` | Two-turn step arithmetic across multi-turn sessions proves `input_tokens` is net uncached and disjoint from `cache_read_tokens`. Shipped at `internal/local/local.go:604`. |
+| **DL-AGY2** | Retiring Containment Warning | Retire `cache_read_containment_unverified` | The warning was an unverified-containment stopgap; empirical proof settles the boundary. Shipped and verified by `internal/local/antigravity_test.go:63`. |
+| **OQ-AGY1** | Model Attribution Fallback *(Designer decision — owner may overturn)* | Retain `unknown` when neither statusline (`conversation_id`) nor in-transcript `Model Selection` names a model; remove `settings.json` fallback | Standing invariants (P4 Attribution integrity, no silent fallbacks) prune `settings.json` fallback, which is mutable state already proven to mislabel sessions (e.g., `gemini-4-argon-low` attributed as `Gemini 4 Hydrogen (Medium)` in [Antigravity Quota Pool Model §5](../reference/antigravity-quota-model.md#5-open--caveats)). |
+| **OQ-AGY2** | Unmetered Session Rollup Representation *(Designer decision — owner may overturn)* | Keep unmetered session token fields `nil` (non-contributing to token sums); count them in session totals and `Unavailable` for an explicit metered coverage ratio | Standing invariant P1 (zero token fabrication) prunes coalescing `nil` to `0`. Already matches `report.Field` / `aggregate.TokenTotals` (`internal/aggregate/aggregate.go:205-225`). |
