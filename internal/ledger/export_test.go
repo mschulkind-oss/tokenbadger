@@ -1,0 +1,283 @@
+package ledger
+
+import (
+	"bytes"
+	"context"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger/event"
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger/price"
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger/wire"
+)
+
+func TestExportMergeIdempotentAndVerify(t *testing.T) {
+	ctx := context.Background()
+	cat := embedded(t)
+
+	// Machine A (laptop): has main session s1 with resp-1 (non-terminal 100 out) and resp-2 (terminal 200 out), plus subagent s1/a1 with resp-3.
+	dirA := stateDir(t)
+	sA := openAt(t, dirA, cat)
+	cA1 := fileCursor(t, sA, event.Claude, "/a/s1.jsonl", "/ws", "s1", "", false)
+	cA2 := fileCursor(t, sA, event.Claude, "/a/s1/subagents/agent-a1.jsonl", "/ws", "s1", "a1", true)
+	apply(t, sA, cA1,
+		rl(event.Response{
+			Run:       event.RunKey{Harness: event.Claude, Session: "s1"},
+			ID:        "resp-1",
+			RequestID: "req-1",
+			At:        t0,
+			HasTime:   true,
+			Model:     "claude-sonnet-4-5-20250929",
+			Bedrock:   true,
+			Tokens:    price.Tokens{Input: ip(1000), Output: ip(100), CacheRead: ip(500)},
+		}),
+		rl(event.Response{
+			Run:       event.RunKey{Harness: event.Claude, Session: "s1"},
+			ID:        "resp-2",
+			RequestID: "req-2",
+			At:        t0.Add(time.Minute),
+			HasTime:   true,
+			Model:     "claude-sonnet-4-5-20250929",
+			Bedrock:   false,
+			Terminal:  true,
+			Tokens:    price.Tokens{Input: ip(2000), Output: ip(200)},
+		}),
+	)
+	apply(t, sA, cA2,
+		rl(event.Response{
+			Run:      event.RunKey{Harness: event.Claude, Session: "s1", Agent: "a1"},
+			ID:       "resp-3",
+			At:       t0.Add(2 * time.Minute),
+			HasTime:  true,
+			Model:    "claude-sonnet-4-5-20250929",
+			Bedrock:  true,
+			Terminal: true,
+			Tokens:   price.Tokens{Input: ip(500), Output: ip(50)},
+		}),
+	)
+
+	// Machine B (workstation): overlapping resp-1 (with terminal 150 out), overlapping resp-2, and unique resp-4 (Pi/Copilot).
+	dirB := stateDir(t)
+	sB := openAt(t, dirB, cat)
+	cB1 := fileCursor(t, sB, event.Claude, "/b/s1.jsonl", "/ws", "s1", "", false)
+	cB2 := fileCursor(t, sB, event.Pi, "/b/s2.jsonl", "/ws", "s2", "", false)
+	apply(t, sB, cB1,
+		rl(event.Response{
+			Run:       event.RunKey{Harness: event.Claude, Session: "s1"},
+			ID:        "resp-1",
+			RequestID: "req-1",
+			At:        t0,
+			HasTime:   true,
+			Model:     "claude-sonnet-4-5-20250929",
+			Bedrock:   true,
+			Terminal:  true,
+			Tokens:    price.Tokens{Input: ip(1000), Output: ip(150), CacheRead: ip(500)},
+		}),
+		rl(event.Response{
+			Run:       event.RunKey{Harness: event.Claude, Session: "s1"},
+			ID:        "resp-2",
+			RequestID: "req-2",
+			At:        t0.Add(time.Minute),
+			HasTime:   true,
+			Model:     "claude-sonnet-4-5-20250929",
+			Bedrock:   false,
+			Terminal:  true,
+			Tokens:    price.Tokens{Input: ip(2000), Output: ip(200)},
+		}),
+	)
+	apply(t, sB, cB2,
+		rl(event.Response{
+			Run:           event.RunKey{Harness: event.Pi, Session: "s2"},
+			ID:            "resp-4",
+			At:            t0.Add(3 * time.Minute),
+			HasTime:       true,
+			Model:         "gpt-4o",
+			OtherProvider: "github-copilot",
+			Terminal:      true,
+			Tokens:        price.Tokens{Input: ip(300), Output: ip(80)},
+		}),
+	)
+
+	// Export from A via ReadOnly Reader.
+	rA, err := OpenReadOnly(ctx, dirA, cat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rA.Close()
+	var bufA bytes.Buffer
+	expA, err := rA.Export(ctx, &bufA, ExportOptions{Now: func() time.Time { return t0 }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if expA.Runs != 2 || expA.Facts != 3 {
+		t.Fatalf("unexpected expA: %+v", expA)
+	}
+
+	// Export from B via Store.
+	var bufB bytes.Buffer
+	expB, err := sB.Export(ctx, &bufB, ExportOptions{Now: func() time.Time { return t0 }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if expB.Runs != 2 || expB.Facts != 3 {
+		t.Fatalf("unexpected expB: %+v", expB)
+	}
+
+	// Target ledger T.
+	dirT := stateDir(t)
+	sT := openAt(t, dirT, cat)
+
+	// Dry-run merge of A should report inserts without modifying T.
+	dryStats, err := sT.MergeBundle(ctx, bytes.NewReader(bufA.Bytes()), MergeOptions{DryRun: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dryStats.RunsInserted != 2 || dryStats.FactsInserted != 3 || dryStats.GenerationAfter != dryStats.GenerationBefore {
+		t.Fatalf("unexpected dryStats: %+v", dryStats)
+	}
+	var cnt int64
+	if err := sT.db.QueryRowContext(ctx, `SELECT count(*) FROM facts`).Scan(&cnt); err != nil || cnt != 0 {
+		t.Fatalf("dry-run modified facts: cnt=%d err=%v", cnt, err)
+	}
+
+	// Merge A then B.
+	stA, err := sT.MergeBundle(ctx, bytes.NewReader(bufA.Bytes()), MergeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stA.RunsInserted != 2 || stA.FactsInserted != 3 {
+		t.Fatalf("unexpected stA: %+v", stA)
+	}
+
+	stB, err := sT.MergeBundle(ctx, bytes.NewReader(bufB.Bytes()), MergeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stB.RunsInserted != 1 || stB.FactsInserted != 1 || stB.FactsUpdated != 1 || stB.FactsSkipped != 1 {
+		t.Fatalf("unexpected stB: %+v", stB)
+	}
+
+	// Verify rollups match facts.
+	rT, err := OpenReadOnly(ctx, dirT, cat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rT.Close()
+	v1, err := rT.Verify(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !v1.OK || len(v1.Differences) > 0 {
+		t.Fatalf("verify failed after merge: %+v", v1)
+	}
+
+	// Capture series totals after first merge pass.
+	ser1, err := rT.Series(ctx, wire.SeriesQuery{From: t0, To: t0.Add(time.Hour), Bucket: "minute", GroupBy: "none", Zone: time.UTC, ZoneName: "UTC"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var factCount1, runCount1, minCount1, rtCount1 int64
+	_ = sT.db.QueryRowContext(ctx, `SELECT count(*) FROM facts`).Scan(&factCount1)
+	_ = sT.db.QueryRowContext(ctx, `SELECT count(*) FROM runs`).Scan(&runCount1)
+	_ = sT.db.QueryRowContext(ctx, `SELECT count(*) FROM minute_usage`).Scan(&minCount1)
+	_ = sT.db.QueryRowContext(ctx, `SELECT count(*) FROM run_totals`).Scan(&rtCount1)
+	if factCount1 != 4 || runCount1 != 3 {
+		t.Fatalf("unexpected row counts: facts=%d runs=%d", factCount1, runCount1)
+	}
+
+	// Merge A and B a SECOND time: must be 100% idempotent with zero changes.
+	stA2, err := sT.MergeBundle(ctx, bytes.NewReader(bufA.Bytes()), MergeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stA2.FactsInserted != 0 || stA2.FactsUpdated != 0 || stA2.GenerationAfter != stA2.GenerationBefore {
+		t.Fatalf("second merge of A was not a no-op: %+v", stA2)
+	}
+	stB2, err := sT.MergeBundle(ctx, bytes.NewReader(bufB.Bytes()), MergeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stB2.FactsInserted != 0 || stB2.FactsUpdated != 0 || stB2.GenerationAfter != stB2.GenerationBefore {
+		t.Fatalf("second merge of B was not a no-op: %+v", stB2)
+	}
+
+	var factCount2, runCount2, minCount2, rtCount2 int64
+	_ = sT.db.QueryRowContext(ctx, `SELECT count(*) FROM facts`).Scan(&factCount2)
+	_ = sT.db.QueryRowContext(ctx, `SELECT count(*) FROM runs`).Scan(&runCount2)
+	_ = sT.db.QueryRowContext(ctx, `SELECT count(*) FROM minute_usage`).Scan(&minCount2)
+	_ = sT.db.QueryRowContext(ctx, `SELECT count(*) FROM run_totals`).Scan(&rtCount2)
+	if factCount1 != factCount2 || runCount1 != runCount2 || minCount1 != minCount2 || rtCount1 != rtCount2 {
+		t.Fatalf("row counts changed on re-merge: (%d,%d,%d,%d) vs (%d,%d,%d,%d)",
+			factCount1, runCount1, minCount1, rtCount1, factCount2, runCount2, minCount2, rtCount2)
+	}
+
+	ser2, err := rT.Series(ctx, wire.SeriesQuery{From: t0, To: t0.Add(time.Hour), Bucket: "minute", GroupBy: "none", Zone: time.UTC, ZoneName: "UTC"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ser1.Buckets) != len(ser2.Buckets) {
+		t.Fatalf("series bucket count changed: %d vs %d", len(ser1.Buckets), len(ser2.Buckets))
+	}
+	if !reflect.DeepEqual(ser1.Groups, ser2.Groups) {
+		t.Fatalf("series groups changed on re-merge:\n%#v\nvs\n%#v", ser1.Groups, ser2.Groups)
+	}
+
+	// Verify resp-1 has output=150 (max of 100 and 150).
+	var resp1Out int64
+	if err := sT.db.QueryRowContext(ctx, `SELECT output FROM facts WHERE response_id = 'resp-1'`).Scan(&resp1Out); err != nil {
+		t.Fatal(err)
+	}
+	if resp1Out != 150 {
+		t.Fatalf("resp-1 output = %d, want 150", resp1Out)
+	}
+}
+
+func TestExportSinceFilter(t *testing.T) {
+	ctx := context.Background()
+	cat := embedded(t)
+	dir := stateDir(t)
+	s := openAt(t, dir, cat)
+
+	c1 := fileCursor(t, s, event.Claude, "/a/s1.jsonl", "/ws", "s1", "", false)
+	c2 := fileCursor(t, s, event.Claude, "/a/s2.jsonl", "/ws", "s2", "", false)
+	apply(t, s, c1,
+		rl(event.Response{
+			Run:      event.RunKey{Harness: event.Claude, Session: "s1"},
+			ID:       "old-resp",
+			At:       t0,
+			HasTime:  true,
+			Model:    "claude-sonnet-4-5-20250929",
+			Bedrock:  true,
+			Terminal: true,
+			Tokens:   price.Tokens{Input: ip(100), Output: ip(10)},
+		}),
+	)
+	apply(t, s, c2,
+		rl(event.Response{
+			Run:      event.RunKey{Harness: event.Claude, Session: "s2"},
+			ID:       "new-resp",
+			At:       t0.Add(24 * time.Hour),
+			HasTime:  true,
+			Model:    "claude-sonnet-4-5-20250929",
+			Bedrock:  true,
+			Terminal: true,
+			Tokens:   price.Tokens{Input: ip(200), Output: ip(20)},
+		}),
+	)
+
+	var buf bytes.Buffer
+	stats, err := s.Export(ctx, &buf, ExportOptions{Since: t0.Add(12 * time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Facts != 1 || stats.Runs != 1 {
+		t.Fatalf("unexpected since-filtered stats: %+v", stats)
+	}
+	out := buf.String()
+	if strings.Contains(out, "old-resp") || !strings.Contains(out, "new-resp") {
+		t.Fatalf("since filter did not isolate new-resp: %s", out)
+	}
+}

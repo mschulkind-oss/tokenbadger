@@ -1,6 +1,8 @@
 package activitycli
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,7 +10,10 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 
 	config "github.com/mschulkind-oss/tokenbadger/internal/discovery"
@@ -142,11 +147,11 @@ type commonFlags struct {
 
 func runLedger(ctx context.Context, env ledgerEnv, args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return usageError("ledger requires status, sync, verify, coordinators, session, series, coverage or capabilities")
+		return usageError("ledger requires status, sync, verify, coordinators, session, series, coverage, capabilities, export or merge")
 	}
 	command, rest := args[0], args[1:]
 	switch command {
-	case "status", "sync", "verify", "coordinators", "session", "series", "coverage", "capabilities":
+	case "status", "sync", "verify", "coordinators", "session", "series", "coverage", "capabilities", "export", "merge":
 	default:
 		return usageError("unknown ledger command")
 	}
@@ -156,11 +161,13 @@ func runLedger(ctx context.Context, env ledgerEnv, args []string, stdout, stderr
 		harness, sinceModel, repriceAs                  string
 		model, role, channel, columns                   string
 		bucket, timezone, groupBy, layout               string
+		outPath, since                                  string
+		dryRun                                          bool
 		defaultTimeout                                  = 10 * time.Second
 		wantFrom, wantWorkspace, wantSession, wantSerie bool
 	)
 	switch command {
-	case "sync":
+	case "sync", "export", "merge":
 		defaultTimeout = 0
 	case "coordinators":
 		wantFrom, wantWorkspace = true, true
@@ -176,6 +183,13 @@ func runLedger(ctx context.Context, env ledgerEnv, args []string, stdout, stderr
 	f.StringVar(&cf.profile, "profile", "", "Durable profile name or path")
 	f.StringVar(&cf.format, "format", "table", "table or json")
 	f.DurationVar(&cf.timeout, "timeout", defaultTimeout, "Command deadline; 0 means none")
+	if command == "export" {
+		f.StringVar(&outPath, "out", "", "Output JSONL bundle path")
+		f.StringVar(&since, "since", "", "Export facts and quota observations at or after this date (YYYY-MM-DD or RFC3339)")
+	}
+	if command == "merge" {
+		f.BoolVar(&dryRun, "dry-run", false, "Report what would change without modifying the target ledger")
+	}
 	if wantFrom {
 		f.StringVar(&from, "from", "", "Inclusive RFC3339 instant")
 		f.StringVar(&to, "to", "", "Exclusive RFC3339 instant")
@@ -206,15 +220,22 @@ func runLedger(ctx context.Context, env ledgerEnv, args []string, stdout, stderr
 		}
 		return usageError(err.Error())
 	}
-	wantArgs := 0
-	if wantSession {
-		wantArgs = 1
-	}
-	if len(positional) != wantArgs {
-		if wantSession {
+	switch command {
+	case "session":
+		if len(positional) != 1 {
 			return usageError("session requires exactly one session id")
 		}
-		return usageError("unexpected arguments")
+	case "merge":
+		if len(positional) == 0 {
+			return usageError("merge requires at least one bundle file")
+		}
+	default:
+		if len(positional) != 0 {
+			return usageError("unexpected arguments")
+		}
+	}
+	if command == "export" && strings.TrimSpace(outPath) == "" {
+		return usageError("export requires --out")
 	}
 	if cf.format != "table" && cf.format != "json" {
 		return usageError("format must be table or json")
@@ -273,12 +294,18 @@ func runLedger(ctx context.Context, env ledgerEnv, args []string, stdout, stderr
 	if command == "sync" {
 		return ledgerSync(ctx, env, p, cf.format, stdout)
 	}
-	if command == "series" && timezone == "" && p.Timezone != "" && p.Timezone != "Local" {
-		values.Set("timezone", p.Timezone)
-	}
 	loc, err := config.Zone(p.Timezone)
 	if err != nil {
 		return runtimeError(command, err)
+	}
+	if command == "export" {
+		return ledgerExport(ctx, env, p, loc, outPath, since, cf.format, stdout)
+	}
+	if command == "merge" {
+		return ledgerMerge(ctx, env, p, positional, dryRun, cf.format, stdout)
+	}
+	if command == "series" && timezone == "" && p.Timezone != "" && p.Timezone != "Local" {
+		values.Set("timezone", p.Timezone)
 	}
 
 	// Parse before opening so a bad query never touches the ledger.
@@ -455,6 +482,380 @@ func ledgerSync(ctx context.Context, env ledgerEnv, p config.Profile, format str
 	}
 	if res.Behind > 0 {
 		return exitError{exitFailure, fmt.Sprintf("ledger sync: stopped with %d files still behind", res.Behind)}
+	}
+	return nil
+}
+
+type ledgerExporter interface {
+	Export(ctx context.Context, w io.Writer, opts ledger.ExportOptions) (ledger.ExportStats, error)
+}
+
+type ledgerMerger interface {
+	MergeBundle(ctx context.Context, r io.Reader, opts ledger.MergeOptions) (ledger.MergeStats, error)
+}
+
+type exportReport struct {
+	Out               string `json:"out"`
+	Runs              int64  `json:"runs"`
+	Facts             int64  `json:"facts"`
+	Requests          int64  `json:"requests"`
+	QuotaObservations int64  `json:"quotaObservations"`
+}
+
+type mergeReport struct {
+	Files            int   `json:"files"`
+	DryRun           bool  `json:"dryRun"`
+	GenerationBefore int64 `json:"generationBefore"`
+	GenerationAfter  int64 `json:"generationAfter"`
+	RunsInserted     int64 `json:"runsInserted"`
+	RunsUpdated      int64 `json:"runsUpdated"`
+	RunsSkipped      int64 `json:"runsSkipped"`
+	FactsInserted    int64 `json:"factsInserted"`
+	FactsUpdated     int64 `json:"factsUpdated"`
+	FactsSkipped     int64 `json:"factsSkipped"`
+	RequestsMerged   int64 `json:"requestsMerged"`
+	QuotaInserted    int64 `json:"quotaInserted"`
+	QuotaSkipped     int64 `json:"quotaSkipped"`
+}
+
+type bundleQuotaLine struct {
+	Kind        string            `json:"kind"`
+	Observation quota.Observation `json:"observation"`
+}
+
+type quotaObsKey struct {
+	provider   string
+	accountKey string
+	id         string
+	observedNs int64
+}
+
+func obsKey(o quota.Observation) quotaObsKey {
+	return quotaObsKey{
+		provider:   o.Provider,
+		accountKey: o.AccountKey,
+		id:         o.ID,
+		observedNs: o.ObservedAt.UTC().UnixNano(),
+	}
+}
+
+func parseSinceDate(s string, loc *time.Location) (time.Time, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return time.Time{}, nil
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t.UTC(), nil
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t.UTC(), nil
+	}
+	if t, err := time.ParseInLocation("2006-01-02", s, loc); err == nil {
+		return t.UTC(), nil
+	}
+	return time.Time{}, fmt.Errorf("invalid --since date %q (expected YYYY-MM-DD or RFC3339)", s)
+}
+
+func readQuotaObservations(dir string) ([]quota.Observation, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var files []string
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "observations-") && strings.HasSuffix(entry.Name(), ".jsonl") {
+			files = append(files, filepath.Join(dir, entry.Name()))
+		}
+	}
+	sort.Strings(files)
+	var out []quota.Observation
+	seen := map[quotaObsKey]bool{}
+	for _, path := range files {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		sc := bufio.NewScanner(bytes.NewReader(data))
+		sc.Buffer(make([]byte, 4096), 4<<20)
+		for sc.Scan() {
+			line := bytes.TrimSpace(sc.Bytes())
+			if len(line) == 0 {
+				continue
+			}
+			var o quota.Observation
+			if json.Unmarshal(line, &o) != nil || o.SchemaVersion != quota.SchemaVersion || o.ID == "" {
+				continue
+			}
+			k := obsKey(o)
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			out = append(out, o)
+		}
+		if err := sc.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func ledgerExport(ctx context.Context, env ledgerEnv, p config.Profile, loc *time.Location, outPath, sinceStr, format string, stdout io.Writer) error {
+	sinceTime, err := parseSinceDate(sinceStr, loc)
+	if err != nil {
+		return refusal("export", err)
+	}
+	r, closeReader, err := env.openReader(ctx, p)
+	if err != nil {
+		return runtimeError("export", err)
+	}
+	defer closeReader()
+
+	exp, ok := r.(ledgerExporter)
+	if !ok {
+		return runtimeError("export", errors.New("ledger reader does not support export"))
+	}
+
+	outDir := filepath.Dir(outPath)
+	if outDir != "" && outDir != "." {
+		if err := os.MkdirAll(outDir, 0o755); err != nil {
+			return runtimeError("export", err)
+		}
+	}
+	tmp, err := os.CreateTemp(outDir, ".ledger-export-*.jsonl")
+	if err != nil {
+		return runtimeError("export", err)
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			tmp.Close()
+			os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		return runtimeError("export", err)
+	}
+
+	stats, err := exp.Export(ctx, tmp, ledger.ExportOptions{Since: sinceTime, Now: env.now})
+	if err != nil {
+		return runtimeError("export", err)
+	}
+
+	quotaObs, err := readQuotaObservations(filepath.Join(p.StateDir, "quota"))
+	if err != nil {
+		return runtimeError("export", err)
+	}
+	var quotaCount int64
+	bw := bufio.NewWriter(tmp)
+	for _, o := range quotaObs {
+		if !sinceTime.IsZero() && o.ObservedAt.Before(sinceTime) {
+			continue
+		}
+		b, err := json.Marshal(bundleQuotaLine{Kind: "quota", Observation: o})
+		if err != nil {
+			return runtimeError("export", err)
+		}
+		if _, err := bw.Write(b); err != nil {
+			return runtimeError("export", err)
+		}
+		if err := bw.WriteByte('\n'); err != nil {
+			return runtimeError("export", err)
+		}
+		quotaCount++
+	}
+	if err := bw.Flush(); err != nil {
+		return runtimeError("export", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		return runtimeError("export", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return runtimeError("export", err)
+	}
+	if err := os.Rename(tmpName, outPath); err != nil {
+		return runtimeError("export", err)
+	}
+	cleanup = false
+
+	rep := exportReport{
+		Out:               outPath,
+		Runs:              stats.Runs,
+		Facts:             stats.Facts,
+		Requests:          stats.Requests,
+		QuotaObservations: quotaCount,
+	}
+	if format == "json" {
+		err = json.NewEncoder(stdout).Encode(rep)
+	} else {
+		_, err = fmt.Fprintf(stdout, "exported %s  runs %d  facts %d  requests %d  quota %d\n",
+			rep.Out, rep.Runs, rep.Facts, rep.Requests, rep.QuotaObservations)
+	}
+	if err != nil {
+		return runtimeError("export", err)
+	}
+	return nil
+}
+
+func ledgerMerge(ctx context.Context, env ledgerEnv, p config.Profile, paths []string, dryRun bool, format string, stdout io.Writer) error {
+	release, err := env.hold(p.StateDir)
+	if err != nil {
+		if errors.Is(err, config.ErrWriterBusy) {
+			return exitError{exitBusy, ledgerBusyMessage}
+		}
+		return runtimeError("merge", err)
+	}
+	defer release()
+
+	store, err := env.openStore(ctx, p)
+	if err != nil {
+		return runtimeError("merge", err)
+	}
+	defer store.Close()
+
+	merger, ok := store.(ledgerMerger)
+	if !ok {
+		return runtimeError("merge", errors.New("ledger store does not support merge"))
+	}
+
+	rep := mergeReport{
+		Files:  len(paths),
+		DryRun: dryRun,
+	}
+	var incomingQuota []quota.Observation
+
+	for i, path := range paths {
+		f, err := os.Open(path)
+		if err != nil {
+			return runtimeError("merge", err)
+		}
+		st, merr := merger.MergeBundle(ctx, f, ledger.MergeOptions{
+			DryRun: dryRun,
+			OnExtraLine: func(kind string, raw []byte) error {
+				if kind != "quota" {
+					return nil
+				}
+				var ql bundleQuotaLine
+				if err := json.Unmarshal(raw, &ql); err != nil {
+					return err
+				}
+				if ql.Observation.SchemaVersion == quota.SchemaVersion && ql.Observation.ID != "" {
+					incomingQuota = append(incomingQuota, ql.Observation)
+				}
+				return nil
+			},
+		})
+		f.Close()
+		if merr != nil {
+			return runtimeError("merge", merr)
+		}
+		if i == 0 {
+			rep.GenerationBefore = st.GenerationBefore
+		}
+		rep.GenerationAfter = st.GenerationAfter
+		rep.RunsInserted += st.RunsInserted
+		rep.RunsUpdated += st.RunsUpdated
+		rep.RunsSkipped += st.RunsSkipped
+		rep.FactsInserted += st.FactsInserted
+		rep.FactsUpdated += st.FactsUpdated
+		rep.FactsSkipped += st.FactsSkipped
+		rep.RequestsMerged += st.RequestsMerged
+	}
+
+	quotaDir := filepath.Join(p.StateDir, "quota")
+	existingQuota, err := readQuotaObservations(quotaDir)
+	if err != nil {
+		return runtimeError("merge", err)
+	}
+	seen := make(map[quotaObsKey]bool, len(existingQuota))
+	for _, o := range existingQuota {
+		seen[obsKey(o)] = true
+	}
+	var toWrite []quota.Observation
+	for _, o := range incomingQuota {
+		k := obsKey(o)
+		if seen[k] {
+			rep.QuotaSkipped++
+			continue
+		}
+		seen[k] = true
+		toWrite = append(toWrite, o)
+		rep.QuotaInserted++
+	}
+	if !dryRun && len(toWrite) > 0 {
+		if err := appendQuotaObservations(quotaDir, toWrite); err != nil {
+			return runtimeError("merge", err)
+		}
+	}
+
+	if format == "json" {
+		err = json.NewEncoder(stdout).Encode(rep)
+	} else {
+		prefix := ""
+		if rep.DryRun {
+			prefix = "dry-run: "
+		}
+		_, err = fmt.Fprintf(stdout, "%smerged %d file(s)  generation %d -> %d  runs +%d/~%d/=%d  facts +%d/~%d/=%d  requests %d  quota +%d/=%d\n",
+			prefix, rep.Files, rep.GenerationBefore, rep.GenerationAfter,
+			rep.RunsInserted, rep.RunsUpdated, rep.RunsSkipped,
+			rep.FactsInserted, rep.FactsUpdated, rep.FactsSkipped,
+			rep.RequestsMerged, rep.QuotaInserted, rep.QuotaSkipped)
+	}
+	if err != nil {
+		return runtimeError("merge", err)
+	}
+	return nil
+}
+
+func appendQuotaObservations(quotaDir string, obs []quota.Observation) error {
+	if err := os.MkdirAll(quotaDir, 0o700); err != nil {
+		return err
+	}
+	byDay := map[string][]quota.Observation{}
+	var days []string
+	for _, o := range obs {
+		day := o.ObservedAt.UTC().Format("2006-01-02")
+		if _, ok := byDay[day]; !ok {
+			days = append(days, day)
+		}
+		byDay[day] = append(byDay[day], o)
+	}
+	sort.Strings(days)
+	for _, day := range days {
+		dayObs := byDay[day]
+		sort.Slice(dayObs, func(i, j int) bool {
+			if dayObs[i].ObservedAt.Equal(dayObs[j].ObservedAt) {
+				return dayObs[i].ID < dayObs[j].ID
+			}
+			return dayObs[i].ObservedAt.Before(dayObs[j].ObservedAt)
+		})
+		path := filepath.Join(quotaDir, "observations-"+day+".jsonl")
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			return err
+		}
+		for _, o := range dayObs {
+			b, err := json.Marshal(o)
+			if err != nil {
+				f.Close()
+				return err
+			}
+			if _, err := f.Write(append(b, '\n')); err != nil {
+				f.Close()
+				return err
+			}
+		}
+		if err := f.Sync(); err != nil {
+			f.Close()
+			return err
+		}
+		if err := f.Close(); err != nil {
+			return err
+		}
 	}
 	return nil
 }
