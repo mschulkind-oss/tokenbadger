@@ -21,7 +21,9 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/collect"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/price"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/wire"
+	"github.com/mschulkind-oss/tokenbadger/internal/provider"
 	quota "github.com/mschulkind-oss/tokenbadger/internal/quota/activity"
+	"github.com/mschulkind-oss/tokenbadger/internal/reconcile"
 )
 
 // exitError carries the process exit code for a failed ledger command.
@@ -74,7 +76,8 @@ type ledgerEnv struct {
 	roots       func(p config.Profile) ([]collect.Root, []string, error)
 	collect     func(ctx context.Context, s ledgerSyncStore, roots []collect.Root, workspaces []string) (collect.SyncResult, error)
 	// quota reads the retained quota readings; nil reads none.
-	quota func(p config.Profile, now time.Time) quota.Snapshot
+	quota          func(p config.Profile, now time.Time) quota.Snapshot
+	fetchProviders func(ctx context.Context, asOf time.Time) provider.Result
 }
 
 func defaultLedgerEnv() ledgerEnv {
@@ -105,6 +108,9 @@ func defaultLedgerEnv() ledgerEnv {
 		quota: func(p config.Profile, now time.Time) quota.Snapshot {
 			s, _ := quota.ReadRetained(filepath.Join(p.StateDir, "quota"), now)
 			return s
+		},
+		fetchProviders: func(ctx context.Context, asOf time.Time) provider.Result {
+			return (provider.Reader{}).Fetch(ctx, asOf)
 		},
 		openStore: func(ctx context.Context, p config.Profile) (ledgerSyncStore, error) {
 			cat, err := price.Load(nil)
@@ -147,11 +153,11 @@ type commonFlags struct {
 
 func runLedger(ctx context.Context, env ledgerEnv, args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return usageError("ledger requires status, sync, verify, coordinators, session, series, coverage, capabilities, export or merge")
+		return usageError("ledger requires status, sync, verify, coordinators, session, series, coverage, capabilities, export, merge or reconcile")
 	}
 	command, rest := args[0], args[1:]
 	switch command {
-	case "status", "sync", "verify", "coordinators", "session", "series", "coverage", "capabilities", "export", "merge":
+	case "status", "sync", "verify", "coordinators", "session", "series", "coverage", "capabilities", "export", "merge", "reconcile":
 	default:
 		return usageError("unknown ledger command")
 	}
@@ -162,12 +168,14 @@ func runLedger(ctx context.Context, env ledgerEnv, args []string, stdout, stderr
 		model, role, channel, columns                   string
 		bucket, timezone, groupBy, layout               string
 		outPath, since                                  string
-		dryRun                                          bool
+		billedFile                                      string
+		threshold                                       = reconcile.DefaultThreshold
+		dryRun, jsonFlag                                bool
 		defaultTimeout                                  = 10 * time.Second
 		wantFrom, wantWorkspace, wantSession, wantSerie bool
 	)
 	switch command {
-	case "sync", "export", "merge":
+	case "sync", "export", "merge", "reconcile":
 		defaultTimeout = 0
 	case "coordinators":
 		wantFrom, wantWorkspace = true, true
@@ -189,6 +197,11 @@ func runLedger(ctx context.Context, env ledgerEnv, args []string, stdout, stderr
 	}
 	if command == "merge" {
 		f.BoolVar(&dryRun, "dry-run", false, "Report what would change without modifying the target ledger")
+	}
+	if command == "reconcile" {
+		f.StringVar(&billedFile, "billed-file", "", "Path to JSON billed buckets file for offline reconciliation")
+		f.Float64Var(&threshold, "threshold", reconcile.DefaultThreshold, "Allowed relative drift threshold for tokens and cost")
+		f.BoolVar(&jsonFlag, "json", false, "Emit JSON output")
 	}
 	if wantFrom {
 		f.StringVar(&from, "from", "", "Inclusive RFC3339 instant")
@@ -237,8 +250,14 @@ func runLedger(ctx context.Context, env ledgerEnv, args []string, stdout, stderr
 	if command == "export" && strings.TrimSpace(outPath) == "" {
 		return usageError("export requires --out")
 	}
+	if jsonFlag {
+		cf.format = "json"
+	}
 	if cf.format != "table" && cf.format != "json" {
 		return usageError("format must be table or json")
+	}
+	if threshold < 0 {
+		return usageError("threshold must not be negative")
 	}
 	if cf.timeout < 0 {
 		return usageError("timeout must not be negative")
@@ -303,6 +322,9 @@ func runLedger(ctx context.Context, env ledgerEnv, args []string, stdout, stderr
 	}
 	if command == "merge" {
 		return ledgerMerge(ctx, env, p, positional, dryRun, cf.format, stdout)
+	}
+	if command == "reconcile" {
+		return ledgerReconcile(ctx, env, p, billedFile, threshold, cf.format, stdout)
 	}
 	if command == "series" && timezone == "" && p.Timezone != "" && p.Timezone != "Local" {
 		values.Set("timezone", p.Timezone)
@@ -854,6 +876,178 @@ func appendQuotaObservations(quotaDir string, obs []quota.Observation) error {
 			return err
 		}
 		if err := f.Close(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type ledgerReconciler interface {
+	ObservedBuckets(ctx context.Context) ([]reconcile.ObservedBucket, error)
+	RecordReconciliationFindings(ctx context.Context, findings []reconcile.Finding) error
+}
+
+type billedFilePayload struct {
+	Billed   []reconcile.BilledBucket   `json:"billed"`
+	Statuses []reconcile.ProviderStatus `json:"statuses"`
+}
+
+func readBilledFile(path string) ([]reconcile.BilledBucket, []reconcile.ProviderStatus, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return nil, nil, errors.New("billed file is empty")
+	}
+	if trimmed[0] == '[' {
+		var buckets []reconcile.BilledBucket
+		if err := json.Unmarshal(trimmed, &buckets); err != nil {
+			return nil, nil, err
+		}
+		return buckets, nil, nil
+	}
+	var payload billedFilePayload
+	if err := json.Unmarshal(trimmed, &payload); err != nil {
+		return nil, nil, err
+	}
+	return payload.Billed, payload.Statuses, nil
+}
+
+func ledgerReconcile(ctx context.Context, env ledgerEnv, p config.Profile, billedFile string, threshold float64, format string, stdout io.Writer) error {
+	release, err := env.hold(p.StateDir)
+	if err != nil {
+		if errors.Is(err, config.ErrWriterBusy) {
+			return exitError{exitBusy, ledgerBusyMessage}
+		}
+		return runtimeError("reconcile", err)
+	}
+	defer release()
+
+	store, err := env.openStore(ctx, p)
+	if err != nil {
+		return runtimeError("reconcile", err)
+	}
+	defer store.Close()
+
+	rec, ok := store.(ledgerReconciler)
+	if !ok {
+		return runtimeError("reconcile", errors.New("ledger store does not support reconcile"))
+	}
+
+	observed, err := rec.ObservedBuckets(ctx)
+	if err != nil {
+		return runtimeError("reconcile", err)
+	}
+
+	var billed []reconcile.BilledBucket
+	var statuses []reconcile.ProviderStatus
+	if strings.TrimSpace(billedFile) != "" {
+		billed, statuses, err = readBilledFile(billedFile)
+		if err != nil {
+			return runtimeError("reconcile", err)
+		}
+	} else if env.fetchProviders != nil {
+		pr := env.fetchProviders(ctx, env.now())
+		if pr.OpenRouter.Status != "available" {
+			statuses = append(statuses, reconcile.ProviderStatus{
+				Provider: "openrouter",
+				Status:   reconcile.ProviderUnreachable,
+				Detail:   pr.OpenRouter.Status,
+			})
+		} else {
+			completeDays := make(map[string]bool, len(pr.OpenRouter.Days))
+			for _, d := range pr.OpenRouter.Days {
+				if d.Status == "complete" {
+					completeDays[d.Date] = true
+				}
+			}
+			for _, g := range pr.Generations {
+				if !completeDays[g.Date] {
+					continue
+				}
+				tok := g.Prompt + g.Completion
+				var costPtr *float64
+				if v, perr := parseFloat64(g.BilledUSD); perr == nil {
+					costPtr = &v
+				}
+				billed = append(billed, reconcile.BilledBucket{
+					Provider: "openrouter",
+					Day:      g.Date,
+					Model:    g.Model,
+					Tokens:   &tok,
+					CostUSD:  costPtr,
+				})
+			}
+		}
+	}
+
+	explicitStatus := make(map[string]bool, len(statuses))
+	for _, st := range statuses {
+		explicitStatus[strings.ToLower(strings.TrimSpace(st.Provider))] = true
+	}
+	billedProviders := make(map[string]bool, len(billed))
+	for _, b := range billed {
+		billedProviders[strings.ToLower(strings.TrimSpace(b.Provider))] = true
+	}
+	observedProviders := make(map[string]bool, len(observed))
+	for _, o := range observed {
+		observedProviders[strings.ToLower(strings.TrimSpace(o.Provider))] = true
+	}
+	for _, noAPIProv := range []string{"kilo", "zai", "cerebras"} {
+		if observedProviders[noAPIProv] && !explicitStatus[noAPIProv] && !billedProviders[noAPIProv] {
+			statuses = append(statuses, reconcile.ProviderStatus{
+				Provider: noAPIProv,
+				Status:   reconcile.ProviderNoAPI,
+				Detail:   "provider exposes no usage API",
+			})
+		}
+	}
+
+	res := reconcile.Reconcile(observed, billed, statuses, reconcile.Options{Threshold: threshold})
+	if err := rec.RecordReconciliationFindings(ctx, res.Findings); err != nil {
+		return runtimeError("reconcile", err)
+	}
+
+	if format == "json" {
+		if err := json.NewEncoder(stdout).Encode(res); err != nil {
+			return runtimeError("reconcile", err)
+		}
+		return nil
+	}
+	if err := renderReconcile(stdout, res); err != nil {
+		return runtimeError("reconcile", err)
+	}
+	return nil
+}
+
+func parseFloat64(s string) (float64, error) {
+	var v float64
+	_, err := fmt.Sscanf(strings.TrimSpace(s), "%f", &v)
+	return v, err
+}
+
+func renderReconcile(w io.Writer, res reconcile.Result) error {
+	if _, err := fmt.Fprintf(w, "reconcile: checked %d matched %d findings %d (threshold %.4g)\n",
+		res.BucketsChecked, res.BucketsMatched, len(res.Findings), res.Threshold); err != nil {
+		return err
+	}
+	for _, f := range res.Findings {
+		tokDrift := "unavailable"
+		if f.TokenDrift != nil {
+			tokDrift = fmt.Sprint(*f.TokenDrift)
+		}
+		costDrift := "unavailable"
+		if f.CostDriftUSD != nil {
+			costDrift = fmt.Sprintf("%.6f", *f.CostDriftUSD)
+		}
+		ratio := "unavailable"
+		if f.DriftRatio != nil {
+			ratio = fmt.Sprintf("%.4f", *f.DriftRatio)
+		}
+		if _, err := fmt.Fprintf(w, "  %s day=%s model=%s reason=%s token_drift=%s cost_drift_usd=%s drift_ratio=%s detail=%q\n",
+			f.Provider, f.Day, f.Model, f.ReasonClass, tokDrift, costDrift, ratio, f.Detail); err != nil {
 			return err
 		}
 	}

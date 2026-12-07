@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
 	"github.com/mschulkind-oss/tokenbadger/internal/provider"
+	"github.com/mschulkind-oss/tokenbadger/internal/reconcile"
 )
 
 type Field struct {
@@ -74,11 +76,17 @@ type Local struct {
 	SubscriptionModelVersion string        `json:"subscription_model_version,omitempty"`
 }
 type Finding struct {
-	Day       string  `json:"day"`
-	Status    string  `json:"status"`
-	Matched   int     `json:"matched"`
-	Unmatched int     `json:"unmatched"`
-	BilledUSD *string `json:"billed_usd"`
+	Day          string                `json:"day"`
+	Status       string                `json:"status"`
+	Matched      int                   `json:"matched"`
+	Unmatched    int                   `json:"unmatched"`
+	BilledUSD    *string               `json:"billed_usd"`
+	Provider     string                `json:"provider,omitempty"`
+	Model        string                `json:"model,omitempty"`
+	ReasonClass  reconcile.ReasonClass `json:"reason_class,omitempty"`
+	TokenDrift   *int64                `json:"token_drift,omitempty"`
+	CostDriftUSD *float64              `json:"cost_drift_usd,omitempty"`
+	DriftRatio   *float64              `json:"drift_ratio,omitempty"`
 }
 type Report struct {
 	// AsOf is the build instant the payload describes. It is what acceptance
@@ -249,14 +257,33 @@ func build(ctx context.Context, lr local.Result, opts local.Options, providers b
 			partial = true
 		}
 		matches := generationMatchCounts(lr.Observations, p.Generations)
+		completeDays := make(map[string]bool, len(p.OpenRouter.Days))
 		for _, d := range p.OpenRouter.Days {
 			counts := matches[d.Date]
 			f := Finding{Day: d.Date, Status: d.Status, BilledUSD: &d.BilledUSD, Matched: counts[0], Unmatched: counts[1]}
 			if d.Status != "complete" {
 				f.BilledUSD = nil
 				partial = true
+			} else {
+				completeDays[d.Date] = true
 			}
 			r.Reconciliation = append(r.Reconciliation, f)
+		}
+		recRes := reconcileProviders(lr.Observations, p, completeDays, cost)
+		for _, rf := range recRes.Findings {
+			if rf.ReasonClass == reconcile.ReasonProviderUnreachable {
+				partial = true
+			}
+			r.Reconciliation = append(r.Reconciliation, Finding{
+				Day:          rf.Day,
+				Status:       string(rf.ReasonClass),
+				Provider:     rf.Provider,
+				Model:        rf.Model,
+				ReasonClass:  rf.ReasonClass,
+				TokenDrift:   rf.TokenDrift,
+				CostDriftUSD: rf.CostDriftUSD,
+				DriftRatio:   rf.DriftRatio,
+			})
 		}
 	}
 	names := make([]string, 0, len(sources))
@@ -448,4 +475,129 @@ func SummarizeSDK(rows []local.SDKObservation) []SDKRequestSummary {
 		out = append(out, SDKRequestSummary{s, "request_evidence", "nonadditive_cross_check"})
 	}
 	return out
+}
+
+func reconcileProviders(observations []local.Observation, p provider.Result, completeDays map[string]bool, cost CostOptions) reconcile.Result {
+	card, cardErr := pricing.ResolveCard(cost.CardVersion)
+
+	observed := make([]reconcile.ObservedBucket, 0, len(observations))
+	observedProviders := make(map[string]bool)
+	for _, o := range observations {
+		if o.Disposition == "ambiguous_identity" {
+			continue
+		}
+		prov := strings.ToLower(strings.TrimSpace(o.Provider))
+		if prov == "" {
+			continue
+		}
+		observedProviders[prov] = true
+		var shadowCost *float64
+		if cardErr == nil {
+			c := pricing.Price(derive.MixOf(o), &card, cost.Subscriptions)
+			if c.Actual != nil {
+				v := *c.Actual
+				shadowCost = &v
+			} else if c.Shadow != nil {
+				v := *c.Shadow
+				shadowCost = &v
+			}
+		}
+		observed = append(observed, reconcile.ObservedBucket{
+			Provider:      prov,
+			Day:           o.Time.UTC().Format("2006-01-02"),
+			Model:         o.Model,
+			Tokens:        o.Tokens.Total.Value,
+			ShadowCostUSD: shadowCost,
+		})
+	}
+
+	billed := make([]reconcile.BilledBucket, 0, len(p.Generations))
+	for _, g := range p.Generations {
+		if !completeDays[g.Date] {
+			continue
+		}
+		tok := g.Prompt + g.Completion
+		var costPtr *float64
+		if v, err := strconv.ParseFloat(g.BilledUSD, 64); err == nil {
+			costPtr = &v
+		}
+		billed = append(billed, reconcile.BilledBucket{
+			Provider: "openrouter",
+			Day:      g.Date,
+			Model:    billedModelAlias(g.Model),
+			Tokens:   &tok,
+			CostUSD:  costPtr,
+		})
+	}
+
+	var statuses []reconcile.ProviderStatus
+	if p.OpenRouter.Status != "available" {
+		detail := warningDetail(p.Warnings, "openrouter/")
+		if detail == "" {
+			detail = p.OpenRouter.Status
+		}
+		statuses = append(statuses, reconcile.ProviderStatus{
+			Provider: "openrouter",
+			Status:   reconcile.ProviderUnreachable,
+			Detail:   detail,
+		})
+	}
+	if hasTransportWarning(p.Warnings, "kilo/") {
+		statuses = append(statuses, reconcile.ProviderStatus{
+			Provider: "kilo",
+			Status:   reconcile.ProviderUnreachable,
+			Detail:   warningDetail(p.Warnings, "kilo/"),
+		})
+	} else if observedProviders["kilo"] {
+		statuses = append(statuses, reconcile.ProviderStatus{
+			Provider: "kilo",
+			Status:   reconcile.ProviderNoAPI,
+			Detail:   "provider exposes no usage API",
+		})
+	}
+	for _, noAPIProv := range []string{"zai", "cerebras"} {
+		if observedProviders[noAPIProv] {
+			statuses = append(statuses, reconcile.ProviderStatus{
+				Provider: noAPIProv,
+				Status:   reconcile.ProviderNoAPI,
+				Detail:   "provider exposes no usage API",
+			})
+		}
+	}
+	if p.DeepSeek.Status != "available" && (observedProviders["deepseek"] || hasTransportWarning(p.Warnings, "deepseek/")) {
+		detail := warningDetail(p.Warnings, "deepseek/")
+		if detail == "" {
+			detail = p.DeepSeek.Status
+		}
+		statuses = append(statuses, reconcile.ProviderStatus{
+			Provider: "deepseek",
+			Status:   reconcile.ProviderUnreachable,
+			Detail:   detail,
+		})
+	}
+
+	return reconcile.Reconcile(observed, billed, statuses, reconcile.Options{})
+}
+
+func hasTransportWarning(warnings []provider.Warning, prefix string) bool {
+	for _, w := range warnings {
+		if !strings.HasPrefix(w.Source, prefix) {
+			continue
+		}
+		switch w.Code {
+		case "request_failed", "http_error", "invalid_json", "invalid_response", "invalid_endpoint":
+			return true
+		}
+	}
+	return false
+}
+
+func warningDetail(warnings []provider.Warning, prefix string) string {
+	var parts []string
+	for _, w := range warnings {
+		if strings.HasPrefix(w.Source, prefix) {
+			parts = append(parts, w.Source+": "+w.Code)
+		}
+	}
+	return strings.Join(parts, "; ")
 }

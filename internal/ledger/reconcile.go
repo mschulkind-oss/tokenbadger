@@ -3,6 +3,7 @@ package ledger
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"time"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/reconcile"
@@ -200,4 +201,69 @@ func scanNullFloat64(v sql.NullFloat64) *float64 {
 	}
 	x := v.Float64
 	return &x
+}
+
+// ObservedBuckets aggregates dated facts by (provider, UTC day, model) for reconciliation.
+func (s *Store) ObservedBuckets(ctx context.Context) ([]reconcile.ObservedBucket, error) {
+	return observedBucketsDB(ctx, s.db)
+}
+
+// ObservedBuckets aggregates dated facts by (provider, UTC day, model) for reconciliation.
+func (r *Reader) ObservedBuckets(ctx context.Context) ([]reconcile.ObservedBucket, error) {
+	return observedBucketsDB(ctx, r.db)
+}
+
+func observedBucketsDB(ctx context.Context, db *sql.DB) ([]reconcile.ObservedBucket, error) {
+	rows, err := db.QueryContext(ctx, `SELECT
+		CASE
+			WHEN bedrock = 1 THEN 'bedrock'
+			WHEN other_provider NOT IN ('', '?') THEN lower(other_provider)
+			ELSE harness
+		END AS provider,
+		strftime('%Y-%m-%d', at_ms / 1000, 'unixepoch') AS day,
+		model,
+		sum(coalesce(input, 0) + coalesce(output, 0) + coalesce(cache_read, 0) + coalesce(cw5m, 0) + coalesce(cw1h, 0) + coalesce(cw_unsplit, 0)) AS tokens,
+		count(CASE WHEN input IS NOT NULL OR output IS NOT NULL OR cache_read IS NOT NULL OR cw5m IS NOT NULL OR cw1h IS NOT NULL OR cw_unsplit IS NOT NULL THEN 1 END) AS token_rows,
+		sum(CASE WHEN priced = 1 THEN cost_pico ELSE 0 END) AS cost_pico,
+		sum(CASE WHEN priced = 1 THEN 1 ELSE 0 END) AS priced_rows,
+		sum(CASE WHEN priced = 0 THEN 1 ELSE 0 END) AS unpriced_rows
+		FROM facts
+		WHERE at_ms IS NOT NULL
+		GROUP BY provider, day, model
+		ORDER BY provider ASC, day ASC, model ASC`)
+	if err != nil {
+		return nil, readErr(err)
+	}
+	defer rows.Close()
+
+	out := make([]reconcile.ObservedBucket, 0)
+	for rows.Next() {
+		var prov, day, model string
+		var tokens, tokenRows, costPico, pricedRows, unpricedRows int64
+		if err := rows.Scan(&prov, &day, &model, &tokens, &tokenRows, &costPico, &pricedRows, &unpricedRows); err != nil {
+			return nil, readErr(err)
+		}
+		prov = strings.TrimSpace(prov)
+		if prov == "" {
+			continue
+		}
+		b := reconcile.ObservedBucket{
+			Provider: prov,
+			Day:      day,
+			Model:    model,
+		}
+		if tokenRows > 0 {
+			t := tokens
+			b.Tokens = &t
+		}
+		if pricedRows > 0 && unpricedRows == 0 {
+			usd := float64(costPico) / 1e12
+			b.ShadowCostUSD = &usd
+		}
+		out = append(out, b)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, readErr(err)
+	}
+	return out, nil
 }
