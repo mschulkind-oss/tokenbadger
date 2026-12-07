@@ -42,7 +42,8 @@ type TagsConfig struct {
 // never a Go literal: an unconfigured route prices to null with a named
 // reason, never to a list-rate stand-in.
 type PricingConfig struct {
-	Subscriptions []pricing.Subscription `json:"subscriptions,omitempty"`
+	Subscriptions []pricing.Subscription     `json:"subscriptions,omitempty"`
+	AccountPools  []pricing.AccountPoolAlias `json:"account_pools,omitempty"`
 }
 
 // Validate rejects a configuration that cannot price a subscription row.
@@ -55,6 +56,31 @@ func (c *UserConfig) Validate() error {
 		}
 		if reason := s.Valid(); reason != "" {
 			return fmt.Errorf("pricing.subscriptions[%d] (%s): %s", i, s.Route, reason)
+		}
+	}
+	seenPools := make(map[string]struct{}, len(c.Pricing.AccountPools))
+	seenCreds := make(map[string]string)
+	for i, p := range c.Pricing.AccountPools {
+		poolID := strings.TrimSpace(p.PoolID)
+		if poolID == "" {
+			return fmt.Errorf("pricing.account_pools[%d]: pool_id required", i)
+		}
+		if _, dup := seenPools[poolID]; dup {
+			return fmt.Errorf("pricing.account_pools[%d] (%s): duplicate pool_id", i, poolID)
+		}
+		seenPools[poolID] = struct{}{}
+		if len(p.Credentials) == 0 {
+			return fmt.Errorf("pricing.account_pools[%d] (%s): at least one credential required", i, poolID)
+		}
+		for j, rawCred := range p.Credentials {
+			cred := strings.TrimSpace(rawCred)
+			if cred == "" {
+				return fmt.Errorf("pricing.account_pools[%d] (%s): credentials[%d] must be non-empty", i, poolID, j)
+			}
+			if prevPool, exists := seenCreds[cred]; exists {
+				return fmt.Errorf("pricing.account_pools[%d] (%s): credential %q already assigned to pool %q", i, poolID, cred, prevPool)
+			}
+			seenCreds[cred] = poolID
 		}
 	}
 	return nil

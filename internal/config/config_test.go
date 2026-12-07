@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
 )
 
 func TestEnsureUserConfigAutoInit(t *testing.T) {
@@ -375,5 +377,56 @@ func TestCollectorSessionRootsGetSet(t *testing.T) {
 	}
 	if got != value {
 		t.Fatalf("collector.session_roots round-trip: got %q, want %q", got, value)
+	}
+}
+
+func TestPricingAccountPoolsValidation(t *testing.T) {
+	cfg := DefaultUserConfig()
+	cfg.Pricing.AccountPools = []pricing.AccountPoolAlias{
+		{PoolID: "claude-team", Credentials: []string{"acct-1", "acct-2"}},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("expected valid account_pools, got %v", err)
+	}
+
+	cases := []struct {
+		name  string
+		pools []pricing.AccountPoolAlias
+	}{
+		{
+			name:  "missing pool_id",
+			pools: []pricing.AccountPoolAlias{{PoolID: "", Credentials: []string{"acct-1"}}},
+		},
+		{
+			name: "duplicate pool_id",
+			pools: []pricing.AccountPoolAlias{
+				{PoolID: "p1", Credentials: []string{"acct-1"}},
+				{PoolID: "p1", Credentials: []string{"acct-2"}},
+			},
+		},
+		{
+			name:  "empty credentials",
+			pools: []pricing.AccountPoolAlias{{PoolID: "p1", Credentials: nil}},
+		},
+		{
+			name:  "blank credential",
+			pools: []pricing.AccountPoolAlias{{PoolID: "p1", Credentials: []string{" "}}},
+		},
+		{
+			name: "duplicate credential across pools",
+			pools: []pricing.AccountPoolAlias{
+				{PoolID: "p1", Credentials: []string{"acct-1"}},
+				{PoolID: "p2", Credentials: []string{"acct-1"}},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := DefaultUserConfig()
+			c.Pricing.AccountPools = tc.pools
+			if err := c.Validate(); err == nil {
+				t.Fatalf("expected validation error for %s, got nil", tc.name)
+			}
+		})
 	}
 }

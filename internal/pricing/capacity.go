@@ -1,6 +1,7 @@
 package pricing
 
 import (
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -145,4 +146,229 @@ func ShadowFromCapacity(m Mix, sub *Subscription) (*float64, string) {
 	}
 	v := float64(tokens) * (*sub.FeeUSD / float64(*sub.CapacityTokens))
 	return &v, ""
+}
+
+// AccountPoolAlias maps one or more distinct credential identifiers onto a
+// single shared capacity pool (price-model §5.1, OQ-PM5).
+type AccountPoolAlias struct {
+	PoolID      string   `json:"pool_id"`
+	Credentials []string `json:"credentials"`
+	Description string   `json:"description,omitempty"`
+}
+
+// ResolvedAccountPool identifies the capacity pool for a credential (OQ-PM5).
+// By default, each distinct credential maps to its own unshared pool; when
+// configured in AccountPools, aliased credentials merge into one explicitly
+// flagged shared pool.
+type ResolvedAccountPool struct {
+	PoolID      string   `json:"pool_id"`
+	Credential  string   `json:"credential"`
+	Shared      bool     `json:"shared"`
+	Credentials []string `json:"credentials,omitempty"`
+	Description string   `json:"description,omitempty"`
+}
+
+// ResolveAccountPool resolves credential against configured shared-account
+// pool aliases. Unmatched credentials default to a non-shared pool keyed by
+// the credential itself.
+func ResolveAccountPool(credential string, aliases []AccountPoolAlias) ResolvedAccountPool {
+	cred := strings.TrimSpace(credential)
+	for _, a := range aliases {
+		poolID := strings.TrimSpace(a.PoolID)
+		if poolID == "" {
+			continue
+		}
+		for _, c := range a.Credentials {
+			if strings.TrimSpace(c) == cred && cred != "" {
+				creds := make([]string, 0, len(a.Credentials))
+				seen := make(map[string]struct{}, len(a.Credentials))
+				for _, item := range a.Credentials {
+					trimmed := strings.TrimSpace(item)
+					if trimmed == "" {
+						continue
+					}
+					if _, ok := seen[trimmed]; ok {
+						continue
+					}
+					seen[trimmed] = struct{}{}
+					creds = append(creds, trimmed)
+				}
+				sort.Strings(creds)
+				return ResolvedAccountPool{
+					PoolID:      poolID,
+					Credential:  cred,
+					Shared:      true,
+					Credentials: creds,
+					Description: a.Description,
+				}
+			}
+		}
+	}
+	if cred == "" {
+		return ResolvedAccountPool{Shared: false}
+	}
+	return ResolvedAccountPool{
+		PoolID:      cred,
+		Credential:  cred,
+		Shared:      false,
+		Credentials: []string{cred},
+	}
+}
+
+// ProjectWindowUsage is one project's observed usage in a subscription window.
+type ProjectWindowUsage struct {
+	ProjectID           string  `json:"project_id"`
+	ObservedQuotaWeight float64 `json:"observed_quota_weight"`
+	ObservedTokens      int64   `json:"observed_tokens"`
+	// UnweightedTokens are tokens in this project whose model/field had no
+	// measured quota weight, reducing coverage for the project's share.
+	UnweightedTokens int64 `json:"unweighted_tokens,omitempty"`
+}
+
+// WindowAmortizationInput describes a subscription window and per-project
+// quota-weight observations for OQ-PM3 amortization.
+type WindowAmortizationInput struct {
+	WindowID       string               `json:"window_id,omitempty"`
+	Pool           ResolvedAccountPool  `json:"pool"`
+	FeeUSD         *float64             `json:"fee_usd"`
+	CapacityTokens *int64               `json:"capacity_tokens,omitempty"`
+	CapacityQuota  *float64             `json:"capacity_quota,omitempty"`
+	Projects       []ProjectWindowUsage `json:"projects"`
+}
+
+// ProjectAmortization is one project's estimated allocation of window
+// capacity and fee by observed quota-weight share (OQ-PM3). It is never
+// actual spend and is nil wherever capacity is unmeasured.
+type ProjectAmortization struct {
+	ProjectID               string        `json:"project_id"`
+	Fidelity                FieldFidelity `json:"fidelity"` // always "estimated"
+	IsActualSpend           bool          `json:"is_actual_spend"`
+	Share                   float64       `json:"share"`
+	Coverage                float64       `json:"coverage"`
+	ObservedQuotaWeight     float64       `json:"observed_quota_weight"`
+	ObservedTokens          int64         `json:"observed_tokens"`
+	UnweightedTokens        int64         `json:"unweighted_tokens,omitempty"`
+	AllocatedCapacityTokens *float64      `json:"allocated_capacity_tokens,omitempty"`
+	AllocatedCapacityQuota  *float64      `json:"allocated_capacity_quota,omitempty"`
+	AmortizedCostUSD        *float64      `json:"amortized_cost_usd"`
+	NullReason              string        `json:"null_reason,omitempty"`
+}
+
+// WindowAmortization is the canonical fleet-level window capacity plus
+// per-project estimated allocations (OQ-PM3).
+type WindowAmortization struct {
+	WindowID               string                `json:"window_id,omitempty"`
+	Pool                   ResolvedAccountPool   `json:"pool"`
+	Fidelity               FieldFidelity         `json:"fidelity"` // always "estimated"
+	IsActualSpend          bool                  `json:"is_actual_spend"`
+	FeeUSD                 *float64              `json:"fee_usd"`
+	CapacityTokens         *int64                `json:"capacity_tokens,omitempty"`
+	CapacityQuota          *float64              `json:"capacity_quota,omitempty"`
+	AmortizedRateUSDPerTok *float64              `json:"amortized_rate_usd_per_token"`
+	Coverage               float64               `json:"coverage"`
+	NullReason             string                `json:"null_reason,omitempty"`
+	Projects               []ProjectAmortization `json:"projects"`
+}
+
+// AmortizeByProject allocates window capacity across projects by observed
+// quota-weight share per window (price-model §5.1, OQ-PM3). Allocations are
+// labelled "estimated" with coverage, never presented as actual spend, and
+// return nil amortized cost wherever capacity (or fee) is unmeasured.
+func AmortizeByProject(in WindowAmortizationInput) WindowAmortization {
+	out := WindowAmortization{
+		WindowID:       in.WindowID,
+		Pool:           in.Pool,
+		Fidelity:       FidelityEstimated,
+		IsActualSpend:  false,
+		FeeUSD:         in.FeeUSD,
+		CapacityTokens: in.CapacityTokens,
+		CapacityQuota:  in.CapacityQuota,
+		Projects:       make([]ProjectAmortization, 0, len(in.Projects)),
+	}
+
+	hasCapTokens := in.CapacityTokens != nil && *in.CapacityTokens > 0
+	hasCapQuota := in.CapacityQuota != nil && *in.CapacityQuota > 0
+	hasFee := in.FeeUSD != nil && *in.FeeUSD > 0
+
+	var nullReason string
+	if !hasCapTokens && !hasCapQuota {
+		nullReason = ReasonCapacityUnknown
+	} else if !hasFee {
+		nullReason = ReasonFeeUnknown
+	}
+	out.NullReason = nullReason
+
+	if hasCapTokens && hasFee {
+		r := *in.FeeUSD / float64(*in.CapacityTokens)
+		out.AmortizedRateUSDPerTok = &r
+	}
+
+	var totalWeight float64
+	var totalObservedTokens, totalAllTokens int64
+	for _, p := range in.Projects {
+		if p.ObservedQuotaWeight > 0 {
+			totalWeight += p.ObservedQuotaWeight
+		}
+		if p.ObservedTokens > 0 {
+			totalObservedTokens += p.ObservedTokens
+			totalAllTokens += p.ObservedTokens
+		}
+		if p.UnweightedTokens > 0 {
+			totalAllTokens += p.UnweightedTokens
+		}
+	}
+
+	if totalAllTokens > 0 {
+		out.Coverage = float64(totalObservedTokens) / float64(totalAllTokens)
+	} else if totalWeight > 0 {
+		out.Coverage = 1.0
+	}
+
+	for _, p := range in.Projects {
+		pa := ProjectAmortization{
+			ProjectID:           p.ProjectID,
+			Fidelity:            FidelityEstimated,
+			IsActualSpend:       false,
+			ObservedQuotaWeight: p.ObservedQuotaWeight,
+			ObservedTokens:      p.ObservedTokens,
+			UnweightedTokens:    p.UnweightedTokens,
+		}
+
+		pTotal := p.ObservedTokens + p.UnweightedTokens
+		if pTotal > 0 {
+			pa.Coverage = float64(p.ObservedTokens) / float64(pTotal)
+		} else if p.ObservedQuotaWeight > 0 {
+			pa.Coverage = 1.0
+		}
+
+		if totalWeight > 0 && p.ObservedQuotaWeight > 0 {
+			pa.Share = p.ObservedQuotaWeight / totalWeight
+		}
+
+		if nullReason != "" {
+			pa.NullReason = nullReason
+			out.Projects = append(out.Projects, pa)
+			continue
+		}
+
+		if totalWeight <= 0 {
+			pa.NullReason = ReasonTokensUnknown
+			out.Projects = append(out.Projects, pa)
+			continue
+		}
+
+		cost := *in.FeeUSD * pa.Share
+		pa.AmortizedCostUSD = &cost
+		if hasCapTokens {
+			capTok := float64(*in.CapacityTokens) * pa.Share
+			pa.AllocatedCapacityTokens = &capTok
+		}
+		if hasCapQuota {
+			capQ := *in.CapacityQuota * pa.Share
+			pa.AllocatedCapacityQuota = &capQ
+		}
+		out.Projects = append(out.Projects, pa)
+	}
+
+	return out
 }

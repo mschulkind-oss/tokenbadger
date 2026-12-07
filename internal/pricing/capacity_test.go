@@ -88,3 +88,121 @@ func TestResolveSubscriptionReasons(t *testing.T) {
 		t.Fatalf("configured entry resolved to reason %q", got)
 	}
 }
+
+func TestResolveAccountPool(t *testing.T) {
+	aliases := []AccountPoolAlias{
+		{
+			PoolID:      "claude-shared-team",
+			Credentials: []string{"acct-alpha", "acct-beta"},
+			Description: "shared Claude Max credentials",
+		},
+	}
+
+	// Default: unaliased credential gets its own non-shared pool.
+	unaliased := ResolveAccountPool("acct-gamma", aliases)
+	if unaliased.Shared {
+		t.Fatalf("expected unaliased credential to be non-shared, got %+v", unaliased)
+	}
+	if unaliased.PoolID != "acct-gamma" || unaliased.Credential != "acct-gamma" {
+		t.Fatalf("unexpected default pool: %+v", unaliased)
+	}
+
+	// Aliased credentials merge into one explicitly flagged shared pool.
+	pA := ResolveAccountPool("acct-alpha", aliases)
+	pB := ResolveAccountPool("acct-beta", aliases)
+	if !pA.Shared || !pB.Shared {
+		t.Fatalf("expected shared=true for aliased credentials: %+v, %+v", pA, pB)
+	}
+	if pA.PoolID != "claude-shared-team" || pB.PoolID != "claude-shared-team" {
+		t.Fatalf("expected merged pool_id claude-shared-team, got %q and %q", pA.PoolID, pB.PoolID)
+	}
+	if len(pA.Credentials) != 2 || pA.Credentials[0] != "acct-alpha" || pA.Credentials[1] != "acct-beta" {
+		t.Fatalf("unexpected pool credentials: %+v", pA.Credentials)
+	}
+}
+
+func TestAmortizeByProject(t *testing.T) {
+	pool := ResolveAccountPool("acct-alpha", []AccountPoolAlias{
+		{PoolID: "shared-pool", Credentials: []string{"acct-alpha", "acct-beta"}},
+	})
+	capTokens := int64(1_000_000)
+	capQuota := 100.0
+	fee := 200.0
+
+	res := AmortizeByProject(WindowAmortizationInput{
+		WindowID:       "win-2026-12-07",
+		Pool:           pool,
+		FeeUSD:         &fee,
+		CapacityTokens: &capTokens,
+		CapacityQuota:  &capQuota,
+		Projects: []ProjectWindowUsage{
+			{
+				ProjectID:           "proj-a",
+				ObservedQuotaWeight: 75.0,
+				ObservedTokens:      750_000,
+			},
+			{
+				ProjectID:           "proj-b",
+				ObservedQuotaWeight: 25.0,
+				ObservedTokens:      200_000,
+				UnweightedTokens:    50_000,
+			},
+		},
+	})
+
+	if res.Fidelity != FidelityEstimated || res.IsActualSpend {
+		t.Fatalf("expected estimated non-actual allocation, got fidelity=%q actual=%v", res.Fidelity, res.IsActualSpend)
+	}
+	if !res.Pool.Shared || res.Pool.PoolID != "shared-pool" {
+		t.Fatalf("expected shared pool metadata preserved, got %+v", res.Pool)
+	}
+	near(t, res.AmortizedRateUSDPerTok, 200.0/1_000_000.0, "amortized_rate")
+	// Fleet coverage: (750k + 200k) / (750k + 200k + 50k) = 0.95.
+	if res.Coverage < 0.9499 || res.Coverage > 0.9501 {
+		t.Fatalf("window coverage = %v, want 0.95", res.Coverage)
+	}
+	if len(res.Projects) != 2 {
+		t.Fatalf("expected 2 projects, got %d", len(res.Projects))
+	}
+
+	pa := res.Projects[0]
+	if pa.Fidelity != FidelityEstimated || pa.IsActualSpend {
+		t.Fatalf("project a must be estimated and not actual spend: %+v", pa)
+	}
+	if pa.Share != 0.75 || pa.Coverage != 1.0 {
+		t.Fatalf("project a share/coverage = %v/%v, want 0.75/1.0", pa.Share, pa.Coverage)
+	}
+	near(t, pa.AmortizedCostUSD, 150.0, "proj-a amortized cost")
+	near(t, pa.AllocatedCapacityTokens, 750_000.0, "proj-a allocated tokens")
+
+	pb := res.Projects[1]
+	if pb.Share != 0.25 || pb.Coverage < 0.7999 || pb.Coverage > 0.8001 {
+		t.Fatalf("project b share/coverage = %v/%v, want 0.25/0.80", pb.Share, pb.Coverage)
+	}
+	near(t, pb.AmortizedCostUSD, 50.0, "proj-b amortized cost")
+}
+
+func TestAmortizeByProjectUnmeasuredCapacityYieldsNil(t *testing.T) {
+	fee := 200.0
+	res := AmortizeByProject(WindowAmortizationInput{
+		WindowID: "win-unmeasured",
+		Pool:     ResolveAccountPool("acct-solo", nil),
+		FeeUSD:   &fee,
+		// CapacityTokens and CapacityQuota both nil => unmeasured capacity.
+		Projects: []ProjectWindowUsage{
+			{ProjectID: "proj-a", ObservedQuotaWeight: 60.0, ObservedTokens: 600_000},
+		},
+	})
+	if res.AmortizedRateUSDPerTok != nil {
+		t.Fatalf("expected nil amortized rate for unmeasured capacity, got %v", *res.AmortizedRateUSDPerTok)
+	}
+	if res.NullReason != ReasonCapacityUnknown {
+		t.Fatalf("null_reason = %q, want %q", res.NullReason, ReasonCapacityUnknown)
+	}
+	if len(res.Projects) != 1 || res.Projects[0].AmortizedCostUSD != nil {
+		t.Fatalf("expected nil project amortized cost for unmeasured capacity, got %+v", res.Projects)
+	}
+	if res.Projects[0].AllocatedCapacityTokens != nil || res.Projects[0].AllocatedCapacityQuota != nil {
+		t.Fatalf("expected nil allocated capacity for unmeasured capacity, got %+v", res.Projects[0])
+	}
+}
