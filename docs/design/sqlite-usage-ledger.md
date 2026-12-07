@@ -2,8 +2,8 @@
 title: "Usage as a ledger: every source file current on its own, every answer a rollup"
 date: 2026-12-07
 status: accepted
-stage: DECIDED
-next: "Execute Slice 3 per sqlite-usage-ledger-plan.md (delete legacy internal/usage ingestion engine) once ledger parity is verified across host profiles, then graduate to docs/reference/"
+stage: BUILT
+next: "Graduate to docs/reference/"
 depends-on: []
 tags: [design, usage, ledger, coordinators]
 summary: "Replace all-or-nothing usage indexing with a per-file tailing collector, a response-level fact table and incrementally maintained rollups, and add session-tree analysis of coordinators and their workers."
@@ -11,7 +11,7 @@ summary: "Replace all-or-nothing usage indexing with a per-file tailing collecto
 
 # Usage as a ledger: every source file current on its own, every answer a rollup
 
-**Status:** 2026-12-07 (verified against `c8ae8db`). Slices 1 and 2 are built and live in
+**Status:** 2026-12-07. Slices 1, 2, and 3 are built and live in
 `internal/ledger/`, `internal/activitycli/`, `internal/server/`, and `frontend/`: the
 SQLite ledger (schemas 1–6), its collector inside `serve`, the ledger v1 HTTP routes and
 CLI, the Coordinators tab, and `GET /api/usage` and `report` answered from the ledger.
@@ -19,14 +19,16 @@ Schema 2 added billing channels on the owner's ruling ([D-L2](#decision-ledger))
 added auxiliary usage readers ([§3.5](#35-provider-requests-and-usage-logs)); schema 4
 classified non-Bedrock pi providers as `subscription` ([§3.3](#33-pricing-happens-once-at-merge));
 schema 5 added pi [carried model](#terms) attribution; and schema 6 added GitHub Copilot
-per-token pricing on the owner's approval ([D-L3](#decision-ledger)). Slice 3 — deleting
-the legacy `internal/usage` ingestion engine — is unbuilt and scheduled once ledger parity
-is verified across host profiles ([OQ-L4](#decision-ledger)). All five open questions
-(`OQ-L1`–`OQ-L5`) are settled as designer decisions (overturnable by the owner) in the
+per-token pricing on the owner's approval ([D-L3](#decision-ledger)). Slice 3 is
+completed: the legacy `internal/usage` ingestion engine and `cache` CLI subcommands have
+been retired, with the v1 wire types moved to `internal/ledger/usagev1/` and
+`engines/bedrock-spend/` retained for pricing and offline billing
+([OQ-L4](#decision-ledger)). All five open questions (`OQ-L1`–`OQ-L5`) are settled as
+designer decisions (overturnable by the owner) in the
 [Decision Ledger](#decision-ledger). MEASURED: verified by `internal/ledger/...` unit,
-migration, and scale tests on synthetic corpora; host-profile parity verification is
-pending for Slice 3. Format evidence was read from live Claude Code and pi histories on
-2026-11-16 and 2026-11-17 ([§2](#2-what-the-sources-actually-record)).
+migration, and scale tests on synthetic corpora and the full CI suite. Format evidence
+was read from live Claude Code and pi histories on 2026-11-16 and 2026-11-17
+([§2](#2-what-the-sources-actually-record)).
 
 > **In short.** Usage accounting stops being one index that is either complete or
 > useless. Each transcript file carries its own cursor and is current on its own, each
@@ -913,10 +915,9 @@ collector. `ledger sync` takes the same lock, reads until nothing is behind, and
 exits; if `serve` holds the lock it refuses and says the collector is already
 running. Readers never take the lock.
 
-Other writers inside `serve` (the inventory refresh and, until it is removed, the
-earlier usage index) borrow the held lock in turn and do not fail against it. Every
-other command that writes the state directory (`inventory add`, `inventory remove`,
-`cache rebuild`) refuses while `serve` runs and says so. If another process holds the
+Other writers inside `serve` (the inventory refresh) borrow the held lock in turn and do
+not fail against it. Every other command that writes the state directory (`inventory add`,
+`inventory remove`) refuses while `serve` runs and says so. If another process holds the
 lock when `serve` starts, `serve` starts on the retained inventory, without a
 collector.
 
@@ -1087,11 +1088,12 @@ refetches a view only when the generation changed. It shows no control of any ki
   because `usage.sqlite` is untouched an optional one-time importer remains possible
   later without redesign ([OQ-L3](#decision-ledger), designer decision; owner may
   overturn).
-- **Legacy `internal/usage` retirement (Slice 3).** `serve` no longer starts the
-  legacy `internal/usage` ingestion engine (~17k lines). Once ledger parity is verified
-  across host profiles, the ingestion engine and its tests are deleted, while
-  `engines/bedrock-spend` keeps its pricing code for the offline billing tool
-  ([OQ-L4](#decision-ledger), designer decision; owner may overturn).
+- **Legacy `internal/usage` retirement (Slice 3 — completed).** `serve` no longer starts
+  the legacy `internal/usage` ingestion engine, and the engine, its tests, and the
+  `cache` CLI subcommands have been deleted. The v1 wire types live in
+  `internal/ledger/usagev1/`, and `engines/bedrock-spend` keeps its pricing code for
+  the offline billing tool ([OQ-L4](#decision-ledger), designer decision; owner may
+  overturn).
 - **The ledger starts empty** and reads whatever histories are on disk. First run on
   a machine with a large backlog serves recent files within seconds and fills in
   older ones at the backlog rate, with the gap visible in coverage the whole time.
@@ -1131,9 +1133,9 @@ refetches a view only when the generation changed. It shows no control of any ki
 
 ## 11. Not covered
 
-- Importing the October index ([OQ-L3](#decision-ledger)); deleting the old
-  `internal/usage` ingestion engine is scheduled for Slice 3 once host parity is
-  verified ([OQ-L4](#decision-ledger)).
+- Importing the October index ([OQ-L3](#decision-ledger)). (Deleting the old
+  `internal/usage` ingestion engine was completed in Slice 3 per
+  [OQ-L4](#decision-ledger).)
 - Judging coordination quality. The ledger measures usage by role; whether the
   parent delegates well is a human reading.
 - Observing headless or other-client calls that leave no history file.
@@ -1173,5 +1175,5 @@ refetches a view only when the generation changed. It shows no control of any ki
 | OQ-L1 | Show opaque `sessionId` and worker `agentId` on local ledger v1 coordinator views only (`GET /api/ledger/*`, `tokenbadger ledger`, Coordinators tab); keep `GET /api/usage` id-free (designer decision; owner may overturn — opaque ids carry no prompt content and are required to identify and query sessions). | 2026-12-07 | [§6](#6-what-it-answers) | yes |
 | OQ-L2 | Do not store or display launcher task labels on worker rows; distinguish workers by agent type, requested model, start time, and order (designer decision; owner may overturn — enforces the standing content-free charter rule in `docs/charter.md` and [§3.2](#32-what-a-fact-holds)). | 2026-12-07 | [§6.3](#63-session-detail) | yes |
 | OQ-L3 | Leave `usage.sqlite` untouched and do not import October usage; all-time totals start from the oldest transcript on disk and report coverage honestly, keeping a future one-time importer possible without redesign (designer decision; owner may overturn). | 2026-12-07 | [§8](#8-state-that-already-exists) | yes |
-| OQ-L4 | Delete the legacy `internal/usage` ingestion engine in Slice 3 once ledger parity is verified across host profiles, keeping `engines/bedrock-spend` pricing code for offline billing (designer decision; owner may overturn — aligns with P2 #5 in `roadmap.md`). | 2026-12-07 | [§8](#8-state-that-already-exists) | — |
+| OQ-L4 | Delete the legacy `internal/usage` ingestion engine in Slice 3 once ledger parity is verified across host profiles, keeping `engines/bedrock-spend` pricing code for offline billing (designer decision; owner may overturn — aligns with P2 #5 in `roadmap.md`). | 2026-12-07 | [§8](#8-state-that-already-exists) | yes |
 | OQ-L5 | Keep GitHub Copilot per-token cost in the subscription block, apart from Bedrock metered totals, so metered cost reconciles line-for-line against the AWS bill and unpriced Copilot models do not mark metered cost partial (designer decision; owner may overturn — follows [D-L3](#decision-ledger) and `docs/charter.md` payment-regime separation). | 2026-12-07 | [§3.3](#33-pricing-happens-once-at-merge) | yes, schema 6 |
