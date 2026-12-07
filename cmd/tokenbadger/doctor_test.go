@@ -356,3 +356,80 @@ func TestDoctorQuotaTextRendersNoReadingSentinel(t *testing.T) {
 		t.Errorf("identity-less quota text = %q, want the no-reading marker", got)
 	}
 }
+
+func TestDoctorCheckHostCredentialsProvenance(t *testing.T) {
+	t.Run("env_yolo_grants_without_file_fallback", func(t *testing.T) {
+		tmpHome := t.TempDir()
+		t.Setenv("HOME", tmpHome)
+		t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(tmpHome, ".claude"))
+		t.Setenv("OPENROUTER_API_KEY", "or-env-test")
+		t.Setenv("OPENROUTER_MANAGEMENT_KEY", "")
+		t.Setenv("METAMUSE_API_KEY", "mm-env-test")
+		t.Setenv("METAMUSE_TOKEN", "")
+
+		res := checkHostCredentials()
+		if res.RawCode != StatusPass {
+			t.Fatalf("expected StatusPass, got %v (details: %s)", res.RawCode, res.Details)
+		}
+		if !strings.Contains(res.Details, "OpenRouter: env/yolo grant (env:OPENROUTER_API_KEY)") {
+			t.Errorf("expected OpenRouter env/yolo grant provenance, got: %s", res.Details)
+		}
+		if !strings.Contains(res.Details, "Meta Muse: env/yolo grant (env:METAMUSE_API_KEY)") {
+			t.Errorf("expected Meta Muse env/yolo grant provenance, got: %s", res.Details)
+		}
+		if !strings.Contains(res.Details, "Claude: no file-scraped .credentials.json fallback") {
+			t.Errorf("expected Claude no-fallback note, got: %s", res.Details)
+		}
+	})
+
+	t.Run("claude_file_scraped_fallback_warns", func(t *testing.T) {
+		tmpHome := t.TempDir()
+		claudeDir := filepath.Join(tmpHome, ".claude")
+		if err := os.MkdirAll(claudeDir, 0700); err != nil {
+			t.Fatalf("mkdir claudeDir: %v", err)
+		}
+		credPath := filepath.Join(claudeDir, ".credentials.json")
+		if err := os.WriteFile(credPath, []byte(`{"claudeAiOauth":{"accessToken":"synthetic"}}`), 0600); err != nil {
+			t.Fatalf("write .credentials.json: %v", err)
+		}
+
+		t.Setenv("HOME", tmpHome)
+		t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
+		t.Setenv("OPENROUTER_API_KEY", "or-env-test")
+		t.Setenv("OPENROUTER_MANAGEMENT_KEY", "")
+		t.Setenv("METAMUSE_API_KEY", "")
+		t.Setenv("METAMUSE_TOKEN", "mm-token-test")
+
+		res := checkHostCredentials()
+		if res.RawCode != StatusWarn {
+			t.Fatalf("expected StatusWarn when Claude file-scraped fallback is present, got %v (details: %s)", res.RawCode, res.Details)
+		}
+		if !strings.Contains(res.Details, "WARNING file-scraped fallback") || !strings.Contains(res.Details, credPath) {
+			t.Errorf("expected Claude file-scraped warning with path %s, got: %s", credPath, res.Details)
+		}
+		if !strings.Contains(res.Details, "Meta Muse: env/yolo grant (env:METAMUSE_TOKEN)") {
+			t.Errorf("expected Meta Muse env/yolo grant provenance, got: %s", res.Details)
+		}
+		if !strings.Contains(res.Remedy, "yolo-jail") {
+			t.Errorf("expected remedy mentioning yolo-jail broker tokens, got: %s", res.Remedy)
+		}
+	})
+
+	t.Run("none_configured_warns", func(t *testing.T) {
+		tmpHome := t.TempDir()
+		t.Setenv("HOME", tmpHome)
+		t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(tmpHome, ".claude"))
+		t.Setenv("OPENROUTER_API_KEY", "")
+		t.Setenv("OPENROUTER_MANAGEMENT_KEY", "")
+		t.Setenv("METAMUSE_API_KEY", "")
+		t.Setenv("METAMUSE_TOKEN", "")
+
+		res := checkHostCredentials()
+		if res.RawCode != StatusWarn {
+			t.Fatalf("expected StatusWarn when no credentials configured, got %v", res.RawCode)
+		}
+		if !strings.Contains(res.Details, "OpenRouter: not configured") || !strings.Contains(res.Details, "Meta Muse: not configured") {
+			t.Errorf("expected not-configured details, got: %s", res.Details)
+		}
+	})
+}

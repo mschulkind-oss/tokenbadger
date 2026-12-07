@@ -43,7 +43,7 @@ func TestMetaAuthResolver(t *testing.T) {
 		t.Fatalf("failed resolving from METAMUSE_TOKEN: %+v, err: %v", auth2, err)
 	}
 
-	// 3. Resolve from quota file credentials
+	// 3. Quota file credentials must NOT be scraped
 	quotaFile := filepath.Join(tmpDir, "metamuse_quota.json")
 	if err := os.WriteFile(quotaFile, []byte(`{"api_key": "file-secret-key"}`), 0644); err != nil {
 		t.Fatalf("failed to write test quota file: %v", err)
@@ -53,13 +53,12 @@ func TestMetaAuthResolver(t *testing.T) {
 		HomeDir:    func() (string, error) { return tmpDir, nil },
 		DurableDir: tmpDir,
 	}
-	auth3, err := r3.Resolve()
-	if err != nil || auth3.Token != "file-secret-key" {
-		t.Fatalf("failed resolving from quota file: %+v, err: %v", auth3, err)
+	if auth3, err := r3.Resolve(); err != ErrNoMetaAuth {
+		t.Fatalf("expected ErrNoMetaAuth when only quota file exists, got auth=%+v, err=%v", auth3, err)
 	}
 	_ = os.Remove(quotaFile)
 
-	// 4. Resolve from Pi auth.json
+	// 4. Pi auth.json must NOT be scraped (object format)
 	piDir := filepath.Join(tmpDir, ".pi", "agent")
 	if err := os.MkdirAll(piDir, 0755); err != nil {
 		t.Fatalf("failed to make pi dir: %v", err)
@@ -79,31 +78,28 @@ func TestMetaAuthResolver(t *testing.T) {
 		HomeDir:    func() (string, error) { return tmpDir, nil },
 		DurableDir: tmpDir,
 	}
-	auth4, err := r4.Resolve()
-	if err != nil || auth4.Token != "pi-auth-secret-123" {
-		t.Fatalf("failed resolving from Pi auth.json: %+v, err: %v", auth4, err)
+	if auth4, err := r4.Resolve(); err != ErrNoMetaAuth {
+		t.Fatalf("expected ErrNoMetaAuth when only Pi auth.json exists, got auth=%+v, err=%v", auth4, err)
 	}
 
-	// 5. Plain string in Pi auth.json
+	// 5. Pi auth.json must NOT be scraped (plain string format)
 	authContentString := `{
 		"meta-muse": "plain-pi-secret-456"
 	}`
 	if err := os.WriteFile(authJSON, []byte(authContentString), 0644); err != nil {
 		t.Fatalf("failed to write pi auth.json string: %v", err)
 	}
-	auth5, err := r4.Resolve()
-	if err != nil || auth5.Token != "plain-pi-secret-456" {
-		t.Fatalf("failed resolving string from Pi auth.json: %+v, err: %v", auth5, err)
+	if auth5, err := r4.Resolve(); err != ErrNoMetaAuth {
+		t.Fatalf("expected ErrNoMetaAuth when only Pi auth.json string exists, got auth=%+v, err=%v", auth5, err)
 	}
 
-	// 6. No credentials, but quota file exists (telemetry only)
+	// 6. Telemetry-only quota file must NOT be scraped by MetaAuthResolver
 	_ = os.Remove(authJSON)
 	if err := os.WriteFile(quotaFile, []byte(`{"used_percent": 45.0}`), 0644); err != nil {
 		t.Fatalf("failed to write telemetry file: %v", err)
 	}
-	auth6, err := r4.Resolve()
-	if err != nil || auth6.QuotaFile != quotaFile {
-		t.Fatalf("expected telemetry file resolution, got %+v, err: %v", auth6, err)
+	if auth6, err := r4.Resolve(); err != ErrNoMetaAuth {
+		t.Fatalf("expected ErrNoMetaAuth for telemetry-only quota file, got auth=%+v, err=%v", auth6, err)
 	}
 	_ = os.Remove(quotaFile)
 
@@ -214,7 +210,7 @@ func TestMetamuseEdgeTransitionDetection(t *testing.T) {
 	}
 }
 
-func TestMetaAuthResolverWithTokenbadgerEnv(t *testing.T) {
+func TestMetaAuthResolverIgnoresTokenbadgerEnvFile(t *testing.T) {
 	tmpHome := t.TempDir()
 	cfgDir := filepath.Join(tmpHome, ".config", "tokenbadger")
 	if err := os.MkdirAll(cfgDir, 0700); err != nil {
@@ -231,11 +227,7 @@ func TestMetaAuthResolverWithTokenbadgerEnv(t *testing.T) {
 		HomeDir:   func() (string, error) { return tmpHome, nil },
 	}
 
-	auth, err := resolver.Resolve()
-	if err != nil {
-		t.Fatalf("expected Resolve to succeed, got %v", err)
-	}
-	if auth == nil || auth.Token != "sk-meta-tokenbadger-token" {
-		t.Fatalf("expected token sk-meta-tokenbadger-token from env, got %+v", auth)
+	if auth, err := resolver.Resolve(); err != ErrNoMetaAuth {
+		t.Fatalf("expected ErrNoMetaAuth (dotenv files must not be scraped), got auth=%+v, err=%v", auth, err)
 	}
 }

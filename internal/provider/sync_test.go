@@ -651,37 +651,70 @@ OTHER_KEY=something
 		t.Errorf("unexpected api key: %q", parsed["OPENROUTER_API_KEY"])
 	}
 
-	// Test ResolveOpenRouterKeys
+	// Test ResolveOpenRouterKeys is env-only and ignores .env files
 	dummyLookup := func(k string) string { return "" }
 	apiKey, mgmtKey := ResolveOpenRouterKeys(dummyLookup, tmpDir)
-	if apiKey != "api-test-key-456" || mgmtKey != "mgmt-test-key-123" {
-		t.Errorf("ResolveOpenRouterKeys failed: apiKey=%q mgmtKey=%q", apiKey, mgmtKey)
+	if apiKey != "" || mgmtKey != "" {
+		t.Errorf("expected ResolveOpenRouterKeys to ignore .env file, got apiKey=%q mgmtKey=%q", apiKey, mgmtKey)
+	}
+
+	envLookup := func(k string) string {
+		switch k {
+		case "OPENROUTER_API_KEY":
+			return "env-api-key"
+		case "OPENROUTER_MANAGEMENT_KEY":
+			return "env-mgmt-key"
+		default:
+			return ""
+		}
+	}
+	apiKey, mgmtKey = ResolveOpenRouterKeys(envLookup, tmpDir)
+	if apiKey != "env-api-key" || mgmtKey != "env-mgmt-key" {
+		t.Errorf("ResolveOpenRouterKeys env lookup failed: apiKey=%q mgmtKey=%q", apiKey, mgmtKey)
 	}
 }
 
-func TestResolveOpenRouterKeysFromTokenbadgerEnv(t *testing.T) {
+func TestResolveOpenRouterKeysEnvOnlyIgnoresFiles(t *testing.T) {
 	tmpHome := t.TempDir()
-	origHome := os.Getenv("HOME")
 	t.Setenv("HOME", tmpHome)
-	defer os.Setenv("HOME", origHome)
+	t.Setenv("OPENROUTER_API_KEY", "")
+	t.Setenv("OPENROUTER_MANAGEMENT_KEY", "")
 
+	// Seed ~/.config/tokenbadger/env
 	cfgDir := filepath.Join(tmpHome, ".config", "tokenbadger")
 	if err := os.MkdirAll(cfgDir, 0700); err != nil {
 		t.Fatalf("failed to create cfgDir: %v", err)
 	}
-	envPath := filepath.Join(cfgDir, "env")
-	envContent := `export OPENROUTER_API_KEY="sk-or-tokenbadger-test"`
-	if err := os.WriteFile(envPath, []byte(envContent), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(cfgDir, "env"), []byte(`export OPENROUTER_API_KEY="sk-or-tokenbadger-test"`), 0600); err != nil {
 		t.Fatalf("failed to write env: %v", err)
 	}
 
-	dummyLookup := func(k string) string { return "" }
-	apiKey, mgmtKey := ResolveOpenRouterKeys(dummyLookup)
-	if apiKey != "sk-or-tokenbadger-test" {
-		t.Errorf("expected apiKey sk-or-tokenbadger-test from env, got %q", apiKey)
+	// Seed ~/.config/tokenbadger/config.json
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.json"), []byte(`{"openrouter":{"api_key":"sk-or-config-json","management_key":"sk-or-config-mgmt"}}`), 0600); err != nil {
+		t.Fatalf("failed to write config.json: %v", err)
 	}
-	if mgmtKey != "sk-or-tokenbadger-test" {
-		t.Errorf("expected mgmtKey fallback to sk-or-tokenbadger-test, got %q", mgmtKey)
+
+	// Seed Pi auth.json
+	piDir := filepath.Join(tmpHome, ".pi", "agent")
+	if err := os.MkdirAll(piDir, 0700); err != nil {
+		t.Fatalf("failed to create piDir: %v", err)
+	}
+	t.Setenv("PI_AGENT_DIR", piDir)
+	if err := os.WriteFile(filepath.Join(piDir, "auth.json"), []byte(`{"providers":{"openrouter":{"apiKey":"sk-or-pi-auth"}}}`), 0600); err != nil {
+		t.Fatalf("failed to write auth.json: %v", err)
+	}
+
+	// nil lookup uses process env, which has no OpenRouter keys: all file sources must be ignored.
+	apiKey, mgmtKey := ResolveOpenRouterKeys(nil)
+	if apiKey != "" || mgmtKey != "" {
+		t.Errorf("expected empty keys when env vars are unset (files must not be scraped), got apiKey=%q mgmtKey=%q", apiKey, mgmtKey)
+	}
+
+	// Setting OPENROUTER_API_KEY in env resolves both apiKey and mgmtKey fallback.
+	t.Setenv("OPENROUTER_API_KEY", "sk-or-env-only")
+	apiKey, mgmtKey = ResolveOpenRouterKeys(nil)
+	if apiKey != "sk-or-env-only" || mgmtKey != "sk-or-env-only" {
+		t.Errorf("expected env key sk-or-env-only, got apiKey=%q mgmtKey=%q", apiKey, mgmtKey)
 	}
 }
 

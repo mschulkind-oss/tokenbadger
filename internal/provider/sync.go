@@ -11,7 +11,6 @@ import (
 	"math"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -19,7 +18,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mschulkind-oss/tokenbadger/internal/config"
 	"github.com/mschulkind-oss/tokenbadger/internal/quota"
 )
 
@@ -211,96 +209,13 @@ func ParseDotEnv(path string) (map[string]string, error) {
 	return res, scanner.Err()
 }
 
-// ResolveOpenRouterKeys resolves credentials from environment or .env files.
-func ResolveOpenRouterKeys(lookup func(string) string, customDirs ...string) (apiKey, mgmtKey string) {
-	isCustomLookup := lookup != nil
+// ResolveOpenRouterKeys resolves OpenRouter credentials from the process environment lookup only.
+func ResolveOpenRouterKeys(lookup func(string) string, _ ...string) (apiKey, mgmtKey string) {
 	if lookup == nil {
 		lookup = os.Getenv
 	}
 	apiKey = lookup("OPENROUTER_API_KEY")
 	mgmtKey = lookup("OPENROUTER_MANAGEMENT_KEY")
-
-	if apiKey != "" && mgmtKey != "" {
-		return apiKey, mgmtKey
-	}
-
-	var files []string
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		files = append(files,
-			filepath.Join(home, ".config", "tokenbadger", "env"),
-		)
-	}
-
-	var dirs []string
-	if len(customDirs) > 0 {
-		dirs = append(dirs, customDirs...)
-	} else if !isCustomLookup {
-		dirs = append(dirs, ".")
-		if out, err := exec.Command("git", "rev-parse", "--show-toplevel").Output(); err == nil {
-			gitRoot := strings.TrimSpace(string(out))
-			if gitRoot != "" {
-				dirs = append(dirs, gitRoot)
-			}
-		}
-		dirs = append(dirs, "/workspace")
-	}
-
-	for _, d := range dirs {
-		files = append(files, filepath.Join(d, ".env"))
-	}
-
-	for _, envPath := range files {
-		if fi, err := os.Stat(envPath); err == nil && !fi.IsDir() {
-			if envMap, err := ParseDotEnv(envPath); err == nil {
-				if apiKey == "" {
-					apiKey = envMap["OPENROUTER_API_KEY"]
-				}
-				if mgmtKey == "" {
-					mgmtKey = envMap["OPENROUTER_MANAGEMENT_KEY"]
-				}
-				if apiKey != "" && mgmtKey != "" {
-					break
-				}
-			}
-		}
-	}
-
-	// Also check ~/.config/tokenbadger/config.json if keys are still empty
-	if (apiKey == "" || mgmtKey == "") && !isCustomLookup {
-		if cfgPath, err := config.DefaultConfigPath(); err == nil {
-			if userCfg, err := config.LoadUserConfig(cfgPath); err == nil && userCfg != nil {
-				if apiKey == "" && userCfg.OpenRouter.APIKey != "" {
-					apiKey = userCfg.OpenRouter.APIKey
-				}
-				if mgmtKey == "" && userCfg.OpenRouter.ManagementKey != "" {
-					mgmtKey = userCfg.OpenRouter.ManagementKey
-				}
-			}
-		}
-	}
-
-	// Also check Pi agent auth.json if keys are still empty
-	if (apiKey == "" || mgmtKey == "") && !isCustomLookup {
-		for _, piAuthPath := range candidatePiAuthFiles() {
-			if data, err := os.ReadFile(piAuthPath); err == nil {
-				var authObj map[string]any
-				if err := json.Unmarshal(data, &authObj); err == nil {
-					if providers, ok := authObj["providers"].(map[string]any); ok {
-						if orObj, ok := providers["openrouter"].(map[string]any); ok {
-							if k, ok := orObj["apiKey"].(string); ok && k != "" {
-								if apiKey == "" {
-									apiKey = k
-								}
-								if mgmtKey == "" {
-									mgmtKey = k
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-	}
 
 	if apiKey == "" {
 		apiKey = mgmtKey
@@ -309,18 +224,6 @@ func ResolveOpenRouterKeys(lookup func(string) string, customDirs ...string) (ap
 		mgmtKey = apiKey
 	}
 	return apiKey, mgmtKey
-}
-
-func candidatePiAuthFiles() []string {
-	var files []string
-	if piDir := os.Getenv("PI_AGENT_DIR"); piDir != "" {
-		files = append(files, filepath.Join(piDir, "auth.json"))
-	}
-	files = append(files, "/ctx/.pi/agent/auth.json")
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		files = append(files, filepath.Join(home, ".pi", "agent", "auth.json"))
-	}
-	return files
 }
 
 // parseIntMetricPresent parses an optional integer metric and reports whether

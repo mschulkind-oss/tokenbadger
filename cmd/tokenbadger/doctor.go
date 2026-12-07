@@ -1101,12 +1101,52 @@ func countLines(path string) int {
 	return count
 }
 
+func detectClaudeCredentialFallback() string {
+	home, _ := os.UserHomeDir()
+	var dirs []string
+	if cfg := os.Getenv("CLAUDE_CONFIG_DIR"); cfg != "" {
+		dirs = append(dirs, cfg)
+	} else if home != "" {
+		dirs = append(dirs, filepath.Join(home, ".claude"))
+	}
+	if home != "" {
+		dirs = append(dirs,
+			filepath.Join(home, ".local", "share", "yolo-jail", "home", ".claude-shared-credentials"),
+			filepath.Join(home, ".claude"),
+		)
+	}
+	seen := map[string]bool{}
+	for _, dir := range dirs {
+		if dir == "" {
+			continue
+		}
+		p := filepath.Join(dir, ".credentials.json")
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			return p
+		}
+	}
+	return ""
+}
+
 func checkHostCredentials() DoctorCheckResult {
 	orKey, _ := provider.ResolveOpenRouterKeys(nil)
 	metaAuth, _ := quota.NewDefaultMetaAuthResolver().Resolve()
 
 	hasOR := orKey != ""
 	hasMeta := metaAuth != nil && metaAuth.Token != ""
+	claudeFallback := detectClaudeCredentialFallback()
+	hasClaudeFallback := claudeFallback != ""
+
+	var orSource string
+	if os.Getenv("OPENROUTER_API_KEY") != "" {
+		orSource = "env:OPENROUTER_API_KEY"
+	} else if os.Getenv("OPENROUTER_MANAGEMENT_KEY") != "" {
+		orSource = "env:OPENROUTER_MANAGEMENT_KEY"
+	}
 
 	// Check systemd unit wiring
 	var unitContent string
@@ -1127,15 +1167,24 @@ func checkHostCredentials() DoctorCheckResult {
 
 	var details []string
 	if hasOR {
-		details = append(details, "OpenRouter key active")
+		if orSource == "" {
+			orSource = "env"
+		}
+		details = append(details, fmt.Sprintf("OpenRouter: env/yolo grant (%s)", orSource))
 	} else {
-		details = append(details, "OpenRouter key not configured")
+		details = append(details, "OpenRouter: not configured (env)")
 	}
 
 	if hasMeta {
-		details = append(details, fmt.Sprintf("Metamuse auth active (%s)", metaAuth.Source))
+		details = append(details, fmt.Sprintf("Meta Muse: env/yolo grant (%s)", metaAuth.Source))
 	} else {
-		details = append(details, "Metamuse live auth pending")
+		details = append(details, "Meta Muse: not configured (env)")
+	}
+
+	if hasClaudeFallback {
+		details = append(details, fmt.Sprintf("Claude: WARNING file-scraped fallback (%s; read-only until yolo-jail broker tokens land)", claudeFallback))
+	} else {
+		details = append(details, "Claude: no file-scraped .credentials.json fallback")
 	}
 
 	if hasYoloHost {
@@ -1146,9 +1195,12 @@ func checkHostCredentials() DoctorCheckResult {
 
 	status := StatusPass
 	rem := ""
-	if !hasOR && !hasMeta {
+	if hasClaudeFallback {
 		status = StatusWarn
-		rem = "Configure credentials in ~/.config/tokenbadger/env, ~/.config/tokenbadger/config.json, or .env"
+		rem = "Claude activity quota uses read-only .credentials.json file scraping until upstream yolo-jail lands broker tokens for host daemons"
+	} else if !hasOR && !hasMeta {
+		status = StatusWarn
+		rem = "Grant OPENROUTER_API_KEY or METAMUSE_API_KEY via env / yolo grant"
 	}
 
 	return DoctorCheckResult{
