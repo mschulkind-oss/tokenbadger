@@ -80,7 +80,7 @@ tokenbadger doctor                       # checks optional wire-tap health (PASS
 just test-yeet-tap                       # cross-platform pure-JS parser unit tests (7 providers + secret-canary checks)
 ```
 
-Known v1 blind spots (container TLS, Go `crypto/tls`, HTTP/3 QUIC, and non-streaming responses `> 32 KiB`) are surfaced explicitly rather than hidden; see [docs/design/yeet-wire-usage-stack.md](docs/design/yeet-wire-usage-stack.md).
+Known v1 blind spots (container TLS, Go `crypto/tls`, HTTP/3 QUIC, and non-streaming responses `> 32 KiB`) are surfaced explicitly rather than hidden; see [docs/reference/yeet-wire-usage-stack.md](docs/reference/yeet-wire-usage-stack.md).
 
 The only prior work on this project is a 2026-09-20 research prospectus written in a single Claude Code session. [docs/research/prior-prospectus.md](docs/research/prior-prospectus.md) preserves it verbatim and marks the body unverified; the session transcript it was extracted from is inventoried in [docs/reference/local-sources.md](docs/reference/local-sources.md).
 
