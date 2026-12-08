@@ -66,7 +66,10 @@ test("resolveTapArgs parses defaults, repeatable/csv --binary, --pid, and --agen
 test("bridge captures github-copilot plaintext loopback bridge traffic with agent attribution", () => {
   const parser = new LlmTapParser();
   const lines = [];
-  const bridge = createTapBridge(parser, (line) => lines.push(line), () => 1_750_000_000_000);
+  const bridge = createTapBridge(parser, (line) => lines.push(line), {
+    nowFn: () => 1_750_000_000_000,
+    reorderHoldMs: 0,
+  });
 
   const enc = new TextEncoder();
   const reqBytes = enc.encode(
@@ -132,10 +135,132 @@ test("bridge captures github-copilot plaintext loopback bridge traffic with agen
   assert.equal(rec.agent, "pi");
 });
 
+test("bridge reorders out-of-order RingBuf delivery (body-before-headers and shuffled chunks) by ts_ns", () => {
+  const parser = new LlmTapParser();
+  const lines = [];
+  let fakeNow = 1_750_000_000_000;
+  const timers = [];
+  const bridge = createTapBridge(parser, (line) => lines.push(line), {
+    nowFn: () => fakeNow,
+    reorderHoldMs: 80,
+    setTimer: (fn, ms) => {
+      const id = timers.length + 1;
+      timers.push({ id, fn, due: fakeNow + ms, cleared: false });
+      return id;
+    },
+    clearTimer: (id) => {
+      const t = timers.find((x) => x.id === id);
+      if (t) t.cleared = true;
+    },
+  });
+
+  const enc = new TextEncoder();
+  const reqBytes = enc.encode(
+    "POST /v1/messages HTTP/1.1\r\n" +
+      "Host: api.anthropic.com\r\n" +
+      "Content-Type: application/json\r\n\r\n" +
+      '{"model":"claude-haiku-5-5","messages":[{"role":"user","content":"hi"}]}',
+  );
+  const respBody = JSON.stringify({
+    id: "msg_reordered_1",
+    model: "claude-haiku-5-5",
+    usage: { input_tokens: 1234, output_tokens: 56, cache_read_input_tokens: 789 },
+  });
+  const respHeaders = enc.encode(
+    "HTTP/1.1 200 OK\r\n" +
+      "Content-Type: application/json\r\n" +
+      "request-id: req_reordered_01\r\n" +
+      `Content-Length: ${respBody.length}\r\n\r\n`,
+  );
+  const respBodyPart1 = enc.encode(respBody.slice(0, 40));
+  const respBodyPart2 = enc.encode(respBody.slice(40));
+
+  // Deliver body chunk 1 BEFORE body chunk 0, and BOTH BEFORE response headers (same conn).
+  bridge.onTlsRecord({
+    tls_data_event: {
+      dir: 1,
+      truncated: 0,
+      chunk_idx: 1,
+      pid: 500,
+      ppid: 1,
+      len: respBodyPart2.length,
+      ts_ns: 20_043_000_000n,
+      conn_id: 9999n,
+      comm: "curl",
+      data: respBodyPart2,
+    },
+  });
+  bridge.onTlsRecord({
+    tls_data_event: {
+      dir: 1,
+      truncated: 0,
+      chunk_idx: 0,
+      pid: 500,
+      ppid: 1,
+      len: respBodyPart1.length,
+      ts_ns: 20_043_000_000n,
+      conn_id: 9999n,
+      comm: "curl",
+      data: respBodyPart1,
+    },
+  });
+  bridge.onTlsRecord({
+    tls_data_event: {
+      dir: 0,
+      truncated: 0,
+      chunk_idx: 0,
+      pid: 500,
+      ppid: 1,
+      len: reqBytes.length,
+      ts_ns: 20_000_000_000n,
+      conn_id: 9999n,
+      comm: "curl",
+      data: reqBytes,
+    },
+  });
+  fakeNow += 5;
+  bridge.onTlsRecord({
+    tls_data_event: {
+      dir: 1,
+      truncated: 0,
+      chunk_idx: 0,
+      pid: 500,
+      ppid: 1,
+      len: respHeaders.length,
+      ts_ns: 20_042_000_000n,
+      conn_id: 9999n,
+      comm: "curl",
+      data: respHeaders,
+    },
+  });
+
+  // Still inside hold window -> nothing emitted yet.
+  assert.equal(lines.length, 0);
+
+  // Advance past the 80ms reorder window and run scheduled timer.
+  fakeNow += 90;
+  for (const t of timers) {
+    if (!t.cleared && t.due <= fakeNow) t.fn();
+  }
+
+  assert.equal(lines.length, 1);
+  const rec = JSON.parse(lines[0]);
+  assert.equal(rec.provider, "anthropic");
+  assert.equal(rec.model, "claude-haiku-5-5");
+  assert.equal(rec.request_id, "req_reordered_01");
+  assert.equal(rec.input_tokens, 1234);
+  assert.equal(rec.output_tokens, 56);
+  assert.equal(rec.cache_read_tokens, 789);
+  assert.equal(rec.duration_ms, 43);
+});
+
 test("bridge decodes BTF BigInt/Uint8Array records, tracks proc tree, and emits allowlisted JSONL", () => {
   const parser = new LlmTapParser();
   const lines = [];
-  const bridge = createTapBridge(parser, (line) => lines.push(line), () => 1_750_000_000_000);
+  const bridge = createTapBridge(parser, (line) => lines.push(line), {
+    nowFn: () => 1_750_000_000_000,
+    reorderHoldMs: 0,
+  });
 
   // Parent agent forks curl child
   bridge.onProcRecord({

@@ -7,6 +7,7 @@ export const EVENT_PROC_EXIT = 4;
 
 export const DEFAULT_SSL_BINARIES = Object.freeze(["libssl.so.4", "libssl.so.3", "libssl.so.1.1"]);
 export const DEFAULT_LOOPBACK_PORTS = Object.freeze([8216]);
+export const DEFAULT_REORDER_HOLD_MS = 80;
 
 export function cleanCString(value) {
   if (typeof value === "string") {
@@ -24,7 +25,7 @@ export function cleanCString(value) {
 export function sliceEventData(rawData, rawLen) {
   const len = Math.max(0, Number(rawLen) || 0);
   if (rawData instanceof Uint8Array) {
-    return rawData.subarray(0, Math.min(len, rawData.length));
+    return rawData.slice(0, Math.min(len, rawData.length));
   }
   if (Array.isArray(rawData)) {
     return Uint8Array.from(rawData.slice(0, Math.min(len, rawData.length)));
@@ -78,15 +79,119 @@ export function resolveTapArgs(args = {}) {
   return { binaries: targetBinaries, pid, extraAgents, loopbackPorts };
 }
 
-export function createTapBridge(parser, emitLine, nowFn = () => Date.now()) {
+function toBigIntNs(tsNs) {
+  if (typeof tsNs === "bigint") return tsNs;
+  if (typeof tsNs === "number" && Number.isFinite(tsNs)) return BigInt(Math.trunc(tsNs));
+  if (typeof tsNs === "string" && tsNs.trim()) {
+    try {
+      return BigInt(tsNs.trim());
+    } catch {
+      return 0n;
+    }
+  }
+  return 0n;
+}
+
+function compareEvents(a, b) {
+  if (a.tsNs < b.tsNs) return -1;
+  if (a.tsNs > b.tsNs) return 1;
+  if (a.dir !== b.dir) return a.dir - b.dir;
+  if (a.chunkIdx !== b.chunkIdx) return a.chunkIdx - b.chunkIdx;
+  return a.seq - b.seq;
+}
+
+export function createTapBridge(parser, emitLine, options = {}) {
+  const opts = typeof options === "function" ? { nowFn: options } : options || {};
+  const nowFn = opts.nowFn || (() => Date.now());
+  const reorderHoldMs =
+    typeof opts.reorderHoldMs === "number" && opts.reorderHoldMs >= 0
+      ? opts.reorderHoldMs
+      : DEFAULT_REORDER_HOLD_MS;
+  const setTimer = opts.setTimer || ((fn, ms) => setTimeout(fn, ms));
+  const clearTimer = opts.clearTimer || ((id) => clearTimeout(id));
+
   let bootOffsetMs = null;
+  let seq = 0;
+  // Reorder buffer keyed by `${pid}:${connId}` to restore kernel ts_ns order
+  // when RingBuf.subscribe delivers events out of order.
+  const buckets = new Map();
+  let flushTimer = null;
 
   function nsToEpochMs(tsNs) {
-    const ktimeMs = Math.floor(Number(tsNs || 0) / 1_000_000);
+    const ktimeMs = Math.floor(Number(tsNs || 0n) / 1_000_000);
     if (bootOffsetMs === null) {
       bootOffsetMs = nowFn() - ktimeMs;
     }
     return bootOffsetMs + ktimeMs;
+  }
+
+  function deliver(item) {
+    const records = parser.onTlsData({
+      dir: item.dir,
+      truncated: item.truncated,
+      pid: item.pid,
+      ppid: item.ppid,
+      comm: item.comm,
+      connId: item.connId,
+      cwd: "",
+      tsMs: nsToEpochMs(item.tsNs),
+      data: item.payload,
+    });
+    for (const record of records) {
+      emitLine(JSON.stringify(record));
+    }
+  }
+
+  function scheduleFlush() {
+    if (flushTimer !== null || buckets.size === 0) return;
+    const now = nowFn();
+    let nextDue = Infinity;
+    for (const items of buckets.values()) {
+      for (const item of items) {
+        const due = item.receivedAtMs + reorderHoldMs;
+        if (due < nextDue) nextDue = due;
+      }
+    }
+    const delay = Math.max(1, nextDue - now);
+    flushTimer = setTimer(() => {
+      flushTimer = null;
+      flush(false);
+    }, delay);
+  }
+
+  function flush(force = false) {
+    if (flushTimer !== null && force) {
+      clearTimer(flushTimer);
+      flushTimer = null;
+    }
+    const cutoff = nowFn() - reorderHoldMs;
+    for (const [key, items] of buckets.entries()) {
+      items.sort(compareEvents);
+      if (force) {
+        buckets.delete(key);
+        for (const item of items) {
+          deliver(item);
+        }
+        continue;
+      }
+      // Release the sorted prefix whose events have waited at least reorderHoldMs.
+      let releaseCount = 0;
+      while (releaseCount < items.length && items[releaseCount].receivedAtMs <= cutoff) {
+        releaseCount++;
+      }
+      if (releaseCount > 0) {
+        const ready = items.splice(0, releaseCount);
+        if (items.length === 0) {
+          buckets.delete(key);
+        }
+        for (const item of ready) {
+          deliver(item);
+        }
+      }
+    }
+    if (!force && buckets.size > 0) {
+      scheduleFlush();
+    }
   }
 
   function onProcRecord(wrapper) {
@@ -110,23 +215,34 @@ export function createTapBridge(parser, emitLine, nowFn = () => Date.now()) {
     const ev = (wrapper && wrapper.tls_data_event) || wrapper;
     if (!ev) return;
 
-    const payload = sliceEventData(ev.data, ev.len);
-    const records = parser.onTlsData({
+    const item = {
       dir: Number(ev.dir) || 0,
       truncated: Boolean(Number(ev.truncated)),
+      chunkIdx: Number(ev.chunk_idx) || 0,
       pid: Number(ev.pid) || 0,
       ppid: Number(ev.ppid) || 0,
       comm: cleanCString(ev.comm),
       connId: String(ev.conn_id ?? "0"),
-      cwd: "",
-      tsMs: nsToEpochMs(ev.ts_ns),
-      data: payload,
-    });
+      tsNs: toBigIntNs(ev.ts_ns),
+      payload: sliceEventData(ev.data, ev.len),
+      receivedAtMs: nowFn(),
+      seq: seq++,
+    };
 
-    for (const record of records) {
-      emitLine(JSON.stringify(record));
+    if (reorderHoldMs === 0) {
+      deliver(item);
+      return;
     }
+
+    const key = `${item.pid}:${item.connId}`;
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = [];
+      buckets.set(key, bucket);
+    }
+    bucket.push(item);
+    scheduleFlush();
   }
 
-  return { onProcRecord, onTlsRecord };
+  return { onProcRecord, onTlsRecord, flush };
 }
