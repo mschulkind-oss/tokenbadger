@@ -1654,6 +1654,12 @@ func checkWireTapWith(ctx context.Context, env wireTapEnv) DoctorCheckResult {
 				} else {
 					details = fmt.Sprintf("%s; 7d coverage: no wire events in ledger yet", details)
 				}
+				if cov.TranscriptTotal > 0 {
+					details = fmt.Sprintf("%s; transcript->wire %.1f%% (%d/%d captured)", details, cov.WireCapturePct, cov.TranscriptCaptured, cov.TranscriptTotal)
+				}
+				if cov.TokenDriftCount > 0 {
+					details = fmt.Sprintf("%s; token drift: %d (max_delta=%d)", details, cov.TokenDriftCount, cov.TokenDriftMaxDelta)
+				}
 			}
 		}
 		return DoctorCheckResult{

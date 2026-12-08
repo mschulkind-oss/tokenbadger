@@ -132,22 +132,66 @@ type WireBreakdown struct {
 	UnloggedUSD      float64 `json:"unlogged_usd"`
 }
 
-// WireCoverageSummary reports wire-vs-local coverage and unlogged spend for a window.
+// TranscriptWireBreakdown is one grouping row for transcript-to-wire capture coverage.
+type TranscriptWireBreakdown struct {
+	Key            string  `json:"key"`
+	Total          int64   `json:"total"`
+	Captured       int64   `json:"captured"`
+	Missed         int64   `json:"missed"`
+	MissedCostPico int64   `json:"missed_cost_pico"`
+	MissedUSD      float64 `json:"missed_usd"`
+}
+
+// WireTokenDriftSample records a matched (wire_event, fact) pair whose token counts diverge.
+type WireTokenDriftSample struct {
+	EventID        string  `json:"event_id"`
+	AtMS           int64   `json:"at_ms"`
+	Provider       string  `json:"provider"`
+	Model          string  `json:"model"`
+	Harness        string  `json:"harness"`
+	Agent          string  `json:"agent"`
+	MatchMethod    string  `json:"match_method"`
+	WireInput      int64   `json:"wire_input_tokens"`
+	WireOutput     int64   `json:"wire_output_tokens"`
+	WireCacheRead  int64   `json:"wire_cache_read_tokens"`
+	FactInput      int64   `json:"fact_input_tokens"`
+	FactOutput     int64   `json:"fact_output_tokens"`
+	FactCacheRead  int64   `json:"fact_cache_read_tokens"`
+	InputDelta     int64   `json:"input_delta"`
+	OutputDelta    int64   `json:"output_delta"`
+	TotalDelta     int64   `json:"total_delta"`
+	MaxRelDriftPct float64 `json:"max_rel_drift_pct"`
+}
+
+// WireCoverageSummary reports bidirectional wire-vs-local coverage, unlogged spend,
+// and matched-pair token drift for a window.
 type WireCoverageSummary struct {
-	SinceMS          int64           `json:"since_ms"`
-	UntilMS          int64           `json:"until_ms"`
-	Total            int64           `json:"total"`
-	Matched          int64           `json:"matched"`
-	MatchedRequestID int64           `json:"matched_request_id"`
-	MatchedHeuristic int64           `json:"matched_heuristic"`
-	Unlogged         int64           `json:"unlogged"`
-	CoveragePct      float64         `json:"coverage_pct"`
-	UnloggedCostPico int64           `json:"unlogged_cost_pico"`
-	UnloggedUSD      float64         `json:"unlogged_usd"`
-	UnpricedUnlogged int64           `json:"unpriced_unlogged"`
-	ByAgent          []WireBreakdown `json:"by_agent"`
-	ByProvider       []WireBreakdown `json:"by_provider"`
-	ByModel          []WireBreakdown `json:"by_model"`
+	SinceMS                  int64                     `json:"since_ms"`
+	UntilMS                  int64                     `json:"until_ms"`
+	Total                    int64                     `json:"total"`
+	Matched                  int64                     `json:"matched"`
+	MatchedRequestID         int64                     `json:"matched_request_id"`
+	MatchedHeuristic         int64                     `json:"matched_heuristic"`
+	Unlogged                 int64                     `json:"unlogged"`
+	CoveragePct              float64                   `json:"coverage_pct"`
+	UnloggedCostPico         int64                     `json:"unlogged_cost_pico"`
+	UnloggedUSD              float64                   `json:"unlogged_usd"`
+	UnpricedUnlogged         int64                     `json:"unpriced_unlogged"`
+	ByAgent                  []WireBreakdown           `json:"by_agent"`
+	ByProvider               []WireBreakdown           `json:"by_provider"`
+	ByModel                  []WireBreakdown           `json:"by_model"`
+	TranscriptTotal          int64                     `json:"transcript_total"`
+	TranscriptCaptured       int64                     `json:"transcript_captured"`
+	TranscriptMissed         int64                     `json:"transcript_missed"`
+	WireCapturePct           float64                   `json:"wire_capture_pct"`
+	TranscriptMissedCostPico int64                     `json:"transcript_missed_cost_pico"`
+	TranscriptMissedUSD      float64                   `json:"transcript_missed_usd"`
+	MissedByHarness          []TranscriptWireBreakdown `json:"missed_by_harness"`
+	MissedByProvider         []TranscriptWireBreakdown `json:"missed_by_provider"`
+	MissedByModel            []TranscriptWireBreakdown `json:"missed_by_model"`
+	TokenDriftCount          int64                     `json:"token_drift_count"`
+	TokenDriftMaxDelta       int64                     `json:"token_drift_max_delta"`
+	TokenDriftSamples        []WireTokenDriftSample    `json:"token_drift_samples"`
 }
 
 type rawWireEvent struct {
@@ -1001,11 +1045,15 @@ func (r *Reader) WireCoverageSummary(ctx context.Context, sinceMS, untilMS int64
 
 func wireCoverageSummary(ctx context.Context, db *sql.DB, sinceMS, untilMS int64) (WireCoverageSummary, error) {
 	out := WireCoverageSummary{
-		SinceMS:    sinceMS,
-		UntilMS:    untilMS,
-		ByAgent:    []WireBreakdown{},
-		ByProvider: []WireBreakdown{},
-		ByModel:    []WireBreakdown{},
+		SinceMS:           sinceMS,
+		UntilMS:           untilMS,
+		ByAgent:           []WireBreakdown{},
+		ByProvider:        []WireBreakdown{},
+		ByModel:           []WireBreakdown{},
+		MissedByHarness:   []TranscriptWireBreakdown{},
+		MissedByProvider:  []TranscriptWireBreakdown{},
+		MissedByModel:     []TranscriptWireBreakdown{},
+		TokenDriftSamples: []WireTokenDriftSample{},
 	}
 
 	var conds []string
@@ -1084,7 +1132,253 @@ ORDER BY unlogged DESC, total DESC, %s ASC`, col, where, col, col), args...)
 		return out, err
 	}
 
+	if err := populateTranscriptWireCoverage(ctx, db, sinceMS, untilMS, &out); err != nil {
+		return out, err
+	}
+	if err := populateWireTokenDrift(ctx, db, sinceMS, untilMS, &out); err != nil {
+		return out, err
+	}
+
 	return out, nil
+}
+
+func populateTranscriptWireCoverage(ctx context.Context, db *sql.DB, sinceMS, untilMS int64, out *WireCoverageSummary) error {
+	conds := []string{"f.at_ms IS NOT NULL"}
+	var args []any
+	if sinceMS > 0 {
+		conds = append(conds, "f.at_ms >= ?")
+		args = append(args, sinceMS)
+	}
+	if untilMS > 0 {
+		conds = append(conds, "f.at_ms < ?")
+		args = append(args, untilMS)
+	}
+	where := " WHERE " + strings.Join(conds, " AND ")
+
+	rows, err := db.QueryContext(ctx, `SELECT
+  f.harness,
+  CASE
+    WHEN f.bedrock = 1 THEN 'bedrock'
+    WHEN f.other_provider != '' THEN f.other_provider
+    WHEN f.route != '' THEN f.route
+    ELSE ''
+  END AS provider_key,
+  f.model,
+  count(*) AS total,
+  coalesce(sum(CASE WHEN w.matched_fact_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS captured,
+  coalesce(sum(CASE WHEN w.matched_fact_id IS NULL THEN 1 ELSE 0 END), 0) AS missed,
+  coalesce(sum(CASE WHEN w.matched_fact_id IS NULL AND f.priced = 1 THEN f.cost_pico ELSE 0 END), 0) AS missed_cost_pico
+FROM facts f
+LEFT JOIN wire_events w ON w.matched_fact_id = f.id`+where+`
+GROUP BY f.harness, provider_key, f.model`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	byHarness := map[string]*TranscriptWireBreakdown{}
+	byProvider := map[string]*TranscriptWireBreakdown{}
+	byModel := map[string]*TranscriptWireBreakdown{}
+	add := func(m map[string]*TranscriptWireBreakdown, key string, total, captured, missed, missedCostPico int64) {
+		b := m[key]
+		if b == nil {
+			b = &TranscriptWireBreakdown{Key: key}
+			m[key] = b
+		}
+		b.Total += total
+		b.Captured += captured
+		b.Missed += missed
+		b.MissedCostPico += missedCostPico
+	}
+
+	for rows.Next() {
+		var harness, provider, model string
+		var total, captured, missed, missedCostPico int64
+		if err := rows.Scan(&harness, &provider, &model, &total, &captured, &missed, &missedCostPico); err != nil {
+			return err
+		}
+		out.TranscriptTotal += total
+		out.TranscriptCaptured += captured
+		out.TranscriptMissed += missed
+		out.TranscriptMissedCostPico += missedCostPico
+		add(byHarness, harness, total, captured, missed, missedCostPico)
+		add(byProvider, provider, total, captured, missed, missedCostPico)
+		add(byModel, model, total, captured, missed, missedCostPico)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	if out.TranscriptTotal > 0 {
+		out.WireCapturePct = 100.0 * float64(out.TranscriptCaptured) / float64(out.TranscriptTotal)
+	}
+	out.TranscriptMissedUSD = float64(out.TranscriptMissedCostPico) / 1e12
+
+	sortBreakdowns := func(m map[string]*TranscriptWireBreakdown) []TranscriptWireBreakdown {
+		list := make([]TranscriptWireBreakdown, 0, len(m))
+		for _, b := range m {
+			b.MissedUSD = float64(b.MissedCostPico) / 1e12
+			list = append(list, *b)
+		}
+		slices.SortFunc(list, func(a, b TranscriptWireBreakdown) int {
+			if a.Missed != b.Missed {
+				if a.Missed > b.Missed {
+					return -1
+				}
+				return 1
+			}
+			if a.Total != b.Total {
+				if a.Total > b.Total {
+					return -1
+				}
+				return 1
+			}
+			return strings.Compare(a.Key, b.Key)
+		})
+		return list
+	}
+
+	out.MissedByHarness = sortBreakdowns(byHarness)
+	out.MissedByProvider = sortBreakdowns(byProvider)
+	out.MissedByModel = sortBreakdowns(byModel)
+	return nil
+}
+
+func populateWireTokenDrift(ctx context.Context, db *sql.DB, sinceMS, untilMS int64, out *WireCoverageSummary) error {
+	conds := []string{"w.matched_fact_id IS NOT NULL"}
+	var args []any
+	if sinceMS > 0 {
+		conds = append(conds, "w.at_ms >= ?")
+		args = append(args, sinceMS)
+	}
+	if untilMS > 0 {
+		conds = append(conds, "w.at_ms < ?")
+		args = append(args, untilMS)
+	}
+	where := " WHERE " + strings.Join(conds, " AND ")
+
+	rows, err := db.QueryContext(ctx, `SELECT
+  w.event_id,
+  w.at_ms,
+  w.provider,
+  w.model,
+  w.agent,
+  w.match_method,
+  w.input_tokens,
+  w.output_tokens,
+  w.cache_read_tokens,
+  coalesce(f.input, 0),
+  coalesce(f.output, 0),
+  coalesce(f.cache_read, 0),
+  f.harness
+FROM wire_events w
+JOIN facts f ON f.id = w.matched_fact_id`+where, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	var samples []WireTokenDriftSample
+	for rows.Next() {
+		var s WireTokenDriftSample
+		if err := rows.Scan(
+			&s.EventID,
+			&s.AtMS,
+			&s.Provider,
+			&s.Model,
+			&s.Agent,
+			&s.MatchMethod,
+			&s.WireInput,
+			&s.WireOutput,
+			&s.WireCacheRead,
+			&s.FactInput,
+			&s.FactOutput,
+			&s.FactCacheRead,
+			&s.Harness,
+		); err != nil {
+			return err
+		}
+		inDelta, outDelta, maxRel := computeWireTokenDrift(
+			s.WireInput, s.WireOutput, s.WireCacheRead,
+			s.FactInput, s.FactOutput, s.FactCacheRead,
+		)
+		totalDelta := inDelta + outDelta
+		if totalDelta == 0 {
+			continue
+		}
+		s.InputDelta = inDelta
+		s.OutputDelta = outDelta
+		s.TotalDelta = totalDelta
+		s.MaxRelDriftPct = maxRel
+		out.TokenDriftCount++
+		if totalDelta > out.TokenDriftMaxDelta {
+			out.TokenDriftMaxDelta = totalDelta
+		}
+		samples = append(samples, s)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	slices.SortFunc(samples, func(a, b WireTokenDriftSample) int {
+		if a.TotalDelta != b.TotalDelta {
+			if a.TotalDelta > b.TotalDelta {
+				return -1
+			}
+			return 1
+		}
+		if a.AtMS != b.AtMS {
+			if a.AtMS > b.AtMS {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.EventID, b.EventID)
+	})
+	if len(samples) > 10 {
+		samples = samples[:10]
+	}
+	if samples == nil {
+		samples = []WireTokenDriftSample{}
+	}
+	out.TokenDriftSamples = samples
+	return nil
+}
+
+func computeWireTokenDrift(wireIn, wireOut, wireCache, factIn, factOut, factCache int64) (inputDelta, outputDelta int64, maxRelPct float64) {
+	outputDelta = abs64(wireOut - factOut)
+
+	// Input tokens may be reported uncached (Anthropic/Bedrock) or combined with
+	// cache_read (OpenAI/Copilot prompt_tokens = input + cache_read).
+	inCandidates := []int64{
+		abs64(wireIn - factIn),
+		abs64(wireIn - (factIn + factCache)),
+	}
+	if wireCache > 0 {
+		inCandidates = append(inCandidates, abs64((wireIn+wireCache)-(factIn+factCache)))
+	}
+	inputDelta = inCandidates[0]
+	for _, c := range inCandidates[1:] {
+		if c < inputDelta {
+			inputDelta = c
+		}
+	}
+
+	relPct := func(delta, a, b int64) float64 {
+		if delta == 0 {
+			return 0
+		}
+		denom := max(a, b)
+		if denom <= 0 {
+			return 100.0
+		}
+		return 100.0 * float64(delta) / float64(denom)
+	}
+	inRef := max(factIn, factIn+factCache)
+	inRel := relPct(inputDelta, wireIn+wireCache, inRef)
+	outRel := relPct(outputDelta, wireOut, factOut)
+	maxRelPct = math.Max(inRel, outRel)
+	return inputDelta, outputDelta, maxRelPct
 }
 
 // UnloggedWireRow summarizes unmatched wire_events (matched_fact_id IS NULL) for one

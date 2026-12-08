@@ -237,11 +237,15 @@ func runLedgerWireStatus(ctx context.Context, env ledgerEnv, args []string, stdo
 	if err != nil {
 		if errors.Is(err, ledger.ErrMissing) {
 			empty := ledger.WireCoverageSummary{
-				SinceMS:    sinceMS,
-				UntilMS:    untilMS,
-				ByAgent:    []ledger.WireBreakdown{},
-				ByProvider: []ledger.WireBreakdown{},
-				ByModel:    []ledger.WireBreakdown{},
+				SinceMS:           sinceMS,
+				UntilMS:           untilMS,
+				ByAgent:           []ledger.WireBreakdown{},
+				ByProvider:        []ledger.WireBreakdown{},
+				ByModel:           []ledger.WireBreakdown{},
+				MissedByHarness:   []ledger.TranscriptWireBreakdown{},
+				MissedByProvider:  []ledger.TranscriptWireBreakdown{},
+				MissedByModel:     []ledger.TranscriptWireBreakdown{},
+				TokenDriftSamples: []ledger.WireTokenDriftSample{},
 			}
 			return finish("wire status", emit(stdout, cf.format, empty, nil, func() error { return renderWireStatus(stdout, empty, days) }))
 		}
@@ -302,37 +306,125 @@ func renderWireStatus(w io.Writer, s ledger.WireCoverageSummary, days int) error
 		return err
 	}
 	if s.Total == 0 {
-		_, err := fmt.Fprintln(w, "  no wire events observed in window")
-		return err
-	}
-	if _, err := fmt.Fprintf(
-		w,
-		"  total %d  matched %d (request_id=%d, heuristic=%d)  unlogged %d  coverage %.1f%%  unlogged_usd $%.4f",
-		s.Total,
-		s.Matched,
-		s.MatchedRequestID,
-		s.MatchedHeuristic,
-		s.Unlogged,
-		s.CoveragePct,
-		s.UnloggedUSD,
-	); err != nil {
-		return err
-	}
-	if s.UnpricedUnlogged > 0 {
-		if _, err := fmt.Fprintf(w, "  (unpriced_unlogged=%d)", s.UnpricedUnlogged); err != nil {
+		if _, err := fmt.Fprintln(w, "  no wire events observed in window"); err != nil {
+			return err
+		}
+	} else {
+		if _, err := fmt.Fprintf(
+			w,
+			"  total %d  matched %d (request_id=%d, heuristic=%d)  unlogged %d  coverage %.1f%%  unlogged_usd $%.4f",
+			s.Total,
+			s.Matched,
+			s.MatchedRequestID,
+			s.MatchedHeuristic,
+			s.Unlogged,
+			s.CoveragePct,
+			s.UnloggedUSD,
+		); err != nil {
+			return err
+		}
+		if s.UnpricedUnlogged > 0 {
+			if _, err := fmt.Fprintf(w, "  (unpriced_unlogged=%d)", s.UnpricedUnlogged); err != nil {
+				return err
+			}
+		}
+		if _, err := fmt.Fprintln(w); err != nil {
+			return err
+		}
+		if err := renderWireBreakdowns(w, "By agent", s.ByAgent); err != nil {
+			return err
+		}
+		if err := renderWireBreakdowns(w, "By provider", s.ByProvider); err != nil {
+			return err
+		}
+		if err := renderWireBreakdowns(w, "By model", s.ByModel); err != nil {
 			return err
 		}
 	}
-	if _, err := fmt.Fprintln(w); err != nil {
+
+	if s.TranscriptTotal > 0 {
+		if _, err := fmt.Fprintf(w, "Transcript -> wire capture (%s):\n", windowLabel); err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(
+			w,
+			"  total %d  captured %d  missed %d  wire_capture %.1f%%  missed_usd $%.4f\n",
+			s.TranscriptTotal,
+			s.TranscriptCaptured,
+			s.TranscriptMissed,
+			s.WireCapturePct,
+			s.TranscriptMissedUSD,
+		); err != nil {
+			return err
+		}
+		if err := renderTranscriptWireBreakdowns(w, "By harness", s.MissedByHarness); err != nil {
+			return err
+		}
+		if err := renderTranscriptWireBreakdowns(w, "By provider", s.MissedByProvider); err != nil {
+			return err
+		}
+		if err := renderTranscriptWireBreakdowns(w, "By model", s.MissedByModel); err != nil {
+			return err
+		}
+	}
+
+	if s.Matched > 0 {
+		if _, err := fmt.Fprintf(
+			w,
+			"Matched-pair token drift (%s):\n  matched %d  drifted %d  max_delta %d\n",
+			windowLabel,
+			s.Matched,
+			s.TokenDriftCount,
+			s.TokenDriftMaxDelta,
+		); err != nil {
+			return err
+		}
+		limit := len(s.TokenDriftSamples)
+		if limit > 5 {
+			limit = 5
+		}
+		for _, d := range s.TokenDriftSamples[:limit] {
+			model := d.Model
+			if model == "" {
+				model = "(unknown)"
+			}
+			if _, err := fmt.Fprintf(
+				w,
+				"    %-28s harness=%-8s method=%-10s in_delta=%d out_delta=%d max_drift=%.1f%%\n",
+				model, d.Harness, d.MatchMethod, d.InputDelta, d.OutputDelta, d.MaxRelDriftPct,
+			); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func renderTranscriptWireBreakdowns(w io.Writer, title string, rows []ledger.TranscriptWireBreakdown) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	if _, err := fmt.Fprintf(w, "  %s:\n", title); err != nil {
 		return err
 	}
-	if err := renderWireBreakdowns(w, "By agent", s.ByAgent); err != nil {
-		return err
+	limit := len(rows)
+	if limit > 10 {
+		limit = 10
 	}
-	if err := renderWireBreakdowns(w, "By provider", s.ByProvider); err != nil {
-		return err
+	for _, r := range rows[:limit] {
+		key := r.Key
+		if key == "" {
+			key = "(unknown)"
+		}
+		if _, err := fmt.Fprintf(
+			w,
+			"    %-28s total=%d captured=%d missed=%d missed_usd=$%.4f\n",
+			key, r.Total, r.Captured, r.Missed, r.MissedUSD,
+		); err != nil {
+			return err
+		}
 	}
-	return renderWireBreakdowns(w, "By model", s.ByModel)
+	return nil
 }
 
 func renderWireBreakdowns(w io.Writer, title string, rows []ledger.WireBreakdown) error {

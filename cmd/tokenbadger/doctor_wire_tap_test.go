@@ -62,9 +62,15 @@ func TestCheckWireTap(t *testing.T) {
 			unitExists:  func() bool { return true },
 			readCoverage: func(context.Context, string, int64, int64) (ledger.WireCoverageSummary, bool) {
 				return ledger.WireCoverageSummary{
-					Total:       10,
-					Matched:     8,
-					CoveragePct: 80.0,
+					Total:              10,
+					Matched:            8,
+					CoveragePct:        80.0,
+					TranscriptTotal:    12,
+					TranscriptCaptured: 8,
+					TranscriptMissed:   4,
+					WireCapturePct:     66.7,
+					TokenDriftCount:    1,
+					TokenDriftMaxDelta: 25,
 				}, true
 			},
 		})
@@ -73,6 +79,9 @@ func TestCheckWireTap(t *testing.T) {
 		}
 		if !strings.Contains(res.Details, "80.0%") || !strings.Contains(res.Details, "2h0m0s ago") {
 			t.Fatalf("expected freshness and 7d coverage in details: %q", res.Details)
+		}
+		if !strings.Contains(res.Details, "transcript->wire 66.7% (8/12 captured)") || !strings.Contains(res.Details, "token drift: 1 (max_delta=25)") {
+			t.Fatalf("expected transcript->wire and token drift in details: %q", res.Details)
 		}
 	})
 

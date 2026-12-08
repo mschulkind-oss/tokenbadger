@@ -286,3 +286,60 @@ func TestStartLedgerWireAutoIngest(t *testing.T) {
 	cancel()
 	<-loopDone
 }
+
+func TestRenderWireStatus_TranscriptCoverageAndDrift(t *testing.T) {
+	var buf bytes.Buffer
+	s := ledger.WireCoverageSummary{
+		Total:               10,
+		Matched:             7,
+		MatchedRequestID:    5,
+		MatchedHeuristic:    2,
+		Unlogged:            3,
+		CoveragePct:         70.0,
+		UnloggedUSD:         0.1234,
+		TranscriptTotal:     10,
+		TranscriptCaptured:  7,
+		TranscriptMissed:    3,
+		WireCapturePct:      70.0,
+		TranscriptMissedUSD: 0.4567,
+		MissedByHarness: []ledger.TranscriptWireBreakdown{
+			{Key: "pi", Total: 6, Captured: 4, Missed: 2, MissedUSD: 0.3000},
+		},
+		MissedByProvider: []ledger.TranscriptWireBreakdown{
+			{Key: "anthropic", Total: 6, Captured: 4, Missed: 2, MissedUSD: 0.3000},
+		},
+		MissedByModel: []ledger.TranscriptWireBreakdown{
+			{Key: "claude-sonnet-4-5", Total: 6, Captured: 4, Missed: 2, MissedUSD: 0.3000},
+		},
+		TokenDriftCount:    1,
+		TokenDriftMaxDelta: 45,
+		TokenDriftSamples: []ledger.WireTokenDriftSample{
+			{
+				EventID:        "w-1",
+				Model:          "claude-sonnet-4-5",
+				Harness:        "pi",
+				MatchMethod:    "request_id",
+				InputDelta:     25,
+				OutputDelta:    20,
+				TotalDelta:     45,
+				MaxRelDriftPct: 20.0,
+			},
+		},
+	}
+	if err := renderWireStatus(&buf, s, 7); err != nil {
+		t.Fatalf("renderWireStatus: %v", err)
+	}
+	got := buf.String()
+	for _, want := range []string{
+		"Transcript -> wire capture (last 7 days):",
+		"total 10  captured 7  missed 3  wire_capture 70.0%  missed_usd $0.4567",
+		"By harness:",
+		"Matched-pair token drift (last 7 days):",
+		"matched 7  drifted 1  max_delta 45",
+		"in_delta=25 out_delta=20 max_drift=20.0%",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("renderWireStatus missing %q in:\n%s", want, got)
+		}
+	}
+}

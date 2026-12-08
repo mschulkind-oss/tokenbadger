@@ -761,3 +761,74 @@ func TestMigrateV10ToV11(t *testing.T) {
 		t.Errorf("reopen bumped generation: %d -> %d", g2, gen(t, s))
 	}
 }
+
+func TestWireCoverageSummary_TranscriptCoverageAndTokenDrift(t *testing.T) {
+	ctx := context.Background()
+	dir := stateDir(t)
+	cat := testCatalog(t, "r1", "1")
+	s := openAt(t, dir, cat)
+	defer s.Close()
+
+	// Seed 3 local facts:
+	// - m1: matched by request_id with OpenAI/Copilot combined prompt_tokens (input + cache_read) -> ZERO drift
+	// - m2: matched by request_id with genuine output + input token drift -> DRIFTED
+	// - m3: NOT captured on the wire at all -> TranscriptMissed
+	c := fileCursor(t, s, event.Claude, "/p/audit.jsonl", "ws", "s-audit", "", false)
+	k := claudeKey("s-audit", "")
+	ev1 := rsp{run: k, id: "m1", model: "claude-test-1", at: t0, in: ip(100), cr: ip(900), out: ip(50), terminal: true}.ev()
+	ev1.RequestID = "req-ok"
+	ev2 := rsp{run: k, id: "m2", model: "claude-test-1", at: t0.Add(10 * time.Second), in: ip(200), out: ip(80), terminal: true}.ev()
+	ev2.RequestID = "req-drift"
+	ev3 := rsp{run: k, id: "m3", model: "claude-test-1", at: t0.Add(20 * time.Second), in: ip(300), out: ip(40), terminal: true}.ev()
+	ev3.RequestID = "req-missed"
+	apply(t, s, c, rl(ev1), rl(ev2), rl(ev3))
+
+	// Ingest 3 wire events: req-ok (exact after cache_read normalization), req-drift (drifted), plus 1 unlogged wire event.
+	wirePath := filepath.Join(dir, "wire-usage.jsonl")
+	lines := strings.Join([]string{
+		fmt.Sprintf(`{"schema_version":1,"event_id":"w-ok","at_ms":%d,"provider":"copilot","model":"claude-test-1","request_id":"req-ok","input_tokens":1000,"output_tokens":50,"cache_read_tokens":900,"timing_grain":"ebpf_wire","agent":"claude"}`, t0.UnixMilli()),
+		fmt.Sprintf(`{"schema_version":1,"event_id":"w-drift","at_ms":%d,"provider":"anthropic","model":"claude-test-1","request_id":"req-drift","input_tokens":225,"output_tokens":100,"timing_grain":"ebpf_wire","agent":"claude"}`, t0.Add(10*time.Second).UnixMilli()),
+		fmt.Sprintf(`{"schema_version":1,"event_id":"w-unlogged","at_ms":%d,"provider":"anthropic","model":"claude-test-1","request_id":"req-unlogged","input_tokens":500,"output_tokens":20,"timing_grain":"ebpf_wire","agent":"pi"}`, t0.Add(30*time.Second).UnixMilli()),
+	}, "\n") + "\n"
+	if err := os.WriteFile(wirePath, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestWireJSONL(ctx, wirePath); err != nil {
+		t.Fatalf("IngestWireJSONL: %v", err)
+	}
+	if _, err := s.ReconcileWireEvents(ctx); err != nil {
+		t.Fatalf("ReconcileWireEvents: %v", err)
+	}
+
+	cov, err := s.WireCoverageSummary(ctx, t0.Add(-time.Second).UnixMilli(), t0.Add(60*time.Second).UnixMilli())
+	if err != nil {
+		t.Fatalf("WireCoverageSummary: %v", err)
+	}
+
+	// Wire -> transcript checks
+	if cov.Total != 3 || cov.Matched != 2 || cov.Unlogged != 1 {
+		t.Fatalf("wire->transcript = total:%d matched:%d unlogged:%d, want 3/2/1", cov.Total, cov.Matched, cov.Unlogged)
+	}
+
+	// Transcript -> wire checks
+	if cov.TranscriptTotal != 3 || cov.TranscriptCaptured != 2 || cov.TranscriptMissed != 1 {
+		t.Fatalf("transcript->wire = total:%d captured:%d missed:%d, want 3/2/1", cov.TranscriptTotal, cov.TranscriptCaptured, cov.TranscriptMissed)
+	}
+	if cov.WireCapturePct < 66.0 || cov.WireCapturePct > 67.0 {
+		t.Fatalf("WireCapturePct = %.2f, want ~66.67", cov.WireCapturePct)
+	}
+	if len(cov.MissedByHarness) != 1 || cov.MissedByHarness[0].Key != "claude" || cov.MissedByHarness[0].Missed != 1 {
+		t.Fatalf("MissedByHarness = %+v, want claude missed=1", cov.MissedByHarness)
+	}
+	if len(cov.MissedByModel) != 1 || cov.MissedByModel[0].Key != "claude-test-1" || cov.MissedByModel[0].Missed != 1 {
+		t.Fatalf("MissedByModel = %+v, want claude-test-1 missed=1", cov.MissedByModel)
+	}
+
+	// Token drift checks: w-ok has ZERO drift (prompt_tokens=1000 == input 100 + cache_read 900); w-drift has in_delta=25, out_delta=20 -> total=45.
+	if cov.TokenDriftCount != 1 || cov.TokenDriftMaxDelta != 45 {
+		t.Fatalf("token drift = count:%d max:%d, want 1/45 (samples=%+v)", cov.TokenDriftCount, cov.TokenDriftMaxDelta, cov.TokenDriftSamples)
+	}
+	if len(cov.TokenDriftSamples) != 1 || cov.TokenDriftSamples[0].EventID != "w-drift" || cov.TokenDriftSamples[0].InputDelta != 25 || cov.TokenDriftSamples[0].OutputDelta != 20 {
+		t.Fatalf("TokenDriftSamples = %+v", cov.TokenDriftSamples)
+	}
+}
