@@ -16,7 +16,7 @@ import (
 const (
 	FileName      = "ledger.sqlite" // file in the profile state directory
 	ApplicationID = 0x4C444752      // PRAGMA application_id
-	SchemaVersion = 10              // PRAGMA user_version; 2 added billing channels, 3 request records, 4 pi providers, 5 carried models, 6 subscription prices, 7 price history and reconciliation findings, 8 human recorded verdicts, 9 wire_events, 10 resource_samples
+	SchemaVersion = 11              // PRAGMA user_version; 2 added billing channels, 3 request records, 4 pi providers, 5 carried models, 6 subscription prices, 7 price history and reconciliation findings, 8 human recorded verdicts, 9 wire_events, 10 resource_samples, 11 wire reconcile indexes and incremental state
 	RepriceBatch  = 10000           // facts per repricing transaction
 )
 
@@ -88,8 +88,9 @@ type Applied struct {
 
 // Store is the read-write handle; exactly one per process.
 type Store struct {
-	db  *sql.DB
-	cat *price.Catalog
+	db     *sql.DB
+	readDB *sql.DB
+	cat    *price.Catalog
 }
 
 // Reader is a read-only handle; any number per process.

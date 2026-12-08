@@ -1,5 +1,5 @@
 PRAGMA application_id = 1279543122; -- 0x4C444752
-PRAGMA user_version = 10;
+PRAGMA user_version = 11;
 
 CREATE TABLE meta (
   key   TEXT PRIMARY KEY,   -- generation, catalog_revision, last_commit_ms, created_ms, catalog_models:<revision>, backup_v<N>
@@ -131,6 +131,7 @@ CREATE TABLE facts (
 CREATE INDEX facts_run_time ON facts (run_id, at_ms, model, priced, cost_pico,
   input, output, cache_read, cw5m, cw1h, cw_unsplit, terminal, unknown_counter);
 CREATE INDEX facts_workspace_time ON facts (workspace, at_ms);
+CREATE INDEX facts_at_ms ON facts (at_ms) WHERE at_ms IS NOT NULL;
 CREATE INDEX facts_unpriced ON facts (workspace, at_ms, reason) WHERE priced = 0;
 CREATE INDEX facts_revision ON facts (catalog_revision);
 
@@ -245,6 +246,7 @@ CREATE TABLE requests (
   PRIMARY KEY (harness, request_id)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX requests_fact ON requests (fact_id);
+CREATE INDEX requests_request_id ON requests (request_id, fact_id);
 CREATE INDEX requests_unresolved ON requests (harness, session, held, at_ms) WHERE twin = 0;
 CREATE INDEX facts_legacy ON facts (run_id, at_ms)
   WHERE harness = 'claude' AND request_named = 0 AND substr(response_id, 1, 8) != 'request:';
@@ -335,6 +337,7 @@ CREATE TABLE IF NOT EXISTS wire_events (
   rate_id            TEXT NOT NULL DEFAULT '',
   matched_fact_id    INTEGER REFERENCES facts (id) ON DELETE SET NULL,
   match_method       TEXT NOT NULL DEFAULT '' CHECK (match_method IN ('','request_id','heuristic')),
+  reconcile_checked  INTEGER NOT NULL DEFAULT 0,
   ingested_at_ms     INTEGER NOT NULL
 ) STRICT;
 
@@ -344,6 +347,10 @@ CREATE INDEX IF NOT EXISTS wire_events_matched ON wire_events (matched_fact_id);
 CREATE UNIQUE INDEX IF NOT EXISTS wire_events_matched_unique
   ON wire_events (matched_fact_id) WHERE matched_fact_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS wire_events_agent_at ON wire_events (agent, at_ms);
+CREATE INDEX IF NOT EXISTS wire_events_unmatched
+  ON wire_events (at_ms, event_id) WHERE matched_fact_id IS NULL;
+CREATE INDEX IF NOT EXISTS wire_events_unchecked
+  ON wire_events (at_ms, event_id) WHERE matched_fact_id IS NULL AND reconcile_checked = 0;
 
 -- Periodic read-only host, jail, and agent CPU/RAM/GPU telemetry (schema 10).
 CREATE TABLE IF NOT EXISTS resource_samples (

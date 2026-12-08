@@ -28,8 +28,10 @@ const (
 	// WireTimingGrain is the dedicated timing grain for eBPF wire events.
 	WireTimingGrain = "ebpf_wire"
 
-	wireIngestBatchSize = 1000
-	wireCursorPrefix    = "wire_cursor:"
+	wireIngestBatchSize      = 1000
+	wireReconcileWriteBatch  = 500
+	wireCursorPrefix         = "wire_cursor:"
+	wireReconcileMaxFactMeta = "wire_reconcile_max_fact_id"
 )
 
 var (
@@ -570,7 +572,7 @@ func (s *Store) ResetWireIngest(ctx context.Context) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM wire_events`); err != nil {
 			return false, err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM meta WHERE key LIKE ?`, wireCursorPrefix+"%"); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM meta WHERE key LIKE ? OR key = ?`, wireCursorPrefix+"%", wireReconcileMaxFactMeta); err != nil {
 			return false, err
 		}
 		if _, err := bumpGeneration(ctx, tx); err != nil {
@@ -580,109 +582,138 @@ func (s *Store) ResetWireIngest(ctx context.Context) error {
 	})
 }
 
+func wireHeuristicWindowMS(durationMS int64) int64 {
+	if durationMS < 0 {
+		durationMS = 0
+	}
+	if durationMS > 120_000 {
+		durationMS = 120_000
+	}
+	return int64(10_000) + durationMS
+}
+
 // ReconcileWireEvents performs deterministic 1-to-1 matching of unmatched wire_events
 // against local facts without mutating facts, minute_usage, or run_totals.
+//
+// All candidate lookups run on the read-only WAL connection so transcript ingestion
+// writers are never starved. Matches and checked-state updates are then committed in
+// short chunked write transactions.
 func (s *Store) ReconcileWireEvents(ctx context.Context) (ReconcileWireResult, error) {
 	var res ReconcileWireResult
-	err := s.write(ctx, func(tx *sql.Tx) (bool, error) {
-		// Pass 1: exact request_id match against requests.fact_id.
-		type reqCandidate struct {
-			eventID   string
-			requestID string
-		}
-		var reqList []reqCandidate
-		rows, err := tx.QueryContext(ctx, `SELECT event_id, request_id
-FROM wire_events
-WHERE matched_fact_id IS NULL AND request_id != ''
-ORDER BY at_ms ASC, event_id ASC`)
-		if err != nil {
-			return false, err
-		}
-		for rows.Next() {
-			var c reqCandidate
-			if err := rows.Scan(&c.eventID, &c.requestID); err != nil {
-				rows.Close()
-				return false, err
-			}
-			reqList = append(reqList, c)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return false, err
-		}
+	rdb := s.readDB
+	if rdb == nil {
+		rdb = s.db
+	}
 
-		for _, c := range reqList {
-			var factID int64
-			err := tx.QueryRowContext(ctx, `SELECT r.fact_id
+	type wireMatch struct {
+		eventID string
+		factID  int64
+		method  string
+	}
+	type uncheckedEvent struct {
+		eventID    string
+		requestID  string
+		atMS       int64
+		durationMS int64
+		model      string
+		input      int64
+		cacheRead  int64
+		output     int64
+	}
+
+	// --- Read phase (lock-free WAL snapshot on readDB) ---
+	var lastFactID int64
+	var lastFactStr string
+	if err := rdb.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, wireReconcileMaxFactMeta).Scan(&lastFactStr); err == nil {
+		var parsed int64
+		if _, perr := fmt.Sscan(lastFactStr, &parsed); perr == nil && parsed > 0 {
+			lastFactID = parsed
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return res, err
+	}
+
+	var curMaxFactID int64
+	if err := rdb.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM facts`).Scan(&curMaxFactID); err != nil {
+		return res, err
+	}
+
+	// Collect newly-ingested wire events (reconcile_checked = 0).
+	var unchecked []uncheckedEvent
+	rows, err := rdb.QueryContext(ctx, `SELECT event_id, request_id, at_ms, COALESCE(duration_ms, 0), model, input_tokens, cache_read_tokens, output_tokens
+FROM wire_events
+WHERE matched_fact_id IS NULL AND reconcile_checked = 0
+ORDER BY at_ms ASC, event_id ASC`)
+	if err != nil {
+		return res, err
+	}
+	for rows.Next() {
+		var c uncheckedEvent
+		if err := rows.Scan(&c.eventID, &c.requestID, &c.atMS, &c.durationMS, &c.model, &c.input, &c.cacheRead, &c.output); err != nil {
+			rows.Close()
+			return res, err
+		}
+		unchecked = append(unchecked, c)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return res, err
+	}
+
+	var matches []wireMatch
+	claimedFacts := make(map[int64]struct{})
+	matchedEvents := make(map[string]struct{})
+
+	// Phase A, Pass 1: exact request_id match for unchecked wire events via requests_request_id index.
+	for _, c := range unchecked {
+		if c.requestID == "" {
+			continue
+		}
+		rrows, err := rdb.QueryContext(ctx, `SELECT r.fact_id
 FROM requests r
 WHERE r.request_id = ?
   AND r.fact_id IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM wire_events w WHERE w.matched_fact_id = r.fact_id)
-ORDER BY r.fact_id ASC
-LIMIT 1`, c.requestID).Scan(&factID)
-			if errors.Is(err, sql.ErrNoRows) {
+ORDER BY r.fact_id ASC`, c.requestID)
+		if err != nil {
+			return res, err
+		}
+		var picked int64
+		var found bool
+		for rrows.Next() {
+			var fid int64
+			if err := rrows.Scan(&fid); err != nil {
+				rrows.Close()
+				return res, err
+			}
+			if _, used := claimedFacts[fid]; used {
 				continue
 			}
-			if err != nil {
-				return false, err
-			}
-			if _, err := tx.ExecContext(ctx, `UPDATE wire_events
-SET matched_fact_id = ?, match_method = 'request_id'
-WHERE event_id = ? AND matched_fact_id IS NULL`, factID, c.eventID); err != nil {
-				return false, err
-			}
-			res.MatchedRequestID++
+			picked = fid
+			found = true
+			break
 		}
+		rrows.Close()
+		if err := rrows.Err(); err != nil {
+			return res, err
+		}
+		if found {
+			claimedFacts[picked] = struct{}{}
+			matchedEvents[c.eventID] = struct{}{}
+			matches = append(matches, wireMatch{eventID: c.eventID, factID: picked, method: "request_id"})
+		}
+	}
 
-		// Pass 2: deterministic heuristic match (model, duration-aware time window, input/cache_read, output).
-		// OpenAI/Copilot/Gemini report prompt_tokens = uncached + cached, whereas local transcripts
-		// (e.g. Pi) store input = uncached and cache_read separately. Allow either exact input match
-		// (Anthropic) or (input + cache_read == wire.input_tokens AND cache_read == wire.cache_read_tokens).
-		type heurCandidate struct {
-			eventID    string
-			atMS       int64
-			durationMS int64
-			model      string
-			input      int64
-			cacheRead  int64
-			output     int64
+	// Phase A, Pass 2: heuristic match for remaining unchecked wire events via facts_at_ms range index.
+	for _, c := range unchecked {
+		if _, done := matchedEvents[c.eventID]; done {
+			continue
 		}
-		var heurList []heurCandidate
-		rows2, err := tx.QueryContext(ctx, `SELECT event_id, at_ms, COALESCE(duration_ms, 0), model, input_tokens, cache_read_tokens, output_tokens
-FROM wire_events
-WHERE matched_fact_id IS NULL
-ORDER BY at_ms ASC, event_id ASC`)
-		if err != nil {
-			return false, err
-		}
-		for rows2.Next() {
-			var c heurCandidate
-			if err := rows2.Scan(&c.eventID, &c.atMS, &c.durationMS, &c.model, &c.input, &c.cacheRead, &c.output); err != nil {
-				rows2.Close()
-				return false, err
-			}
-			heurList = append(heurList, c)
-		}
-		rows2.Close()
-		if err := rows2.Err(); err != nil {
-			return false, err
-		}
-
-		for _, c := range heurList {
-			dur := c.durationMS
-			if dur < 0 {
-				dur = 0
-			}
-			if dur > 120_000 {
-				dur = 120_000
-			}
-			windowMS := int64(10_000) + dur
-
-			var factID int64
-			err := tx.QueryRowContext(ctx, `SELECT f.id
+		windowMS := wireHeuristicWindowMS(c.durationMS)
+		frows, err := rdb.QueryContext(ctx, `SELECT f.id
 FROM facts f
 WHERE f.at_ms IS NOT NULL
-  AND ABS(f.at_ms - ?) <= ?
+  AND f.at_ms >= ? AND f.at_ms <= ?
   AND (lower(f.model) = lower(?) OR lower(f.wire_model) = lower(?))
   AND (
     COALESCE(f.input, 0) = ?
@@ -690,35 +721,263 @@ WHERE f.at_ms IS NOT NULL
   )
   AND COALESCE(f.output, 0) = ?
   AND NOT EXISTS (SELECT 1 FROM wire_events w WHERE w.matched_fact_id = f.id)
-ORDER BY ABS(f.at_ms - ?) ASC, f.id ASC
-LIMIT 1`, c.atMS, windowMS, c.model, c.model, c.input, c.input, c.cacheRead, c.output, c.atMS).Scan(&factID)
-			if errors.Is(err, sql.ErrNoRows) {
+ORDER BY ABS(f.at_ms - ?) ASC, f.id ASC`,
+			c.atMS-windowMS, c.atMS+windowMS, c.model, c.model, c.input, c.input, c.cacheRead, c.output, c.atMS)
+		if err != nil {
+			return res, err
+		}
+		var picked int64
+		var found bool
+		for frows.Next() {
+			var fid int64
+			if err := frows.Scan(&fid); err != nil {
+				frows.Close()
+				return res, err
+			}
+			if _, used := claimedFacts[fid]; used {
 				continue
 			}
+			picked = fid
+			found = true
+			break
+		}
+		frows.Close()
+		if err := frows.Err(); err != nil {
+			return res, err
+		}
+		if found {
+			claimedFacts[picked] = struct{}{}
+			matchedEvents[c.eventID] = struct{}{}
+			matches = append(matches, wireMatch{eventID: c.eventID, factID: picked, method: "heuristic"})
+		}
+	}
+
+	// Phase B: incremental delta reconciliation for already-checked unmatched wire events
+	// ONLY when new facts arrived since the last reconcile pass (curMaxFactID > lastFactID).
+	if curMaxFactID > lastFactID {
+		// Delta Pass 1: newly-facted requests matched against wire_events_request_id.
+		type newReq struct {
+			factID    int64
+			requestID string
+		}
+		var newReqs []newReq
+		rqRows, err := rdb.QueryContext(ctx, `SELECT r.fact_id, r.request_id
+FROM requests r
+WHERE r.fact_id > ? AND r.request_id != ''
+  AND NOT EXISTS (SELECT 1 FROM wire_events w WHERE w.matched_fact_id = r.fact_id)
+ORDER BY r.fact_id ASC`, lastFactID)
+		if err != nil {
+			return res, err
+		}
+		for rqRows.Next() {
+			var nr newReq
+			if err := rqRows.Scan(&nr.factID, &nr.requestID); err != nil {
+				rqRows.Close()
+				return res, err
+			}
+			newReqs = append(newReqs, nr)
+		}
+		rqRows.Close()
+		if err := rqRows.Err(); err != nil {
+			return res, err
+		}
+
+		for _, nr := range newReqs {
+			if _, used := claimedFacts[nr.factID]; used {
+				continue
+			}
+			wrows, err := rdb.QueryContext(ctx, `SELECT event_id
+FROM wire_events
+WHERE request_id = ? AND matched_fact_id IS NULL AND reconcile_checked = 1
+ORDER BY at_ms ASC, event_id ASC`, nr.requestID)
 			if err != nil {
-				return false, err
+				return res, err
 			}
-			if _, err := tx.ExecContext(ctx, `UPDATE wire_events
-SET matched_fact_id = ?, match_method = 'heuristic'
-WHERE event_id = ? AND matched_fact_id IS NULL`, factID, c.eventID); err != nil {
-				return false, err
+			var pickedEvent string
+			for wrows.Next() {
+				var eid string
+				if err := wrows.Scan(&eid); err != nil {
+					wrows.Close()
+					return res, err
+				}
+				if _, used := matchedEvents[eid]; used {
+					continue
+				}
+				pickedEvent = eid
+				break
 			}
-			res.MatchedHeuristic++
+			wrows.Close()
+			if err := wrows.Err(); err != nil {
+				return res, err
+			}
+			if pickedEvent != "" {
+				claimedFacts[nr.factID] = struct{}{}
+				matchedEvents[pickedEvent] = struct{}{}
+				matches = append(matches, wireMatch{eventID: pickedEvent, factID: nr.factID, method: "request_id"})
+			}
 		}
 
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM wire_events WHERE matched_fact_id IS NULL`).Scan(&res.UnloggedTotal); err != nil {
-			return false, err
+		// Delta Pass 2: newly-added facts matched against wire_events_unmatched within ±130s.
+		type newFact struct {
+			id        int64
+			atMS      int64
+			model     string
+			wireModel string
+			input     int64
+			cacheRead int64
+			output    int64
+		}
+		var newFacts []newFact
+		nfRows, err := rdb.QueryContext(ctx, `SELECT f.id, f.at_ms, f.model, f.wire_model, COALESCE(f.input, 0), COALESCE(f.cache_read, 0), COALESCE(f.output, 0)
+FROM facts f
+WHERE f.id > ? AND f.at_ms IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM wire_events w WHERE w.matched_fact_id = f.id)
+ORDER BY f.id ASC`, lastFactID)
+		if err != nil {
+			return res, err
+		}
+		for nfRows.Next() {
+			var nf newFact
+			if err := nfRows.Scan(&nf.id, &nf.atMS, &nf.model, &nf.wireModel, &nf.input, &nf.cacheRead, &nf.output); err != nil {
+				nfRows.Close()
+				return res, err
+			}
+			newFacts = append(newFacts, nf)
+		}
+		nfRows.Close()
+		if err := nfRows.Err(); err != nil {
+			return res, err
 		}
 
-		if res.MatchedRequestID == 0 && res.MatchedHeuristic == 0 {
-			return false, nil
+		const maxHeuristicWindowMS = int64(130_000)
+		for _, nf := range newFacts {
+			if _, used := claimedFacts[nf.id]; used {
+				continue
+			}
+			wrows, err := rdb.QueryContext(ctx, `SELECT event_id, at_ms, COALESCE(duration_ms, 0), model, input_tokens, cache_read_tokens, output_tokens
+FROM wire_events
+WHERE matched_fact_id IS NULL AND reconcile_checked = 1
+  AND at_ms >= ? AND at_ms <= ?
+ORDER BY ABS(at_ms - ?) ASC, event_id ASC`,
+				nf.atMS-maxHeuristicWindowMS, nf.atMS+maxHeuristicWindowMS, nf.atMS)
+			if err != nil {
+				return res, err
+			}
+			var pickedEvent string
+			for wrows.Next() {
+				var eid, wmodel string
+				var wat, wdur, win, wcr, wout int64
+				if err := wrows.Scan(&eid, &wat, &wdur, &wmodel, &win, &wcr, &wout); err != nil {
+					wrows.Close()
+					return res, err
+				}
+				if _, used := matchedEvents[eid]; used {
+					continue
+				}
+				diff := nf.atMS - wat
+				if diff < 0 {
+					diff = -diff
+				}
+				if diff > wireHeuristicWindowMS(wdur) {
+					continue
+				}
+				if !strings.EqualFold(nf.model, wmodel) && !strings.EqualFold(nf.wireModel, wmodel) {
+					continue
+				}
+				if nf.output != wout {
+					continue
+				}
+				if nf.input != win && !(nf.input+nf.cacheRead == win && nf.cacheRead == wcr) {
+					continue
+				}
+				pickedEvent = eid
+				break
+			}
+			wrows.Close()
+			if err := wrows.Err(); err != nil {
+				return res, err
+			}
+			if pickedEvent != "" {
+				claimedFacts[nf.id] = struct{}{}
+				matchedEvents[pickedEvent] = struct{}{}
+				matches = append(matches, wireMatch{eventID: pickedEvent, factID: nf.id, method: "heuristic"})
+			}
 		}
-		if _, err := bumpGeneration(ctx, tx); err != nil {
-			return false, err
+	}
+
+	// --- Write phase (short chunked transactions on s.db) ---
+	for i := 0; i < len(matches); i += wireReconcileWriteBatch {
+		end := min(i+wireReconcileWriteBatch, len(matches))
+		chunk := matches[i:end]
+		if err := s.write(ctx, func(tx *sql.Tx) (bool, error) {
+			var wrote int
+			for _, m := range chunk {
+				r, err := tx.ExecContext(ctx, `UPDATE wire_events
+SET matched_fact_id = ?, match_method = ?, reconcile_checked = 1
+WHERE event_id = ? AND matched_fact_id IS NULL
+  AND NOT EXISTS (SELECT 1 FROM wire_events w WHERE w.matched_fact_id = ?)`,
+					m.factID, m.method, m.eventID, m.factID)
+				if err != nil {
+					return false, err
+				}
+				if n, _ := r.RowsAffected(); n > 0 {
+					wrote++
+					if m.method == "request_id" {
+						res.MatchedRequestID++
+					} else {
+						res.MatchedHeuristic++
+					}
+				}
+			}
+			if wrote == 0 {
+				return false, nil
+			}
+			if _, err := bumpGeneration(ctx, tx); err != nil {
+				return false, err
+			}
+			return true, nil
+		}); err != nil {
+			return res, err
 		}
-		return true, nil
-	})
-	return res, err
+	}
+
+	// Mark remaining processed unchecked events as reconcile_checked = 1 in short batches.
+	var toMark []string
+	for _, c := range unchecked {
+		if _, matched := matchedEvents[c.eventID]; !matched {
+			toMark = append(toMark, c.eventID)
+		}
+	}
+	for i := 0; i < len(toMark); i += wireReconcileWriteBatch {
+		end := min(i+wireReconcileWriteBatch, len(toMark))
+		chunk := toMark[i:end]
+		if err := s.write(ctx, func(tx *sql.Tx) (bool, error) {
+			for _, eid := range chunk {
+				if _, err := tx.ExecContext(ctx, `UPDATE wire_events SET reconcile_checked = 1 WHERE event_id = ? AND reconcile_checked = 0`, eid); err != nil {
+					return false, err
+				}
+			}
+			return true, nil
+		}); err != nil {
+			return res, err
+		}
+	}
+
+	// Advance watermark without bumping generation (no user-visible rollup change).
+	if curMaxFactID > lastFactID {
+		if err := s.write(ctx, func(tx *sql.Tx) (bool, error) {
+			_, err := tx.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES (?, ?)
+ON CONFLICT (key) DO UPDATE SET value = excluded.value`, wireReconcileMaxFactMeta, fmt.Sprint(curMaxFactID))
+			return true, err
+		}); err != nil {
+			return res, err
+		}
+	}
+
+	if err := rdb.QueryRowContext(ctx, `SELECT count(*) FROM wire_events WHERE matched_fact_id IS NULL`).Scan(&res.UnloggedTotal); err != nil {
+		return res, err
+	}
+	return res, nil
 }
 
 // WireCoverageSummary returns wire-vs-local coverage and unlogged spend for [sinceMS, untilMS).

@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -503,5 +504,239 @@ func TestUnloggedWireSummaryAndPerformance(t *testing.T) {
 	}
 	if cop.CacheHitPct == nil || *cop.CacheHitPct < 58.0 || *cop.CacheHitPct > 59.0 {
 		t.Fatalf("expected ~58.6%% cache hit (17000/29000), got %v", cop.CacheHitPct)
+	}
+}
+
+func explainPlan(t *testing.T, s *Store, query string, args ...any) string {
+	t.Helper()
+	rows, err := s.db.Query("EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		t.Fatalf("EXPLAIN QUERY PLAN: %v", err)
+	}
+	defer rows.Close()
+	var lines []string
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+			t.Fatalf("scan plan: %v", err)
+		}
+		lines = append(lines, detail)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func TestReconcileWireEventsQueryPlansUseIndexes(t *testing.T) {
+	dir := stateDir(t)
+	cat := testCatalog(t, "r1", "1")
+	s := openAt(t, dir, cat)
+	defer s.Close()
+
+	p1 := explainPlan(t, s, `SELECT r.fact_id
+FROM requests r
+WHERE r.request_id = ?
+  AND r.fact_id IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM wire_events w WHERE w.matched_fact_id = r.fact_id)
+ORDER BY r.fact_id ASC`, "req_123")
+	if !strings.Contains(p1, "requests_request_id") {
+		t.Errorf("Pass 1 query plan does not use requests_request_id index:\n%s", p1)
+	}
+
+	p2 := explainPlan(t, s, `SELECT f.id
+FROM facts f
+WHERE f.at_ms IS NOT NULL
+  AND f.at_ms >= ? AND f.at_ms <= ?
+  AND (lower(f.model) = lower(?) OR lower(f.wire_model) = lower(?))
+  AND (
+    COALESCE(f.input, 0) = ?
+    OR (COALESCE(f.input, 0) + COALESCE(f.cache_read, 0) = ? AND COALESCE(f.cache_read, 0) = ?)
+  )
+  AND COALESCE(f.output, 0) = ?
+  AND NOT EXISTS (SELECT 1 FROM wire_events w WHERE w.matched_fact_id = f.id)
+ORDER BY ABS(f.at_ms - ?) ASC, f.id ASC`, int64(1000), int64(20000), "claude-test-1", "claude-test-1", int64(100), int64(100), int64(0), int64(20), int64(10000))
+	if !strings.Contains(p2, "facts_at_ms") {
+		t.Errorf("Pass 2 query plan does not use facts_at_ms index:\n%s", p2)
+	}
+}
+
+func TestReconcileWireEventsScaleAndIncremental(t *testing.T) {
+	ctx := context.Background()
+	dir := stateDir(t)
+	cat := testCatalog(t, "r1", "1")
+	s := openAt(t, dir, cat)
+	defer s.Close()
+
+	// Seed 2,000 facts + 2,000 requests + 1,000 unmatched wire events (representing pi subagents
+	// with no transcripts) so a full-scan regression would be orders of magnitude slower.
+	base := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC).UnixMilli()
+	if err := s.write(ctx, func(tx *sql.Tx) (bool, error) {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO runs (id, harness, session_id, agent_id, role, workspace) VALUES (1, 'claude', 's-scale', '', 'main', 'ws')`); err != nil {
+			return false, err
+		}
+		fStmt, err := tx.PrepareContext(ctx, `INSERT INTO facts (harness, response_id, run_id, workspace, role, at_ms, model, wire_model, input, output, cache_read, priced, catalog_revision) VALUES ('claude', ?, 1, 'ws', 'main', ?, 'claude-test-1', 'claude-test-1', ?, ?, 0, 1, 'r1')`)
+		if err != nil {
+			return false, err
+		}
+		defer fStmt.Close()
+		rStmt, err := tx.PrepareContext(ctx, `INSERT INTO requests (harness, request_id, fact_id, twin, at_ms, model) VALUES ('claude', ?, ?, 1, ?, 'claude-test-1')`)
+		if err != nil {
+			return false, err
+		}
+		defer rStmt.Close()
+		for i := 0; i < 2000; i++ {
+			at := base + int64(i)*1000
+			res, err := fStmt.ExecContext(ctx, fmt.Sprintf("resp-%d", i), at, 100+i, 20)
+			if err != nil {
+				return false, err
+			}
+			fid, _ := res.LastInsertId()
+			if _, err := rStmt.ExecContext(ctx, fmt.Sprintf("req-fact-%d", i), fid, at); err != nil {
+				return false, err
+			}
+		}
+		wStmt, err := tx.PrepareContext(ctx, `INSERT INTO wire_events (event_id, at_ms, provider, model, request_id, input_tokens, output_tokens, timing_grain, ingested_at_ms) VALUES (?, ?, 'anthropic', 'claude-test-1', ?, ?, ?, 'ebpf_wire', ?)`)
+		if err != nil {
+			return false, err
+		}
+		defer wStmt.Close()
+		for i := 0; i < 1000; i++ {
+			at := base + int64(i)*1000 + 500
+			reqID := fmt.Sprintf("req-unmatched-%d", i)
+			if i == 0 {
+				reqID = "req-fact-1999" // matches Pass 1
+			}
+			if _, err := wStmt.ExecContext(ctx, fmt.Sprintf("ev-%04d", i), at, reqID, 90000+i, 77, base); err != nil {
+				return false, err
+			}
+		}
+		// One event that will only match later when a delayed fact arrives via request_id.
+		if _, err := wStmt.ExecContext(ctx, "ev-late-req", base+5000000, "req-late-1", 555, 44, base); err != nil {
+			return false, err
+		}
+		// One event that will only match later when a delayed fact arrives via heuristic.
+		if _, err := wStmt.ExecContext(ctx, "ev-late-heur", base+6000000, "", 777, 88, base); err != nil {
+			return false, err
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatalf("seed scale data: %v", err)
+	}
+
+	start := time.Now()
+	rec1, err := s.ReconcileWireEvents(ctx)
+	if err != nil {
+		t.Fatalf("ReconcileWireEvents #1: %v", err)
+	}
+	if rec1.MatchedRequestID != 1 || rec1.UnloggedTotal != 1001 {
+		t.Fatalf("pass #1 = %+v, want MatchedRequestID=1 UnloggedTotal=1001", rec1)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("ReconcileWireEvents #1 took %v, want < 5s", elapsed)
+	}
+
+	// Second pass with no new facts and no new wire events must be a fast no-op
+	// and must not bump generation.
+	gBefore := gen(t, s)
+	start2 := time.Now()
+	rec2, err := s.ReconcileWireEvents(ctx)
+	if err != nil {
+		t.Fatalf("ReconcileWireEvents #2: %v", err)
+	}
+	if rec2.MatchedRequestID != 0 || rec2.MatchedHeuristic != 0 || rec2.UnloggedTotal != 1001 {
+		t.Fatalf("pass #2 = %+v, want 0 matches and 1001 unlogged", rec2)
+	}
+	if gen(t, s) != gBefore {
+		t.Errorf("no-op ReconcileWireEvents bumped generation: %d -> %d", gBefore, gen(t, s))
+	}
+	if elapsed := time.Since(start2); elapsed > 200*time.Millisecond {
+		t.Errorf("no-op ReconcileWireEvents #2 took %v, want < 200ms", elapsed)
+	}
+
+	// Now ingest two late transcript facts (one matching by request_id, one by heuristic)
+	// and verify incremental delta reconciliation still matches the previously checked events.
+	if err := s.write(ctx, func(tx *sql.Tx) (bool, error) {
+		res1, err := tx.ExecContext(ctx, `INSERT INTO facts (harness, response_id, run_id, workspace, role, at_ms, model, wire_model, input, output, cache_read, priced, catalog_revision) VALUES ('claude', 'resp-late-req', 1, 'ws', 'main', ?, 'claude-test-1', 'claude-test-1', 555, 44, 0, 1, 'r1')`, base+5000100)
+		if err != nil {
+			return false, err
+		}
+		fid1, _ := res1.LastInsertId()
+		if _, err := tx.ExecContext(ctx, `INSERT INTO requests (harness, request_id, fact_id, twin, at_ms, model) VALUES ('claude', 'req-late-1', ?, 1, ?, 'claude-test-1')`, fid1, base+5000100); err != nil {
+			return false, err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO facts (harness, response_id, run_id, workspace, role, at_ms, model, wire_model, input, output, cache_read, priced, catalog_revision) VALUES ('claude', 'resp-late-heur', 1, 'ws', 'main', ?, 'claude-test-1', 'claude-test-1', 777, 88, 0, 1, 'r1')`, base+6000200); err != nil {
+			return false, err
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatalf("insert late facts: %v", err)
+	}
+
+	rec3, err := s.ReconcileWireEvents(ctx)
+	if err != nil {
+		t.Fatalf("ReconcileWireEvents #3: %v", err)
+	}
+	if rec3.MatchedRequestID != 1 || rec3.MatchedHeuristic != 1 || rec3.UnloggedTotal != 999 {
+		t.Fatalf("pass #3 = %+v, want MatchedRequestID=1 MatchedHeuristic=1 UnloggedTotal=999", rec3)
+	}
+}
+
+func TestMigrateV10ToV11(t *testing.T) {
+	ctx := context.Background()
+	dir := stateDir(t)
+	cat := testCatalog(t, "r1", "1")
+	s := openAt(t, dir, cat)
+	c := fileCursor(t, s, event.Claude, "/p/a.jsonl", "ws", "s1", "", false)
+	k := claudeKey("s1", "")
+	apply(t, s, c,
+		rl(rsp{run: k, id: "m1", model: "claude-test-1", at: t0, in: ip(1000), out: ip(10), terminal: true}.ev()),
+	)
+	before := snap(t, s)
+	g := gen(t, s)
+	s.Close()
+
+	// Downgrade to schema 10: drop the v11 indexes and reconcile_checked column, set user_version = 10.
+	path := filepath.Join(dir, FileName)
+	rawDB(t, path,
+		`DROP INDEX IF EXISTS requests_request_id`,
+		`DROP INDEX IF EXISTS facts_at_ms`,
+		`DROP INDEX IF EXISTS wire_events_unmatched`,
+		`DROP INDEX IF EXISTS wire_events_unchecked`,
+		`ALTER TABLE wire_events DROP COLUMN reconcile_checked`,
+		`PRAGMA user_version = 10`,
+	)
+
+	// Read-only open on v10 must still succeed (SchemaVersion-1 compatibility).
+	preReader, err := OpenReadOnly(ctx, dir, cat)
+	if err != nil {
+		t.Fatalf("OpenReadOnly on v10 ledger: %v", err)
+	}
+	_ = preReader.Close()
+
+	// Reopening read-write migrates v10 -> v11.
+	s = openAt(t, dir, cat)
+	if got := q1(t, s, `PRAGMA user_version`); got != fmt.Sprint(SchemaVersion) {
+		t.Fatalf("user_version = %s, want %d", got, SchemaVersion)
+	}
+	if wantGen := g + int64(SchemaVersion-10); gen(t, s) != wantGen {
+		t.Errorf("generation = %d, want %d", gen(t, s), wantGen)
+	}
+	if after := snap(t, s); !reflect.DeepEqual(after, before) {
+		t.Errorf("migration altered existing rows:\nbefore: %+v\nafter:  %+v", before, after)
+	}
+	if _, err := os.Stat(path + ".bak-v10"); err != nil {
+		t.Errorf("backup .bak-v10 missing: %v", err)
+	}
+	for _, idx := range []string{"requests_request_id", "facts_at_ms", "wire_events_unmatched", "wire_events_unchecked"} {
+		if got := q1(t, s, fmt.Sprintf(`SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = '%s'`, idx)); got != "1" {
+			t.Errorf("index %s missing after v10->v11 migration", idx)
+		}
+	}
+
+	// Reopening is idempotent and does not bump generation again.
+	g2 := gen(t, s)
+	s.Close()
+	s = openAt(t, dir, cat)
+	if gen(t, s) != g2 {
+		t.Errorf("reopen bumped generation: %d -> %d", g2, gen(t, s))
 	}
 }

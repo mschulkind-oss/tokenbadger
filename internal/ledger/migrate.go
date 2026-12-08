@@ -449,6 +449,45 @@ func (s *Store) migrateResourceSamples(ctx context.Context) error {
 	})
 }
 
+// migrateWireReconcileIndexes upgrades schema 10 to 11 in one transaction: it adds
+// indexes for wire-event reconciliation (requests_request_id, facts_at_ms,
+// wire_events_unmatched, wire_events_unchecked) and the wire_events.reconcile_checked
+// column used for incremental reconciliation.
+func (s *Store) migrateWireReconcileIndexes(ctx context.Context) error {
+	return s.write(ctx, func(tx *sql.Tx) (bool, error) {
+		var version int64
+		if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+			return false, err
+		}
+		if version != 10 {
+			return false, nil
+		}
+		var hasCol int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('wire_events') WHERE name = 'reconcile_checked'`).Scan(&hasCol); err != nil {
+			return false, err
+		}
+		if hasCol == 0 {
+			if _, err := tx.ExecContext(ctx, `ALTER TABLE wire_events ADD COLUMN reconcile_checked INTEGER NOT NULL DEFAULT 0`); err != nil {
+				return false, err
+			}
+		}
+		stmts := []string{
+			`CREATE INDEX IF NOT EXISTS requests_request_id ON requests (request_id, fact_id)`,
+			`CREATE INDEX IF NOT EXISTS facts_at_ms ON facts (at_ms) WHERE at_ms IS NOT NULL`,
+			`CREATE INDEX IF NOT EXISTS wire_events_unmatched ON wire_events (at_ms, event_id) WHERE matched_fact_id IS NULL`,
+			`CREATE INDEX IF NOT EXISTS wire_events_unchecked ON wire_events (at_ms, event_id) WHERE matched_fact_id IS NULL AND reconcile_checked = 0`,
+			`PRAGMA user_version = 11`,
+		}
+		for _, q := range stmts {
+			if _, err := tx.ExecContext(ctx, q); err != nil {
+				return false, err
+			}
+		}
+		_, err := bumpGeneration(ctx, tx)
+		return true, err
+	})
+}
+
 const (
 	requestsDDL     = "-- One provider request:"
 	priceHistoryDDL = "-- Append-only derived price history"

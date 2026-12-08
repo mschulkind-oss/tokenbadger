@@ -33,27 +33,17 @@ func TestMigrateV9ToV10(t *testing.T) {
 		`PRAGMA user_version = 9`,
 	)
 
-	// Pre-v10 read-only open succeeds and QueryResourceSamples returns empty slice without error.
-	preReader, err := OpenReadOnly(ctx, dir, cat)
-	if err != nil {
-		t.Fatalf("OpenReadOnly on v9 ledger: %v", err)
+	if _, err := OpenReadOnly(ctx, dir, cat); err == nil {
+		t.Fatal("reader opened a schema 9 ledger")
 	}
-	preSamples, err := preReader.QueryResourceSamples(ctx, ResourceSampleQuery{})
-	if err != nil {
-		t.Fatalf("QueryResourceSamples on v9 ledger: %v", err)
-	}
-	if len(preSamples) != 0 {
-		t.Fatalf("expected 0 samples on v9 ledger, got %d", len(preSamples))
-	}
-	_ = preReader.Close()
 
-	// Reopening read-write migrates v9 -> v10.
+	// Reopening read-write migrates v9 -> SchemaVersion.
 	s = openAt(t, dir, cat)
 	if got := q1(t, s, `PRAGMA user_version`); got != fmt.Sprint(SchemaVersion) {
 		t.Fatalf("user_version = %s, want %d", got, SchemaVersion)
 	}
-	if gen(t, s) != g+1 {
-		t.Errorf("generation = %d, want %d", gen(t, s), g+1)
+	if wantGen := g + int64(SchemaVersion-9); gen(t, s) != wantGen {
+		t.Errorf("generation = %d, want %d", gen(t, s), wantGen)
 	}
 	if after := snap(t, s); !reflect.DeepEqual(after, before) {
 		t.Errorf("migration altered existing rows:\nbefore: %+v\nafter:  %+v", before, after)

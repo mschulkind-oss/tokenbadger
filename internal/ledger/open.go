@@ -170,6 +170,9 @@ func Open(ctx context.Context, stateDir string, cat *price.Catalog) (*Store, err
 		if err := s.migrateResourceSamples(ctx); err != nil {
 			return fail(coded(ErrMigration, err))
 		}
+		if err := s.migrateWireReconcileIndexes(ctx); err != nil {
+			return fail(coded(ErrMigration, err))
+		}
 	}
 	for _, suffix := range []string{"", "-wal", "-shm"} {
 		if err := os.Chmod(path+suffix, 0o600); err != nil && !os.IsNotExist(err) {
@@ -179,6 +182,12 @@ func Open(ctx context.Context, stateDir string, cat *price.Catalog) (*Store, err
 	if err := s.syncRevision(ctx); err != nil {
 		return fail(err)
 	}
+	readDB, err := sql.Open("sqlite", dsn(path, readerQuery))
+	if err != nil {
+		return fail(coded(errOpenFailed, err))
+	}
+	readDB.SetMaxOpenConns(2)
+	s.readDB = readDB
 	return s, nil
 }
 
@@ -247,7 +256,15 @@ func refuseOlder(path string, from int64) error {
 
 // Close closes the database.
 func (s *Store) Close() error {
-	return s.db.Close()
+	var rerr error
+	if s.readDB != nil {
+		rerr = s.readDB.Close()
+	}
+	werr := s.db.Close()
+	if werr != nil {
+		return werr
+	}
+	return rerr
 }
 
 // OpenReadOnly opens stateDir/ledger.sqlite read-only; ErrMissing if absent.
