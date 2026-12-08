@@ -3,30 +3,26 @@ BPFTOOL ?= bpftool
 NODE ?= node
 ARCH := $(shell uname -m | sed 's/x86_64/x86/' | sed 's/aarch64/arm64/')
 
-BPF_SRC := bpf/tls_tap.bpf.c
-BPF_OBJ := bin/tls_tap.bpf.o
 VMLINUX_H := bpf/vmlinux.h
+BPF_OBJS := bin/tls_classic.bpf.o bin/tls_ex.bpf.o bin/proc_tree.bpf.o
 
-.PHONY: all bpf test install clean
+.PHONY: all bpf test clean
 
 all: bpf
 
 $(VMLINUX_H):
 	$(BPFTOOL) btf dump file /sys/kernel/btf/vmlinux format c > $(VMLINUX_H)
 
-$(BPF_OBJ): $(BPF_SRC) $(VMLINUX_H)
+bin/%.bpf.o: bpf/%.bpf.c bpf/tls_common.h $(VMLINUX_H)
 	@mkdir -p bin
 	$(CLANG) -O2 -g -target bpf -D__TARGET_ARCH_$(ARCH) \
 		-I bpf \
-		-c $(BPF_SRC) -o $(BPF_OBJ)
+		-c $< -o $@
 
-bpf: $(BPF_OBJ)
+bpf: $(BPF_OBJS)
 
 test:
 	$(NODE) --test tests/*.test.js
-
-install: bpf
-	yeet service import .
 
 clean:
 	rm -rf bin $(VMLINUX_H)

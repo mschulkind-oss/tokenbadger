@@ -1,106 +1,113 @@
 // Effectful signed-out yeetd entrypoint for TokenBadger pack/yeet-tap.
 // Zero network listeners, zero cloud credentials, zero prompt/auth persistence.
+// Emits one allowlisted, content-free schema v1 JSON record per line to stdout.
 
-import * as bpf from "yeet:bpf";
-import * as fs from "yeet:fs";
-import * as os from "yeet:os";
-import { LlmTapParser, parseAgentsList } from "./llm_parser.js";
+import { BpfObject, RingBuf } from "yeet:bpf";
+import { LlmTapParser, DEFAULT_AGENTS } from "./llm_parser.js";
+import { createTapBridge, resolveTapArgs } from "./bridge.js";
 
-const EVENT_TLS_DATA = 1;
-const EVENT_PROC_FORK = 2;
-const EVENT_PROC_EXEC = 3;
-const EVENT_PROC_EXIT = 4;
+const CLASSIC_TAP = {
+  name: "classic",
+  file: "tls_classic.bpf.o",
+  probes: [
+    ["uprobe_ssl_write", "SSL_write"],
+    ["uretprobe_ssl_write", "SSL_write"],
+    ["uprobe_ssl_read", "SSL_read"],
+    ["uretprobe_ssl_read", "SSL_read"],
+  ],
+};
 
-function resolveStateDir() {
-  const xdg = os.getenv("XDG_STATE_HOME");
-  if (xdg && xdg.trim()) {
-    return `${xdg.replace(/\/+$/, "")}/tokenbadger`;
-  }
-  const home = os.getenv("HOME") || "/tmp";
-  return `${home.replace(/\/+$/, "")}/.local/state/tokenbadger`;
+const EX_TAP = {
+  name: "ex",
+  file: "tls_ex.bpf.o",
+  probes: [
+    ["uprobe_ssl_write_ex", "SSL_write_ex"],
+    ["uretprobe_ssl_write_ex", "SSL_write_ex"],
+    ["uprobe_ssl_read_ex", "SSL_read_ex"],
+    ["uretprobe_ssl_read_ex", "SSL_read_ex"],
+  ],
+};
+
+async function attachProcTree(onProcRecord) {
+  const obj = new BpfObject({ exe: "../bin/proc_tree.bpf.o", base: import.meta.dirname })
+    .bind("proc_rb", { kind: "ringbuf", btf_struct: "proc_event" });
+  const control = await obj.start();
+  const sub = await new RingBuf(control, "proc_rb").subscribe(
+    (wrapper) => {
+      try {
+        onProcRecord(wrapper);
+      } catch (err) {
+        console.error(`[yeet-tap] proc_rb decode error: ${err?.message || err}`);
+      }
+    },
+    (err) => {
+      console.error(`[yeet-tap] proc_rb stream error: ${err?.message || err}`);
+    },
+  );
+  return { control, sub };
 }
 
-function bestEffortCwd(pid) {
-  if (!(pid > 0)) return "";
+async function attachTlsTap(spec, binary, pid, onTlsRecord) {
+  let obj = new BpfObject({ exe: `../bin/${spec.file}`, base: import.meta.dirname })
+    .bind("tls_rb", { kind: "ringbuf", btf_struct: "tls_data_event" });
+  for (const [prog, symbol] of spec.probes) {
+    const opts = { kind: "uprobe", binary, symbol };
+    if (pid !== undefined) opts.pid = pid;
+    obj = obj.attach(prog, opts);
+  }
+  const control = await obj.start();
+  const sub = await new RingBuf(control, "tls_rb").subscribe(
+    (wrapper) => {
+      try {
+        onTlsRecord(wrapper);
+      } catch (err) {
+        console.error(`[yeet-tap] tls_rb decode error: ${err?.message || err}`);
+      }
+    },
+    (err) => {
+      console.error(`[yeet-tap] tls_rb stream error: ${err?.message || err}`);
+    },
+  );
+  return { control, sub };
+}
+
+async function main() {
+  const { binaries, pid, extraAgents } = resolveTapArgs(yeet.args);
+  const agents = new Set([...DEFAULT_AGENTS, ...extraAgents]);
+  const parser = new LlmTapParser({ agents });
+  const bridge = createTapBridge(parser, (line) => console.log(line));
+
   try {
-    return fs.readlink(`/proc/${pid}/cwd`) || "";
-  } catch {
-    return "";
+    await attachProcTree(bridge.onProcRecord);
+  } catch (err) {
+    console.error(`[yeet-tap] proc_tree attach skipped: ${err?.message || err}`);
   }
-}
 
-function loadAgents() {
-  try {
-    const raw = fs.readFileSync(new URL("./agents.txt", import.meta.url).pathname, "utf8");
-    return parseAgentsList(raw);
-  } catch {
-    return undefined;
-  }
-}
-
-function main() {
-  const stateDir = resolveStateDir();
-  const outPath = `${stateDir}/wire-usage.jsonl`;
-  fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-
-  const parser = new LlmTapParser({ agents: loadAgents() });
-  const bootOffsetMs = Date.now() - Math.floor(os.uptimeNs() / 1_000_000);
-  const nsToEpochMs = (tsNs) => bootOffsetMs + Math.floor(Number(tsNs) / 1_000_000);
-
-  const obj = bpf.load(new URL("../bin/tls_tap.bpf.o", import.meta.url).pathname);
-  obj.attachAll();
-
-  const rb = obj.ringbuf("rb");
-  for (const raw of rb.events()) {
-    const type = raw.readUInt8(0);
-    if (type === EVENT_PROC_FORK) {
-      const pid = raw.readUInt32LE(4);
-      const ppid = raw.readUInt32LE(8);
-      const comm = raw.toString("utf8", 20, 36).replace(/\0.*$/, "");
-      parser.onProcessFork({ pid, ppid, comm });
-      continue;
-    }
-    if (type === EVENT_PROC_EXEC) {
-      const pid = raw.readUInt32LE(4);
-      const ppid = raw.readUInt32LE(8);
-      const comm = raw.toString("utf8", 20, 36).replace(/\0.*$/, "");
-      parser.onProcessExec({ pid, ppid, comm });
-      continue;
-    }
-    if (type === EVENT_PROC_EXIT) {
-      const pid = raw.readUInt32LE(4);
-      parser.onProcessExit({ pid });
-      continue;
-    }
-    if (type === EVENT_TLS_DATA) {
-      const dir = raw.readUInt8(1);
-      const truncated = raw.readUInt8(2) !== 0;
-      const pid = raw.readUInt32LE(4);
-      const ppid = raw.readUInt32LE(8);
-      const len = raw.readUInt32LE(16);
-      const tsNs = raw.readBigUInt64LE(24);
-      const connId = raw.readBigUInt64LE(32).toString();
-      const comm = raw.toString("utf8", 40, 56).replace(/\0.*$/, "");
-      const payload = raw.subarray(56, 56 + Math.min(len, 4096));
-
-      const records = parser.onTlsData({
-        dir,
-        truncated,
-        pid,
-        ppid,
-        comm,
-        connId,
-        cwd: bestEffortCwd(pid),
-        tsMs: nsToEpochMs(tsNs),
-        data: payload,
-      });
-
-      if (records.length > 0) {
-        const lines = records.map((r) => JSON.stringify(r)).join("\n") + "\n";
-        fs.appendFileSync(outPath, lines, { mode: 0o600 });
+  let attachedCount = 0;
+  const failures = [];
+  for (const binary of binaries) {
+    for (const spec of [CLASSIC_TAP, EX_TAP]) {
+      try {
+        await attachTlsTap(spec, binary, pid, bridge.onTlsRecord);
+        attachedCount++;
+        console.error(`[yeet-tap] attached ${spec.name} uprobes to ${binary}${pid ? ` (pid ${pid})` : ""}`);
+      } catch (err) {
+        failures.push(`${binary}/${spec.name}: ${err?.message || err}`);
       }
     }
   }
+
+  if (attachedCount === 0) {
+    console.error(`[yeet-tap] failed to attach any TLS uprobes:\n  ${failures.join("\n  ")}`);
+    yeet.exit();
+    return;
+  }
+
+  // Keep the isolate alive while RingBuf subscriptions deliver events.
+  setInterval(() => {}, 60_000);
 }
 
-main();
+main().catch((err) => {
+  console.error(`[yeet-tap] fatal: ${err?.message || err}`);
+  yeet.exit();
+});
