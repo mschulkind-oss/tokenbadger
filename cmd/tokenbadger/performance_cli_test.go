@@ -413,3 +413,37 @@ func TestPerformanceEraEchoMatchesRenderedEra(t *testing.T) {
 		})
 	}
 }
+
+func TestPerformanceSectionBreakdown(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "config"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+
+	code, out, diag := runPerf(t, "--no-default-homes", "--section", "breakdown", "--format", "json")
+	if code != 0 {
+		t.Fatalf("breakdown json: code=%d diag=%s", code, diag)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(out), &parsed); err != nil {
+		t.Fatalf("invalid json: %v\n%s", err, out)
+	}
+	if parsed["section"] != "breakdown" {
+		t.Fatalf("section = %v, want breakdown", parsed["section"])
+	}
+	bd, ok := parsed["breakdown"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing breakdown object in json: %s", out)
+	}
+	if bd["timing_source"] != "facts_only" || bd["sessions"] != float64(0) {
+		t.Fatalf("unexpected breakdown payload: %+v", bd)
+	}
+
+	code, out, diag = runPerf(t, "--no-default-homes", "--section", "breakdown", "--format", "text")
+	if code != 0 {
+		t.Fatalf("breakdown text: code=%d diag=%s", code, diag)
+	}
+	if !strings.Contains(out, "## Session wall-clock breakdown") || strings.Contains(out, "NaN") {
+		t.Fatalf("unexpected breakdown text:\n%s", out)
+	}
+}

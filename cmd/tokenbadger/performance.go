@@ -33,7 +33,7 @@ func selectedPerformanceDirs(explicit homes) []string {
 }
 
 func printPerformanceHelp(w io.Writer) {
-	fmt.Fprintln(w, "usage: tokenbadger performance [--section speed|context|ttft|providers|matrix|wire|all] [--grain sdk|tokstats|legacy_tokrate|core|or-upstream|ebpf_wire|all] [--model FAMILY] [--provider NAME] [--repo X] [--since RFC3339] [--as-of RFC3339] [--tag SLUG] [--format json|text] [--home PATH]... [--no-default-homes] [--cache-dir DIR] [--durable-dir DIR] [--revalidate]")
+	fmt.Fprintln(w, "usage: tokenbadger performance [--section speed|context|ttft|providers|matrix|wire|breakdown|all] [--grain sdk|tokstats|legacy_tokrate|core|or-upstream|ebpf_wire|all] [--model FAMILY] [--provider NAME] [--repo X] [--since RFC3339] [--as-of RFC3339] [--tag SLUG] [--format json|text] [--home PATH]... [--no-default-homes] [--cache-dir DIR] [--durable-dir DIR] [--revalidate]")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Speed analyses computed by the shared aggregation core over local")
 	fmt.Fprintln(w, "evidence. Grains are never pooled: each section names its grain and")
@@ -42,7 +42,7 @@ func printPerformanceHelp(w io.Writer) {
 	fmt.Fprintln(w, "matrix cells, separate and labeled). Use --tag for regime windows.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Flags:")
-	fmt.Fprintln(w, "  --section speed|context|ttft|providers|matrix|wire|all")
+	fmt.Fprintln(w, "  --section speed|context|ttft|providers|matrix|wire|breakdown|all")
 	fmt.Fprintln(w, "                                 analysis section (default all)")
 	fmt.Fprintln(w, "  --grain sdk|tokstats|legacy_tokrate|core|or-upstream|ebpf_wire|all")
 	fmt.Fprintln(w, "                                 timing grain; never pooled (default all)")
@@ -93,9 +93,9 @@ func runPerformance(args []string, out, diag io.Writer) int {
 		printPerformanceHelp(diag)
 		return 1
 	}
-	validSections := map[string]bool{"speed": true, "context": true, "ttft": true, "providers": true, "matrix": true, "wire": true, "all": true}
+	validSections := map[string]bool{"speed": true, "context": true, "ttft": true, "providers": true, "matrix": true, "wire": true, "breakdown": true, "all": true}
 	if !validSections[*section] {
-		fmt.Fprintf(diag, "invalid --section %q: want speed|context|ttft|providers|matrix|wire|all\n", *section)
+		fmt.Fprintf(diag, "invalid --section %q: want speed|context|ttft|providers|matrix|wire|breakdown|all\n", *section)
 		printPerformanceHelp(diag)
 		return 1
 	}
@@ -145,6 +145,7 @@ func runPerformance(args []string, out, diag io.Writer) int {
 	needLocal := (*section == "all" || *section == "speed" || *section == "context" || *section == "ttft") && *grain != "ebpf_wire"
 	needProvider := (*section == "all" || *section == "providers" || *section == "matrix") && *grain != "ebpf_wire"
 	needWire := *section == "wire" || *grain == "ebpf_wire" || *section == "all"
+	needBreakdown := (*section == "breakdown" || *section == "all") && *grain != "ebpf_wire"
 	eraForFilters := string(provider.EraAll)
 	if needProvider {
 		eraForFilters = string(providerEra)
@@ -187,7 +188,7 @@ func runPerformance(args []string, out, diag io.Writer) int {
 		filters["repo"] = *repo
 	}
 	var r derive.PerformanceReport
-	if *section != "wire" && *grain != "ebpf_wire" {
+	if *section != "wire" && *section != "breakdown" && *grain != "ebpf_wire" {
 		r, err = derive.BuildPerformance(res, buildSection, f, filters, up)
 		if err != nil {
 			fmt.Fprintf(diag, "invalid filter: %v\n", err)
@@ -210,14 +211,26 @@ func runPerformance(args []string, out, diag io.Writer) int {
 		}
 	}
 
+	var breakdown *ledger.SessionTimeBreakdownReport
+	if needBreakdown {
+		bd := loadEfficiencyBreakdown(start, asOf, *providerName)
+		if bd != nil && (*section == "breakdown" || bd.Sessions > 0) {
+			breakdown = bd
+		} else if *section == "breakdown" {
+			empty := emptyEfficiencyBreakdown(start, asOf)
+			breakdown = &empty
+		}
+	}
+
 	if *format == "json" {
 		e := json.NewEncoder(out)
 		e.SetIndent("", "  ")
-		if wirePerf != nil {
+		if wirePerf != nil || breakdown != nil {
 			envelope := struct {
 				derive.PerformanceReport
-				Wire *ledger.WirePerfSummary `json:"wire,omitempty"`
-			}{PerformanceReport: r, Wire: wirePerf}
+				Wire      *ledger.WirePerfSummary            `json:"wire,omitempty"`
+				Breakdown *ledger.SessionTimeBreakdownReport `json:"breakdown,omitempty"`
+			}{PerformanceReport: r, Wire: wirePerf, Breakdown: breakdown}
 			if err := e.Encode(envelope); err != nil {
 				fmt.Fprintln(diag, "output failed")
 				return 1
@@ -234,10 +247,13 @@ func runPerformance(args []string, out, diag io.Writer) int {
 	if wirePerf != nil {
 		renderWirePerfText(out, *wirePerf)
 	}
+	if breakdown != nil {
+		renderEfficiencyBreakdownText(out, *breakdown)
+	}
 	return 0
 }
 
-func loadWirePerfSummary(since, asOf time.Time, providerFilter, modelFilter string) *ledger.WirePerfSummary {
+func resolvePerfStateDir() string {
 	var stateDir string
 	if pPath, err := config.DefaultPath(); err == nil {
 		if prof, err := config.Load(pPath); err == nil && prof.StateDir != "" {
@@ -249,6 +265,11 @@ func loadWirePerfSummary(since, asOf time.Time, providerFilter, modelFilter stri
 			stateDir = filepath.Join(home, ".local", "state", "tokenbadger")
 		}
 	}
+	return stateDir
+}
+
+func loadWirePerfSummary(since, asOf time.Time, providerFilter, modelFilter string) *ledger.WirePerfSummary {
+	stateDir := resolvePerfStateDir()
 	dbPath := filepath.Join(stateDir, "ledger.sqlite")
 	if _, err := os.Stat(dbPath); err != nil {
 		return nil
@@ -274,6 +295,81 @@ func loadWirePerfSummary(since, asOf time.Time, providerFilter, modelFilter stri
 		return nil
 	}
 	return &sum
+}
+
+func emptyEfficiencyBreakdown(since, asOf time.Time) ledger.SessionTimeBreakdownReport {
+	var sinceMS, untilMS int64
+	if !since.IsZero() {
+		sinceMS = since.UnixMilli()
+	}
+	if !asOf.IsZero() {
+		untilMS = asOf.UnixMilli() + 1
+	}
+	return ledger.SessionTimeBreakdownReport{
+		SinceMS:           sinceMS,
+		UntilMS:           untilMS,
+		IdleThresholdMS:   ledger.DefaultIdleThresholdMS,
+		RetryBackoffMaxMS: ledger.DefaultRetryBackoffMaxMS,
+		TimingSource:      "facts_only",
+		BySession:         []ledger.SessionBreakdown{},
+	}
+}
+
+func loadEfficiencyBreakdown(since, asOf time.Time, providerFilter string) *ledger.SessionTimeBreakdownReport {
+	stateDir := resolvePerfStateDir()
+	dbPath := filepath.Join(stateDir, "ledger.sqlite")
+	if _, err := os.Stat(dbPath); err != nil {
+		return nil
+	}
+	cat, err := price.Load(nil)
+	if err != nil {
+		return nil
+	}
+	reader, err := ledger.OpenReadOnly(context.Background(), stateDir, cat)
+	if err != nil {
+		return nil
+	}
+	defer reader.Close()
+	var sinceMS, untilMS int64
+	if !since.IsZero() {
+		sinceMS = since.UnixMilli()
+	}
+	if !asOf.IsZero() {
+		untilMS = asOf.UnixMilli() + 1
+	}
+	rep, err := reader.SessionTimeBreakdown(context.Background(), ledger.SessionTimeBreakdownOptions{
+		SinceMS:  sinceMS,
+		UntilMS:  untilMS,
+		Provider: providerFilter,
+	})
+	if err != nil {
+		return nil
+	}
+	return &rep
+}
+
+func renderEfficiencyBreakdownText(w io.Writer, bd ledger.SessionTimeBreakdownReport) {
+	fmt.Fprintln(w, "\n## Session wall-clock breakdown")
+	fmt.Fprintf(w, "timing_source=%s wire_coverage=%.1f%% resource_coverage=%t sessions=%d events=%d\n",
+		bd.TimingSource, bd.WireCoveragePct, bd.ResourceCoverage, bd.Sessions, bd.Events)
+	if bd.Sessions == 0 {
+		fmt.Fprintln(w, "no sessions in window (percentages: —)")
+		return
+	}
+	fmt.Fprintf(w, "active_ms=%d idle_ms=%d ttft=%s streaming=%s retry=%s local_exec=%s\n",
+		bd.ActiveMS, bd.IdleMS,
+		perfPct(bd.TTFTPct), perfPct(bd.StreamingPct), perfPct(bd.RetryPct), perfPct(bd.LocalExecPct))
+	if bd.ResourceCoverage && bd.LocalComputeMS != nil && bd.LocalWaitMS != nil {
+		fmt.Fprintf(w, "local_compute_ms=%d (%s) local_wait_ms=%d (%s)\n",
+			*bd.LocalComputeMS, perfPct(bd.LocalComputePct), *bd.LocalWaitMS, perfPct(bd.LocalWaitPct))
+	}
+}
+
+func perfPct(v *float64) string {
+	if v == nil {
+		return "—"
+	}
+	return fmt.Sprintf("%.1f%%", *v)
 }
 
 func renderWirePerfText(w io.Writer, wp ledger.WirePerfSummary) {
