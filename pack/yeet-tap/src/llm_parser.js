@@ -1,6 +1,13 @@
-// Pure ES module for reassembling HTTP/1.1 + chunked/SSE TLS streams
+// Pure ES module for reassembling HTTP/1.1 + HTTP/2 TLS streams (chunked/SSE/DATA)
 // and emitting strictly allowlisted, content-free schema v1 JSONL records.
 // Zero yeet:* imports and zero external dependencies.
+
+import {
+  HTTP2_PREFACE,
+  Http2Connection,
+  isHttp2PrefacePrefix,
+  startsWithHttp2Preface,
+} from "./http2.js";
 
 export const MAX_CONN_BUFFER_BYTES = 256 * 1024; // 256 KiB per-connection cap
 export const IDLE_EVICT_MS = 120_000; // 120 seconds
@@ -80,6 +87,8 @@ export function parseAgentsList(text) {
   return set;
 }
 
+const textEncoder = new TextEncoder();
+
 function toUtf8String(chunk) {
   if (typeof chunk === "string") return chunk;
   if (chunk instanceof Uint8Array) {
@@ -89,6 +98,24 @@ function toUtf8String(chunk) {
     return new TextDecoder("utf-8", { fatal: false }).decode(Uint8Array.from(chunk));
   }
   return "";
+}
+
+function toUint8Array(chunk) {
+  if (chunk instanceof Uint8Array) return chunk;
+  if (typeof chunk === "string") return textEncoder.encode(chunk);
+  if (chunk && typeof chunk === "object" && typeof chunk.length === "number") {
+    return Uint8Array.from(chunk);
+  }
+  return new Uint8Array(0);
+}
+
+function concatBytes(a, b) {
+  if (a.length === 0) return b;
+  if (b.length === 0) return a;
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a, 0);
+  out.set(b, a.length);
+  return out;
 }
 
 function sanitizeHost(rawHost) {
@@ -454,9 +481,15 @@ export class LlmTapParser {
         cwd: cwd || "",
         truncated: false,
         lastActivityMs: tsMs,
+        protocol: null, // null | "http1" | "http2"
+        prefaceBuf: new Uint8Array(0),
+        pendingReadChunks: [],
+        pendingReadBytes: 0,
         reqQueue: [],
         activeReq: null,
         activeResp: null,
+        h2: null,
+        h2Streams: new Map(),
       };
       this.conns.set(key, conn);
     } else {
@@ -487,7 +520,6 @@ export class LlmTapParser {
     const pid = event.pid || 0;
     const connId = event.connId ?? 0;
     const isWrite = event.dir === 0 || event.dir === "write";
-    const text = toUtf8String(event.data);
 
     this.evictIdle(tsMs);
 
@@ -497,10 +529,88 @@ export class LlmTapParser {
     }
 
     const emitted = [];
-    if (isWrite) {
-      this._feedRequest(conn, text, tsMs);
+    if (conn.protocol === "http1") {
+      const text = toUtf8String(event.data);
+      if (isWrite) {
+        this._feedRequest(conn, text, tsMs);
+      } else {
+        this._feedResponse(conn, text, tsMs, emitted);
+      }
+      return emitted;
+    }
+
+    if (conn.protocol === "http2") {
+      const bytes = toUint8Array(event.data);
+      if (isWrite) {
+        this._feedHttp2Write(conn, bytes, tsMs);
+      } else {
+        this._feedHttp2Read(conn, bytes, tsMs, emitted);
+      }
+      return emitted;
+    }
+
+    // Protocol not yet determined: auto-detect HTTP/2 preface vs HTTP/1.x.
+    if (!isWrite) {
+      const textPreview = toUtf8String(event.data);
+      if (textPreview.startsWith("HTTP/1.")) {
+        conn.protocol = "http1";
+        for (const pending of conn.pendingReadChunks) {
+          this._feedResponse(conn, toUtf8String(pending.bytes), pending.tsMs, emitted);
+        }
+        conn.pendingReadChunks = [];
+        conn.pendingReadBytes = 0;
+        this._feedResponse(conn, textPreview, tsMs, emitted);
+      } else {
+        const bytes = toUint8Array(event.data);
+        if (conn.pendingReadBytes + bytes.length <= this.maxConnBufferBytes) {
+          conn.pendingReadChunks.push({ bytes, tsMs });
+          conn.pendingReadBytes += bytes.length;
+        }
+      }
+      return emitted;
+    }
+
+    const bytes = toUint8Array(event.data);
+    conn.prefaceBuf = concatBytes(conn.prefaceBuf, bytes);
+
+    if (conn.prefaceBuf.length < HTTP2_PREFACE.length) {
+      if (!isHttp2PrefacePrefix(conn.prefaceBuf)) {
+        conn.protocol = "http1";
+        const text = toUtf8String(conn.prefaceBuf);
+        conn.prefaceBuf = new Uint8Array(0);
+        this._feedRequest(conn, text, tsMs);
+        for (const pending of conn.pendingReadChunks) {
+          this._feedResponse(conn, toUtf8String(pending.bytes), pending.tsMs, emitted);
+        }
+        conn.pendingReadChunks = [];
+        conn.pendingReadBytes = 0;
+      }
+      return emitted;
+    }
+
+    if (startsWithHttp2Preface(conn.prefaceBuf)) {
+      conn.protocol = "http2";
+      conn.h2 = new Http2Connection({ maxBufferBytes: this.maxConnBufferBytes });
+      const rest = conn.prefaceBuf.subarray(HTTP2_PREFACE.length);
+      conn.prefaceBuf = new Uint8Array(0);
+      if (rest.length > 0) {
+        this._feedHttp2Write(conn, rest, tsMs);
+      }
+      for (const pending of conn.pendingReadChunks) {
+        this._feedHttp2Read(conn, pending.bytes, pending.tsMs, emitted);
+      }
+      conn.pendingReadChunks = [];
+      conn.pendingReadBytes = 0;
     } else {
-      this._feedResponse(conn, text, tsMs, emitted);
+      conn.protocol = "http1";
+      const text = toUtf8String(conn.prefaceBuf);
+      conn.prefaceBuf = new Uint8Array(0);
+      this._feedRequest(conn, text, tsMs);
+      for (const pending of conn.pendingReadChunks) {
+        this._feedResponse(conn, toUtf8String(pending.bytes), pending.tsMs, emitted);
+      }
+      conn.pendingReadChunks = [];
+      conn.pendingReadBytes = 0;
     }
     return emitted;
   }
@@ -513,11 +623,152 @@ export class LlmTapParser {
     const conn = this.conns.get(key);
     if (!conn) return [];
     const emitted = [];
-    if (conn.activeResp && conn.activeResp.phase === "body") {
+    if (conn.protocol === "http2") {
+      for (const streamId of Array.from(conn.h2Streams.keys())) {
+        const stream = conn.h2Streams.get(streamId);
+        if (stream && stream.resp && stream.resp.phase === "body") {
+          this._finalizeHttp2Stream(conn, streamId, emitted);
+        }
+      }
+    } else if (conn.activeResp && conn.activeResp.phase === "body") {
       this._finalizeResponse(conn, emitted);
     }
     this.conns.delete(key);
     return emitted;
+  }
+
+  _feedHttp2Write(conn, bytes, tsMs) {
+    const events = conn.h2.feedWrite(bytes, tsMs);
+    for (const ev of events) {
+      if (ev.kind === "headers") {
+        let stream = conn.h2Streams.get(ev.streamId);
+        if (!stream) {
+          stream = { req: createRequestState(ev.tsMs), resp: null };
+          conn.h2Streams.set(ev.streamId, stream);
+        }
+        const req = stream.req;
+        for (const [rawName, rawVal] of ev.headers) {
+          const k = rawName.toLowerCase();
+          if (k === ":method") {
+            req.method = rawVal.toUpperCase();
+          } else if (k === ":path") {
+            req.path = sanitizePath(rawVal);
+          } else if (k === ":authority") {
+            req.host = sanitizeHost(rawVal);
+          } else if (k === "host" && !req.host) {
+            req.host = sanitizeHost(rawVal);
+          }
+          // All other headers (authorization, x-api-key, cookie, etc.) are dropped immediately.
+        }
+        req.phase = ev.endStream ? "done" : "body";
+      } else if (ev.kind === "data") {
+        // Request DATA bodies (prompts/messages) are discarded immediately.
+        const stream = conn.h2Streams.get(ev.streamId);
+        if (stream && ev.endStream) {
+          stream.req.phase = "done";
+        }
+      } else if (ev.kind === "rst_stream") {
+        const stream = conn.h2Streams.get(ev.streamId);
+        if (stream && (!stream.resp || stream.resp.phase !== "body")) {
+          conn.h2Streams.delete(ev.streamId);
+        }
+      }
+    }
+  }
+
+  _feedHttp2Read(conn, bytes, tsMs, emitted) {
+    const events = conn.h2.feedRead(bytes, tsMs);
+    for (const ev of events) {
+      let stream = conn.h2Streams.get(ev.streamId);
+      if (ev.kind === "headers") {
+        if (!stream) {
+          stream = { req: createRequestState(ev.tsMs), resp: null };
+          conn.h2Streams.set(ev.streamId, stream);
+        }
+        if (!stream.resp) {
+          const resp = createResponseState();
+          resp.lastByteAtMs = ev.tsMs;
+          resp._headersForDetect = {};
+          for (const [rawName, rawVal] of ev.headers) {
+            const k = rawName.toLowerCase();
+            if (k === ":status") {
+              resp.status = Number.parseInt(rawVal, 10) || 0;
+            } else if (REQUEST_ID_HEADERS.includes(k) && !resp.requestId) {
+              resp.requestId = rawVal.slice(0, 128);
+              resp._headersForDetect[k] = true;
+            } else if (k === "content-type") {
+              resp.contentType = rawVal.toLowerCase();
+              if (resp.contentType.includes("text/event-stream")) {
+                resp.isSse = true;
+              }
+            }
+            // Set-Cookie and other headers are dropped immediately.
+          }
+          resp.phase = "body";
+          stream.resp = resp;
+        } else {
+          // Trailers
+          stream.resp.lastByteAtMs = ev.tsMs;
+          for (const [rawName, rawVal] of ev.headers) {
+            const k = rawName.toLowerCase();
+            if (REQUEST_ID_HEADERS.includes(k) && !stream.resp.requestId) {
+              stream.resp.requestId = rawVal.slice(0, 128);
+              stream.resp._headersForDetect[k] = true;
+            }
+          }
+        }
+        if (ev.endStream) {
+          this._finalizeHttp2Stream(conn, ev.streamId, emitted);
+        }
+      } else if (ev.kind === "data") {
+        if (!stream || !stream.resp) continue;
+        const resp = stream.resp;
+        resp.lastByteAtMs = ev.tsMs;
+        const chunk = toUtf8String(ev.payload);
+        resp.bodyBytesSeen += ev.payload.length;
+        this._processBodyChunk(resp, chunk, ev.tsMs);
+        if (ev.endStream) {
+          this._finalizeHttp2Stream(conn, ev.streamId, emitted);
+        }
+      } else if (ev.kind === "rst_stream") {
+        if (stream && stream.resp && stream.resp.phase === "body") {
+          this._finalizeHttp2Stream(conn, ev.streamId, emitted);
+        } else {
+          conn.h2Streams.delete(ev.streamId);
+        }
+      }
+    }
+  }
+
+  _finalizeHttp2Stream(conn, streamId, emitted) {
+    const stream = conn.h2Streams.get(streamId);
+    if (!stream || !stream.resp) return;
+    const { req, resp } = stream;
+    resp.phase = "done";
+
+    if (conn.h2 && (conn.h2.writeReader.truncated || conn.h2.readReader.truncated)) {
+      conn.truncated = true;
+    }
+
+    if (resp.isSse && resp.sseTail.trim()) {
+      this._processSseChunk(resp, "\n", resp.lastByteAtMs ?? Date.now());
+    } else if (!resp.isSse && resp.bodyBuf.trim()) {
+      try {
+        const obj = JSON.parse(resp.bodyBuf);
+        extractUsageFromObject(obj, resp);
+      } catch {
+        // Truncated or non-JSON error body; ignore parse error.
+      }
+    }
+
+    const procMeta = this.resolveProcess(conn.pid, conn.ppid, conn.comm);
+    const record = buildAllowlistedRecord(conn, req, resp, procMeta);
+    if (record) {
+      emitted.push(record);
+    }
+
+    conn.h2Streams.delete(streamId);
+    conn.truncated = false;
   }
 
   _feedRequest(conn, text, tsMs) {
