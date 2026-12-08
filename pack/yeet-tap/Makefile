@@ -16,12 +16,47 @@ BPF_OBJS := bin/tls_classic.bpf.o bin/tls_ex.bpf.o bin/proc_tree.bpf.o bin/loopb
 all: bpf
 
 $(VMLINUX_H):
-	$(BPFTOOL) btf dump file /sys/kernel/btf/vmlinux format c > $(VMLINUX_H)
+	@set -eu; \
+	bpftool_bin="$(BPFTOOL)"; \
+	if ! command -v "$$bpftool_bin" >/dev/null 2>&1; then \
+		if command -v nix >/dev/null 2>&1; then \
+			bpftool_pkg=$$(nix --extra-experimental-features "nix-command flakes" build --no-link --print-out-paths nixpkgs#bpftools); \
+			bpftool_bin="$$bpftool_pkg/bin/bpftool"; \
+		else \
+			echo "error: '$(BPFTOOL)' not found on PATH and nix is unavailable" >&2; \
+			exit 127; \
+		fi; \
+	fi; \
+	echo "$$bpftool_bin btf dump file /sys/kernel/btf/vmlinux format c > $(VMLINUX_H)"; \
+	"$$bpftool_bin" btf dump file /sys/kernel/btf/vmlinux format c > "$(VMLINUX_H).tmp" && \
+	mv "$(VMLINUX_H).tmp" "$(VMLINUX_H)"
 
 bin/%.bpf.o: bpf/%.bpf.c bpf/tls_common.h $(VMLINUX_H)
 	@mkdir -p bin
-	$(CLANG) -O2 -g -target bpf -D__TARGET_ARCH_$(ARCH) \
-		-I bpf \
+	@set -eu; \
+	clang_bin="$(CLANG)"; \
+	if ! command -v "$$clang_bin" >/dev/null 2>&1; then \
+		if command -v nix >/dev/null 2>&1; then \
+			clang_pkg=$$(nix --extra-experimental-features "nix-command flakes" build --no-link --print-out-paths nixpkgs#llvmPackages.clang-unwrapped); \
+			clang_bin="$$clang_pkg/bin/clang"; \
+		else \
+			echo "error: '$(CLANG)' not found on PATH and nix is unavailable" >&2; \
+			exit 127; \
+		fi; \
+	fi; \
+	extra_inc=""; \
+	if ! printf '#include <bpf/bpf_helpers.h>\n' | "$$clang_bin" -target bpf -E -x c - >/dev/null 2>&1; then \
+		if command -v nix >/dev/null 2>&1; then \
+			libbpf_pkg=$$(nix --extra-experimental-features "nix-command flakes" build --no-link --print-out-paths nixpkgs#libbpf); \
+			extra_inc="-I $$libbpf_pkg/include"; \
+		else \
+			echo "error: <bpf/bpf_helpers.h> not found and nix is unavailable" >&2; \
+			exit 1; \
+		fi; \
+	fi; \
+	echo "$$clang_bin -O2 -g -target bpf -D__TARGET_ARCH_$(ARCH) -I bpf $$extra_inc -c $< -o $@"; \
+	"$$clang_bin" -O2 -g -target bpf -D__TARGET_ARCH_$(ARCH) \
+		-I bpf $$extra_inc \
 		-c $< -o $@
 
 bpf: $(BPF_OBJS)
