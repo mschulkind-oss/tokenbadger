@@ -96,15 +96,18 @@ async function attachLoopbackTap(ports, onTlsRecord) {
 }
 
 async function main() {
-  const { binaries, pid, extraAgents, loopbackPorts } = resolveTapArgs(yeet.args);
+  const { binaries, pid, extraAgents, loopbackPorts, procTree } = resolveTapArgs(yeet.args);
   const agents = new Set([...DEFAULT_AGENTS, ...extraAgents]);
   const parser = new LlmTapParser({ agents });
   const bridge = createTapBridge(parser, (line) => console.log(line));
 
-  try {
-    await attachProcTree(bridge.onProcRecord);
-  } catch (err) {
-    console.error(`[yeet-tap] proc_tree attach skipped: ${err?.message || err}`);
+  if (procTree) {
+    try {
+      await attachProcTree(bridge.onProcRecord);
+      console.error("[yeet-tap] attached proc_tree tracepoints (--proc-tree)");
+    } catch (err) {
+      console.error(`[yeet-tap] proc_tree attach skipped: ${err?.message || err}`);
+    }
   }
 
   let attachedCount = 0;

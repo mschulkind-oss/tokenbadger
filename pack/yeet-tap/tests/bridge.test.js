@@ -41,6 +41,7 @@ test("resolveTapArgs parses defaults, repeatable/csv --binary, --pid, and --agen
     pid: undefined,
     extraAgents: [],
     loopbackPorts: [8216],
+    procTree: false,
   });
 
   assert.deepEqual(
@@ -49,12 +50,14 @@ test("resolveTapArgs parses defaults, repeatable/csv --binary, --pid, and --agen
       pid: "4242",
       agents: "MyAgent,other",
       loopback_port: "8216,9000",
+      proc_tree: true,
     }),
     {
       binaries: ["/usr/lib/libssl.so.3", "/usr/bin/node", "libssl.so.1.1"],
       pid: 4242,
       extraAgents: ["myagent", "other"],
       loopbackPorts: [8216, 9000],
+      procTree: true,
     },
   );
 

@@ -570,17 +570,32 @@ export class LlmTapParser {
         }
 
         // Enqueue request metadata as soon as headers are complete so truncated
-        // large prompt bodies (>32 KiB BPF cap) never drop host/path/provider/timing.
+        // large prompt bodies (>4 KiB request cap) never drop host/path/provider/timing.
         conn.reqQueue.push(req);
         req.bodyRemaining = req.contentLength;
         req.phase = req.bodyRemaining > 0 || req.chunked ? "body" : "done";
         if (req.phase === "done") {
           conn.activeReq = null;
-        }
-        // Re-inject leftover as body/next request.
-        if (leftover.length > 0) {
-          text = leftover + text.slice(pos);
-          pos = 0;
+          // Only re-inject leftover when there is no body to skip (e.g. pipelined GET).
+          if (leftover.length > 0) {
+            text = leftover + text.slice(pos);
+            pos = 0;
+          }
+        } else {
+          // Discard any request-body bytes in this write without re-scanning them.
+          if (!req.chunked && leftover.length >= req.bodyRemaining) {
+            const afterBody = leftover.slice(req.bodyRemaining);
+            req.bodyRemaining = 0;
+            req.phase = "done";
+            conn.activeReq = null;
+            if (afterBody.length > 0) {
+              text = afterBody + text.slice(pos);
+              pos = 0;
+            }
+          } else {
+            if (!req.chunked) req.bodyRemaining -= leftover.length;
+            pos = text.length;
+          }
         }
       } else if (req.phase === "body") {
         // If a previous large request body was truncated by eBPF, resync cleanly

@@ -76,7 +76,8 @@ export function resolveTapArgs(args = {}) {
     });
   }
 
-  return { binaries: targetBinaries, pid, extraAgents, loopbackPorts };
+  const procTree = args.proc_tree === true;
+  return { binaries: targetBinaries, pid, extraAgents, loopbackPorts, procTree };
 }
 
 function toBigIntNs(tsNs) {

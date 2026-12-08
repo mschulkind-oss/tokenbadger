@@ -38,6 +38,7 @@ yeet run -T pack/yeet-tap/src/main.js
 #   --pid 12345                    (optional: scope SSL uprobes to one PID)
 #   --loopback-port 8216           (repeatable or CSV; default 8216; pass --no-loopback to disable)
 #   --agents claude,pi,codex       (optional: extra process names to tag as coding agents)
+#   --proc-tree                    (optional: also attach sched_process_fork/exec/exit tracepoints for multi-hop descendants; off by default to minimize CPU)
 
 # Install a frozen copy into ~/.local/share/tokenbadger/yeet-tap/ and install the user systemd unit
 # (writes ~/.local/state/tokenbadger/wire-usage.jsonl, mode 0600; checkout edits only take effect on reinstall):

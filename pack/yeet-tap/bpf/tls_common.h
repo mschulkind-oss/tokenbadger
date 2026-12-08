@@ -64,6 +64,32 @@ struct {
 	__type(value, struct ssl_call_args);
 } active_calls SEC(".maps");
 
+// Per-connection request-header tracking: once request headers have been emitted
+// for the current HTTP turn on conn_id, skip subsequent body writes in-kernel until
+// a response read arrives (or a new HTTP/1.x request line starts).
+//   0 / absent: awaiting request headers
+//   1: first small header write emitted (allow 1 more non-JSON header continuation)
+//   2: request headers done; drop remaining request body writes
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 16384);
+	__type(key, u64);
+	__type(value, u8);
+} conn_req_state SEC(".maps");
+
+static __always_inline bool starts_with_http_method(const u8 p[4])
+{
+	// GET , POST, PUT , PATC, DELE, HEAD, OPTI
+	if (p[0] == 'P' && p[1] == 'O' && p[2] == 'S' && p[3] == 'T') return true;
+	if (p[0] == 'G' && p[1] == 'E' && p[2] == 'T' && p[3] == ' ') return true;
+	if (p[0] == 'P' && p[1] == 'U' && p[2] == 'T' && p[3] == ' ') return true;
+	if (p[0] == 'P' && p[1] == 'A' && p[2] == 'T' && p[3] == 'C') return true;
+	if (p[0] == 'D' && p[1] == 'E' && p[2] == 'L' && p[3] == 'E') return true;
+	if (p[0] == 'H' && p[1] == 'E' && p[2] == 'A' && p[3] == 'D') return true;
+	if (p[0] == 'O' && p[1] == 'P' && p[2] == 'T' && p[3] == 'I') return true;
+	return false;
+}
+
 static __always_inline u32 current_ppid(void)
 {
 	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
@@ -98,17 +124,42 @@ static __always_inline void emit_tls_chunks(u64 conn_id, u64 base_ptr, u32 total
 		return;
 	}
 
+	u8 max_chunks = MAX_CHUNKS;
+	if (dir == TLS_DIR_READ) {
+		// Response bytes reset request-body suppression for the next keep-alive turn.
+		bpf_map_delete_elem(&conn_req_state, &conn_id);
+	} else {
+		// Request direction: only HTTP headers are needed (provider/host/path/timing).
+		// Drop request body writes in-kernel before touching the ringbuf.
+		u8 prefix[4] = {};
+		bpf_probe_read_user(prefix, sizeof(prefix), (const void *)base_ptr);
+		bool is_http_req = starts_with_http_method(prefix);
+		u8 *st = bpf_map_lookup_elem(&conn_req_state, &conn_id);
+
+		if (!is_http_req && st) {
+			if (*st >= 2 || prefix[0] == '{' || prefix[0] == '[') {
+				return;
+			}
+		}
+
+		// Cap request writes to a single 4 KiB chunk (sufficient for HTTP headers).
+		max_chunks = 1;
+		u8 next_state = (total_len >= 1024 || (!is_http_req && st && *st >= 1)) ? 2 : 1;
+		bpf_map_update_elem(&conn_req_state, &conn_id, &next_state, BPF_ANY);
+	}
+
 	u64 pid_tgid = bpf_get_current_pid_tgid();
 	u32 pid = (u32)(pid_tgid >> 32);
 	u32 tid = (u32)pid_tgid;
 	u32 ppid = current_ppid();
 	u64 ts_ns = bpf_ktime_get_ns();
-	u8 truncated = total_len > MAX_CALL_BYTES ? 1 : 0;
-	u32 capped_total = truncated ? MAX_CALL_BYTES : total_len;
+	u32 max_bytes = max_chunks == 1 ? MAX_CHUNK_SIZE : MAX_CALL_BYTES;
+	u8 truncated = (dir == TLS_DIR_READ && total_len > MAX_CALL_BYTES) ? 1 : 0;
+	u32 capped_total = total_len > max_bytes ? max_bytes : total_len;
 
 	u32 offset = 0;
 	for (u8 i = 0; i < MAX_CHUNKS; i++) {
-		if (offset >= capped_total) {
+		if (i >= max_chunks || offset >= capped_total) {
 			break;
 		}
 		u32 remaining = capped_total - offset;
