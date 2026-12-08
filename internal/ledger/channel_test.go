@@ -296,7 +296,7 @@ func TestMigrateV1MovesSubscriptionOutOfPricing(t *testing.T) {
 	}
 	checkFold(t, s)
 	g := gen(t, s)
-	if fmt.Sprint(g-7) != oldGen { // one bump per migration: 1->2, 2->3, 3->4, 4->5, 5->6, 6->7, 7->8
+	if fmt.Sprint(g-int64(SchemaVersion-1)) != oldGen { // one bump per migration from 1 to SchemaVersion
 		t.Errorf("generation %d after %s", g, oldGen)
 	}
 	r, err := OpenReadOnly(ctx, dir, embedded(t))

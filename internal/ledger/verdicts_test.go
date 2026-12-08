@@ -42,8 +42,8 @@ func TestMigrateV7ToV8(t *testing.T) {
 	if got := q1(t, s, `PRAGMA user_version`); got != fmt.Sprint(SchemaVersion) {
 		t.Fatalf("user_version = %s, want %d", got, SchemaVersion)
 	}
-	if gen(t, s) != g+1 {
-		t.Errorf("generation = %d, want %d", gen(t, s), g+1)
+	if wantGen := g + int64(SchemaVersion-7); gen(t, s) != wantGen {
+		t.Errorf("generation = %d, want %d", gen(t, s), wantGen)
 	}
 	if after := snap(t, s); !reflect.DeepEqual(after, before) {
 		t.Errorf("migration altered existing rows:\nbefore: %+v\nafter:  %+v", before, after)
