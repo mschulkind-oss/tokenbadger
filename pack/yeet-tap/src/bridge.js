@@ -5,7 +5,7 @@ export const EVENT_PROC_FORK = 2;
 export const EVENT_PROC_EXEC = 3;
 export const EVENT_PROC_EXIT = 4;
 
-export const DEFAULT_SSL_BINARIES = Object.freeze(["libssl.so.3", "libssl.so.1.1"]);
+export const DEFAULT_SSL_BINARIES = Object.freeze(["libssl.so.4", "libssl.so.3", "libssl.so.1.1"]);
 
 export function cleanCString(value) {
   if (typeof value === "string") {
@@ -74,7 +74,7 @@ export function createTapBridge(parser, emitLine, nowFn = () => Date.now()) {
   }
 
   function onProcRecord(wrapper) {
-    const ev = (wrapper && wrapper.proc_event) || wrapper;
+    const ev = (wrapper && (wrapper.tb_proc_event || wrapper.proc_event)) || wrapper;
     if (!ev) return;
     const type = Number(ev.type);
     const pid = Number(ev.pid) || 0;

@@ -100,7 +100,7 @@ static __always_inline int exit_ssl_rw(struct pt_regs *ctx, u8 dir)
 		return 0;
 	}
 
-	long rc = (long)PT_REGS_RC(ctx);
+	s32 rc = (s32)PT_REGS_RC(ctx);
 	u32 total_len = 0;
 
 	if (args->is_ex) {

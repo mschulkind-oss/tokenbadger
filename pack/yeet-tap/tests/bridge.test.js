@@ -37,7 +37,7 @@ test("main.js uses only real yeet runtime APIs (no yeet:fs, yeet:os, Buffer, or 
 
 test("resolveTapArgs parses defaults, repeatable/csv --binary, --pid, and --agents", () => {
   assert.deepEqual(resolveTapArgs({}), {
-    binaries: ["libssl.so.3", "libssl.so.1.1"],
+    binaries: ["libssl.so.4", "libssl.so.3", "libssl.so.1.1"],
     pid: undefined,
     extraAgents: [],
   });
@@ -65,10 +65,10 @@ test("bridge decodes BTF BigInt/Uint8Array records, tracks proc tree, and emits 
 
   // Parent agent forks curl child
   bridge.onProcRecord({
-    proc_event: { type: EVENT_PROC_EXEC, pid: 100, ppid: 1, ts_ns: 1_000_000_000n, comm: "claude\0\0" },
+    tb_proc_event: { type: EVENT_PROC_EXEC, pid: 100, ppid: 1, ts_ns: 1_000_000_000n, comm: "claude\0\0" },
   });
   bridge.onProcRecord({
-    proc_event: { type: EVENT_PROC_FORK, pid: 200, ppid: 100, ts_ns: 2_000_000_000n, comm: "curl\0" },
+    tb_proc_event: { type: EVENT_PROC_FORK, pid: 200, ppid: 100, ts_ns: 2_000_000_000n, comm: "curl\0" },
   });
 
   const enc = new TextEncoder();
@@ -128,7 +128,7 @@ test("bridge decodes BTF BigInt/Uint8Array records, tracks proc tree, and emits 
   });
 
   bridge.onProcRecord({
-    proc_event: { type: EVENT_PROC_EXIT, pid: 200, ppid: 100, ts_ns: 11_000_000_000n, comm: "curl" },
+    tb_proc_event: { type: EVENT_PROC_EXIT, pid: 200, ppid: 100, ts_ns: 11_000_000_000n, comm: "curl" },
   });
 
   assert.equal(lines.length, 1);

@@ -30,7 +30,7 @@ const EX_TAP = {
 
 async function attachProcTree(onProcRecord) {
   const obj = new BpfObject({ exe: "../bin/proc_tree.bpf.o", base: import.meta.dirname })
-    .bind("proc_rb", { kind: "ringbuf", btf_struct: "proc_event" });
+    .bind("proc_rb", { kind: "ringbuf", btf_struct: "tb_proc_event" });
   const control = await obj.start();
   const sub = await new RingBuf(control, "proc_rb").subscribe(
     (wrapper) => {

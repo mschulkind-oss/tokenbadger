@@ -28,7 +28,7 @@ make -C pack/yeet-tap bpf
 yeet run -T pack/yeet-tap/src/main.js >> ~/.local/state/tokenbadger/wire-usage.jsonl
 
 # Optional flags:
-#   --binary libssl.so.3           (repeatable or comma-separated; defaults to libssl.so.3,libssl.so.1.1)
+#   --binary libssl.so.4           (repeatable or comma-separated; defaults to libssl.so.4,libssl.so.3,libssl.so.1.1)
 #   --pid 12345                    (optional: scope uprobes to one PID)
 #   --agents claude,pi,codex       (optional: extra process names to tag as coding agents)
 ```
