@@ -10,11 +10,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/buildinfo"
 	"github.com/mschulkind-oss/tokenbadger/internal/config"
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger"
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger/price"
 	"github.com/mschulkind-oss/tokenbadger/internal/provider"
 	"github.com/mschulkind-oss/tokenbadger/internal/quota"
 )
@@ -101,6 +104,7 @@ func buildDoctorReport(fix bool) DoctorReport {
 	results = append(results, checkQuotaContinuitySentinels(durableDir))
 	results = append(results, checkSessionRoots(durableDir))
 	results = append(results, checkPlanRegistry(durableDir))
+	results = append(results, checkWireTap())
 
 	// Category 4: Quota Probers
 	results = append(results, checkNativeCredentialProvenance())
@@ -1503,4 +1507,168 @@ func readEdgeLog(path string) ([]*quota.EdgeRecord, error) {
 		}
 	}
 	return edges, nil
+}
+
+type wireTapEnv struct {
+	goos         string
+	now          func() time.Time
+	stateDir     string
+	lookPath     func(string) (string, error)
+	yeetdActive  func(context.Context) bool
+	unitExists   func() bool
+	readCoverage func(ctx context.Context, stateDir string, sinceMS, untilMS int64) (ledger.WireCoverageSummary, bool)
+}
+
+func resolveDoctorStateDir() string {
+	if p, err := config.Load(""); err == nil && p.StateDir != "" {
+		return p.StateDir
+	}
+	if xdg := strings.TrimSpace(os.Getenv("XDG_STATE_HOME")); xdg != "" {
+		return filepath.Join(xdg, "tokenbadger")
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, ".local", "state", "tokenbadger")
+	}
+	dir, _ := resolveCLIDurableDir("")
+	return dir
+}
+
+func defaultWireTapEnv() wireTapEnv {
+	return wireTapEnv{
+		goos:     runtime.GOOS,
+		now:      time.Now,
+		stateDir: resolveDoctorStateDir(),
+		lookPath: exec.LookPath,
+		yeetdActive: func(ctx context.Context) bool {
+			return exec.CommandContext(ctx, "systemctl", "--user", "is-active", "--quiet", "yeetd").Run() == nil
+		},
+		unitExists: func() bool {
+			home, err := os.UserHomeDir()
+			if err != nil || home == "" {
+				return false
+			}
+			_, err = os.Stat(filepath.Join(home, ".config", "systemd", "user", "yeetd.service"))
+			return err == nil
+		},
+		readCoverage: func(ctx context.Context, stateDir string, sinceMS, untilMS int64) (ledger.WireCoverageSummary, bool) {
+			cat, err := price.Load(nil)
+			if err != nil {
+				return ledger.WireCoverageSummary{}, false
+			}
+			r, err := ledger.OpenReadOnly(ctx, stateDir, cat)
+			if err != nil {
+				return ledger.WireCoverageSummary{}, false
+			}
+			defer r.Close()
+			s, err := r.WireCoverageSummary(ctx, sinceMS, untilMS)
+			if err != nil {
+				return ledger.WireCoverageSummary{}, false
+			}
+			return s, true
+		},
+	}
+}
+
+func checkWireTap() DoctorCheckResult {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return checkWireTapWith(ctx, defaultWireTapEnv())
+}
+
+func checkWireTapWith(ctx context.Context, env wireTapEnv) DoctorCheckResult {
+	const (
+		cat  = "Storage & Telemetry"
+		name = "wire-tap"
+	)
+	if env.goos != "linux" {
+		return DoctorCheckResult{
+			Category: cat,
+			Name:     name,
+			Status:   StatusPass.String(),
+			Details:  fmt.Sprintf("optional Linux eBPF wire tap not applicable on %s", env.goos),
+			RawCode:  StatusPass,
+		}
+	}
+
+	now := time.Now
+	if env.now != nil {
+		now = env.now
+	}
+
+	_, lookErr := env.lookPath("yeetd")
+	active := env.yeetdActive != nil && env.yeetdActive(ctx)
+	installed := lookErr == nil || active || (env.unitExists != nil && env.unitExists())
+
+	wirePath := filepath.Join(env.stateDir, "wire-usage.jsonl")
+	fi, statErr := os.Stat(wirePath)
+	fileExists := statErr == nil
+
+	if !installed && !fileExists {
+		return DoctorCheckResult{
+			Category: cat,
+			Name:     name,
+			Status:   StatusPass.String(),
+			Details:  "optional local wire tap not installed",
+			RawCode:  StatusPass,
+		}
+	}
+
+	var age time.Duration
+	ageStr := ""
+	if fileExists {
+		age = now().Sub(fi.ModTime())
+		if age < 0 {
+			age = 0
+		}
+		if age >= time.Minute {
+			ageStr = age.Round(time.Minute).String()
+		} else {
+			ageStr = age.Round(time.Second).String()
+		}
+	}
+
+	const staleAfter = 24 * time.Hour
+	if active && fileExists && age <= staleAfter {
+		details := fmt.Sprintf("yeetd active; wire-usage.jsonl updated %s ago", ageStr)
+		if env.readCoverage != nil {
+			sinceMS := now().Add(-7 * 24 * time.Hour).UnixMilli()
+			if cov, ok := env.readCoverage(ctx, env.stateDir, sinceMS, 0); ok {
+				if cov.Total > 0 {
+					details = fmt.Sprintf("%s; 7d coverage %.1f%% (%d/%d matched)", details, cov.CoveragePct, cov.Matched, cov.Total)
+				} else {
+					details = fmt.Sprintf("%s; 7d coverage: no wire events in ledger yet", details)
+				}
+			}
+		}
+		return DoctorCheckResult{
+			Category: cat,
+			Name:     name,
+			Status:   StatusPass.String(),
+			Details:  details,
+			RawCode:  StatusPass,
+		}
+	}
+
+	var details string
+	switch {
+	case !active && !fileExists:
+		details = "yeetd installed but inactive, and wire-usage.jsonl not found"
+	case !active && fileExists && age > staleAfter:
+		details = fmt.Sprintf("yeetd inactive and wire-usage.jsonl stale (%s ago, > 24h)", ageStr)
+	case !active && fileExists:
+		details = fmt.Sprintf("yeetd inactive (wire-usage.jsonl last updated %s ago)", ageStr)
+	case active && !fileExists:
+		details = "yeetd active, but wire-usage.jsonl not yet created"
+	default:
+		details = fmt.Sprintf("yeetd active, but wire-usage.jsonl stale (%s ago, > 24h)", ageStr)
+	}
+
+	return DoctorCheckResult{
+		Category: cat,
+		Name:     name,
+		Status:   StatusWarn.String(),
+		Details:  details,
+		Remedy:   "Check 'systemctl --user status yeetd' or restart pack/yeet-tap",
+		RawCode:  StatusWarn,
+	}
 }

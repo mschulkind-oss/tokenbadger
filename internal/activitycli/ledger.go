@@ -153,9 +153,12 @@ type commonFlags struct {
 
 func runLedger(ctx context.Context, env ledgerEnv, args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return usageError("ledger requires status, sync, verify, coordinators, session, series, coverage, capabilities, export, merge or reconcile")
+		return usageError("ledger requires status, sync, verify, coordinators, session, series, coverage, capabilities, export, merge, reconcile or wire")
 	}
 	command, rest := args[0], args[1:]
+	if command == "wire" {
+		return runLedgerWire(ctx, env, rest, stdout, stderr)
+	}
 	switch command {
 	case "status", "sync", "verify", "coordinators", "session", "series", "coverage", "capabilities", "export", "merge", "reconcile":
 	default:

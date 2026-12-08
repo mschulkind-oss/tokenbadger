@@ -3,6 +3,8 @@ package activitycli
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 
 const (
 	ledgerRetryEvery   = 5 * time.Second
+	wireIngestInterval = 30 * time.Second
 	reasonElsewhere    = "collector-elsewhere"
 	codeCatalogFailed  = "catalog-load-failed"
 	codeLedgerUnopened = "ledger-unavailable"
@@ -180,11 +183,59 @@ func startLedger(ctx context.Context, stateDir string, holdErr error, inventory 
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { defer close(done); _ = c.Run(ctx) }()
+	wirePath := filepath.Join(stateDir, wireUsageFileName)
+	wireDone := make(chan struct{})
+	go func() {
+		defer close(wireDone)
+		runWireIngestLoop(ctx, store, wirePath, wireIngestInterval)
+	}()
 	return r, ledgerPhaseReady, func() {
 		cancel()
 		<-done
+		<-wireDone
 		r.Close()
 		_ = store.Close()
+	}
+}
+
+type wireIngester interface {
+	IngestWireJSONL(ctx context.Context, path string) (ledger.IngestResult, error)
+	ReconcileWireEvents(ctx context.Context) (ledger.ReconcileWireResult, error)
+}
+
+func runWireIngestLoop(ctx context.Context, store wireIngester, wirePath string, interval time.Duration) {
+	ingestWireOnce(ctx, store, wirePath)
+	if interval <= 0 {
+		interval = wireIngestInterval
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			ingestWireOnce(ctx, store, wirePath)
+		}
+	}
+}
+
+func ingestWireOnce(ctx context.Context, store wireIngester, wirePath string) {
+	if ctx.Err() != nil {
+		return
+	}
+	res, err := store.IngestWireJSONL(ctx, wirePath)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Warn("wire-usage auto-ingest failed", "path", wirePath, "err", err)
+		}
+		return
+	}
+	if res.Missing {
+		return
+	}
+	if _, err := store.ReconcileWireEvents(ctx); err != nil && ctx.Err() == nil {
+		slog.Warn("wire-usage reconcile failed", "path", wirePath, "err", err)
 	}
 }
 
