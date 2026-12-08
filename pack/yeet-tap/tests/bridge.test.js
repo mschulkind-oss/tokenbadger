@@ -40,6 +40,7 @@ test("resolveTapArgs parses defaults, repeatable/csv --binary, --pid, and --agen
     binaries: ["libssl.so.4", "libssl.so.3", "libssl.so.1.1"],
     pid: undefined,
     extraAgents: [],
+    loopbackPorts: [8216],
   });
 
   assert.deepEqual(
@@ -47,15 +48,88 @@ test("resolveTapArgs parses defaults, repeatable/csv --binary, --pid, and --agen
       binary: ["/usr/lib/libssl.so.3", "/usr/bin/node,libssl.so.1.1"],
       pid: "4242",
       agents: "MyAgent,other",
+      loopback_port: "8216,9000",
     }),
     {
       binaries: ["/usr/lib/libssl.so.3", "/usr/bin/node", "libssl.so.1.1"],
       pid: 4242,
       extraAgents: ["myagent", "other"],
+      loopbackPorts: [8216, 9000],
     },
   );
 
+  assert.deepEqual(resolveTapArgs({ no_loopback: true }).loopbackPorts, []);
   assert.throws(() => resolveTapArgs({ pid: "not-a-pid" }), /invalid --pid/);
+  assert.throws(() => resolveTapArgs({ loopback_port: "99999" }), /invalid --loopback-port/);
+});
+
+test("bridge captures github-copilot plaintext loopback bridge traffic with agent attribution", () => {
+  const parser = new LlmTapParser();
+  const lines = [];
+  const bridge = createTapBridge(parser, (line) => lines.push(line), () => 1_750_000_000_000);
+
+  const enc = new TextEncoder();
+  const reqBytes = enc.encode(
+    "POST /provider/github-copilot/chat/completions HTTP/1.1\r\n" +
+      "Host: 127.0.0.1:8216\r\n" +
+      "Authorization: Bearer ghu_SECRET_COPILOT_CANARY\r\n" +
+      "Content-Type: application/json\r\n\r\n" +
+      '{"model":"claude-sonnet-4.6","messages":[{"role":"user","content":"SECRET_PROMPT"}]}',
+  );
+  const respBody = JSON.stringify({
+    id: "chatcmpl_copilot_1",
+    model: "claude-sonnet-4.6",
+    choices: [{ message: { role: "assistant", content: "SECRET_ANSWER" } }],
+    usage: { prompt_tokens: 120, completion_tokens: 45 },
+  });
+  const respBytes = enc.encode(
+    "HTTP/1.1 200 OK\r\n" +
+      "Content-Type: application/json\r\n" +
+      "x-request-id: copilot_req_77\r\n" +
+      `Content-Length: ${respBody.length}\r\n\r\n` +
+      respBody,
+  );
+
+  bridge.onTlsRecord({
+    tls_data_event: {
+      dir: 0,
+      truncated: 0,
+      pid: 999,
+      ppid: 1,
+      len: reqBytes.length,
+      ts_ns: 5_000_000_000n,
+      conn_id: 0xffff888012340000n,
+      comm: "pi\0\0",
+      data: reqBytes,
+    },
+  });
+  bridge.onTlsRecord({
+    tls_data_event: {
+      dir: 1,
+      truncated: 0,
+      pid: 999,
+      ppid: 1,
+      len: respBytes.length,
+      ts_ns: 5_180_000_000n,
+      conn_id: 0xffff888012340000n,
+      comm: "pi\0\0",
+      data: respBytes,
+    },
+  });
+
+  assert.equal(lines.length, 1);
+  assert.ok(!lines[0].includes("SECRET_COPILOT_CANARY"));
+  assert.ok(!lines[0].includes("SECRET_PROMPT"));
+  assert.ok(!lines[0].includes("SECRET_ANSWER"));
+
+  const rec = JSON.parse(lines[0]);
+  assert.equal(rec.provider, "github-copilot");
+  assert.equal(rec.model, "claude-sonnet-4.6");
+  assert.equal(rec.request_id, "copilot_req_77");
+  assert.equal(rec.input_tokens, 120);
+  assert.equal(rec.output_tokens, 45);
+  assert.equal(rec.duration_ms, 180);
+  assert.equal(rec.agent, "pi");
 });
 
 test("bridge decodes BTF BigInt/Uint8Array records, tracks proc tree, and emits allowlisted JSONL", () => {

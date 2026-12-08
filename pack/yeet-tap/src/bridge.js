@@ -6,6 +6,7 @@ export const EVENT_PROC_EXEC = 3;
 export const EVENT_PROC_EXIT = 4;
 
 export const DEFAULT_SSL_BINARIES = Object.freeze(["libssl.so.4", "libssl.so.3", "libssl.so.1.1"]);
+export const DEFAULT_LOOPBACK_PORTS = Object.freeze([8216]);
 
 export function cleanCString(value) {
   if (typeof value === "string") {
@@ -59,7 +60,22 @@ export function resolveTapArgs(args = {}) {
   }
 
   const extraAgents = parseCsvArg(args.agents).map((a) => a.toLowerCase());
-  return { binaries: targetBinaries, pid, extraAgents };
+
+  let loopbackPorts = [...DEFAULT_LOOPBACK_PORTS];
+  if (args.loopback === false || args.no_loopback === true) {
+    loopbackPorts = [];
+  } else if (args.loopback_port != null && args.loopback_port !== false && args.loopback_port !== true) {
+    const rawPorts = parseCsvArg(args.loopback_port);
+    loopbackPorts = rawPorts.map((p) => {
+      const n = Number(p);
+      if (!Number.isInteger(n) || n <= 0 || n > 65535) {
+        throw new Error(`invalid --loopback-port: ${p}`);
+      }
+      return n;
+    });
+  }
+
+  return { binaries: targetBinaries, pid, extraAgents, loopbackPorts };
 }
 
 export function createTapBridge(parser, emitLine, nowFn = () => Date.now()) {

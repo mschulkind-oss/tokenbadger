@@ -1,0 +1,16 @@
+[Unit]
+Description=TokenBadger local yeet eBPF wire-usage tap (signed-out, content-free)
+After=default.target
+
+[Service]
+Type=simple
+UMask=0077
+ExecStartPre=/usr/bin/mkdir -p -m 0700 %h/.local/state/tokenbadger
+ExecStart=@YEET_BIN@ run -T @PACK_DIR@/src/main.js
+StandardOutput=append:%h/.local/state/tokenbadger/wire-usage.jsonl
+StandardError=journal
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

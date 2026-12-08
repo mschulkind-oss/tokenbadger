@@ -12,9 +12,15 @@ covers:
   - internal/activitycli/ledger_wire.go
   - internal/activitycli/ledger_serve.go
   - cmd/tokenbadger/doctor.go
-  - pack/yeet-tap/bpf/tls_tap.bpf.c
+  - pack/yeet-tap/bpf/tls_common.h
+  - pack/yeet-tap/bpf/tls_classic.bpf.c
+  - pack/yeet-tap/bpf/tls_ex.bpf.c
+  - pack/yeet-tap/bpf/loopback_tap.bpf.c
+  - pack/yeet-tap/bpf/proc_tree.bpf.c
   - pack/yeet-tap/src/llm_parser.js
+  - pack/yeet-tap/src/bridge.js
   - pack/yeet-tap/src/main.js
+  - pack/yeet-tap/tokenbadger-yeet-tap.service.in
 tags: [reference, ebpf, yeet, ledger, fallback-source]
 summary: "As-built reference for TokenBadger's optional, 100% local Linux eBPF wire-usage fallback stack: signed-out yeetd TLS uprobe tap (pack/yeet-tap/), content-free JSONL contract, ledger.sqlite schema v9 wire_events with 1-to-1 deduplication, CLI/30s auto-ingest, and doctor wire-tap diagnostics."
 vantage:
@@ -23,7 +29,7 @@ vantage:
 
 # Local `yeet.cx` eBPF Wire-Usage Fallback Stack
 
-**Status:** Verified 2026-12-08 against `3a0da3b`. **MEASURED:** `just check-ci` (`gofmt`, `go vet`, `staticcheck`, and Go tests across `internal/ledger`, `internal/activitycli`, and `cmd/tokenbadger`), `just test-yeet-tap` (`node --test pack/yeet-tap/tests/*.test.js` across all 7 providers, SSE/chunked framing, truncation, and secret-canary non-leakage), and `GOOS=darwin GOARCH=arm64 go build ./cmd/tokenbadger` all pass. **UNMEASURED:** live Linux host `yeetd` + `clang`/`bpftool` eBPF kernel compilation (`make -C pack/yeet-tap bpf`) and live `SSL_read`/`SSL_write` ringbuf uprobe capture against running host LLM agents.
+**Status:** Core Go ledger/CLI/daemon/doctor path verified; **live Linux `yeetd` end-to-end capture & user systemd unit verification is IN PROGRESS (`TOKENBADGER-5`, `TOKENBADGER-6`, `TOKENBADGER-7`).** **MEASURED:** `just check-ci` (all 33 Go packages), `just test-yeet-tap` (pure-JS parser + BTF bridge across 8 providers including `github-copilot`, SSE/chunked framing, truncation, and secret-canary non-leakage), and `GOOS=darwin GOARCH=arm64 go build ./cmd/tokenbadger` pass. **PENDING LIVE VERIFICATION:** `make -C pack/yeet-tap bpf`, `yeet run -T pack/yeet-tap/src/main.js` under `tokenbadger-yeet-tap.service`, and live `github-copilot` loopback bridge + OpenSSL capture on Linux 7.x.
 
 An optional, signed-out local `yeetd` eBPF tap observes unlogged LLM API calls off the request path and writes strictly content-free usage metadata into a separate `ledger.sqlite` `wire_events` table, where deterministic 1-to-1 deduplication against local transcripts measures coverage gaps and fallback spend without mutating primary transcript totals.
 
@@ -34,7 +40,7 @@ An optional, signed-out local `yeetd` eBPF tap observes unlogged LLM API calls o
 | `ledger wire` CLI subcommands | `internal/activitycli/ledger.go`, `ledger_wire.go` | `runLedgerWire`, `runLedgerWireIngest`, `runLedgerWireStatus` |
 | 30s activity-service auto-ingest | `internal/activitycli/ledger_serve.go` | `startLedger` |
 | `doctor` `wire-tap` check | `cmd/tokenbadger/doctor.go` | `checkWireTap`, `checkWireTapWith` |
-| Optional Linux eBPF tap pack | `pack/yeet-tap/` | `bpf/tls_tap.bpf.c`, `src/llm_parser.js`, `src/main.js`, `src/agents.txt`, `service.toml` |
+| Optional Linux eBPF tap pack | `pack/yeet-tap/` | `bpf/tls_common.h`, `bpf/tls_classic.bpf.c`, `bpf/tls_ex.bpf.c`, `bpf/loopback_tap.bpf.c`, `bpf/proc_tree.bpf.c`, `src/llm_parser.js`, `src/bridge.js`, `src/main.js`, `tokenbadger-yeet-tap.service.in` |
 
 **Reads with:** [`../research/ebpf-wire-capture.md`](../research/ebpf-wire-capture.md) (eBPF and `yeet.cx` evaluation), [`../charter.md`](../charter.md) (non-interception and content-free boundaries), [`sqlite-usage-ledger.md`](sqlite-usage-ledger.md) (ledger one-writer and schema invariants), [`../../pack/yeet-tap/README.md`](../../pack/yeet-tap/README.md) (Linux installation and blind spots), and [`../../roadmap.md`](../../roadmap.md).
 

@@ -2,7 +2,7 @@
 // Zero network listeners, zero cloud credentials, zero prompt/auth persistence.
 // Emits one allowlisted, content-free schema v1 JSON record per line to stdout.
 
-import { BpfObject, RingBuf } from "yeet:bpf";
+import { BpfObject, RingBuf, HashMap } from "yeet:bpf";
 import { LlmTapParser, DEFAULT_AGENTS } from "./llm_parser.js";
 import { createTapBridge, resolveTapArgs } from "./bridge.js";
 
@@ -71,8 +71,32 @@ async function attachTlsTap(spec, binary, pid, onTlsRecord) {
   return { control, sub };
 }
 
+async function attachLoopbackTap(ports, onTlsRecord) {
+  const obj = new BpfObject({ exe: "../bin/loopback_tap.bpf.o", base: import.meta.dirname })
+    .bind("tls_rb", { kind: "ringbuf", btf_struct: "tls_data_event" })
+    .bind("loopback_ports", { kind: "hash" });
+  const control = await obj.start();
+  const portMap = new HashMap(control, "loopback_ports");
+  for (const port of ports) {
+    await portMap.update(port, 1);
+  }
+  const sub = await new RingBuf(control, "tls_rb").subscribe(
+    (wrapper) => {
+      try {
+        onTlsRecord(wrapper);
+      } catch (err) {
+        console.error(`[yeet-tap] loopback tls_rb decode error: ${err?.message || err}`);
+      }
+    },
+    (err) => {
+      console.error(`[yeet-tap] loopback tls_rb stream error: ${err?.message || err}`);
+    },
+  );
+  return { control, sub };
+}
+
 async function main() {
-  const { binaries, pid, extraAgents } = resolveTapArgs(yeet.args);
+  const { binaries, pid, extraAgents, loopbackPorts } = resolveTapArgs(yeet.args);
   const agents = new Set([...DEFAULT_AGENTS, ...extraAgents]);
   const parser = new LlmTapParser({ agents });
   const bridge = createTapBridge(parser, (line) => console.log(line));
@@ -85,6 +109,7 @@ async function main() {
 
   let attachedCount = 0;
   const failures = [];
+
   for (const binary of binaries) {
     for (const spec of [CLASSIC_TAP, EX_TAP]) {
       try {
@@ -97,8 +122,18 @@ async function main() {
     }
   }
 
+  if (loopbackPorts.length > 0) {
+    try {
+      await attachLoopbackTap(loopbackPorts, bridge.onTlsRecord);
+      attachedCount++;
+      console.error(`[yeet-tap] attached loopback plaintext tap on port(s) ${loopbackPorts.join(",")}`);
+    } catch (err) {
+      failures.push(`loopback(${loopbackPorts.join(",")}): ${err?.message || err}`);
+    }
+  }
+
   if (attachedCount === 0) {
-    console.error(`[yeet-tap] failed to attach any TLS uprobes:\n  ${failures.join("\n  ")}`);
+    console.error(`[yeet-tap] failed to attach any TLS or loopback probes:\n  ${failures.join("\n  ")}`);
     yeet.exit();
     return;
   }

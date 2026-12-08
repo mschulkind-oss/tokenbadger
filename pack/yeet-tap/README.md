@@ -1,36 +1,48 @@
 # `pack/yeet-tap/` — Optional Local `yeet` eBPF Wire-Usage Tap
 
-An opt-in, 100% local, signed-out `yeetd` eBPF observer that captures LLM API token/timing metadata off the request path and prints strictly content-free schema v1 JSONL records to stdout (one JSON object per line).
+An opt-in, 100% local, signed-out `yeetd` eBPF observer that captures LLM API token/timing metadata off the request path and prints strictly content-free schema v1 JSONL records to stdout (one JSON object per line) for a user systemd unit to append to `~/.local/state/tokenbadger/wire-usage.jsonl`.
 
-## Guarantees
+> **Status:** Pure-JS parser, BTF bridge, and Go ledger ingestion are unit-tested; live end-to-end host verification on Linux 7.x (`TOKENBADGER-5`/`6`/`7`) is in progress.
 
-- **Zero cloud / signed-out `yeetd`:** No `yeet login`, no hosted routes, no HTTP server or listening ports.
-- **Off the request path:** `bpf/tls_classic.bpf.c` (`SSL_write`/`SSL_read`) and `bpf/tls_ex.bpf.c` (`SSL_write_ex`/`SSL_read_ex`) copy OpenSSL/BoringSSL plaintext buffers asynchronously into a kernel ring buffer, attached independently and best-effort so targets without `_ex` (e.g. BoringSSL) still attach cleanly. `bpf/proc_tree.bpf.c` tracks `sched_process_fork`/`exec`/`exit` in a separate ring buffer.
+## Architecture & Privacy
+
+- **Zero cloud / signed-out `yeetd`:** No `yeet login`, no hosted routes, no HTTP server or listening ports. `yeet run -T` runs the isolate locally and prints one JSONL record per line on stdout; a user systemd unit redirects stdout (`StandardOutput=append:%h/.local/state/tokenbadger/wire-usage.jsonl`, `UMask=0077`) because `yeet` isolates have no filesystem API.
+- **Off the request path:**
+  - `bpf/tls_classic.bpf.c` (`SSL_write`/`SSL_read`) and `bpf/tls_ex.bpf.c` (`SSL_write_ex`/`SSL_read_ex`) copy OpenSSL/BoringSSL plaintext buffers asynchronously into a kernel ring buffer, attached independently and best-effort so targets without `_ex` (e.g. BoringSSL) still attach cleanly.
+  - `bpf/loopback_tap.bpf.c` (`tcp_sendmsg`/`tcp_recvmsg` kprobes) observes plaintext HTTP traffic on loopback (`127.0.0.1` / `::1`) to configured local provider bridge ports (default `8216`, e.g. `yolo-jaild`'s `/provider/github-copilot` bridge), preserving the requesting process's `pid`/`ppid`/`comm`.
+  - `bpf/proc_tree.bpf.c` tracks `sched_process_fork`/`exec`/`exit` in a separate ring buffer.
 - **Content-free allowlist boundary:** `src/llm_parser.js` extracts only usage, model, timing (`ebpf_wire`), request ID, and process-tree metadata (`pid`, `ppid`, `comm`, `agent`), dropping all `Authorization`/`x-api-key`/`Cookie` headers and prompt/completion bodies in memory. TokenBadger's Go `ParseWireEventLine` independently rejects any line containing forbidden keys.
+- **Host security note (`yeetd` socket):** `yeetd`'s default `0666` user socket allows an unprivileged user systemd unit to load and attach these probes without `sudo`, which also means **any local user on the host can attach uprobes to any process's TLS plaintext (root's included)**. That is `yeetd`'s design, not TokenBadger's; only install `yeetd` on single-user workstations where that trust model is acceptable.
 
 ## Prerequisites (Linux only)
 
 - Linux kernel 6.6+ with BTF (`/sys/kernel/btf/vmlinux`)
-- Signed-out `yeetd` + `yeet` CLI
-- `clang` and `bpftool` (to compile `bin/*.bpf.o`)
-- Node.js 24+ (to run `node --test`)
+- Signed-out `yeetd` + `yeet` CLI, `clang`, and `bpftool`
+  - **Arch Linux:** `yay -S yeet-bin bpf && sudo systemctl enable --now yeetd` (`bpftool` is in the `bpf` package; note that AUR `yeet` without `-bin` is an unrelated pacman wrapper).
+- Node.js 24+ is only needed to run the pure-JS unit tests (`node --test`), not to run the tap under `yeetd`.
 
-## Build, Test, and Run
+## Build, Test, and Install (User Systemd Unit)
 
 ```bash
-# Run pure-JS parser & BTF-bridge unit tests (works cross-platform, no root or yeetd required)
+# Run pure-JS parser & BTF-bridge unit tests (cross-platform, no root or yeetd required)
 node --test pack/yeet-tap/tests/*.test.js
 
 # On Linux host with clang + bpftool + yeetd:
 make -C pack/yeet-tap bpf
 
-# Stream allowlisted JSONL to stdout (redirect/append into TokenBadger state dir):
-yeet run -T pack/yeet-tap/src/main.js >> ~/.local/state/tokenbadger/wire-usage.jsonl
+# Ad-hoc foreground test (stdout = JSONL, stderr = attach diagnostics):
+yeet run -T pack/yeet-tap/src/main.js
 
 # Optional flags:
-#   --binary libssl.so.4           (repeatable or comma-separated; defaults to libssl.so.4,libssl.so.3,libssl.so.1.1)
-#   --pid 12345                    (optional: scope uprobes to one PID)
+#   --binary libssl.so.4           (repeatable or CSV; defaults to libssl.so.4,libssl.so.3,libssl.so.1.1)
+#   --pid 12345                    (optional: scope SSL uprobes to one PID)
+#   --loopback-port 8216           (repeatable or CSV; default 8216; pass --no-loopback to disable)
 #   --agents claude,pi,codex       (optional: extra process names to tag as coding agents)
+
+# Install and enable the user systemd unit (writes ~/.local/state/tokenbadger/wire-usage.jsonl, mode 0600):
+make -C pack/yeet-tap install-user
+systemctl --user daemon-reload
+systemctl --user enable --now tokenbadger-yeet-tap.service
 ```
 
 Once JSONL lines land in `~/.local/state/tokenbadger/wire-usage.jsonl`, `tokenbadger-activity.service` automatically ingests them every 30 seconds, or you can run:
@@ -41,9 +53,12 @@ tokenbadger ledger wire status --days 7
 tokenbadger doctor
 ```
 
-## Known v1 Blind Spots
+## Measured Coverage & Known Blind Spots
 
-- **Container TLS (`yolo-jail` Podman/Docker):** Uprobes attach to host libraries; TLS inside containers is not observed in v1.
-- **Go `crypto/tls`:** Go binaries using `crypto/tls` are not probed in v1.
+- **Host OpenSSL (`libssl.so.4` / `libssl.so.3` / `libssl.so.1.1`):** Covered via `tls_classic.bpf.o` + `tls_ex.bpf.o` uprobes.
+- **Jailed agents sharing host `/nix` libraries (e.g. `yolo-jail`):** `yeet` attaches uprobes by inode, so passing a shared host library path covers jailed processes mapping the same inode.
+- **Local plaintext provider bridges (e.g. `yolo-jaild` on `127.0.0.1:8216`, `github-copilot`):** Covered via `loopback_tap.bpf.o` (`tcp_sendmsg`/`tcp_recvmsg` kprobes filtered to loopback + configured bridge ports).
+- **Claude Code native binary (Bun, statically linked):** **Not covered.** The native binary has no `SSL_read`/`SSL_write` symbols and cannot be uprobed by name; rely on Claude's local JSONL transcripts for Claude Code coverage.
+- **Codex (`rustls`) & Go `crypto/tls`:** Not probed in v1 (future work: `yeet:sym` mangled `rustls` probes and goid-keyed Go TLS probes).
 - **HTTP/3 (QUIC):** UDP/QUIC traffic is not tapped.
-- **Large non-streaming responses (`> 32 KiB` per `SSL_read`):** Capped at `8 × 4096` bytes per call (`truncated: true`). SSE streaming frames are small and unaffected.
+- **Large non-streaming responses (`> 32 KiB` per read):** Capped at `8 × 4096` bytes per call (`truncated: true`). SSE streaming frames are small and unaffected.

@@ -57,13 +57,14 @@ var forbiddenWireKeys = map[string]struct{}{
 }
 
 var knownWireProviders = map[string]struct{}{
-	"anthropic":  {},
-	"openai":     {},
-	"bedrock":    {},
-	"gemini":     {},
-	"openrouter": {},
-	"deepseek":   {},
-	"metamuse":   {},
+	"anthropic":      {},
+	"openai":         {},
+	"bedrock":        {},
+	"gemini":         {},
+	"openrouter":     {},
+	"deepseek":       {},
+	"metamuse":       {},
+	"github-copilot": {},
 }
 
 // WireEvent is one content-free eBPF wire-observed LLM API call.

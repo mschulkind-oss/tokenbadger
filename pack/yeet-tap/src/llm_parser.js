@@ -32,6 +32,7 @@ export const ALLOWED_PROVIDERS = new Set([
   "openrouter",
   "deepseek",
   "metamuse",
+  "github-copilot",
   "unknown",
 ]);
 
@@ -127,6 +128,7 @@ export function detectProvider(host, path, headers = {}) {
   const p = (path || "").toLowerCase();
 
   if (h.includes("anthropic.com") || h === "api.anthropic.com") return "anthropic";
+  if (h.includes("githubcopilot.com") || p.startsWith("/provider/github-copilot")) return "github-copilot";
   if (h.includes("openrouter.ai")) return "openrouter";
   if (h.includes("deepseek.com")) return "deepseek";
   if (h.includes("metamuse.ai") || h.includes("metamuse")) return "metamuse";

@@ -92,50 +92,19 @@ static __always_inline int enter_ssl_rw(struct pt_regs *ctx, u8 dir, u8 is_ex)
 	return 0;
 }
 
-static __always_inline int exit_ssl_rw(struct pt_regs *ctx, u8 dir)
+static __always_inline void emit_tls_chunks(u64 conn_id, u64 base_ptr, u32 total_len, u8 dir)
 {
+	if (total_len == 0 || !base_ptr) {
+		return;
+	}
+
 	u64 pid_tgid = bpf_get_current_pid_tgid();
-	struct ssl_call_args *args = bpf_map_lookup_elem(&active_calls, &pid_tgid);
-	if (!args) {
-		return 0;
-	}
-
-	s32 rc = (s32)PT_REGS_RC(ctx);
-	u32 total_len = 0;
-
-	if (args->is_ex) {
-		if (rc != 1 || !args->len_ptr) {
-			bpf_map_delete_elem(&active_calls, &pid_tgid);
-			return 0;
-		}
-		u64 actual = 0;
-		if (bpf_probe_read_user(&actual, sizeof(actual), (const void *)args->len_ptr) != 0) {
-			bpf_map_delete_elem(&active_calls, &pid_tgid);
-			return 0;
-		}
-		if (actual == 0) {
-			bpf_map_delete_elem(&active_calls, &pid_tgid);
-			return 0;
-		}
-		total_len = actual > 0x7fffffffULL ? 0x7fffffffU : (u32)actual;
-	} else {
-		if (rc <= 0) {
-			bpf_map_delete_elem(&active_calls, &pid_tgid);
-			return 0;
-		}
-		total_len = (u32)rc;
-	}
-
 	u32 pid = (u32)(pid_tgid >> 32);
 	u32 tid = (u32)pid_tgid;
 	u32 ppid = current_ppid();
 	u64 ts_ns = bpf_ktime_get_ns();
 	u8 truncated = total_len > MAX_CALL_BYTES ? 1 : 0;
 	u32 capped_total = truncated ? MAX_CALL_BYTES : total_len;
-	u64 base_ptr = args->buf_ptr;
-	u64 conn_id = args->ssl_ptr;
-
-	bpf_map_delete_elem(&active_calls, &pid_tgid);
 
 	u32 offset = 0;
 	for (u8 i = 0; i < MAX_CHUNKS; i++) {
@@ -170,7 +139,47 @@ static __always_inline int exit_ssl_rw(struct pt_regs *ctx, u8 dir)
 		bpf_ringbuf_submit(ev, 0);
 		offset += chunk_len;
 	}
+}
 
+static __always_inline int exit_ssl_rw(struct pt_regs *ctx, u8 dir)
+{
+	u64 pid_tgid = bpf_get_current_pid_tgid();
+	struct ssl_call_args *args = bpf_map_lookup_elem(&active_calls, &pid_tgid);
+	if (!args) {
+		return 0;
+	}
+
+	s32 rc = (s32)PT_REGS_RC(ctx);
+	u32 total_len = 0;
+
+	if (args->is_ex) {
+		if (rc != 1 || !args->len_ptr) {
+			bpf_map_delete_elem(&active_calls, &pid_tgid);
+			return 0;
+		}
+		u64 actual = 0;
+		if (bpf_probe_read_user(&actual, sizeof(actual), (const void *)args->len_ptr) != 0) {
+			bpf_map_delete_elem(&active_calls, &pid_tgid);
+			return 0;
+		}
+		if (actual == 0) {
+			bpf_map_delete_elem(&active_calls, &pid_tgid);
+			return 0;
+		}
+		total_len = actual > 0x7fffffffULL ? 0x7fffffffU : (u32)actual;
+	} else {
+		if (rc <= 0) {
+			bpf_map_delete_elem(&active_calls, &pid_tgid);
+			return 0;
+		}
+		total_len = (u32)rc;
+	}
+
+	u64 base_ptr = args->buf_ptr;
+	u64 conn_id = args->ssl_ptr;
+	bpf_map_delete_elem(&active_calls, &pid_tgid);
+
+	emit_tls_chunks(conn_id, base_ptr, total_len, dir);
 	return 0;
 }
 
