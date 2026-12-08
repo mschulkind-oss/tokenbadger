@@ -4,29 +4,7 @@
 
 import { BpfObject, RingBuf, HashMap } from "yeet:bpf";
 import { LlmTapParser, DEFAULT_AGENTS } from "./llm_parser.js";
-import { createTapBridge, resolveTapArgs } from "./bridge.js";
-
-const CLASSIC_TAP = {
-  name: "classic",
-  file: "tls_classic.bpf.o",
-  probes: [
-    ["uprobe_ssl_write", "SSL_write"],
-    ["uretprobe_ssl_write", "SSL_write"],
-    ["uprobe_ssl_read", "SSL_read"],
-    ["uretprobe_ssl_read", "SSL_read"],
-  ],
-};
-
-const EX_TAP = {
-  name: "ex",
-  file: "tls_ex.bpf.o",
-  probes: [
-    ["uprobe_ssl_write_ex", "SSL_write_ex"],
-    ["uretprobe_ssl_write_ex", "SSL_write_ex"],
-    ["uprobe_ssl_read_ex", "SSL_read_ex"],
-    ["uretprobe_ssl_read_ex", "SSL_read_ex"],
-  ],
-};
+import { attachTaps, createTapBridge, resolveTapArgs } from "./bridge.js";
 
 async function attachProcTree(onProcRecord) {
   const obj = new BpfObject({ exe: "../bin/proc_tree.bpf.o", base: import.meta.dirname })
@@ -101,39 +79,18 @@ async function main() {
   const parser = new LlmTapParser({ agents });
   const bridge = createTapBridge(parser, (line) => console.log(line));
 
-  if (procTree) {
-    try {
-      await attachProcTree(bridge.onProcRecord);
-      console.error("[yeet-tap] attached proc_tree tracepoints (--proc-tree)");
-    } catch (err) {
-      console.error(`[yeet-tap] proc_tree attach skipped: ${err?.message || err}`);
-    }
-  }
-
-  let attachedCount = 0;
-  const failures = [];
-
-  for (const binary of binaries) {
-    for (const spec of [CLASSIC_TAP, EX_TAP]) {
-      try {
-        await attachTlsTap(spec, binary, pid, bridge.onTlsRecord);
-        attachedCount++;
-        console.error(`[yeet-tap] attached ${spec.name} uprobes to ${binary}${pid ? ` (pid ${pid})` : ""}`);
-      } catch (err) {
-        failures.push(`${binary}/${spec.name}: ${err?.message || err}`);
-      }
-    }
-  }
-
-  if (loopbackPorts.length > 0) {
-    try {
-      await attachLoopbackTap(loopbackPorts, bridge.onTlsRecord);
-      attachedCount++;
-      console.error(`[yeet-tap] attached loopback plaintext tap on port(s) ${loopbackPorts.join(",")}`);
-    } catch (err) {
-      failures.push(`loopback(${loopbackPorts.join(",")}): ${err?.message || err}`);
-    }
-  }
+  const { attachedCount, failures } = await attachTaps({
+    binaries,
+    pid,
+    loopbackPorts,
+    procTree,
+    attachProcTree,
+    attachTlsTap,
+    attachLoopbackTap,
+    onProcRecord: bridge.onProcRecord,
+    onTlsRecord: bridge.onTlsRecord,
+    log: console.error,
+  });
 
   if (attachedCount === 0) {
     console.error(`[yeet-tap] failed to attach any TLS or loopback probes:\n  ${failures.join("\n  ")}`);

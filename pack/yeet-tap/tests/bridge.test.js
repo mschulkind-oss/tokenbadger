@@ -6,9 +6,14 @@ import { fileURLToPath } from "node:url";
 
 import { LlmTapParser } from "../src/llm_parser.js";
 import {
+  CLASSIC_TAP,
+  EX_TAP,
   EVENT_PROC_EXEC,
   EVENT_PROC_EXIT,
   EVENT_PROC_FORK,
+  RUSTLS_TAP,
+  TLS_TAPS,
+  attachTaps,
   cleanCString,
   createTapBridge,
   resolveTapArgs,
@@ -33,6 +38,85 @@ test("main.js uses only real yeet runtime APIs (no yeet:fs, yeet:os, Buffer, or 
 
   const bridgeSrc = fs.readFileSync(BRIDGE_JS_PATH, "utf8");
   assert.doesNotMatch(bridgeSrc, /from\s+["']yeet:/);
+  assert.match(src, /\battachTaps\b/);
+});
+
+test("TLS_TAPS includes split rustls BPF object and attachTaps handles best-effort fallback", async () => {
+  assert.deepEqual(
+    TLS_TAPS.map((t) => [t.name, t.file]),
+    [
+      ["classic", "tls_classic.bpf.o"],
+      ["ex", "tls_ex.bpf.o"],
+      ["rustls", "tls_rustls.bpf.o"],
+    ],
+  );
+  assert.equal(CLASSIC_TAP.file, "tls_classic.bpf.o");
+  assert.equal(EX_TAP.file, "tls_ex.bpf.o");
+  assert.equal(RUSTLS_TAP.file, "tls_rustls.bpf.o");
+  assert.deepEqual(
+    RUSTLS_TAP.probes.map(([prog]) => prog),
+    ["uprobe_rustls_write", "uretprobe_rustls_write", "uprobe_rustls_read", "uretprobe_rustls_read"],
+  );
+
+  // Case 1: OpenSSL target — classic + ex + loopback attach, rustls fails best-effort without breaking them.
+  const logs1 = [];
+  const res1 = await attachTaps({
+    binaries: ["libssl.so.3"],
+    loopbackPorts: [8216],
+    attachTlsTap: async (spec, binary) => {
+      if (spec.name === "rustls") {
+        throw new Error(`symbol not found in ${binary}`);
+      }
+    },
+    attachLoopbackTap: async () => {},
+    onProcRecord: () => {},
+    onTlsRecord: () => {},
+    log: (msg) => logs1.push(msg),
+  });
+  assert.equal(res1.attachedCount, 3);
+  assert.deepEqual(res1.attached, ["libssl.so.3/classic", "libssl.so.3/ex", "loopback(8216)"]);
+  assert.equal(res1.failures.length, 1);
+  assert.match(res1.failures[0], /^libssl\.so\.3\/rustls: symbol not found/);
+
+  // Case 2: Rustls target (e.g. codex) — classic + ex fail, rustls attaches cleanly.
+  const res2 = await attachTaps({
+    binaries: ["/usr/local/bin/codex"],
+    pid: 1234,
+    loopbackPorts: [],
+    attachTlsTap: async (spec, binary, pid) => {
+      assert.equal(pid, 1234);
+      if (spec.name !== "rustls") {
+        throw new Error(`OpenSSL symbol missing in ${binary}`);
+      }
+    },
+    attachLoopbackTap: async () => {
+      throw new Error("should not be called when loopbackPorts is empty");
+    },
+    onProcRecord: () => {},
+    onTlsRecord: () => {},
+    log: () => {},
+  });
+  assert.equal(res2.attachedCount, 1);
+  assert.deepEqual(res2.attached, ["/usr/local/bin/codex/rustls"]);
+  assert.equal(res2.failures.length, 2);
+
+  // Case 3: All probes fail — attachedCount is 0 and all failures are reported.
+  const res3 = await attachTaps({
+    binaries: ["missing.so"],
+    loopbackPorts: [8216],
+    attachTlsTap: async () => {
+      throw new Error("no such file");
+    },
+    attachLoopbackTap: async () => {
+      throw new Error("kernel error");
+    },
+    onProcRecord: () => {},
+    onTlsRecord: () => {},
+    log: () => {},
+  });
+  assert.equal(res3.attachedCount, 0);
+  assert.equal(res3.attached.length, 0);
+  assert.equal(res3.failures.length, 4);
 });
 
 test("resolveTapArgs parses defaults, repeatable/csv --binary, --pid, and --agents", () => {

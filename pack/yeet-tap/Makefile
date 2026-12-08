@@ -9,7 +9,7 @@ SYSTEMD_USER_DIR ?= $(HOME)/.config/systemd/user
 UNIT_NAME := tokenbadger-yeet-tap.service
 
 VMLINUX_H := bpf/vmlinux.h
-BPF_OBJS := bin/tls_classic.bpf.o bin/tls_ex.bpf.o bin/proc_tree.bpf.o bin/loopback_tap.bpf.o
+BPF_OBJS := bin/tls_classic.bpf.o bin/tls_ex.bpf.o bin/tls_rustls.bpf.o bin/proc_tree.bpf.o bin/loopback_tap.bpf.o
 
 .PHONY: all bpf test check-load install-user uninstall-user clean
 

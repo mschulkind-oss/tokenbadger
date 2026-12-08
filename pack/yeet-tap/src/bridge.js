@@ -9,6 +9,94 @@ export const DEFAULT_SSL_BINARIES = Object.freeze(["libssl.so.4", "libssl.so.3",
 export const DEFAULT_LOOPBACK_PORTS = Object.freeze([8216]);
 export const DEFAULT_REORDER_HOLD_MS = 80;
 
+export const CLASSIC_TAP = Object.freeze({
+  name: "classic",
+  file: "tls_classic.bpf.o",
+  probes: Object.freeze([
+    ["uprobe_ssl_write", "SSL_write"],
+    ["uretprobe_ssl_write", "SSL_write"],
+    ["uprobe_ssl_read", "SSL_read"],
+    ["uretprobe_ssl_read", "SSL_read"],
+  ]),
+});
+
+export const EX_TAP = Object.freeze({
+  name: "ex",
+  file: "tls_ex.bpf.o",
+  probes: Object.freeze([
+    ["uprobe_ssl_write_ex", "SSL_write_ex"],
+    ["uretprobe_ssl_write_ex", "SSL_write_ex"],
+    ["uprobe_ssl_read_ex", "SSL_read_ex"],
+    ["uretprobe_ssl_read_ex", "SSL_read_ex"],
+  ]),
+});
+
+export const RUSTLS_TAP = Object.freeze({
+  name: "rustls",
+  file: "tls_rustls.bpf.o",
+  probes: Object.freeze([
+    ["uprobe_rustls_write", "<rustls::conn::Writer as std::io::Write>::write"],
+    ["uretprobe_rustls_write", "<rustls::conn::Writer as std::io::Write>::write"],
+    ["uprobe_rustls_read", "<rustls::conn::Reader as std::io::Read>::read"],
+    ["uretprobe_rustls_read", "<rustls::conn::Reader as std::io::Read>::read"],
+  ]),
+});
+
+export const TLS_TAPS = Object.freeze([CLASSIC_TAP, EX_TAP, RUSTLS_TAP]);
+
+export async function attachTaps({
+  binaries = [],
+  pid,
+  loopbackPorts = [],
+  procTree = false,
+  attachProcTree,
+  attachTlsTap,
+  attachLoopbackTap,
+  onProcRecord,
+  onTlsRecord,
+  log = () => {},
+  taps = TLS_TAPS,
+}) {
+  if (procTree && attachProcTree) {
+    try {
+      await attachProcTree(onProcRecord);
+      log("[yeet-tap] attached proc_tree tracepoints (--proc-tree)");
+    } catch (err) {
+      log(`[yeet-tap] proc_tree attach skipped: ${err?.message || err}`);
+    }
+  }
+
+  let attachedCount = 0;
+  const attached = [];
+  const failures = [];
+
+  for (const binary of binaries) {
+    for (const spec of taps) {
+      try {
+        await attachTlsTap(spec, binary, pid, onTlsRecord);
+        attachedCount++;
+        attached.push(`${binary}/${spec.name}`);
+        log(`[yeet-tap] attached ${spec.name} uprobes to ${binary}${pid ? ` (pid ${pid})` : ""}`);
+      } catch (err) {
+        failures.push(`${binary}/${spec.name}: ${err?.message || err}`);
+      }
+    }
+  }
+
+  if (loopbackPorts.length > 0 && attachLoopbackTap) {
+    try {
+      await attachLoopbackTap(loopbackPorts, onTlsRecord);
+      attachedCount++;
+      attached.push(`loopback(${loopbackPorts.join(",")})`);
+      log(`[yeet-tap] attached loopback plaintext tap on port(s) ${loopbackPorts.join(",")}`);
+    } catch (err) {
+      failures.push(`loopback(${loopbackPorts.join(",")}): ${err?.message || err}`);
+    }
+  }
+
+  return { attachedCount, attached, failures };
+}
+
 export function cleanCString(value) {
   if (typeof value === "string") {
     const nul = value.indexOf("\0");
