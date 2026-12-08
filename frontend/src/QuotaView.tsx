@@ -17,7 +17,6 @@ import type {
   QuotaObservation,
   QuotaWindow,
 } from "./quotaTypes";
-import "./quota.css";
 
 export interface QuotaViewProps {
   active: boolean;

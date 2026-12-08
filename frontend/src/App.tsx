@@ -36,10 +36,10 @@ import { CoordinationView } from "./CoordinationView";
 import { ModelsView } from "./ModelsView";
 import { ProjectsView } from "./ProjectsView";
 import { QuotaView } from "./QuotaView";
+import { SessionDetailView } from "./SessionDetailView";
 import { TodayView } from "./TodayView";
 import {
   FreshnessStrip,
-  ProvenanceLine,
   SurfaceState,
 } from "./design-system";
 import { takeScroll, wireScrollRestore } from "./scrollRestore";
@@ -1298,22 +1298,11 @@ export function App() {
           {route.page === "cache" && <CacheView scope={scope} />}
 
           {route.page === "sessions" && (
-            <section aria-label={route.page}>
-              <h1 style={{ textTransform: "capitalize" }}>
-                {route.page}
-                {route.key ? ` · ${route.key}` : ""}
-              </h1>
-              <ProvenanceLine
-                windowLabel={scope.range}
-                tagScope={scope.tag}
-                grain={route.page}
-                partial={capabilitiesEnv?.partial}
-              />
-              <SurfaceState
-                kind="empty"
-                message={`No ${route.page} data loaded yet.`}
-              />
-            </section>
+            <SessionDetailView
+              sessionKey={route.key || undefined}
+              scope={scope}
+              onBack={() => window.history.back()}
+            />
           )}
         </main>
       </div>

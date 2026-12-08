@@ -1,0 +1,140 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { SessionDetailView } from "./SessionDetailView";
+import { emptyScope } from "./urlState";
+
+function mockEnvelope(data: unknown) {
+  return {
+    data,
+    coverage: [],
+    warnings: [],
+    stale: [],
+    matched: 1,
+    limited: false,
+    sdk_limited: false,
+    partial: false,
+    as_of: "2026-12-08T12:00:00Z",
+    profile: "default",
+    scope: {
+      range: "24h",
+      project: [],
+      model: [],
+      provider: [],
+      harness: [],
+      tag: [],
+    },
+    grain: "sdk",
+    n: 1,
+    n_unit: "rows",
+    rate_card_version: "2026-12-01",
+    subscription_model_version: "sub-v1",
+    tag_scope: [],
+  };
+}
+
+describe("SessionDetailView", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("renders vitals-only session detail and invokes onBack to preserve prior scope and scroll", async () => {
+    const detailPayload = {
+      header: {
+        session_key: "0123456789abcdef01234567",
+        project: "alpha",
+        models: ["claude-sonnet-4-5"],
+        started: "2026-12-08T10:00:00Z",
+        ended: "2026-12-08T10:15:00Z",
+        tokens: {
+          input: 10000,
+          output: 2000,
+          cache_read: 4000,
+          cache_write: 500,
+          reasoning: 0,
+          total: 12000,
+        },
+        cache: { pct: 40.0 },
+        cost: { blended_usd: 0.42, actual_usd: 0.42, shadow_usd: 0 },
+        grain: "sdk",
+        rows: 2,
+      },
+      requests: [
+        {
+          time: "2026-12-08T10:05:00Z",
+          model: "claude-sonnet-4-5",
+          provider: "anthropic",
+          tokens: 6000,
+          cache_read: 2000,
+          completed_ms: 1200,
+          decode_rate_tok_s: 48.5,
+          grain: "sdk",
+        },
+        {
+          time: "2026-12-08T10:10:00Z",
+          model: "claude-sonnet-4-5",
+          provider: "anthropic",
+          tokens: 6000,
+          cache_read: 2000,
+          completed_ms: null,
+          grain: "sdk",
+          timing_na_reason: "grain",
+        },
+      ],
+      lanes: [],
+      unattributed_lanes: [
+        {
+          agent_key: "agent-unlinked",
+          agent_index: 2,
+          run_key: "run-1",
+          model: "claude-sonnet-4-5",
+          tokens: {
+            input: 1000,
+            output: 200,
+            cache_read: 0,
+            cache_write: 0,
+            reasoning: 0,
+            total: 1200,
+          },
+          cost: { blended_usd: null, actual_usd: null, shadow_usd: null },
+          outcome: "ok",
+          attributed: false,
+          label: "unattributed",
+        },
+      ],
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify(mockEnvelope(detailPayload)), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    );
+
+    const onBack = vi.fn();
+    render(
+      <SessionDetailView
+        sessionKey="0123456789abcdef01234567"
+        scope={emptyScope()}
+        onBack={onBack}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("alpha")).toBeInTheDocument();
+    });
+
+    expect(screen.getByText("$0.42")).toBeInTheDocument();
+    expect(screen.getByText("40.0%")).toBeInTheDocument();
+    expect(screen.getByText(/\[sdk\] 48\.5 tok\/s/)).toBeInTheDocument();
+    expect(screen.getByText(/timing n\/a \(grain\)/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/agent-unlinked \(unattributed\)/),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Back/ }));
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
+});
