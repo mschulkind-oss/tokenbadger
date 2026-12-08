@@ -632,16 +632,21 @@ WHERE event_id = ? AND matched_fact_id IS NULL`, factID, c.eventID); err != nil 
 			res.MatchedRequestID++
 		}
 
-		// Pass 2: deterministic heuristic match (model, ±5s, input, output).
+		// Pass 2: deterministic heuristic match (model, duration-aware time window, input/cache_read, output).
+		// OpenAI/Copilot/Gemini report prompt_tokens = uncached + cached, whereas local transcripts
+		// (e.g. Pi) store input = uncached and cache_read separately. Allow either exact input match
+		// (Anthropic) or (input + cache_read == wire.input_tokens AND cache_read == wire.cache_read_tokens).
 		type heurCandidate struct {
-			eventID string
-			atMS    int64
-			model   string
-			input   int64
-			output  int64
+			eventID    string
+			atMS       int64
+			durationMS int64
+			model      string
+			input      int64
+			cacheRead  int64
+			output     int64
 		}
 		var heurList []heurCandidate
-		rows2, err := tx.QueryContext(ctx, `SELECT event_id, at_ms, model, input_tokens, output_tokens
+		rows2, err := tx.QueryContext(ctx, `SELECT event_id, at_ms, COALESCE(duration_ms, 0), model, input_tokens, cache_read_tokens, output_tokens
 FROM wire_events
 WHERE matched_fact_id IS NULL
 ORDER BY at_ms ASC, event_id ASC`)
@@ -650,7 +655,7 @@ ORDER BY at_ms ASC, event_id ASC`)
 		}
 		for rows2.Next() {
 			var c heurCandidate
-			if err := rows2.Scan(&c.eventID, &c.atMS, &c.model, &c.input, &c.output); err != nil {
+			if err := rows2.Scan(&c.eventID, &c.atMS, &c.durationMS, &c.model, &c.input, &c.cacheRead, &c.output); err != nil {
 				rows2.Close()
 				return false, err
 			}
@@ -662,17 +667,29 @@ ORDER BY at_ms ASC, event_id ASC`)
 		}
 
 		for _, c := range heurList {
+			dur := c.durationMS
+			if dur < 0 {
+				dur = 0
+			}
+			if dur > 120_000 {
+				dur = 120_000
+			}
+			windowMS := int64(10_000) + dur
+
 			var factID int64
 			err := tx.QueryRowContext(ctx, `SELECT f.id
 FROM facts f
 WHERE f.at_ms IS NOT NULL
-  AND ABS(f.at_ms - ?) <= 5000
+  AND ABS(f.at_ms - ?) <= ?
   AND (lower(f.model) = lower(?) OR lower(f.wire_model) = lower(?))
-  AND COALESCE(f.input, 0) = ?
+  AND (
+    COALESCE(f.input, 0) = ?
+    OR (COALESCE(f.input, 0) + COALESCE(f.cache_read, 0) = ? AND COALESCE(f.cache_read, 0) = ?)
+  )
   AND COALESCE(f.output, 0) = ?
   AND NOT EXISTS (SELECT 1 FROM wire_events w WHERE w.matched_fact_id = f.id)
 ORDER BY ABS(f.at_ms - ?) ASC, f.id ASC
-LIMIT 1`, c.atMS, c.model, c.model, c.input, c.output, c.atMS).Scan(&factID)
+LIMIT 1`, c.atMS, windowMS, c.model, c.model, c.input, c.input, c.cacheRead, c.output, c.atMS).Scan(&factID)
 			if errors.Is(err, sql.ErrNoRows) {
 				continue
 			}

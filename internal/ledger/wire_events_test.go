@@ -387,3 +387,48 @@ func TestReconcileWireEventsAndCoverageSummary(t *testing.T) {
 		t.Errorf("expected 0 total and 0.0%% coverage, got %+v", empty)
 	}
 }
+
+func TestReconcileWireEventsCachedInputAndStreamingDuration(t *testing.T) {
+	ctx := context.Background()
+	dir := stateDir(t)
+	cat := testCatalog(t, "r1", "1")
+	s := openAt(t, dir, cat)
+	defer s.Close()
+
+	// Simulate a Pi GitHub Copilot transcript fact: input is uncached (5000), cache_read is 90000,
+	// and timestamp is recorded at response completion (25.2s after request start).
+	c := fileCursor(t, s, event.Pi, "/pi/copilot.jsonl", "ws", "s1", "", false)
+	tStart := time.Date(2026, 12, 8, 2, 0, 0, 0, time.UTC)
+	tEnd := tStart.Add(25200 * time.Millisecond)
+	apply(t, s, c, rl(rsp{
+		run:      event.RunKey{Harness: event.Pi, Session: "s1"},
+		id:       "pi:copilot-1",
+		model:    "gemini-4-neon",
+		at:       tEnd,
+		in:       ip(5000),
+		cr:       ip(90000),
+		out:      ip(320),
+		terminal: true,
+	}.ev()))
+
+	// Wire event from Copilot reports prompt_tokens = 95000 (uncached + cached),
+	// cache_read_tokens = 90000, at_ms = request start, duration_ms = 25000.
+	wirePath := filepath.Join(dir, "wire-usage.jsonl")
+	line := fmt.Sprintf(
+		`{"at_ms":%d,"provider":"github-copilot","model":"gemini-4-neon","request_id":"00000-uuid-1","input_tokens":95000,"output_tokens":320,"cache_read_tokens":90000,"duration_ms":25000,"agent":"pi"}`+"\n",
+		tStart.UnixMilli(),
+	)
+	if err := os.WriteFile(wirePath, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestWireJSONL(ctx, wirePath); err != nil {
+		t.Fatalf("IngestWireJSONL: %v", err)
+	}
+	rec, err := s.ReconcileWireEvents(ctx)
+	if err != nil {
+		t.Fatalf("ReconcileWireEvents: %v", err)
+	}
+	if rec.MatchedHeuristic != 1 || rec.UnloggedTotal != 0 {
+		t.Fatalf("expected cached-input + streaming-duration heuristic match, got %+v", rec)
+	}
+}
