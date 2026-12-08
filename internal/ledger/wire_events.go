@@ -11,8 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -815,4 +817,308 @@ ORDER BY unlogged DESC, total DESC, %s ASC`, col, where, col, col), args...)
 	}
 
 	return out, nil
+}
+
+// UnloggedWireRow summarizes unmatched wire_events (matched_fact_id IS NULL) for one
+// (provider, model, agent) tuple.
+type UnloggedWireRow struct {
+	Provider        string  `json:"provider"`
+	Model           string  `json:"model"`
+	Agent           string  `json:"agent"`
+	Requests        int64   `json:"requests"`
+	InputTokens     int64   `json:"input_tokens"`
+	OutputTokens    int64   `json:"output_tokens"`
+	CacheReadTokens int64   `json:"cache_read_tokens"`
+	CostPico        int64   `json:"cost_pico"`
+	CostUSD         float64 `json:"cost_usd"`
+	Unpriced        int64   `json:"unpriced"`
+}
+
+// UnloggedWireReport aggregates unmatched wire_events in [sinceMS, untilMS).
+type UnloggedWireReport struct {
+	SinceMS      int64             `json:"since_ms"`
+	UntilMS      int64             `json:"until_ms"`
+	Requests     int64             `json:"requests"`
+	TotalCostUSD float64           `json:"total_cost_usd"`
+	CostPico     int64             `json:"cost_pico"`
+	Unpriced     int64             `json:"unpriced"`
+	Rows         []UnloggedWireRow `json:"rows"`
+}
+
+// UnloggedWireSummary returns unmatched (unlogged) wire events in [sinceMS, untilMS).
+func (s *Store) UnloggedWireSummary(ctx context.Context, sinceMS, untilMS int64) (UnloggedWireReport, error) {
+	return unloggedWireSummary(ctx, s.db, sinceMS, untilMS)
+}
+
+// UnloggedWireSummary returns unmatched (unlogged) wire events in [sinceMS, untilMS).
+func (r *Reader) UnloggedWireSummary(ctx context.Context, sinceMS, untilMS int64) (UnloggedWireReport, error) {
+	return unloggedWireSummary(ctx, r.db, sinceMS, untilMS)
+}
+
+func unloggedWireSummary(ctx context.Context, db *sql.DB, sinceMS, untilMS int64) (UnloggedWireReport, error) {
+	out := UnloggedWireReport{
+		SinceMS: sinceMS,
+		UntilMS: untilMS,
+		Rows:    []UnloggedWireRow{},
+	}
+	conds := []string{"matched_fact_id IS NULL"}
+	var args []any
+	if sinceMS > 0 {
+		conds = append(conds, "at_ms >= ?")
+		args = append(args, sinceMS)
+	}
+	if untilMS > 0 {
+		conds = append(conds, "at_ms < ?")
+		args = append(args, untilMS)
+	}
+	rows, err := db.QueryContext(ctx, `SELECT
+  provider,
+  model,
+  agent,
+  count(*) AS requests,
+  coalesce(sum(input_tokens), 0),
+  coalesce(sum(output_tokens), 0),
+  coalesce(sum(cache_read_tokens), 0),
+  coalesce(sum(CASE WHEN priced = 1 THEN cost_pico ELSE 0 END), 0),
+  coalesce(sum(CASE WHEN priced = 0 THEN 1 ELSE 0 END), 0)
+FROM wire_events
+WHERE `+strings.Join(conds, " AND ")+`
+GROUP BY provider, model, agent
+ORDER BY coalesce(sum(CASE WHEN priced = 1 THEN cost_pico ELSE 0 END), 0) DESC, requests DESC, provider ASC, model ASC, agent ASC`, args...)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var row UnloggedWireRow
+		if err := rows.Scan(
+			&row.Provider, &row.Model, &row.Agent,
+			&row.Requests, &row.InputTokens, &row.OutputTokens, &row.CacheReadTokens,
+			&row.CostPico, &row.Unpriced,
+		); err != nil {
+			return out, err
+		}
+		row.CostUSD = float64(row.CostPico) / 1e12
+		out.Requests += row.Requests
+		out.CostPico += row.CostPico
+		out.Unpriced += row.Unpriced
+		out.Rows = append(out.Rows, row)
+	}
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	out.TotalCostUSD = float64(out.CostPico) / 1e12
+	return out, nil
+}
+
+// WirePerfRow holds ebpf_wire latency, cache-hit, and HTTP retry/error metrics for one (provider, model).
+type WirePerfRow struct {
+	Provider            string   `json:"provider"`
+	Model               string   `json:"model"`
+	Requests            int64    `json:"requests"`
+	OKCount             int64    `json:"ok_count"`
+	HTTP429Count        int64    `json:"http_429_count"`
+	HTTP5xxCount        int64    `json:"http_5xx_count"`
+	ErrorCount          int64    `json:"error_count"`
+	WastedRetryMS       int64    `json:"wasted_retry_ms"`
+	P50TTFTMS           *float64 `json:"p50_ttft_ms"`
+	P95TTFTMS           *float64 `json:"p95_ttft_ms"`
+	P50DurationMS       *float64 `json:"p50_duration_ms"`
+	P95DurationMS       *float64 `json:"p95_duration_ms"`
+	MeanOutputTokPerSec *float64 `json:"mean_output_tok_per_sec"`
+	CacheHitPct         *float64 `json:"cache_hit_pct"`
+	InputTokens         int64    `json:"input_tokens"`
+	CacheReadTokens     int64    `json:"cache_read_tokens"`
+	OutputTokens        int64    `json:"output_tokens"`
+}
+
+// WirePerfSummary is the top-level ebpf_wire performance and retry report.
+// Timing grain is always "ebpf_wire" and is never pooled with client/SDK grains.
+type WirePerfSummary struct {
+	Grain         string        `json:"grain"`
+	Boundary      string        `json:"boundary"`
+	SinceMS       int64         `json:"since_ms"`
+	UntilMS       int64         `json:"until_ms"`
+	TotalRequests int64         `json:"total_requests"`
+	OKRequests    int64         `json:"ok_requests"`
+	ErrorRequests int64         `json:"error_requests"`
+	HTTP429Count  int64         `json:"http_429_count"`
+	HTTP5xxCount  int64         `json:"http_5xx_count"`
+	WastedRetryMS int64         `json:"wasted_retry_ms"`
+	Rows          []WirePerfRow `json:"rows"`
+}
+
+// WirePerformanceSummary computes ebpf_wire latency, cache-hit, and HTTP 429/5xx retry stats.
+func (s *Store) WirePerformanceSummary(ctx context.Context, sinceMS, untilMS int64, providerFilter, modelFilter string) (WirePerfSummary, error) {
+	return wirePerformanceSummary(ctx, s.db, sinceMS, untilMS, providerFilter, modelFilter)
+}
+
+// WirePerformanceSummary computes ebpf_wire latency, cache-hit, and HTTP 429/5xx retry stats.
+func (r *Reader) WirePerformanceSummary(ctx context.Context, sinceMS, untilMS int64, providerFilter, modelFilter string) (WirePerfSummary, error) {
+	return wirePerformanceSummary(ctx, r.db, sinceMS, untilMS, providerFilter, modelFilter)
+}
+
+func wirePerformanceSummary(ctx context.Context, db *sql.DB, sinceMS, untilMS int64, providerFilter, modelFilter string) (WirePerfSummary, error) {
+	out := WirePerfSummary{
+		Grain:    "ebpf_wire",
+		Boundary: "eBPF socket/TLS write-to-read boundary (never pooled with SDK/transcript grains)",
+		SinceMS:  sinceMS,
+		UntilMS:  untilMS,
+		Rows:     []WirePerfRow{},
+	}
+	var conds []string
+	var args []any
+	if sinceMS > 0 {
+		conds = append(conds, "at_ms >= ?")
+		args = append(args, sinceMS)
+	}
+	if untilMS > 0 {
+		conds = append(conds, "at_ms < ?")
+		args = append(args, untilMS)
+	}
+	if p := strings.TrimSpace(providerFilter); p != "" {
+		conds = append(conds, "provider = ?")
+		args = append(args, p)
+	}
+	if m := strings.TrimSpace(modelFilter); m != "" {
+		conds = append(conds, "model = ?")
+		args = append(args, m)
+	}
+	where := ""
+	if len(conds) > 0 {
+		where = " WHERE " + strings.Join(conds, " AND ")
+	}
+
+	rows, err := db.QueryContext(ctx, `SELECT
+  provider, model, http_status, ttft_ms, duration_ms,
+  input_tokens, output_tokens, cache_read_tokens
+FROM wire_events`+where, args...)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+
+	type groupKey struct{ provider, model string }
+	type accum struct {
+		row       WirePerfRow
+		ttfts     []float64
+		durs      []float64
+		streamTok int64
+		streamMS  int64
+	}
+	groups := map[groupKey]*accum{}
+
+	for rows.Next() {
+		var (
+			prov, model       string
+			status            int
+			ttftMS, durMS     int64
+			inTok, outTok, cr int64
+		)
+		if err := rows.Scan(&prov, &model, &status, &ttftMS, &durMS, &inTok, &outTok, &cr); err != nil {
+			return out, err
+		}
+		k := groupKey{prov, model}
+		a := groups[k]
+		if a == nil {
+			a = &accum{row: WirePerfRow{Provider: prov, Model: model}}
+			groups[k] = a
+		}
+		a.row.Requests++
+		out.TotalRequests++
+		a.row.InputTokens += inTok
+		a.row.OutputTokens += outTok
+		a.row.CacheReadTokens += cr
+
+		isErr := status >= 400
+		if isErr {
+			a.row.ErrorCount++
+			out.ErrorRequests++
+			if status == 429 {
+				a.row.HTTP429Count++
+				out.HTTP429Count++
+			} else if status >= 500 && status < 600 {
+				a.row.HTTP5xxCount++
+				out.HTTP5xxCount++
+			}
+			if durMS > 0 {
+				a.row.WastedRetryMS += durMS
+				out.WastedRetryMS += durMS
+			}
+			continue
+		}
+
+		a.row.OKCount++
+		out.OKRequests++
+		if ttftMS > 0 {
+			a.ttfts = append(a.ttfts, float64(ttftMS))
+		}
+		if durMS > 0 {
+			a.durs = append(a.durs, float64(durMS))
+			streamMS := durMS - ttftMS
+			if streamMS <= 0 {
+				streamMS = durMS
+			}
+			if outTok > 0 {
+				a.streamTok += outTok
+				a.streamMS += streamMS
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+
+	keys := make([]groupKey, 0, len(groups))
+	for k := range groups {
+		keys = append(keys, k)
+	}
+	slices.SortFunc(keys, func(a, b groupKey) int {
+		if groups[a].row.Requests != groups[b].row.Requests {
+			if groups[a].row.Requests > groups[b].row.Requests {
+				return -1
+			}
+			return 1
+		}
+		if a.provider != b.provider {
+			return strings.Compare(a.provider, b.provider)
+		}
+		return strings.Compare(a.model, b.model)
+	})
+
+	for _, k := range keys {
+		a := groups[k]
+		a.row.P50TTFTMS = wirePercentile(a.ttfts, 0.50)
+		a.row.P95TTFTMS = wirePercentile(a.ttfts, 0.95)
+		a.row.P50DurationMS = wirePercentile(a.durs, 0.50)
+		a.row.P95DurationMS = wirePercentile(a.durs, 0.95)
+		if a.streamMS > 0 && a.streamTok > 0 {
+			v := float64(a.streamTok) / (float64(a.streamMS) / 1000.0)
+			a.row.MeanOutputTokPerSec = &v
+		}
+		totalIn := a.row.InputTokens + a.row.CacheReadTokens
+		if totalIn > 0 {
+			v := 100.0 * float64(a.row.CacheReadTokens) / float64(totalIn)
+			a.row.CacheHitPct = &v
+		}
+		out.Rows = append(out.Rows, a.row)
+	}
+	return out, nil
+}
+
+func wirePercentile(vals []float64, p float64) *float64 {
+	if len(vals) == 0 {
+		return nil
+	}
+	cp := slices.Clone(vals)
+	slices.Sort(cp)
+	idx := int(math.Ceil(p*float64(len(cp)))) - 1
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(cp) {
+		idx = len(cp) - 1
+	}
+	v := cp[idx]
+	return &v
 }

@@ -432,3 +432,76 @@ func TestReconcileWireEventsCachedInputAndStreamingDuration(t *testing.T) {
 		t.Fatalf("expected cached-input + streaming-duration heuristic match, got %+v", rec)
 	}
 }
+
+func TestUnloggedWireSummaryAndPerformance(t *testing.T) {
+	ctx := context.Background()
+	dir := stateDir(t)
+	cat := testCatalog(t, "r1", "1")
+	s := openAt(t, dir, cat)
+	defer s.Close()
+
+	baseTime := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	base := baseTime.UnixMilli()
+	// Seed one matching fact so ReconcileWireEvents marks req-ok-1 matched.
+	c := fileCursor(t, s, event.Pi, "/pi/unlogged.jsonl", "ws", "s1", "", false)
+	apply(t, s, c, rl(rsp{
+		run:      event.RunKey{Harness: event.Pi, Session: "s1"},
+		id:       "pi:matched-1",
+		model:    "gemini-4-neon",
+		at:       baseTime.Add(2400 * time.Millisecond),
+		in:       ip(1000),
+		cr:       ip(9000),
+		out:      ip(200),
+		terminal: true,
+	}.ev()))
+
+	lines := strings.Join([]string{
+		fmt.Sprintf(`{"at_ms":%d,"provider":"github-copilot","model":"gemini-4-neon","request_id":"req-ok-1","http_status":200,"input_tokens":10000,"output_tokens":200,"cache_read_tokens":9000,"ttft_ms":400,"duration_ms":2400,"agent":"pi"}`, base),
+		fmt.Sprintf(`{"at_ms":%d,"provider":"github-copilot","model":"gemini-4-neon","request_id":"req-ok-2","http_status":200,"input_tokens":2000,"output_tokens":400,"cache_read_tokens":8000,"ttft_ms":800,"duration_ms":4800,"agent":"pi"}`, base+10000),
+		fmt.Sprintf(`{"at_ms":%d,"provider":"github-copilot","model":"gemini-4-neon","request_id":"req-429","http_status":429,"input_tokens":0,"output_tokens":0,"ttft_ms":0,"duration_ms":350,"agent":"pi"}`, base+20000),
+		fmt.Sprintf(`{"at_ms":%d,"provider":"anthropic","model":"claude-sonnet-4-5","request_id":"req-503","http_status":503,"input_tokens":0,"output_tokens":0,"ttft_ms":0,"duration_ms":1200,"agent":"claude"}`, base+30000),
+	}, "\n") + "\n"
+
+	wirePath := filepath.Join(dir, "wire-usage.jsonl")
+	if err := os.WriteFile(wirePath, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestWireJSONL(ctx, wirePath); err != nil {
+		t.Fatalf("IngestWireJSONL: %v", err)
+	}
+	if _, err := s.ReconcileWireEvents(ctx); err != nil {
+		t.Fatalf("ReconcileWireEvents: %v", err)
+	}
+
+	unlogged, err := s.UnloggedWireSummary(ctx, base, base+60000)
+	if err != nil {
+		t.Fatalf("UnloggedWireSummary: %v", err)
+	}
+	if unlogged.Requests != 3 {
+		t.Fatalf("expected 3 unlogged requests (excluding matched req-ok-1), got %d", unlogged.Requests)
+	}
+
+	perf, err := s.WirePerformanceSummary(ctx, base, base+60000, "", "")
+	if err != nil {
+		t.Fatalf("WirePerformanceSummary: %v", err)
+	}
+	if perf.Grain != "ebpf_wire" {
+		t.Fatalf("expected grain ebpf_wire, got %q", perf.Grain)
+	}
+	if perf.TotalRequests != 4 || perf.OKRequests != 2 || perf.ErrorRequests != 2 || perf.HTTP429Count != 1 || perf.HTTP5xxCount != 1 {
+		t.Fatalf("unexpected totals: %+v", perf)
+	}
+	if perf.WastedRetryMS != 1550 {
+		t.Fatalf("expected WastedRetryMS=1550, got %d", perf.WastedRetryMS)
+	}
+	if len(perf.Rows) != 2 {
+		t.Fatalf("expected 2 model rows, got %d", len(perf.Rows))
+	}
+	cop := perf.Rows[0]
+	if cop.Provider != "github-copilot" || cop.P50TTFTMS == nil || *cop.P50TTFTMS != 400 || cop.P95TTFTMS == nil || *cop.P95TTFTMS != 800 {
+		t.Fatalf("unexpected copilot row: %+v", cop)
+	}
+	if cop.CacheHitPct == nil || *cop.CacheHitPct < 58.0 || *cop.CacheHitPct > 59.0 {
+		t.Fatalf("expected ~58.6%% cache hit (17000/29000), got %v", cop.CacheHitPct)
+	}
+}

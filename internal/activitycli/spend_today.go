@@ -17,6 +17,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	config "github.com/mschulkind-oss/tokenbadger/internal/config"
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/wire"
 	quota "github.com/mschulkind-oss/tokenbadger/internal/quota/activity"
 	"github.com/muesli/termenv"
@@ -72,6 +73,7 @@ Flags:
   --watch                refresh in place with zero flicker until Ctrl-C
   --interval DURATION    refresh interval for --watch (default 30s, minimum 1s)
   --demo                 render deterministic synthetic data without reading the ledger
+  --include-wire         also show unmatched eBPF wire calls (never double-counted with transcripts)
   --timezone ZONE        IANA zone where today starts (default the profile's)
   --color auto|always|never
                          auto colors a terminal unless NO_COLOR is set (default auto)
@@ -89,13 +91,14 @@ func runSpendToday(ctx context.Context, env ledgerEnv, args []string, stdout io.
 		profilePath, timezone, color string
 		top                          int
 		timeout, interval            time.Duration
-		watch, demo                  bool
+		watch, demo, includeWire     bool
 	)
 	f := flag.NewFlagSet("tokenbadger spend today", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	f.IntVar(&top, "top", spendTodayDefaultTop, "")
 	f.BoolVar(&watch, "watch", false, "")
 	f.BoolVar(&demo, "demo", false, "")
+	f.BoolVar(&includeWire, "include-wire", false, "")
 	f.DurationVar(&interval, "interval", spendTodayDefaultInterval, "")
 	f.StringVar(&timezone, "timezone", "", "")
 	f.StringVar(&color, "color", "auto", "")
@@ -147,7 +150,7 @@ func runSpendToday(ctx context.Context, env ledgerEnv, args []string, stdout io.
 		if demo {
 			return renderSpendToday(dst, spendTodayDemoAnswer(env.now(), zone, loc), loc, top, profile)
 		}
-		return readAndRenderSpendToday(ctx, env, p, zone, loc, top, timeout, profile, dst)
+		return readAndRenderSpendToday(ctx, env, p, zone, loc, top, timeout, includeWire, profile, dst)
 	}
 	if !watch {
 		return render(stdout)
@@ -155,7 +158,11 @@ func runSpendToday(ctx context.Context, env ledgerEnv, args []string, stdout io.
 	return watchSpendTodayFunc(ctx, interval, render, stdout)
 }
 
-func readAndRenderSpendToday(ctx context.Context, env ledgerEnv, p config.Profile, zone string, loc *time.Location, top int, timeout time.Duration, profile termenv.Profile, dst io.Writer) error {
+type unloggedWireSummaryReader interface {
+	UnloggedWireSummary(ctx context.Context, sinceMS, untilMS int64) (ledger.UnloggedWireReport, error)
+}
+
+func readAndRenderSpendToday(ctx context.Context, env ledgerEnv, p config.Profile, zone string, loc *time.Location, top int, timeout time.Duration, includeWire bool, profile termenv.Profile, dst io.Writer) error {
 	now := env.now()
 	local := now.In(loc)
 	midnight := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
@@ -201,7 +208,15 @@ func readAndRenderSpendToday(ctx context.Context, env ledgerEnv, p config.Profil
 	if env.quota != nil {
 		readings = env.quota(p, now)
 	}
-	return renderSpendToday(dst, todayAnswer{answers[0], answers[1], readings, settled}, loc, top, profile)
+	var unloggedWire *ledger.UnloggedWireReport
+	if includeWire {
+		if wr, ok := r.(unloggedWireSummaryReader); ok {
+			if rep, err := wr.UnloggedWireSummary(ctx, midnight.UnixMilli(), 0); err == nil {
+				unloggedWire = &rep
+			}
+		}
+	}
+	return renderSpendToday(dst, todayAnswer{answers[0], answers[1], readings, settled, unloggedWire}, loc, top, profile)
 }
 
 func watchSpendTodayFunc(ctx context.Context, interval time.Duration, render func(io.Writer) error, stdout io.Writer) error {
@@ -255,6 +270,7 @@ type todayAnswer struct {
 	projects, models wire.Series
 	readings         quota.Snapshot
 	settled          bool
+	unloggedWire     *ledger.UnloggedWireReport
 }
 
 // todayRow is a spendRow with today's figures worked out: the last hour, the last five hours of the five-hour
@@ -601,6 +617,34 @@ func renderSpendToday(w io.Writer, a todayAnswer, loc *time.Location, top int, p
 		b.WriteString(st.channel["plan"].Render(l) + "\n")
 	}
 	b.WriteString(strings.Join(todayTable(rend, st, todayPlan, a.models, loc, top), "\n") + "\n")
+
+	if a.unloggedWire != nil {
+		b.WriteString(section("Unlogged (wire)", "eBPF wire_events not matched to any local transcript; never double-counted above") + "\n")
+		if a.unloggedWire.Requests == 0 {
+			b.WriteString(st.note.Render("  no unmatched wire calls today") + "\n")
+		} else {
+			b.WriteString(fmt.Sprintf("  %s unlogged calls · est. %s USD",
+				st.total.Render(count(a.unloggedWire.Requests)),
+				st.hot.Render(fmt.Sprintf("$%.4f", a.unloggedWire.TotalCostUSD)),
+			))
+			if a.unloggedWire.Unpriced > 0 {
+				b.WriteString(st.note.Render(fmt.Sprintf(" (+%s unpriced)", count(a.unloggedWire.Unpriced))))
+			}
+			b.WriteString("\n")
+			limit := len(a.unloggedWire.Rows)
+			if top > 0 && limit > top {
+				limit = top
+			}
+			for _, row := range a.unloggedWire.Rows[:limit] {
+				agent := row.Agent
+				if agent == "" {
+					agent = "unknown"
+				}
+				b.WriteString(fmt.Sprintf("  %-16s %-26s %-10s %4d calls  $%.4f\n",
+					row.Provider, row.Model, agent, row.Requests, row.CostUSD))
+			}
+		}
+	}
 
 	if warn := coverageWarning(a.projects.Coverage); warn != "" {
 		b.WriteString(st.hot.Render(warn) + "\n")

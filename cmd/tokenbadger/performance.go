@@ -2,15 +2,19 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/config"
 	"github.com/mschulkind-oss/tokenbadger/internal/derive"
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger"
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger/price"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/provider"
 	"github.com/mschulkind-oss/tokenbadger/internal/tags"
@@ -29,7 +33,7 @@ func selectedPerformanceDirs(explicit homes) []string {
 }
 
 func printPerformanceHelp(w io.Writer) {
-	fmt.Fprintln(w, "usage: tokenbadger performance [--section speed|context|ttft|providers|matrix|all] [--grain sdk|tokstats|legacy_tokrate|core|or-upstream|all] [--model FAMILY] [--provider NAME] [--repo X] [--since RFC3339] [--as-of RFC3339] [--tag SLUG] [--format json|text] [--home PATH]... [--no-default-homes] [--cache-dir DIR] [--durable-dir DIR] [--revalidate]")
+	fmt.Fprintln(w, "usage: tokenbadger performance [--section speed|context|ttft|providers|matrix|wire|all] [--grain sdk|tokstats|legacy_tokrate|core|or-upstream|ebpf_wire|all] [--model FAMILY] [--provider NAME] [--repo X] [--since RFC3339] [--as-of RFC3339] [--tag SLUG] [--format json|text] [--home PATH]... [--no-default-homes] [--cache-dir DIR] [--durable-dir DIR] [--revalidate]")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Speed analyses computed by the shared aggregation core over local")
 	fmt.Fprintln(w, "evidence. Grains are never pooled: each section names its grain and")
@@ -38,9 +42,9 @@ func printPerformanceHelp(w io.Writer) {
 	fmt.Fprintln(w, "matrix cells, separate and labeled). Use --tag for regime windows.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Flags:")
-	fmt.Fprintln(w, "  --section speed|context|ttft|providers|matrix|all")
+	fmt.Fprintln(w, "  --section speed|context|ttft|providers|matrix|wire|all")
 	fmt.Fprintln(w, "                                 analysis section (default all)")
-	fmt.Fprintln(w, "  --grain sdk|tokstats|legacy_tokrate|core|or-upstream|all")
+	fmt.Fprintln(w, "  --grain sdk|tokstats|legacy_tokrate|core|or-upstream|ebpf_wire|all")
 	fmt.Fprintln(w, "                                 timing grain; never pooled (default all)")
 	fmt.Fprintln(w, "  --model FAMILY                 exact model-family filter (explicit aliases)")
 	fmt.Fprintln(w, "  --provider NAME                exact requested-provider filter")
@@ -89,15 +93,15 @@ func runPerformance(args []string, out, diag io.Writer) int {
 		printPerformanceHelp(diag)
 		return 1
 	}
-	validSections := map[string]bool{"speed": true, "context": true, "ttft": true, "providers": true, "matrix": true, "all": true}
+	validSections := map[string]bool{"speed": true, "context": true, "ttft": true, "providers": true, "matrix": true, "wire": true, "all": true}
 	if !validSections[*section] {
-		fmt.Fprintf(diag, "invalid --section %q: want speed|context|ttft|providers|matrix|all\n", *section)
+		fmt.Fprintf(diag, "invalid --section %q: want speed|context|ttft|providers|matrix|wire|all\n", *section)
 		printPerformanceHelp(diag)
 		return 1
 	}
-	validGrains := map[string]bool{"sdk": true, "tokstats": true, "legacy_tokrate": true, "core": true, "or-upstream": true, "all": true}
+	validGrains := map[string]bool{"sdk": true, "tokstats": true, "legacy_tokrate": true, "core": true, "or-upstream": true, "ebpf_wire": true, "all": true}
 	if !validGrains[*grain] {
-		fmt.Fprintf(diag, "invalid --grain %q: want sdk|tokstats|legacy_tokrate|core|or-upstream|all\n", *grain)
+		fmt.Fprintf(diag, "invalid --grain %q: want sdk|tokstats|legacy_tokrate|core|or-upstream|ebpf_wire|all\n", *grain)
 		printPerformanceHelp(diag)
 		return 1
 	}
@@ -138,8 +142,9 @@ func runPerformance(args []string, out, diag io.Writer) int {
 	}
 	// Provider sections render the default era2; local-only sections have no era view.
 	providerEra := provider.Era2
-	needLocal := *section == "all" || *section == "speed" || *section == "context" || *section == "ttft"
-	needProvider := *section == "all" || *section == "providers" || *section == "matrix"
+	needLocal := (*section == "all" || *section == "speed" || *section == "context" || *section == "ttft") && *grain != "ebpf_wire"
+	needProvider := (*section == "all" || *section == "providers" || *section == "matrix") && *grain != "ebpf_wire"
+	needWire := *section == "wire" || *grain == "ebpf_wire" || *section == "all"
 	eraForFilters := string(provider.EraAll)
 	if needProvider {
 		eraForFilters = string(providerEra)
@@ -160,7 +165,13 @@ func runPerformance(args []string, out, diag io.Writer) int {
 		up.Generations = provider.ReadGenerationsLog(durableDir)
 		up.Timing = provider.ReadTimingLog(durableDir)
 	}
-	f := derive.Filter{Since: start, AsOf: asOf, Models: splitCSV(*model), Providers: splitCSV(*providerName), Projects: splitCSV(*repo), Grain: *grain}
+	buildSection := *section
+	buildGrain := *grain
+	if *section == "wire" || *grain == "ebpf_wire" {
+		buildSection = "speed"
+		buildGrain = "all"
+	}
+	f := derive.Filter{Since: start, AsOf: asOf, Models: splitCSV(*model), Providers: splitCSV(*providerName), Projects: splitCSV(*repo), Grain: buildGrain}
 	filters := map[string]string{"section": *section, "grain": *grain, "era": eraForFilters}
 	if !start.IsZero() {
 		filters["since"] = start.UTC().Format(time.RFC3339)
@@ -175,15 +186,44 @@ func runPerformance(args []string, out, diag io.Writer) int {
 	if *repo != "" {
 		filters["repo"] = *repo
 	}
-	r, err := derive.BuildPerformance(res, *section, f, filters, up)
-	if err != nil {
-		fmt.Fprintf(diag, "invalid filter: %v\n", err)
-		printPerformanceHelp(diag)
-		return 1
+	var r derive.PerformanceReport
+	if *section != "wire" && *grain != "ebpf_wire" {
+		r, err = derive.BuildPerformance(res, buildSection, f, filters, up)
+		if err != nil {
+			fmt.Fprintf(diag, "invalid filter: %v\n", err)
+			printPerformanceHelp(diag)
+			return 1
+		}
+	} else {
+		r = derive.PerformanceReport{
+			SchemaVersion: 2,
+			Section:       *section,
+			Filters:       filters,
+		}
 	}
+
+	var wirePerf *ledger.WirePerfSummary
+	if needWire {
+		wp := loadWirePerfSummary(start, asOf, *providerName, *model)
+		if wp != nil && (*section == "wire" || *grain == "ebpf_wire" || wp.TotalRequests > 0) {
+			wirePerf = wp
+		}
+	}
+
 	if *format == "json" {
 		e := json.NewEncoder(out)
 		e.SetIndent("", "  ")
+		if wirePerf != nil {
+			envelope := struct {
+				derive.PerformanceReport
+				Wire *ledger.WirePerfSummary `json:"wire,omitempty"`
+			}{PerformanceReport: r, Wire: wirePerf}
+			if err := e.Encode(envelope); err != nil {
+				fmt.Fprintln(diag, "output failed")
+				return 1
+			}
+			return 0
+		}
 		if err := e.Encode(r); err != nil {
 			fmt.Fprintln(diag, "output failed")
 			return 1
@@ -191,7 +231,63 @@ func runPerformance(args []string, out, diag io.Writer) int {
 		return 0
 	}
 	renderPerformanceText(out, r)
+	if wirePerf != nil {
+		renderWirePerfText(out, *wirePerf)
+	}
 	return 0
+}
+
+func loadWirePerfSummary(since, asOf time.Time, providerFilter, modelFilter string) *ledger.WirePerfSummary {
+	var stateDir string
+	if pPath, err := config.DefaultPath(); err == nil {
+		if prof, err := config.Load(pPath); err == nil && prof.StateDir != "" {
+			stateDir = prof.StateDir
+		}
+	}
+	if stateDir == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			stateDir = filepath.Join(home, ".local", "state", "tokenbadger")
+		}
+	}
+	dbPath := filepath.Join(stateDir, "ledger.sqlite")
+	if _, err := os.Stat(dbPath); err != nil {
+		return nil
+	}
+	cat, err := price.Load(nil)
+	if err != nil {
+		return nil
+	}
+	reader, err := ledger.OpenReadOnly(context.Background(), stateDir, cat)
+	if err != nil {
+		return nil
+	}
+	defer reader.Close()
+	var sinceMS, untilMS int64
+	if !since.IsZero() {
+		sinceMS = since.UnixMilli()
+	}
+	if !asOf.IsZero() {
+		untilMS = asOf.UnixMilli() + 1
+	}
+	sum, err := reader.WirePerformanceSummary(context.Background(), sinceMS, untilMS, providerFilter, modelFilter)
+	if err != nil {
+		return nil
+	}
+	return &sum
+}
+
+func renderWirePerfText(w io.Writer, wp ledger.WirePerfSummary) {
+	fmt.Fprintf(w, "\n## Wire performance & retries (grain %s)\n", wp.Grain)
+	fmt.Fprintf(w, "boundary: %s\n", wp.Boundary)
+	fmt.Fprintf(w, "requests=%d ok=%d errors=%d (429=%d 5xx=%d) wasted_retry_ms=%d\n",
+		wp.TotalRequests, wp.OKRequests, wp.ErrorRequests, wp.HTTP429Count, wp.HTTP5xxCount, wp.WastedRetryMS)
+	for _, row := range wp.Rows {
+		fmt.Fprintf(w, "- %s / %s: n=%d ok=%d err=%d (429=%d 5xx=%d) p50_ttft_ms=%s p95_ttft_ms=%s p50_dur_ms=%s tok_s=%s cache_hit=%s%%\n",
+			row.Provider, row.Model, row.Requests, row.OKCount, row.ErrorCount,
+			row.HTTP429Count, row.HTTP5xxCount,
+			perfNum(row.P50TTFTMS), perfNum(row.P95TTFTMS), perfNum(row.P50DurationMS),
+			perfNum(row.MeanOutputTokPerSec), perfNum(row.CacheHitPct))
+	}
 }
 
 func perfNum(v *float64) string {
