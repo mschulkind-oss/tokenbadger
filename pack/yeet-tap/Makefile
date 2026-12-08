@@ -4,7 +4,7 @@ NODE ?= node
 YEET_BIN ?= $(shell command -v yeet 2>/dev/null || echo /usr/bin/yeet)
 ARCH := $(shell uname -m | sed 's/x86_64/x86/' | sed 's/aarch64/arm64/')
 
-PACK_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
+INSTALL_DIR ?= $(HOME)/.local/share/tokenbadger/yeet-tap
 SYSTEMD_USER_DIR ?= $(HOME)/.config/systemd/user
 UNIT_NAME := tokenbadger-yeet-tap.service
 
@@ -30,14 +30,17 @@ test:
 	$(NODE) --test tests/*.test.js
 
 install-user: bpf
-	@mkdir -p "$(SYSTEMD_USER_DIR)"
-	sed -e 's|@YEET_BIN@|$(YEET_BIN)|g' -e 's|@PACK_DIR@|$(PACK_DIR)|g' \
+	@mkdir -p "$(INSTALL_DIR)/src" "$(INSTALL_DIR)/bin" "$(SYSTEMD_USER_DIR)"
+	cp -f src/*.js "$(INSTALL_DIR)/src/"
+	cp -f $(BPF_OBJS) "$(INSTALL_DIR)/bin/"
+	sed -e 's|@YEET_BIN@|$(YEET_BIN)|g' -e 's|@INSTALL_DIR@|$(INSTALL_DIR)|g' \
 		tokenbadger-yeet-tap.service.in > "$(SYSTEMD_USER_DIR)/$(UNIT_NAME)"
-	@echo "Installed $(SYSTEMD_USER_DIR)/$(UNIT_NAME)"
+	@echo "Installed frozen tap to $(INSTALL_DIR) and unit to $(SYSTEMD_USER_DIR)/$(UNIT_NAME)"
 	@echo "Enable with: systemctl --user daemon-reload && systemctl --user enable --now $(UNIT_NAME)"
 
 uninstall-user:
 	rm -f "$(SYSTEMD_USER_DIR)/$(UNIT_NAME)"
+	rm -rf "$(INSTALL_DIR)"
 
 clean:
 	rm -rf bin $(VMLINUX_H)

@@ -39,7 +39,8 @@ yeet run -T pack/yeet-tap/src/main.js
 #   --loopback-port 8216           (repeatable or CSV; default 8216; pass --no-loopback to disable)
 #   --agents claude,pi,codex       (optional: extra process names to tag as coding agents)
 
-# Install and enable the user systemd unit (writes ~/.local/state/tokenbadger/wire-usage.jsonl, mode 0600):
+# Install a frozen copy into ~/.local/share/tokenbadger/yeet-tap/ and install the user systemd unit
+# (writes ~/.local/state/tokenbadger/wire-usage.jsonl, mode 0600; checkout edits only take effect on reinstall):
 make -C pack/yeet-tap install-user
 systemctl --user daemon-reload
 systemctl --user enable --now tokenbadger-yeet-tap.service
@@ -56,7 +57,7 @@ tokenbadger doctor
 ## Measured Coverage & Known Blind Spots
 
 - **Host OpenSSL (`libssl.so.4` / `libssl.so.3` / `libssl.so.1.1`):** Covered via `tls_classic.bpf.o` + `tls_ex.bpf.o` uprobes.
-- **Jailed agents sharing host `/nix` libraries (e.g. `yolo-jail`):** `yeet` attaches uprobes by inode, so passing a shared host library path covers jailed processes mapping the same inode.
+- **Jailed agents sharing host `/nix` libraries (e.g. `yolo-jail`):** `yeet` attaches uprobes by inode, so passing the shared host library path via `--binary /nix/store/.../lib/libssl.so.3` covers direct-TLS jailed processes mapping that inode (default `--binary` only covers system `libssl.so.4`, `libssl.so.3`, `libssl.so.1.1`; `pi` over the `8216` bridge is covered automatically by the loopback tap below).
 - **Local plaintext provider bridges (e.g. `yolo-jaild` on `127.0.0.1:8216`, `github-copilot`):** Covered via `loopback_tap.bpf.o` (`tcp_sendmsg`/`tcp_recvmsg` kprobes filtered to loopback + configured bridge ports).
 - **Claude Code native binary (Bun, statically linked):** **Not covered.** The native binary has no `SSL_read`/`SSL_write` symbols and cannot be uprobed by name; rely on Claude's local JSONL transcripts for Claude Code coverage.
 - **Codex (`rustls`) & Go `crypto/tls`:** Not probed in v1 (future work: `yeet:sym` mangled `rustls` probes and goid-keyed Go TLS probes).

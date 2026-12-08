@@ -129,7 +129,12 @@ static __always_inline void emit_tls_chunks(u64 conn_id, u64 base_ptr, u32 total
 		ev->total_len = total_len;
 		ev->ts_ns     = ts_ns;
 		ev->conn_id   = conn_id;
-		bpf_get_current_comm(&ev->comm, sizeof(ev->comm));
+		struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+		if (task) {
+			BPF_CORE_READ_STR_INTO(&ev->comm, task, group_leader, comm);
+		} else {
+			bpf_get_current_comm(&ev->comm, sizeof(ev->comm));
+		}
 
 		if (bpf_probe_read_user(ev->data, chunk_len & (MAX_CHUNK_SIZE - 1) ? chunk_len : MAX_CHUNK_SIZE,
 					(const void *)(base_ptr + offset)) != 0) {

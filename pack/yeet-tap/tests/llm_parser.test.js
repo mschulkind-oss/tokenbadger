@@ -486,3 +486,94 @@ test("empty 200 OK control frames are skipped and idle connections are evicted",
   });
   assert.equal(parser.evictIdle(t0 + 2000), 2);
 });
+
+test("truncated 300 KiB request body preserves provider/host/path/timing and resyncs keep-alive", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_000_500_000;
+
+  // Request 1 declares Content-Length: 300000, but BPF caps the write at 32 KiB (truncated: true).
+  const req1Hdr =
+    "POST /provider/github-copilot/chat/completions HTTP/1.1\r\n" +
+    "Host: 127.0.0.1:8216\r\n" +
+    "Content-Length: 300000\r\n\r\n" +
+    "x".repeat(4096);
+  parser.onTlsData({
+    dir: 0,
+    truncated: true,
+    pid: 800,
+    connId: 55,
+    comm: "pi",
+    data: req1Hdr,
+    tsMs: t0,
+  });
+
+  const resp1Body = JSON.stringify({
+    id: "chatcmpl_trunc_1",
+    model: "gemini-4-neon",
+    usage: { prompt_tokens: 95000, completion_tokens: 320 },
+  });
+  const resp1 =
+    "HTTP/1.1 200 OK\r\n" +
+    "Content-Type: application/json\r\n" +
+    "x-request-id: copilot_trunc_1\r\n" +
+    `Content-Length: ${resp1Body.length}\r\n\r\n` +
+    resp1Body;
+  const out1 = parser.onTlsData({
+    dir: 1,
+    pid: 800,
+    connId: 55,
+    comm: "pi",
+    data: resp1,
+    tsMs: t0 + 420,
+  });
+
+  assert.equal(out1.length, 1);
+  assert.equal(out1[0].provider, "github-copilot");
+  assert.equal(out1[0].host, "127.0.0.1");
+  assert.equal(out1[0].path, "/provider/github-copilot/chat/completions");
+  assert.equal(out1[0].duration_ms, 420);
+  assert.equal(out1[0].agent, "pi");
+
+  // Request 2 on the SAME keep-alive connection must resync cleanly out of req1's truncated body.
+  const req2 =
+    "POST /provider/github-copilot/chat/completions HTTP/1.1\r\n" +
+    "Host: 127.0.0.1:8216\r\n" +
+    "Content-Length: 100000\r\n\r\n" +
+    "y".repeat(2048);
+  parser.onTlsData({
+    dir: 0,
+    truncated: true,
+    pid: 800,
+    connId: 55,
+    comm: "pi",
+    data: req2,
+    tsMs: t0 + 1000,
+  });
+
+  const resp2Body = JSON.stringify({
+    id: "chatcmpl_trunc_2",
+    model: "gemini-4-hydrogen",
+    usage: { prompt_tokens: 12000, completion_tokens: 90 },
+  });
+  const resp2 =
+    "HTTP/1.1 200 OK\r\n" +
+    "Content-Type: application/json\r\n" +
+    "x-request-id: copilot_trunc_2\r\n" +
+    `Content-Length: ${resp2Body.length}\r\n\r\n` +
+    resp2Body;
+  const out2 = parser.onTlsData({
+    dir: 1,
+    pid: 800,
+    connId: 55,
+    comm: "pi",
+    data: resp2,
+    tsMs: t0 + 1310,
+  });
+
+  assert.equal(out2.length, 1);
+  assert.equal(out2[0].provider, "github-copilot");
+  assert.equal(out2[0].host, "127.0.0.1");
+  assert.equal(out2[0].path, "/provider/github-copilot/chat/completions");
+  assert.equal(out2[0].duration_ms, 310);
+  assert.equal(out2[0].agent, "pi");
+});

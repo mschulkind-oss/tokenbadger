@@ -29,3 +29,7 @@ data/private/
 # The tag store is source, not a ctags index: the machine-global ignore
 # carries a bare `tags` pattern that would otherwise swallow this package.
 !internal/tags/
+
+# Optional local yeet-tap eBPF build artifacts
+pack/yeet-tap/bin/
+pack/yeet-tap/bpf/vmlinux.h

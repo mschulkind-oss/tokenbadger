@@ -60,6 +60,8 @@ export const ALLOWLIST_KEYS = Object.freeze([
   "truncated",
 ]);
 
+const HTTP_REQ_LINE_RE = /^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+\S+\s+HTTP\/1\.[01]\r\n/;
+
 const REQUEST_ID_HEADERS = [
   "request-id",
   "x-request-id",
@@ -555,10 +557,12 @@ export class LlmTapParser {
           // All other headers (Authorization, x-api-key, Cookie, etc.) are dropped immediately.
         }
 
+        // Enqueue request metadata as soon as headers are complete so truncated
+        // large prompt bodies (>32 KiB BPF cap) never drop host/path/provider/timing.
+        conn.reqQueue.push(req);
         req.bodyRemaining = req.contentLength;
-        req.phase = req.bodyRemaining > 0 ? "body" : "done";
+        req.phase = req.bodyRemaining > 0 || req.chunked ? "body" : "done";
         if (req.phase === "done") {
-          conn.reqQueue.push(req);
           conn.activeReq = null;
         }
         // Re-inject leftover as body/next request.
@@ -567,16 +571,23 @@ export class LlmTapParser {
           pos = 0;
         }
       } else if (req.phase === "body") {
+        // If a previous large request body was truncated by eBPF, resync cleanly
+        // when the next HTTP/1.x request line starts on a keep-alive connection.
+        if (HTTP_REQ_LINE_RE.test(text.slice(pos))) {
+          req.bodyRemaining = 0;
+          req.phase = "done";
+          conn.activeReq = null;
+          continue;
+        }
         // Request body is discarded immediately without buffering prompts/messages.
         const avail = text.length - pos;
-        if (avail >= req.bodyRemaining) {
+        if (!req.chunked && avail >= req.bodyRemaining) {
           pos += req.bodyRemaining;
           req.bodyRemaining = 0;
           req.phase = "done";
-          conn.reqQueue.push(req);
           conn.activeReq = null;
         } else {
-          req.bodyRemaining -= avail;
+          if (!req.chunked) req.bodyRemaining -= avail;
           pos = text.length;
         }
       }
