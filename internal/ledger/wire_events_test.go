@@ -1,0 +1,389 @@
+package ledger
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger/event"
+)
+
+func TestMigrateV8ToV9(t *testing.T) {
+	ctx := context.Background()
+	dir := stateDir(t)
+	cat := testCatalog(t, "r1", "1")
+	s := openAt(t, dir, cat)
+	c := fileCursor(t, s, event.Claude, "/p/a.jsonl", "ws", "s1", "", false)
+	k := claudeKey("s1", "")
+	apply(t, s, c,
+		rl(rsp{run: k, id: "m1", model: "claude-test-1", at: t0, in: ip(1000), out: ip(10), terminal: true}.ev()),
+	)
+	if _, err := s.RecordVerdict(ctx, Verdict{SessionID: "s1", Value: VerdictKeep, RecordedAt: t0}); err != nil {
+		t.Fatalf("RecordVerdict: %v", err)
+	}
+	before := snap(t, s)
+	g := gen(t, s)
+	s.Close()
+
+	// Downgrade to schema 8 by dropping wire_events and setting user_version = 8.
+	path := filepath.Join(dir, FileName)
+	rawDB(t, path,
+		`DROP TABLE wire_events`,
+		`PRAGMA user_version = 8`,
+	)
+	if _, err := OpenReadOnly(ctx, dir, cat); err == nil {
+		t.Fatal("reader opened a schema 8 ledger")
+	}
+
+	s = openAt(t, dir, cat)
+	if got := q1(t, s, `PRAGMA user_version`); got != fmt.Sprint(SchemaVersion) {
+		t.Fatalf("user_version = %s, want %d", got, SchemaVersion)
+	}
+	if gen(t, s) != g+1 {
+		t.Errorf("generation = %d, want %d", gen(t, s), g+1)
+	}
+	if after := snap(t, s); !reflect.DeepEqual(after, before) {
+		t.Errorf("migration altered existing rows:\nbefore: %+v\nafter:  %+v", before, after)
+	}
+	if _, err := os.Stat(path + ".bak-v8"); err != nil {
+		t.Errorf("backup .bak-v8 missing: %v", err)
+	}
+	if got := q1(t, s, `SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'wire_events_matched_unique'`); got != "1" {
+		t.Errorf("wire_events_matched_unique index missing: got %s", got)
+	}
+
+	// Reopening is idempotent and does not bump generation again.
+	g2 := gen(t, s)
+	s.Close()
+	s = openAt(t, dir, cat)
+	if gen(t, s) != g2 {
+		t.Errorf("reopen bumped generation: %d -> %d", g2, gen(t, s))
+	}
+
+	// Enforce CHECK (timing_grain = 'ebpf_wire') in SQLite.
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO wire_events (event_id, at_ms, provider, model, timing_grain, ingested_at_ms) VALUES ('bad', 1000, 'anthropic', 'claude-test-1', 'sdk', 1000)`); err == nil {
+		t.Error("expected CHECK constraint failure for timing_grain = 'sdk'")
+	}
+
+	r, err := OpenReadOnly(ctx, dir, cat)
+	if err != nil {
+		t.Fatalf("OpenReadOnly after migration: %v", err)
+	}
+	defer r.Close()
+	v, err := r.Verify(ctx)
+	if err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	if !v.OK {
+		t.Errorf("Verify failed: %+v", v.Differences)
+	}
+}
+
+func TestParseWireEventLine(t *testing.T) {
+	t.Run("minimal valid and deterministic event_id", func(t *testing.T) {
+		line := `{"at_ms":1700000000123,"provider":"Anthropic","model":"claude-test-1","request_id":"req_1","pid":42,"input_tokens":100,"output_tokens":20}`
+		ev1, err := ParseWireEventLine([]byte(line))
+		if err != nil {
+			t.Fatalf("ParseWireEventLine: %v", err)
+		}
+		ev2, err := ParseWireEventLine([]byte(line))
+		if err != nil {
+			t.Fatalf("ParseWireEventLine repeat: %v", err)
+		}
+		if ev1.EventID == "" || len(ev1.EventID) != 32 || ev1.EventID != ev2.EventID {
+			t.Fatalf("event_id = %q vs %q", ev1.EventID, ev2.EventID)
+		}
+		if ev1.SchemaVersion != 1 || ev1.TimingGrain != WireTimingGrain || ev1.Provider != "anthropic" {
+			t.Fatalf("unexpected normalized fields: %+v", ev1)
+		}
+	})
+
+	t.Run("explicit schema, timing_grain, path query strip, unknown provider", func(t *testing.T) {
+		line := `{"schema_version":1,"timing_grain":"ebpf_wire","at_ms":1700000000123,"provider":"custom-llm","model":"m1","input_tokens":5,"ttft_ms":120,"duration_ms":450,"http_status":200,"host":"api.example.com","path":"/v1/messages?beta=true","agent":"claude"}`
+		ev, err := ParseWireEventLine([]byte(line))
+		if err != nil {
+			t.Fatalf("ParseWireEventLine: %v", err)
+		}
+		if ev.Provider != "unknown" || ev.Path != "/v1/messages" || *ev.TTFTMS != 120 || *ev.DurationMS != 450 {
+			t.Fatalf("unexpected event: %+v", ev)
+		}
+	})
+
+	t.Run("64 KiB cap", func(t *testing.T) {
+		prefix := `{"at_ms":1700000000000,"provider":"openai","model":"gpt-test","input_tokens":1,"extra":"`
+		suffix := `"}`
+		exact := prefix + strings.Repeat("a", MaxWireLineBytes-len(prefix)-len(suffix)) + suffix
+		if len(exact) != MaxWireLineBytes {
+			t.Fatalf("test setup len = %d", len(exact))
+		}
+		if _, err := ParseWireEventLine([]byte(exact)); err != nil {
+			t.Fatalf("exact 64KiB line failed: %v", err)
+		}
+		tooBig := exact + " "
+		if _, err := ParseWireEventLine([]byte(tooBig)); !errors.Is(err, ErrWireOversize) {
+			t.Fatalf("oversize err = %v, want %v", err, ErrWireOversize)
+		}
+	})
+
+	t.Run("forbidden keys without payload echo", func(t *testing.T) {
+		canary := "SUPER_SECRET_CANARY_VALUE_999"
+		for _, key := range []string{"Authorization", "x-api-key", "prompt", "messages", "body", "output_text"} {
+			line := fmt.Sprintf(`{"at_ms":1700000000000,"provider":"anthropic","model":"claude-test-1","input_tokens":10,"%s":%q}`, key, canary)
+			_, err := ParseWireEventLine([]byte(line))
+			if !errors.Is(err, ErrWireForbidden) {
+				t.Fatalf("key %s: err = %v, want %v", key, err, ErrWireForbidden)
+			}
+			if strings.Contains(err.Error(), canary) {
+				t.Fatalf("error leaked canary payload: %v", err)
+			}
+		}
+	})
+
+	t.Run("schema and timing_grain and usage validation", func(t *testing.T) {
+		cases := []struct {
+			name string
+			line string
+		}{
+			{"bad schema_version", `{"schema_version":2,"at_ms":1000,"provider":"openai","model":"m","input_tokens":1}`},
+			{"bad schema", `{"schema":0,"at_ms":1000,"provider":"openai","model":"m","input_tokens":1}`},
+			{"bad timing_grain", `{"timing_grain":"sdk","at_ms":1000,"provider":"openai","model":"m","input_tokens":1}`},
+			{"zero usage 200", `{"at_ms":1000,"provider":"openai","model":"m","http_status":200}`},
+			{"negative tokens", `{"at_ms":1000,"provider":"openai","model":"m","input_tokens":-1,"output_tokens":5}`},
+			{"bad host", `{"at_ms":1000,"provider":"openai","model":"m","input_tokens":1,"host":"user@api.openai.com"}`},
+			{"missing model", `{"at_ms":1000,"provider":"openai","input_tokens":1}`},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, err := ParseWireEventLine([]byte(tc.line)); err == nil {
+					t.Fatalf("expected error for %s", tc.name)
+				}
+			})
+		}
+		// 0 tokens with HTTP 429 is valid.
+		if _, err := ParseWireEventLine([]byte(`{"at_ms":1000,"provider":"openai","model":"m","http_status":429}`)); err != nil {
+			t.Fatalf("http 429 with 0 tokens should be valid: %v", err)
+		}
+	})
+}
+
+func TestIngestWireJSONL(t *testing.T) {
+	ctx := context.Background()
+	dir := stateDir(t)
+	cat := testCatalog(t, "r1", "1")
+	s := openAt(t, dir, cat)
+	defer s.Close()
+
+	// Missing file.
+	missingRes, err := s.IngestWireJSONL(ctx, filepath.Join(dir, "absent.jsonl"))
+	if err != nil || !missingRes.Missing {
+		t.Fatalf("missing file: res=%+v err=%v", missingRes, err)
+	}
+
+	// Symlink refused via O_NOFOLLOW.
+	target := filepath.Join(dir, "real.jsonl")
+	if err := os.WriteFile(target, []byte(`{"at_ms":1700000000000,"provider":"anthropic","model":"claude-test-1","input_tokens":1000}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.jsonl")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestWireJSONL(ctx, link); err == nil {
+		t.Fatal("expected symlink to be refused by O_NOFOLLOW")
+	}
+
+	// Incremental ingest with partial trailing line, forbidden line, oversize line, malformed line.
+	wirePath := filepath.Join(dir, "wire-usage.jsonl")
+	oversizeLine := `{"at_ms":1700000000000,"provider":"openai","model":"m","input_tokens":1,"pad":"` + strings.Repeat("x", MaxWireLineBytes+100) + `"}`
+	part1 := strings.Join([]string{
+		`{"at_ms":1700000001000,"provider":"anthropic","model":"claude-test-1","request_id":"r1","input_tokens":1000000,"output_tokens":0,"agent":"claude"}`,
+		`{"at_ms":1700000002000,"provider":"anthropic","model":"unlisted-model","input_tokens":50,"output_tokens":10,"agent":"curl"}`,
+		`{"at_ms":1700000003000,"provider":"openai","model":"m","input_tokens":1,"authorization":"secret"}`,
+		oversizeLine,
+		`not-json`,
+		`{"at_ms":1700000004000,"provider":"anthropic","model":"claude-test-1"`, // incomplete trailing line
+	}, "\n")
+	if err := os.WriteFile(wirePath, []byte(part1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res1, err := s.IngestWireJSONL(ctx, wirePath)
+	if err != nil {
+		t.Fatalf("IngestWireJSONL part1: %v", err)
+	}
+	if res1.Ingested != 2 || res1.SkippedForbidden != 1 || res1.SkippedOversize != 1 || res1.SkippedMalformed != 1 {
+		t.Fatalf("unexpected res1: %+v", res1)
+	}
+
+	// Re-ingesting without changes is a no-op.
+	resRepeat, err := s.IngestWireJSONL(ctx, wirePath)
+	if err != nil {
+		t.Fatalf("IngestWireJSONL repeat: %v", err)
+	}
+	if resRepeat.Ingested != 0 || resRepeat.Duplicates != 0 {
+		t.Fatalf("expected no-op on repeat, got %+v", resRepeat)
+	}
+
+	// Complete the trailing line and append.
+	f, err := os.OpenFile(wirePath, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`,"input_tokens":500,"output_tokens":50}` + "\n"); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	f.Close()
+
+	res2, err := s.IngestWireJSONL(ctx, wirePath)
+	if err != nil {
+		t.Fatalf("IngestWireJSONL part2: %v", err)
+	}
+	if res2.Ingested != 1 {
+		t.Fatalf("expected 1 ingested from completed line, got %+v", res2)
+	}
+
+	// Verify pricing of claude-test-1 (1M input at $1/M = 1e12 pico) vs unlisted-model (priced=0).
+	if got := q1(t, s, `SELECT priced || '|' || cost_pico FROM wire_events WHERE request_id = 'r1'`); got != "1|1000000000000" {
+		t.Errorf("priced row = %s, want 1|1000000000000", got)
+	}
+	if got := q1(t, s, `SELECT priced || '|' || cost_pico FROM wire_events WHERE agent = 'curl'`); got != "0|0" {
+		t.Errorf("unlisted row = %s, want 0|0", got)
+	}
+
+	// Rotation / truncation resets offset and deduplicates via INSERT OR IGNORE.
+	rotated := strings.Join([]string{
+		`{"at_ms":1700000001000,"provider":"anthropic","model":"claude-test-1","request_id":"r1","input_tokens":1000000,"output_tokens":0,"agent":"claude"}`,
+		`{"at_ms":1700000005000,"provider":"anthropic","model":"claude-test-1","request_id":"r2","input_tokens":200,"output_tokens":20,"agent":"pi"}`,
+		"",
+	}, "\n")
+	if err := os.WriteFile(wirePath, []byte(rotated), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resRot, err := s.IngestWireJSONL(ctx, wirePath)
+	if err != nil {
+		t.Fatalf("IngestWireJSONL rotated: %v", err)
+	}
+	if resRot.Ingested != 1 || resRot.Duplicates != 1 {
+		t.Fatalf("rotated res = %+v, want ingested=1 duplicates=1", resRot)
+	}
+
+	// Per-path cursor isolation: ingesting a second file does not clobber wirePath's cursor.
+	otherPath := filepath.Join(dir, "other.jsonl")
+	if err := os.WriteFile(otherPath, []byte(`{"at_ms":1700000006000,"provider":"openai","model":"m","input_tokens":10}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resOther, err := s.IngestWireJSONL(ctx, otherPath)
+	if err != nil || resOther.Ingested != 1 {
+		t.Fatalf("otherPath res = %+v err = %v", resOther, err)
+	}
+	if got := q1(t, s, `SELECT count(*) FROM meta WHERE key LIKE 'wire_cursor:%'`); got != "2" {
+		t.Errorf("expected 2 separate wire_cursor keys, got %s", got)
+	}
+}
+
+func TestReconcileWireEventsAndCoverageSummary(t *testing.T) {
+	ctx := context.Background()
+	dir := stateDir(t)
+	cat := testCatalog(t, "r1", "1")
+	s := openAt(t, dir, cat)
+	defer s.Close()
+
+	// Seed two transcript facts:
+	// f1: request_id = "req_exact"
+	// f2: no request_id, model = "claude-test-1", at = t0 + 10s, input = 200, output = 30
+	c := fileCursor(t, s, event.Claude, "/p/a.jsonl", "ws", "s1", "", false)
+	k := claudeKey("s1", "")
+	t1 := t0
+	t2 := t0.Add(10 * time.Second)
+	ev1 := rsp{run: k, id: "m1", model: "claude-test-1", at: t1, in: ip(100), out: ip(10), terminal: true}.ev()
+	ev1.RequestID = "req_exact"
+	apply(t, s, c,
+		rl(ev1),
+		rl(rsp{run: k, id: "m2", model: "claude-test-1", at: t2, in: ip(200), out: ip(30), terminal: true}.ev()),
+	)
+	beforeSnap := snap(t, s)
+
+	wirePath := filepath.Join(dir, "wire-usage.jsonl")
+	lines := []string{
+		// 1. Matches f1 by request_id.
+		fmt.Sprintf(`{"at_ms":%d,"provider":"anthropic","model":"claude-test-1","request_id":"req_exact","input_tokens":100,"output_tokens":10,"agent":"claude"}`, t1.UnixMilli()),
+		// 2. Duplicate wire observation for same req_exact: must NOT double-match f1 (stays unlogged).
+		fmt.Sprintf(`{"at_ms":%d,"provider":"anthropic","model":"claude-test-1","request_id":"req_exact","pid":99,"input_tokens":100,"output_tokens":10,"agent":"claude"}`, t1.UnixMilli()+1),
+		// 3. Matches f2 by heuristic (+2s within ±5s, same model/in/out).
+		fmt.Sprintf(`{"at_ms":%d,"provider":"anthropic","model":"claude-test-1","input_tokens":200,"output_tokens":30,"agent":"claude"}`, t2.Add(2*time.Second).UnixMilli()),
+		// 4. Unlogged priced call (e.g. ad-hoc curl script, 1M input = $1.00).
+		fmt.Sprintf(`{"at_ms":%d,"provider":"anthropic","model":"claude-test-1","input_tokens":1000000,"output_tokens":0,"agent":"curl"}`, t2.Add(30*time.Second).UnixMilli()),
+		// 5. Unlogged unpriced call.
+		fmt.Sprintf(`{"at_ms":%d,"provider":"openai","model":"unlisted-m","input_tokens":50,"output_tokens":5,"agent":"python"}`, t2.Add(40*time.Second).UnixMilli()),
+	}
+	if err := os.WriteFile(wirePath, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestWireJSONL(ctx, wirePath); err != nil {
+		t.Fatalf("IngestWireJSONL: %v", err)
+	}
+
+	rec, err := s.ReconcileWireEvents(ctx)
+	if err != nil {
+		t.Fatalf("ReconcileWireEvents: %v", err)
+	}
+	if rec.MatchedRequestID != 1 || rec.MatchedHeuristic != 1 || rec.UnloggedTotal != 3 {
+		t.Fatalf("unexpected reconcile result: %+v", rec)
+	}
+
+	// Verify facts, minute_usage, run_totals were untouched.
+	if afterSnap := snap(t, s); !reflect.DeepEqual(afterSnap, beforeSnap) {
+		t.Errorf("ReconcileWireEvents mutated transcript tables!\nbefore: %+v\nafter:  %+v", beforeSnap, afterSnap)
+	}
+
+	r, err := OpenReadOnly(ctx, dir, cat)
+	if err != nil {
+		t.Fatalf("OpenReadOnly: %v", err)
+	}
+	defer r.Close()
+	v, err := r.Verify(ctx)
+	if err != nil || !v.OK {
+		t.Fatalf("Verify after reconcile: ok=%v err=%v diffs=%+v", v.OK, err, v.Differences)
+	}
+
+	// Coverage summary on Reader and Store.
+	sumR, err := r.WireCoverageSummary(ctx, 0, 0)
+	if err != nil {
+		t.Fatalf("Reader.WireCoverageSummary: %v", err)
+	}
+	sumS, err := s.WireCoverageSummary(ctx, 0, 0)
+	if err != nil {
+		t.Fatalf("Store.WireCoverageSummary: %v", err)
+	}
+	if !reflect.DeepEqual(sumR, sumS) {
+		t.Fatalf("Reader vs Store summary mismatch: %+v vs %+v", sumR, sumS)
+	}
+	if sumR.Total != 5 || sumR.Matched != 2 || sumR.MatchedRequestID != 1 || sumR.MatchedHeuristic != 1 || sumR.Unlogged != 3 {
+		t.Fatalf("unexpected summary counts: %+v", sumR)
+	}
+	if sumR.CoveragePct != 40.0 {
+		t.Errorf("coverage_pct = %v, want 40.0", sumR.CoveragePct)
+	}
+	if sumR.UnloggedCostPico != 1_000_120_000_000 || sumR.UnloggedUSD != 1.00012 || sumR.UnpricedUnlogged != 1 {
+		t.Errorf("unexpected unlogged cost/unpriced: %+v", sumR)
+	}
+	if len(sumR.ByAgent) != 3 || len(sumR.ByProvider) != 2 || len(sumR.ByModel) != 2 {
+		t.Errorf("unexpected breakdown lengths: agent=%d prov=%d model=%d", len(sumR.ByAgent), len(sumR.ByProvider), len(sumR.ByModel))
+	}
+
+	// Empty window reports 0.0% coverage.
+	empty, err := r.WireCoverageSummary(ctx, t2.Add(time.Hour).UnixMilli(), t2.Add(2*time.Hour).UnixMilli())
+	if err != nil {
+		t.Fatalf("empty window summary: %v", err)
+	}
+	if empty.Total != 0 || empty.CoveragePct != 0.0 {
+		t.Errorf("expected 0 total and 0.0%% coverage, got %+v", empty)
+	}
+}

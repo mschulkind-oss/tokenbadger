@@ -1,0 +1,783 @@
+package ledger
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger/price"
+)
+
+const (
+	// MaxWireLineBytes is the maximum length of a single wire-usage JSONL line (64 KiB).
+	MaxWireLineBytes = 65536
+	// WireTimingGrain is the dedicated timing grain for eBPF wire events.
+	WireTimingGrain = "ebpf_wire"
+
+	wireIngestBatchSize = 1000
+	wireCursorPrefix    = "wire_cursor:"
+)
+
+var (
+	ErrWireOversize  = errors.New("wire-line-oversize")
+	ErrWireForbidden = errors.New("wire-forbidden-key")
+	ErrWireMalformed = errors.New("wire-line-malformed")
+)
+
+var forbiddenWireKeys = map[string]struct{}{
+	"authorization": {},
+	"x-api-key":     {},
+	"api_key":       {},
+	"apikey":        {},
+	"cookie":        {},
+	"set-cookie":    {},
+	"headers":       {},
+	"prompt":        {},
+	"messages":      {},
+	"body":          {},
+	"request_body":  {},
+	"response_body": {},
+	"completion":    {},
+	"content":       {},
+	"text":          {},
+	"input_text":    {},
+	"output_text":   {},
+}
+
+var knownWireProviders = map[string]struct{}{
+	"anthropic":  {},
+	"openai":     {},
+	"bedrock":    {},
+	"gemini":     {},
+	"openrouter": {},
+	"deepseek":   {},
+	"metamuse":   {},
+}
+
+// WireEvent is one content-free eBPF wire-observed LLM API call.
+type WireEvent struct {
+	SchemaVersion    int    `json:"schema_version"`
+	EventID          string `json:"event_id"`
+	AtMS             int64  `json:"at_ms"`
+	Provider         string `json:"provider"`
+	Model            string `json:"model"`
+	RequestID        string `json:"request_id"`
+	InputTokens      int64  `json:"input_tokens"`
+	OutputTokens     int64  `json:"output_tokens"`
+	CacheReadTokens  int64  `json:"cache_read_tokens"`
+	CacheWriteTokens int64  `json:"cache_write_tokens"`
+	ReasoningTokens  int64  `json:"reasoning_tokens"`
+	TTFTMS           *int64 `json:"ttft_ms,omitempty"`
+	DurationMS       *int64 `json:"duration_ms,omitempty"`
+	TimingGrain      string `json:"timing_grain"`
+	HTTPStatus       int    `json:"http_status"`
+	Host             string `json:"host"`
+	Path             string `json:"path"`
+	PID              int    `json:"pid"`
+	PPID             int    `json:"ppid"`
+	Comm             string `json:"comm"`
+	Agent            string `json:"agent"`
+	CWD              string `json:"cwd"`
+	Truncated        bool   `json:"truncated"`
+	Priced           bool   `json:"priced"`
+	CostPico         int64  `json:"cost_pico"`
+	RateID           string `json:"rate_id"`
+	MatchedFactID    *int64 `json:"matched_fact_id,omitempty"`
+	MatchMethod      string `json:"match_method,omitempty"`
+	IngestedAtMS     int64  `json:"ingested_at_ms"`
+}
+
+// IngestResult summarizes one Store.IngestWireJSONL run.
+type IngestResult struct {
+	File             string `json:"file"`
+	Missing          bool   `json:"missing"`
+	Ingested         int    `json:"ingested"`
+	Duplicates       int    `json:"duplicates"`
+	SkippedMalformed int    `json:"skipped_malformed"`
+	SkippedForbidden int    `json:"skipped_forbidden"`
+	SkippedOversize  int    `json:"skipped_oversize"`
+}
+
+// ReconcileWireResult summarizes one Store.ReconcileWireEvents run.
+type ReconcileWireResult struct {
+	MatchedRequestID int `json:"matched_request_id"`
+	MatchedHeuristic int `json:"matched_heuristic"`
+	UnloggedTotal    int `json:"unlogged_total"`
+}
+
+// WireBreakdown is one grouping row in WireCoverageSummary.
+type WireBreakdown struct {
+	Key              string  `json:"key"`
+	Total            int64   `json:"total"`
+	Matched          int64   `json:"matched"`
+	Unlogged         int64   `json:"unlogged"`
+	UnloggedCostPico int64   `json:"unlogged_cost_pico"`
+	UnloggedUSD      float64 `json:"unlogged_usd"`
+}
+
+// WireCoverageSummary reports wire-vs-local coverage and unlogged spend for a window.
+type WireCoverageSummary struct {
+	SinceMS          int64           `json:"since_ms"`
+	UntilMS          int64           `json:"until_ms"`
+	Total            int64           `json:"total"`
+	Matched          int64           `json:"matched"`
+	MatchedRequestID int64           `json:"matched_request_id"`
+	MatchedHeuristic int64           `json:"matched_heuristic"`
+	Unlogged         int64           `json:"unlogged"`
+	CoveragePct      float64         `json:"coverage_pct"`
+	UnloggedCostPico int64           `json:"unlogged_cost_pico"`
+	UnloggedUSD      float64         `json:"unlogged_usd"`
+	UnpricedUnlogged int64           `json:"unpriced_unlogged"`
+	ByAgent          []WireBreakdown `json:"by_agent"`
+	ByProvider       []WireBreakdown `json:"by_provider"`
+	ByModel          []WireBreakdown `json:"by_model"`
+}
+
+type rawWireEvent struct {
+	SchemaVersion    *int   `json:"schema_version"`
+	Schema           *int   `json:"schema"`
+	EventID          string `json:"event_id"`
+	AtMS             int64  `json:"at_ms"`
+	Provider         string `json:"provider"`
+	Model            string `json:"model"`
+	RequestID        string `json:"request_id"`
+	InputTokens      int64  `json:"input_tokens"`
+	OutputTokens     int64  `json:"output_tokens"`
+	CacheReadTokens  int64  `json:"cache_read_tokens"`
+	CacheWriteTokens int64  `json:"cache_write_tokens"`
+	ReasoningTokens  int64  `json:"reasoning_tokens"`
+	TTFTMS           *int64 `json:"ttft_ms"`
+	DurationMS       *int64 `json:"duration_ms"`
+	TimingGrain      string `json:"timing_grain"`
+	HTTPStatus       int    `json:"http_status"`
+	Host             string `json:"host"`
+	Path             string `json:"path"`
+	PID              int    `json:"pid"`
+	PPID             int    `json:"ppid"`
+	Comm             string `json:"comm"`
+	Agent            string `json:"agent"`
+	CWD              string `json:"cwd"`
+	Truncated        bool   `json:"truncated"`
+}
+
+// ParseWireEventLine validates and normalizes one content-free wire-usage JSONL line.
+// It never includes raw line contents in returned errors.
+func ParseWireEventLine(line []byte) (WireEvent, error) {
+	if len(line) > MaxWireLineBytes {
+		return WireEvent{}, ErrWireOversize
+	}
+	trimmed := bytes.TrimSpace(line)
+	if len(trimmed) == 0 {
+		return WireEvent{}, fmt.Errorf("%w: empty line", ErrWireMalformed)
+	}
+
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &top); err != nil {
+		return WireEvent{}, fmt.Errorf("%w: invalid json", ErrWireMalformed)
+	}
+	for k := range top {
+		lower := strings.ToLower(strings.TrimSpace(k))
+		if _, bad := forbiddenWireKeys[lower]; bad {
+			return WireEvent{}, fmt.Errorf("%w: %s", ErrWireForbidden, lower)
+		}
+	}
+
+	var raw rawWireEvent
+	if err := json.Unmarshal(trimmed, &raw); err != nil {
+		return WireEvent{}, fmt.Errorf("%w: invalid field types", ErrWireMalformed)
+	}
+
+	if raw.SchemaVersion != nil && *raw.SchemaVersion != 1 {
+		return WireEvent{}, fmt.Errorf("%w: unsupported schema_version", ErrWireMalformed)
+	}
+	if raw.Schema != nil && *raw.Schema != 1 {
+		return WireEvent{}, fmt.Errorf("%w: unsupported schema", ErrWireMalformed)
+	}
+
+	tg := strings.TrimSpace(raw.TimingGrain)
+	if tg == "" {
+		tg = WireTimingGrain
+	} else if tg != WireTimingGrain {
+		return WireEvent{}, fmt.Errorf("%w: unsupported timing_grain", ErrWireMalformed)
+	}
+
+	if raw.AtMS <= 0 {
+		return WireEvent{}, fmt.Errorf("%w: at_ms must be > 0", ErrWireMalformed)
+	}
+
+	prov := strings.ToLower(strings.TrimSpace(raw.Provider))
+	if prov == "" {
+		return WireEvent{}, fmt.Errorf("%w: provider is required", ErrWireMalformed)
+	}
+	if _, ok := knownWireProviders[prov]; !ok {
+		prov = "unknown"
+	}
+
+	model := strings.TrimSpace(raw.Model)
+	if model == "" || len(model) > 128 {
+		return WireEvent{}, fmt.Errorf("%w: invalid model", ErrWireMalformed)
+	}
+
+	eventID := strings.TrimSpace(raw.EventID)
+	if len(eventID) > 128 {
+		return WireEvent{}, fmt.Errorf("%w: event_id too long", ErrWireMalformed)
+	}
+
+	reqID := strings.TrimSpace(raw.RequestID)
+	if len(reqID) > 128 {
+		return WireEvent{}, fmt.Errorf("%w: request_id too long", ErrWireMalformed)
+	}
+
+	if raw.InputTokens < 0 || raw.OutputTokens < 0 || raw.CacheReadTokens < 0 || raw.CacheWriteTokens < 0 || raw.ReasoningTokens < 0 {
+		return WireEvent{}, fmt.Errorf("%w: negative token count", ErrWireMalformed)
+	}
+	if raw.TTFTMS != nil && *raw.TTFTMS < 0 {
+		return WireEvent{}, fmt.Errorf("%w: negative ttft_ms", ErrWireMalformed)
+	}
+	if raw.DurationMS != nil && *raw.DurationMS < 0 {
+		return WireEvent{}, fmt.Errorf("%w: negative duration_ms", ErrWireMalformed)
+	}
+	if raw.HTTPStatus != 0 && (raw.HTTPStatus < 100 || raw.HTTPStatus > 599) {
+		return WireEvent{}, fmt.Errorf("%w: invalid http_status", ErrWireMalformed)
+	}
+	if raw.PID < 0 || raw.PPID < 0 {
+		return WireEvent{}, fmt.Errorf("%w: negative pid/ppid", ErrWireMalformed)
+	}
+
+	host := strings.TrimSpace(raw.Host)
+	if len(host) > 255 || strings.ContainsAny(host, "@/?") {
+		return WireEvent{}, fmt.Errorf("%w: invalid host", ErrWireMalformed)
+	}
+
+	path := strings.TrimSpace(raw.Path)
+	if i := strings.IndexByte(path, '?'); i >= 0 {
+		path = path[:i]
+	}
+	if len(path) > 256 {
+		return WireEvent{}, fmt.Errorf("%w: path too long", ErrWireMalformed)
+	}
+
+	comm := strings.TrimSpace(raw.Comm)
+	if len(comm) > 64 {
+		return WireEvent{}, fmt.Errorf("%w: comm too long", ErrWireMalformed)
+	}
+	agent := strings.TrimSpace(raw.Agent)
+	if len(agent) > 64 {
+		return WireEvent{}, fmt.Errorf("%w: agent too long", ErrWireMalformed)
+	}
+	cwd := strings.TrimSpace(raw.CWD)
+	if len(cwd) > 512 {
+		return WireEvent{}, fmt.Errorf("%w: cwd too long", ErrWireMalformed)
+	}
+
+	if raw.InputTokens == 0 && raw.OutputTokens == 0 && raw.CacheReadTokens == 0 && raw.CacheWriteTokens == 0 && raw.ReasoningTokens == 0 && raw.HTTPStatus < 400 {
+		return WireEvent{}, fmt.Errorf("%w: empty usage record", ErrWireMalformed)
+	}
+
+	if eventID == "" {
+		canonical := fmt.Sprintf("%d|%s|%s|%s|%d|%d|%d|%d|%d|%d",
+			raw.AtMS, prov, model, reqID, raw.PID,
+			raw.InputTokens, raw.OutputTokens, raw.CacheReadTokens, raw.CacheWriteTokens, raw.ReasoningTokens,
+		)
+		sum := sha256.Sum256([]byte(canonical))
+		eventID = hex.EncodeToString(sum[:])[:32]
+	}
+
+	return WireEvent{
+		SchemaVersion:    1,
+		EventID:          eventID,
+		AtMS:             raw.AtMS,
+		Provider:         prov,
+		Model:            model,
+		RequestID:        reqID,
+		InputTokens:      raw.InputTokens,
+		OutputTokens:     raw.OutputTokens,
+		CacheReadTokens:  raw.CacheReadTokens,
+		CacheWriteTokens: raw.CacheWriteTokens,
+		ReasoningTokens:  raw.ReasoningTokens,
+		TTFTMS:           raw.TTFTMS,
+		DurationMS:       raw.DurationMS,
+		TimingGrain:      tg,
+		HTTPStatus:       raw.HTTPStatus,
+		Host:             host,
+		Path:             path,
+		PID:              raw.PID,
+		PPID:             raw.PPID,
+		Comm:             comm,
+		Agent:            agent,
+		CWD:              cwd,
+		Truncated:        raw.Truncated,
+	}, nil
+}
+
+type wireCursor struct {
+	Dev    uint64 `json:"dev"`
+	Ino    uint64 `json:"ino"`
+	Offset int64  `json:"offset"`
+}
+
+func wireCursorKey(cleanPath string) string {
+	sum := sha256.Sum256([]byte(cleanPath))
+	return wireCursorPrefix + hex.EncodeToString(sum[:])[:16]
+}
+
+func statDevIno(fi os.FileInfo) (uint64, uint64) {
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && st != nil {
+		return uint64(st.Dev), uint64(st.Ino)
+	}
+	return 0, 0
+}
+
+// IngestWireJSONL incrementally reads complete JSONL lines from path, prices valid events,
+// and commits them idempotently with a per-path (dev, ino, offset) cursor in meta.
+func (s *Store) IngestWireJSONL(ctx context.Context, path string) (IngestResult, error) {
+	cleanPath := filepath.Clean(path)
+	res := IngestResult{File: cleanPath}
+
+	f, err := os.OpenFile(cleanPath, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		if os.IsNotExist(err) {
+			res.Missing = true
+			return res, nil
+		}
+		return res, err
+	}
+	defer f.Close()
+
+	fi, err := f.Stat()
+	if err != nil {
+		return res, err
+	}
+	if !fi.Mode().IsRegular() {
+		return res, fmt.Errorf("wire file %s is not a regular file", cleanPath)
+	}
+
+	dev, ino := statDevIno(fi)
+	size := fi.Size()
+	cursorKey := wireCursorKey(cleanPath)
+
+	var cur wireCursor
+	var hadCursor bool
+	var curRaw string
+	err = s.db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, cursorKey).Scan(&curRaw)
+	if err == nil {
+		if json.Unmarshal([]byte(curRaw), &cur) == nil {
+			hadCursor = true
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return res, err
+	}
+
+	startOffset := int64(0)
+	if hadCursor && cur.Dev == dev && cur.Ino == ino && cur.Offset >= 0 && size >= cur.Offset {
+		startOffset = cur.Offset
+	}
+	if hadCursor && cur.Dev == dev && cur.Ino == ino && startOffset == size {
+		return res, nil
+	}
+
+	if _, err := f.Seek(startOffset, io.SeekStart); err != nil {
+		return res, err
+	}
+
+	reader := bufio.NewReaderSize(f, MaxWireLineBytes+2)
+	newOffset := startOffset
+	batch := make([]WireEvent, 0, wireIngestBatchSize)
+
+	flush := func() error {
+		if len(batch) == 0 && newOffset == startOffset && hadCursor {
+			return nil
+		}
+		nowMS := time.Now().UnixMilli()
+		curJSON, err := json.Marshal(wireCursor{Dev: dev, Ino: ino, Offset: newOffset})
+		if err != nil {
+			return err
+		}
+		var inserted int
+		err = s.write(ctx, func(tx *sql.Tx) (bool, error) {
+			if len(batch) > 0 {
+				stmt, err := tx.PrepareContext(ctx, `INSERT OR IGNORE INTO wire_events (
+  event_id, at_ms, provider, model, request_id,
+  input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
+  ttft_ms, duration_ms, timing_grain, http_status, host, path,
+  pid, ppid, comm, agent, cwd, truncated,
+  priced, cost_pico, rate_id, ingested_at_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+				if err != nil {
+					return false, err
+				}
+				defer stmt.Close()
+
+				for _, ev := range batch {
+					r, err := stmt.ExecContext(ctx,
+						ev.EventID, ev.AtMS, ev.Provider, ev.Model, ev.RequestID,
+						ev.InputTokens, ev.OutputTokens, ev.CacheReadTokens, ev.CacheWriteTokens, ev.ReasoningTokens,
+						ev.TTFTMS, ev.DurationMS, ev.TimingGrain, ev.HTTPStatus, ev.Host, ev.Path,
+						ev.PID, ev.PPID, ev.Comm, ev.Agent, ev.CWD, b2i(ev.Truncated),
+						b2i(ev.Priced), ev.CostPico, ev.RateID, nowMS,
+					)
+					if err != nil {
+						return false, err
+					}
+					n, _ := r.RowsAffected()
+					if n > 0 {
+						inserted++
+						res.Ingested++
+					} else {
+						res.Duplicates++
+					}
+				}
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES (?1, ?2)
+			  ON CONFLICT (key) DO UPDATE SET value = excluded.value`, cursorKey, string(curJSON)); err != nil {
+				return false, err
+			}
+			if inserted > 0 {
+				if _, err := bumpGeneration(ctx, tx); err != nil {
+					return false, err
+				}
+			}
+			return true, nil
+		})
+		if err != nil {
+			return err
+		}
+		hadCursor = true
+		startOffset = newOffset
+		batch = batch[:0]
+		return nil
+	}
+
+	for {
+		slice, err := reader.ReadSlice('\n')
+		if err == bufio.ErrBufferFull {
+			lineBytes := int64(len(slice))
+			sawEOF := false
+			for err == bufio.ErrBufferFull {
+				slice, err = reader.ReadSlice('\n')
+				lineBytes += int64(len(slice))
+				if err == io.EOF {
+					sawEOF = true
+					break
+				}
+			}
+			if err != nil && err != io.EOF && err != bufio.ErrBufferFull {
+				return res, err
+			}
+			if sawEOF || err == io.EOF {
+				// Incomplete oversize trailing line without '\n': defer until next pass.
+				break
+			}
+			newOffset += lineBytes
+			res.SkippedOversize++
+			continue
+		}
+		if err == io.EOF {
+			// Trailing bytes without '\n' are an incomplete line: defer until next pass.
+			break
+		}
+		if err != nil {
+			return res, err
+		}
+
+		newOffset += int64(len(slice))
+		trimmedLine := bytes.TrimRight(slice, "\r\n")
+		if len(bytes.TrimSpace(trimmedLine)) == 0 {
+			continue
+		}
+		if len(trimmedLine) > MaxWireLineBytes {
+			res.SkippedOversize++
+			continue
+		}
+
+		ev, perr := ParseWireEventLine(trimmedLine)
+		if perr != nil {
+			switch {
+			case errors.Is(perr, ErrWireOversize):
+				res.SkippedOversize++
+			case errors.Is(perr, ErrWireForbidden):
+				res.SkippedForbidden++
+			default:
+				res.SkippedMalformed++
+			}
+			continue
+		}
+
+		s.priceWireEvent(&ev)
+		batch = append(batch, ev)
+		if len(batch) >= wireIngestBatchSize {
+			if err := flush(); err != nil {
+				return res, err
+			}
+		}
+	}
+
+	if err := flush(); err != nil {
+		return res, err
+	}
+	return res, nil
+}
+
+func (s *Store) priceWireEvent(ev *WireEvent) {
+	if s.cat == nil {
+		return
+	}
+	in := ev.InputTokens
+	out := ev.OutputTokens
+	cr := ev.CacheReadTokens
+	cw := ev.CacheWriteTokens
+	pr := s.cat.Price(price.Request{
+		Model:   ev.Model,
+		At:      time.UnixMilli(ev.AtMS).UTC(),
+		HasTime: true,
+		Tokens: price.Tokens{
+			Input:             &in,
+			Output:            &out,
+			CacheRead:         &cr,
+			CacheWriteUnsplit: &cw,
+		},
+	})
+	if pr.Priced {
+		ev.Priced = true
+		ev.CostPico = pr.CostPico
+		ev.RateID = pr.RateID
+	} else {
+		ev.Priced = false
+		ev.CostPico = 0
+		ev.RateID = ""
+	}
+}
+
+// ReconcileWireEvents performs deterministic 1-to-1 matching of unmatched wire_events
+// against local facts without mutating facts, minute_usage, or run_totals.
+func (s *Store) ReconcileWireEvents(ctx context.Context) (ReconcileWireResult, error) {
+	var res ReconcileWireResult
+	err := s.write(ctx, func(tx *sql.Tx) (bool, error) {
+		// Pass 1: exact request_id match against requests.fact_id.
+		type reqCandidate struct {
+			eventID   string
+			requestID string
+		}
+		var reqList []reqCandidate
+		rows, err := tx.QueryContext(ctx, `SELECT event_id, request_id
+FROM wire_events
+WHERE matched_fact_id IS NULL AND request_id != ''
+ORDER BY at_ms ASC, event_id ASC`)
+		if err != nil {
+			return false, err
+		}
+		for rows.Next() {
+			var c reqCandidate
+			if err := rows.Scan(&c.eventID, &c.requestID); err != nil {
+				rows.Close()
+				return false, err
+			}
+			reqList = append(reqList, c)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return false, err
+		}
+
+		for _, c := range reqList {
+			var factID int64
+			err := tx.QueryRowContext(ctx, `SELECT r.fact_id
+FROM requests r
+WHERE r.request_id = ?
+  AND r.fact_id IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM wire_events w WHERE w.matched_fact_id = r.fact_id)
+ORDER BY r.fact_id ASC
+LIMIT 1`, c.requestID).Scan(&factID)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return false, err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE wire_events
+SET matched_fact_id = ?, match_method = 'request_id'
+WHERE event_id = ? AND matched_fact_id IS NULL`, factID, c.eventID); err != nil {
+				return false, err
+			}
+			res.MatchedRequestID++
+		}
+
+		// Pass 2: deterministic heuristic match (model, ±5s, input, output).
+		type heurCandidate struct {
+			eventID string
+			atMS    int64
+			model   string
+			input   int64
+			output  int64
+		}
+		var heurList []heurCandidate
+		rows2, err := tx.QueryContext(ctx, `SELECT event_id, at_ms, model, input_tokens, output_tokens
+FROM wire_events
+WHERE matched_fact_id IS NULL
+ORDER BY at_ms ASC, event_id ASC`)
+		if err != nil {
+			return false, err
+		}
+		for rows2.Next() {
+			var c heurCandidate
+			if err := rows2.Scan(&c.eventID, &c.atMS, &c.model, &c.input, &c.output); err != nil {
+				rows2.Close()
+				return false, err
+			}
+			heurList = append(heurList, c)
+		}
+		rows2.Close()
+		if err := rows2.Err(); err != nil {
+			return false, err
+		}
+
+		for _, c := range heurList {
+			var factID int64
+			err := tx.QueryRowContext(ctx, `SELECT f.id
+FROM facts f
+WHERE f.at_ms IS NOT NULL
+  AND ABS(f.at_ms - ?) <= 5000
+  AND (lower(f.model) = lower(?) OR lower(f.wire_model) = lower(?))
+  AND COALESCE(f.input, 0) = ?
+  AND COALESCE(f.output, 0) = ?
+  AND NOT EXISTS (SELECT 1 FROM wire_events w WHERE w.matched_fact_id = f.id)
+ORDER BY ABS(f.at_ms - ?) ASC, f.id ASC
+LIMIT 1`, c.atMS, c.model, c.model, c.input, c.output, c.atMS).Scan(&factID)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return false, err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE wire_events
+SET matched_fact_id = ?, match_method = 'heuristic'
+WHERE event_id = ? AND matched_fact_id IS NULL`, factID, c.eventID); err != nil {
+				return false, err
+			}
+			res.MatchedHeuristic++
+		}
+
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM wire_events WHERE matched_fact_id IS NULL`).Scan(&res.UnloggedTotal); err != nil {
+			return false, err
+		}
+
+		if res.MatchedRequestID == 0 && res.MatchedHeuristic == 0 {
+			return false, nil
+		}
+		if _, err := bumpGeneration(ctx, tx); err != nil {
+			return false, err
+		}
+		return true, nil
+	})
+	return res, err
+}
+
+// WireCoverageSummary returns wire-vs-local coverage and unlogged spend for [sinceMS, untilMS).
+func (s *Store) WireCoverageSummary(ctx context.Context, sinceMS, untilMS int64) (WireCoverageSummary, error) {
+	return wireCoverageSummary(ctx, s.db, sinceMS, untilMS)
+}
+
+// WireCoverageSummary returns wire-vs-local coverage and unlogged spend for [sinceMS, untilMS).
+func (r *Reader) WireCoverageSummary(ctx context.Context, sinceMS, untilMS int64) (WireCoverageSummary, error) {
+	return wireCoverageSummary(ctx, r.db, sinceMS, untilMS)
+}
+
+func wireCoverageSummary(ctx context.Context, db *sql.DB, sinceMS, untilMS int64) (WireCoverageSummary, error) {
+	out := WireCoverageSummary{
+		SinceMS:    sinceMS,
+		UntilMS:    untilMS,
+		ByAgent:    []WireBreakdown{},
+		ByProvider: []WireBreakdown{},
+		ByModel:    []WireBreakdown{},
+	}
+
+	var conds []string
+	var args []any
+	if sinceMS > 0 {
+		conds = append(conds, "at_ms >= ?")
+		args = append(args, sinceMS)
+	}
+	if untilMS > 0 {
+		conds = append(conds, "at_ms < ?")
+		args = append(args, untilMS)
+	}
+	where := ""
+	if len(conds) > 0 {
+		where = " WHERE " + strings.Join(conds, " AND ")
+	}
+
+	err := db.QueryRowContext(ctx, `SELECT
+  count(*),
+  coalesce(sum(CASE WHEN matched_fact_id IS NOT NULL THEN 1 ELSE 0 END), 0),
+  coalesce(sum(CASE WHEN match_method = 'request_id' THEN 1 ELSE 0 END), 0),
+  coalesce(sum(CASE WHEN match_method = 'heuristic' THEN 1 ELSE 0 END), 0),
+  coalesce(sum(CASE WHEN matched_fact_id IS NULL THEN 1 ELSE 0 END), 0),
+  coalesce(sum(CASE WHEN matched_fact_id IS NULL AND priced = 1 THEN cost_pico ELSE 0 END), 0),
+  coalesce(sum(CASE WHEN matched_fact_id IS NULL AND priced = 0 THEN 1 ELSE 0 END), 0)
+FROM wire_events`+where, args...).Scan(
+		&out.Total,
+		&out.Matched,
+		&out.MatchedRequestID,
+		&out.MatchedHeuristic,
+		&out.Unlogged,
+		&out.UnloggedCostPico,
+		&out.UnpricedUnlogged,
+	)
+	if err != nil {
+		return out, err
+	}
+	if out.Total > 0 {
+		out.CoveragePct = 100.0 * float64(out.Matched) / float64(out.Total)
+	}
+	out.UnloggedUSD = float64(out.UnloggedCostPico) / 1e12
+
+	queryBreakdown := func(col string) ([]WireBreakdown, error) {
+		rows, err := db.QueryContext(ctx, fmt.Sprintf(`SELECT
+  %s,
+  count(*) AS total,
+  coalesce(sum(CASE WHEN matched_fact_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS matched,
+  coalesce(sum(CASE WHEN matched_fact_id IS NULL THEN 1 ELSE 0 END), 0) AS unlogged,
+  coalesce(sum(CASE WHEN matched_fact_id IS NULL AND priced = 1 THEN cost_pico ELSE 0 END), 0) AS unlogged_cost_pico
+FROM wire_events%s
+GROUP BY %s
+ORDER BY unlogged DESC, total DESC, %s ASC`, col, where, col, col), args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		list := []WireBreakdown{}
+		for rows.Next() {
+			var b WireBreakdown
+			if err := rows.Scan(&b.Key, &b.Total, &b.Matched, &b.Unlogged, &b.UnloggedCostPico); err != nil {
+				return nil, err
+			}
+			b.UnloggedUSD = float64(b.UnloggedCostPico) / 1e12
+			list = append(list, b)
+		}
+		return list, rows.Err()
+	}
+
+	if out.ByAgent, err = queryBreakdown("agent"); err != nil {
+		return out, err
+	}
+	if out.ByProvider, err = queryBreakdown("provider"); err != nil {
+		return out, err
+	}
+	if out.ByModel, err = queryBreakdown("model"); err != nil {
+		return out, err
+	}
+
+	return out, nil
+}

@@ -354,6 +354,65 @@ func (s *Store) migrateVerdicts(ctx context.Context) error {
 	})
 }
 
+// migrateWireEvents upgrades schema 8 to 9 in one transaction: it creates the wire_events table
+// and its indexes (including wire_events_matched_unique) idempotently.
+func (s *Store) migrateWireEvents(ctx context.Context) error {
+	return s.write(ctx, func(tx *sql.Tx) (bool, error) {
+		var version int64
+		if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+			return false, err
+		}
+		if version != 8 {
+			return false, nil
+		}
+		stmts := []string{
+			`CREATE TABLE IF NOT EXISTS wire_events (
+  event_id           TEXT PRIMARY KEY,
+  at_ms              INTEGER NOT NULL,
+  provider           TEXT NOT NULL,
+  model              TEXT NOT NULL,
+  request_id         TEXT NOT NULL DEFAULT '',
+  input_tokens       INTEGER NOT NULL DEFAULT 0,
+  output_tokens      INTEGER NOT NULL DEFAULT 0,
+  cache_read_tokens  INTEGER NOT NULL DEFAULT 0,
+  cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+  reasoning_tokens   INTEGER NOT NULL DEFAULT 0,
+  ttft_ms            INTEGER,
+  duration_ms        INTEGER,
+  timing_grain       TEXT NOT NULL DEFAULT 'ebpf_wire' CHECK (timing_grain = 'ebpf_wire'),
+  http_status        INTEGER NOT NULL DEFAULT 0,
+  host               TEXT NOT NULL DEFAULT '',
+  path               TEXT NOT NULL DEFAULT '',
+  pid                INTEGER NOT NULL DEFAULT 0,
+  ppid               INTEGER NOT NULL DEFAULT 0,
+  comm               TEXT NOT NULL DEFAULT '',
+  agent              TEXT NOT NULL DEFAULT '',
+  cwd                TEXT NOT NULL DEFAULT '',
+  truncated          INTEGER NOT NULL DEFAULT 0,
+  priced             INTEGER NOT NULL DEFAULT 0,
+  cost_pico          INTEGER NOT NULL DEFAULT 0,
+  rate_id            TEXT NOT NULL DEFAULT '',
+  matched_fact_id    INTEGER REFERENCES facts (id) ON DELETE SET NULL,
+  match_method       TEXT NOT NULL DEFAULT '' CHECK (match_method IN ('','request_id','heuristic')),
+  ingested_at_ms     INTEGER NOT NULL
+) STRICT`,
+			`CREATE INDEX IF NOT EXISTS wire_events_at ON wire_events (at_ms)`,
+			`CREATE INDEX IF NOT EXISTS wire_events_request_id ON wire_events (request_id) WHERE request_id != ''`,
+			`CREATE INDEX IF NOT EXISTS wire_events_matched ON wire_events (matched_fact_id)`,
+			`CREATE UNIQUE INDEX IF NOT EXISTS wire_events_matched_unique ON wire_events (matched_fact_id) WHERE matched_fact_id IS NOT NULL`,
+			`CREATE INDEX IF NOT EXISTS wire_events_agent_at ON wire_events (agent, at_ms)`,
+			`PRAGMA user_version = 9`,
+		}
+		for _, q := range stmts {
+			if _, err := tx.ExecContext(ctx, q); err != nil {
+				return false, err
+			}
+		}
+		_, err := bumpGeneration(ctx, tx)
+		return true, err
+	})
+}
+
 const (
 	requestsDDL     = "-- One provider request:"
 	priceHistoryDDL = "-- Append-only derived price history"
