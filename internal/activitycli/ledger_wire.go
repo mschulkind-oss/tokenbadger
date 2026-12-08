@@ -22,6 +22,10 @@ type ledgerWireStore interface {
 	ReconcileWireEvents(ctx context.Context) (ledger.ReconcileWireResult, error)
 }
 
+type ledgerWireResetter interface {
+	ResetWireIngest(ctx context.Context) error
+}
+
 type ledgerWireReader interface {
 	WireCoverageSummary(ctx context.Context, sinceMS, untilMS int64) (ledger.WireCoverageSummary, error)
 }
@@ -56,15 +60,17 @@ func runLedgerWire(ctx context.Context, env ledgerEnv, args []string, stdout, st
 
 func runLedgerWireIngest(ctx context.Context, env ledgerEnv, args []string, stdout, stderr io.Writer) error {
 	var (
-		cf       commonFlags
-		filePath string
-		jsonFlag bool
+		cf        commonFlags
+		filePath  string
+		jsonFlag  bool
+		resetFlag bool
 	)
 	f := flag.NewFlagSet("tokenbadger ledger wire ingest", flag.ContinueOnError)
 	f.SetOutput(stderr)
 	f.StringVar(&cf.profile, "profile", "", "Durable profile name or path")
 	f.StringVar(&filePath, "file", "", "Wire usage JSONL path (default: <state_dir>/wire-usage.jsonl)")
 	f.BoolVar(&jsonFlag, "json", false, "Emit JSON output")
+	f.BoolVar(&resetFlag, "reset", false, "Clear existing wire_events and cursors before re-ingesting from byte 0")
 	f.StringVar(&cf.format, "format", "table", "table or json")
 	f.DurationVar(&cf.timeout, "timeout", 0, "Command deadline; 0 means none")
 
@@ -122,6 +128,16 @@ func runLedgerWireIngest(ctx context.Context, env ledgerEnv, args []string, stdo
 	ws, ok := store.(ledgerWireStore)
 	if !ok {
 		return runtimeError("wire ingest", errors.New("ledger store does not support wire ingest"))
+	}
+
+	if resetFlag {
+		rst, ok := store.(ledgerWireResetter)
+		if !ok {
+			return runtimeError("wire ingest", errors.New("ledger store does not support wire reset"))
+		}
+		if err := rst.ResetWireIngest(ctx); err != nil {
+			return runtimeError("wire ingest reset", err)
+		}
 	}
 
 	ingestRes, err := ws.IngestWireJSONL(ctx, targetFile)

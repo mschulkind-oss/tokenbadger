@@ -561,6 +561,23 @@ func (s *Store) priceWireEvent(ev *WireEvent) {
 	}
 }
 
+// ResetWireIngest clears all wire_events rows and wire_cursor:* meta entries so
+// a subsequent IngestWireJSONL re-ingests wire-usage.jsonl cleanly from byte 0.
+func (s *Store) ResetWireIngest(ctx context.Context) error {
+	return s.write(ctx, func(tx *sql.Tx) (bool, error) {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM wire_events`); err != nil {
+			return false, err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM meta WHERE key LIKE ?`, wireCursorPrefix+"%"); err != nil {
+			return false, err
+		}
+		if _, err := bumpGeneration(ctx, tx); err != nil {
+			return false, err
+		}
+		return true, nil
+	})
+}
+
 // ReconcileWireEvents performs deterministic 1-to-1 matching of unmatched wire_events
 // against local facts without mutating facts, minute_usage, or run_totals.
 func (s *Store) ReconcileWireEvents(ctx context.Context) (ReconcileWireResult, error) {

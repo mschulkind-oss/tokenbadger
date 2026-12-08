@@ -113,4 +113,37 @@ func TestCheckWireTap(t *testing.T) {
 			t.Fatalf("expected WARN for stale file, got %+v", res)
 		}
 	})
+
+	t.Run("yeetd active and user tap unit active passes; tap inactive warns", func(t *testing.T) {
+		stateDir := t.TempDir()
+		wirePath := filepath.Join(stateDir, "wire-usage.jsonl")
+		if err := os.WriteFile(wirePath, []byte("{}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		res := checkWireTapWith(ctx, wireTapEnv{
+			goos:        "linux",
+			now:         func() time.Time { return now },
+			stateDir:    stateDir,
+			lookPath:    func(string) (string, error) { return "/usr/bin/yeetd", nil },
+			yeetdActive: func(context.Context) bool { return true },
+			tapActive:   func(context.Context) bool { return true },
+			unitExists:  func() bool { return true },
+		})
+		if res.RawCode != StatusPass || !strings.Contains(res.Details, "tokenbadger-yeet-tap active") {
+			t.Fatalf("expected PASS when yeetd + tap unit active, got %+v", res)
+		}
+
+		resWarn := checkWireTapWith(ctx, wireTapEnv{
+			goos:        "linux",
+			now:         func() time.Time { return now },
+			stateDir:    stateDir,
+			lookPath:    func(string) (string, error) { return "/usr/bin/yeetd", nil },
+			yeetdActive: func(context.Context) bool { return true },
+			tapActive:   func(context.Context) bool { return false },
+			unitExists:  func() bool { return true },
+		})
+		if resWarn.RawCode != StatusWarn || !strings.Contains(resWarn.Details, "tokenbadger-yeet-tap.service inactive") {
+			t.Fatalf("expected WARN when tap unit inactive, got %+v", resWarn)
+		}
+	})
 }

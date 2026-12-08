@@ -1515,6 +1515,7 @@ type wireTapEnv struct {
 	stateDir     string
 	lookPath     func(string) (string, error)
 	yeetdActive  func(context.Context) bool
+	tapActive    func(context.Context) bool
 	unitExists   func() bool
 	readCoverage func(ctx context.Context, stateDir string, sinceMS, untilMS int64) (ledger.WireCoverageSummary, bool)
 }
@@ -1540,15 +1541,25 @@ func defaultWireTapEnv() wireTapEnv {
 		stateDir: resolveDoctorStateDir(),
 		lookPath: exec.LookPath,
 		yeetdActive: func(ctx context.Context) bool {
+			if exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", "yeetd").Run() == nil {
+				return true
+			}
 			return exec.CommandContext(ctx, "systemctl", "--user", "is-active", "--quiet", "yeetd").Run() == nil
+		},
+		tapActive: func(ctx context.Context) bool {
+			return exec.CommandContext(ctx, "systemctl", "--user", "is-active", "--quiet", "tokenbadger-yeet-tap.service").Run() == nil
 		},
 		unitExists: func() bool {
 			home, err := os.UserHomeDir()
 			if err != nil || home == "" {
 				return false
 			}
-			_, err = os.Stat(filepath.Join(home, ".config", "systemd", "user", "yeetd.service"))
-			return err == nil
+			for _, unit := range []string{"tokenbadger-yeet-tap.service", "yeetd.service"} {
+				if _, err := os.Stat(filepath.Join(home, ".config", "systemd", "user", unit)); err == nil {
+					return true
+				}
+			}
+			return false
 		},
 		readCoverage: func(ctx context.Context, stateDir string, sinceMS, untilMS int64) (ledger.WireCoverageSummary, bool) {
 			cat, err := price.Load(nil)
@@ -1596,8 +1607,10 @@ func checkWireTapWith(ctx context.Context, env wireTapEnv) DoctorCheckResult {
 	}
 
 	_, lookErr := env.lookPath("yeetd")
-	active := env.yeetdActive != nil && env.yeetdActive(ctx)
-	installed := lookErr == nil || active || (env.unitExists != nil && env.unitExists())
+	yeetdUp := env.yeetdActive != nil && env.yeetdActive(ctx)
+	tapUp := env.tapActive == nil || env.tapActive(ctx)
+	active := yeetdUp && tapUp
+	installed := lookErr == nil || yeetdUp || (env.unitExists != nil && env.unitExists())
 
 	wirePath := filepath.Join(env.stateDir, "wire-usage.jsonl")
 	fi, statErr := os.Stat(wirePath)
@@ -1630,6 +1643,9 @@ func checkWireTapWith(ctx context.Context, env wireTapEnv) DoctorCheckResult {
 	const staleAfter = 24 * time.Hour
 	if active && fileExists && age <= staleAfter {
 		details := fmt.Sprintf("yeetd active; wire-usage.jsonl updated %s ago", ageStr)
+		if env.tapActive != nil {
+			details = fmt.Sprintf("yeetd + tokenbadger-yeet-tap active; wire-usage.jsonl updated %s ago", ageStr)
+		}
 		if env.readCoverage != nil {
 			sinceMS := now().Add(-7 * 24 * time.Hour).UnixMilli()
 			if cov, ok := env.readCoverage(ctx, env.stateDir, sinceMS, 0); ok {
@@ -1651,12 +1667,16 @@ func checkWireTapWith(ctx context.Context, env wireTapEnv) DoctorCheckResult {
 
 	var details string
 	switch {
-	case !active && !fileExists:
+	case !yeetdUp && !fileExists:
 		details = "yeetd installed but inactive, and wire-usage.jsonl not found"
-	case !active && fileExists && age > staleAfter:
+	case !yeetdUp && fileExists && age > staleAfter:
 		details = fmt.Sprintf("yeetd inactive and wire-usage.jsonl stale (%s ago, > 24h)", ageStr)
-	case !active && fileExists:
+	case !yeetdUp && fileExists:
 		details = fmt.Sprintf("yeetd inactive (wire-usage.jsonl last updated %s ago)", ageStr)
+	case !tapUp && !fileExists:
+		details = "yeetd active, but tokenbadger-yeet-tap.service inactive and wire-usage.jsonl not found"
+	case !tapUp && fileExists:
+		details = fmt.Sprintf("yeetd active, but tokenbadger-yeet-tap.service inactive (wire-usage.jsonl last updated %s ago)", ageStr)
 	case active && !fileExists:
 		details = "yeetd active, but wire-usage.jsonl not yet created"
 	default:
@@ -1668,7 +1688,7 @@ func checkWireTapWith(ctx context.Context, env wireTapEnv) DoctorCheckResult {
 		Name:     name,
 		Status:   StatusWarn.String(),
 		Details:  details,
-		Remedy:   "Check 'systemctl --user status yeetd' or restart pack/yeet-tap",
+		Remedy:   "Check 'systemctl status yeetd' and 'systemctl --user status tokenbadger-yeet-tap.service'",
 		RawCode:  StatusWarn,
 	}
 }
