@@ -2,6 +2,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -16,26 +17,38 @@ import (
 
 	"github.com/mschulkind-oss/tokenbadger/internal/activity"
 	"github.com/mschulkind-oss/tokenbadger/internal/buildinfo"
+	"github.com/mschulkind-oss/tokenbadger/internal/config"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/usagev1"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/wire"
 	quota "github.com/mschulkind-oss/tokenbadger/internal/quota/activity"
+	"github.com/mschulkind-oss/tokenbadger/internal/uistate"
 )
 
 const maxClients = 64
 
+// Typed SSE event names emitted on GET /api/v1/events.
+const (
+	EventActivitySnapshot = "activity_snapshot"
+	EventLedgerGeneration = "ledger_generation"
+	EventQuotaUpdated     = "quota_updated"
+	EventExploreUpdated   = "explore_updated"
+)
+
 type Frame struct {
-	ID   uint64
-	JSON []byte
+	ID    uint64
+	Event string
+	JSON  []byte
 }
 
 type Hub struct {
 	mu      sync.Mutex
+	lastID  uint64
 	current Frame
-	clients map[chan Frame]struct{}
+	clients map[chan Frame]bool
 }
 
 func NewHub(snapshot activity.Snapshot) *Hub {
-	h := &Hub{clients: map[chan Frame]struct{}{}}
+	h := &Hub{clients: map[chan Frame]bool{}}
 	h.Publish(snapshot)
 	return h
 }
@@ -44,30 +57,66 @@ func (h *Hub) Publish(snapshot activity.Snapshot) {
 	if err != nil {
 		return
 	}
+	h.publishRaw(EventActivitySnapshot, data, true)
+}
+
+// PublishEvent broadcasts a typed SSE frame to all connected clients.
+// If eventType is EventActivitySnapshot, it also updates Current().
+func (h *Hub) PublishEvent(eventType string, payload any) {
+	if eventType == "" {
+		return
+	}
+	var data []byte
+	switch v := payload.(type) {
+	case []byte:
+		data = append([]byte(nil), v...)
+	case json.RawMessage:
+		data = append([]byte(nil), v...)
+	default:
+		var err error
+		data, err = json.Marshal(payload)
+		if err != nil {
+			return
+		}
+	}
+	h.publishRaw(eventType, data, eventType == EventActivitySnapshot)
+}
+
+func (h *Hub) publishRaw(eventType string, data []byte, isSnapshot bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.current = Frame{ID: h.current.ID + 1, JSON: data}
-	for ch := range h.clients {
+	h.lastID++
+	f := Frame{ID: h.lastID, Event: eventType, JSON: data}
+	if isSnapshot {
+		h.current = f
+	}
+	for ch, typed := range h.clients {
+		if !typed && !isSnapshot {
+			continue
+		}
 		select {
-		case ch <- h.current:
+		case ch <- f:
 		default:
 			select {
 			case <-ch:
 			default:
 			}
-			ch <- h.current
+			ch <- f
 		}
 	}
 }
 func (h *Hub) Current() Frame { h.mu.Lock(); defer h.mu.Unlock(); return h.current }
 func (h *Hub) subscribe() (chan Frame, Frame, bool) {
+	return h.subscribeMode(false)
+}
+func (h *Hub) subscribeMode(typed bool) (chan Frame, Frame, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.clients) >= maxClients {
 		return nil, Frame{}, false
 	}
 	ch := make(chan Frame, 1)
-	h.clients[ch] = struct{}{}
+	h.clients[ch] = typed
 	return ch, h.current, true
 }
 func (h *Hub) unsubscribe(ch chan Frame) { h.mu.Lock(); defer h.mu.Unlock(); delete(h.clients, ch) }
@@ -86,6 +135,16 @@ type Config struct {
 	QuotaHistory    func() []byte
 	Ledger          wire.Reader // nil answers 503 ledger-unavailable
 	LedgerZone      string      // series zone when the request names none; "" keeps the parser default
+
+	// Converged /api/v1/ options.
+	Offline          bool
+	Mode             string // "live" or "offline"; defaults from Offline when empty
+	DefaultProfile   string
+	Profiles         func() ([]config.ProfileInfo, error)
+	Freshness        func() CapabilitiesFreshness
+	TodayBrief       func(ctx context.Context, scope uistate.Scope) (*TodayBriefData, error)
+	AnalyticsHandler http.Handler
+	QueryTimeout     time.Duration // defaults to ledgerTimeout (5s) when <= 0
 }
 
 type handler struct {
@@ -184,8 +243,12 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Build  buildinfo.Info `json:"build"`
 		}{"ok", buildinfo.Read()})
 	case "/api/events":
-		h.events(w, r)
+		h.eventsStream(w, r, false)
 	default:
+		if strings.HasPrefix(r.URL.Path, "/api/v1/") || r.URL.Path == "/api/v1" {
+			h.v1(w, r)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, "/api/ledger/") {
 			h.ledger(w, r)
 			return
@@ -202,13 +265,17 @@ func safeError(w http.ResponseWriter, status int, code string) {
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
 }
-func (h *handler) events(w http.ResponseWriter, r *http.Request) {
+func (h *handler) eventsStream(w http.ResponseWriter, r *http.Request, typed bool) {
+	if typed && h.isOffline() {
+		safeError(w, 503, "stream-unavailable")
+		return
+	}
 	_, ok := w.(http.Flusher)
 	if !ok {
 		safeError(w, 503, "stream-unavailable")
 		return
 	}
-	ch, initial, ok := h.hub.subscribe()
+	ch, initial, ok := h.hub.subscribeMode(typed)
 	if !ok {
 		safeError(w, 503, "stream-limit")
 		return
@@ -226,7 +293,16 @@ func (h *handler) events(w http.ResponseWriter, r *http.Request) {
 		return controller.Flush() == nil
 	}
 	frame := func(f Frame) bool {
-		return write("id: " + strconv.FormatUint(f.ID, 10) + "\nevent: snapshot\ndata: " + string(f.JSON) + "\n\n")
+		eventName := "snapshot"
+		if typed {
+			eventName = f.Event
+			if eventName == "" {
+				eventName = EventActivitySnapshot
+			}
+		} else if f.Event != "" && f.Event != EventActivitySnapshot {
+			return true
+		}
+		return write("id: " + strconv.FormatUint(f.ID, 10) + "\nevent: " + eventName + "\ndata: " + string(f.JSON) + "\n\n")
 	}
 	// Every connection (including Last-Event-ID reconnects) receives a full resnapshot.
 	if !write("retry: 2000\n\n") || !frame(initial) {

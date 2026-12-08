@@ -8,7 +8,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -20,6 +19,7 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/wire"
 	quota "github.com/mschulkind-oss/tokenbadger/internal/quota/activity"
+	"github.com/mschulkind-oss/tokenbadger/internal/server"
 	"github.com/muesli/termenv"
 )
 
@@ -164,24 +164,6 @@ type unloggedWireSummaryReader interface {
 
 func readAndRenderSpendToday(ctx context.Context, env ledgerEnv, p config.Profile, zone string, loc *time.Location, top int, timeout time.Duration, includeWire bool, profile termenv.Profile, dst io.Writer) error {
 	now := env.now()
-	local := now.In(loc)
-	midnight := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
-	groupings := []string{"workspace,channel", "model,channel"}
-	queries := make([]wire.SeriesQuery, len(groupings))
-	for i, groupBy := range groupings {
-		values := url.Values{
-			"from":     {midnight.Format(time.RFC3339)},
-			"bucket":   {"15min"},
-			"timezone": {zone},
-			"groupBy":  {groupBy},
-			"layout":   {"columns"},
-			"columns":  {"billedCostUSD,billedUnpriced,responses,subscriptionResponses,subscriptionWeeklyPercent,subscriptionWeeklyUnweighted,subscriptionFiveHourPercent,subscriptionPlanListUSD,subscriptionPlanUnpriced"},
-		}
-		var err error
-		if queries[i], err = env.parse.series(values, now); err != nil {
-			return exitError{exitUsage, "spend today: " + err.Error()}
-		}
-	}
 	if timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
@@ -192,17 +174,9 @@ func readAndRenderSpendToday(ctx context.Context, env ledgerEnv, p config.Profil
 		return exitError{exitFailure, "spend today: " + err.Error()}
 	}
 	defer closeReader()
-	// The two reads are separate queries; when the collector commits between them they disagree, so read again
-	// (up to three times) until both answers come from one ledger generation.
-	answers := make([]wire.Series, len(queries))
-	settled := false
-	for attempt := 0; attempt < 3 && !settled; attempt++ {
-		for i, q := range queries {
-			if answers[i], err = r.Series(ctx, q); err != nil {
-				return finish("spend today", err)
-			}
-		}
-		settled = answers[0].Generation == answers[1].Generation
+	pair, err := server.QueryTodaySeries(ctx, r, env.parse.series, now, zone, loc)
+	if err != nil {
+		return finish("spend today", err)
 	}
 	var readings quota.Snapshot
 	if env.quota != nil {
@@ -210,13 +184,15 @@ func readAndRenderSpendToday(ctx context.Context, env ledgerEnv, p config.Profil
 	}
 	var unloggedWire *ledger.UnloggedWireReport
 	if includeWire {
+		local := now.In(loc)
+		midnight := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
 		if wr, ok := r.(unloggedWireSummaryReader); ok {
 			if rep, err := wr.UnloggedWireSummary(ctx, midnight.UnixMilli(), 0); err == nil {
 				unloggedWire = &rep
 			}
 		}
 	}
-	return renderSpendToday(dst, todayAnswer{answers[0], answers[1], readings, settled, unloggedWire}, loc, top, profile)
+	return renderSpendToday(dst, todayAnswer{pair.Projects, pair.Models, readings, pair.Settled, unloggedWire}, loc, top, profile)
 }
 
 func watchSpendTodayFunc(ctx context.Context, interval time.Duration, render func(io.Writer) error, stdout io.Writer) error {
