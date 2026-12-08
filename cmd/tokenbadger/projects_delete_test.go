@@ -29,20 +29,7 @@ func readRepoFile(t *testing.T, parts ...string) string {
 	return string(raw)
 }
 
-// between slices text from start to the first end after it.
-func between(t *testing.T, text, start, end string) string {
-	t.Helper()
-	i := strings.Index(text, start)
-	if i < 0 {
-		t.Fatalf("anchor %q not found", start)
-	}
-	j := strings.Index(text[i+len(start):], end)
-	if j < 0 {
-		t.Fatalf("end anchor %q not found after %q", end, start)
-	}
-	return text[i : i+len(start)+j]
-}
-
+// mustNotContain fails if region contains any banned substring.
 func mustNotContain(t *testing.T, region, site string, banned ...string) {
 	t.Helper()
 	for _, b := range banned {
@@ -52,67 +39,10 @@ func mustNotContain(t *testing.T, region, site string, banned ...string) {
 	}
 }
 
-// TestNoRivalProjectCost: the three rival per-project dollar computations are
-// gone from their named sites.
+// TestNoRivalProjectCost: the legacy RepoDetailResponse type is gone from web.go.
 func TestNoRivalProjectCost(t *testing.T) {
-	appJS := readRepoFile(t, "web", "static", "app.js")
-	html := readRepoFile(t, "web", "static", "index.html")
-
-	// R5 replaced the legacy Sessions panel (repo table, coordinator/worker
-	// cards, repo drilldown) with the additive session list, whose payload is
-	// priced server-side. The deleted sites are therefore gone, not sliced:
-	// no client-side repo cost table and no repo drilldown renderer remain.
-	for _, gone := range []string{
-		"function renderSessions(", "function renderRepoDetail(",
-		"function openRepoDrilldown(", "elements.reposTableBody",
-		"let repos = (data.by_repository",
-	} {
-		if strings.Contains(appJS, gone) {
-			t.Errorf("the legacy Sessions panel's %q is still in app.js", gone)
-		}
-	}
-
-	// R6 deleted the Explore ribbon, the breakdown KPI block and the Explore
-	// group aggregation that these slices pinned; the rival computations they
-	// guarded left with them, so the guard is the absence itself.
-	mustNotContain(t, appJS, "app.js", "async function xpRenderDetail(s)", "function xpKpiTotals(data)")
-
-	if strings.Contains(html, `id="repos-table"`) {
-		t.Error("the legacy repos-table markup is still in index.html")
-	}
-
 	webGo := readRepoFile(t, "web.go")
 	mustNotContain(t, webGo, "web.go", "type RepoDetailResponse struct")
-}
-
-// TestProjectsSingleTotalSource: every surviving per-project dollar is read
-// from the Projects row, never computed locally.
-func TestProjectsSingleTotalSource(t *testing.T) {
-	appJS := readRepoFile(t, "web", "static", "app.js")
-	cases := []struct {
-		surface string
-		region  string
-		want    []string
-	}{
-		// Every surviving drill fetch builds its URL from the page scope, so
-		// it carries the window the ranking row ran in. R6 deleted the Explore
-		// ribbon and the breakdown KPI block; the Projects ranking and the
-		// session detail are the drills that remain.
-		{"projects ranking", between(t, appJS, "async function fetchProjects()", "function renderProjects("),
-			[]string{"'/api/v1/projects/summary' + projectsScopeQuery()", "renderProjects("}},
-		{"session detail", between(t, appJS, "async function fetchSessionDetail()", "function renderSessionList("),
-			[]string{"projectsScopeQuery()"}},
-	}
-	for _, c := range cases {
-		for _, want := range c.want {
-			if !strings.Contains(c.region, want) {
-				t.Errorf("%s: missing %q", c.surface, want)
-			}
-		}
-	}
-	if strings.Contains(appJS, "cost.usd") {
-		t.Error("a surface reintroduced a local cost sum beside the server-priced row")
-	}
 }
 
 // windowedResult applies the scan bounds the way local.Scan does (inclusive
@@ -319,18 +249,5 @@ func TestProjectsCLITextUnknown(t *testing.T) {
 		if field == "$0.00" {
 			t.Fatalf("text output rendered $0.00 for an unknown cost:\n%s", text)
 		}
-	}
-}
-
-// TestNoZeroForUnknownProjectCost: the Projects money formatter returns
-// `cost unknown` for a null and never a zero dollar.
-func TestNoZeroForUnknownProjectCost(t *testing.T) {
-	js := readRepoFile(t, "web", "static", "projects_table.js")
-	fn := between(t, js, "function formatCost(value)", "}")
-	if !strings.Contains(fn, "return 'cost unknown';") {
-		t.Fatalf("formatCost does not return 'cost unknown' for null:\n%s", fn)
-	}
-	if strings.Contains(js, "$0.00") {
-		t.Fatal("projects_table.js hardcodes $0.00; an unknown must never render a zero dollar")
 	}
 }

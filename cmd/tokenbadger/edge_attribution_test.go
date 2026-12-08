@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -36,18 +35,10 @@ const provenanceTestArtifact = `{
   }
 }`
 
-// provenanceTestEnv bundles the REST handler and the WebSocket delta hub
-// built over the same fixture, so WS tests exercise the identical tracker,
-// edge log, and attribution artifact as the REST tests.
-type provenanceTestEnv struct {
-	handler http.Handler
-	hub     *DeltaHub
-}
-
-// newProvenanceTestEnv writes the fixture edge log into a temp durable dir
-// and returns a handler/hub whose edges APIs read the given attribution
+// newProvenanceTestHandler writes the fixture edge log into a temp durable dir
+// and returns a handler whose edges API reads the given attribution
 // artifact path (empty means the default durable-dir location).
-func newProvenanceTestEnv(t *testing.T, artifactPath string) provenanceTestEnv {
+func newProvenanceTestHandler(t *testing.T, artifactPath string) http.Handler {
 	t.Helper()
 	tmpDir := t.TempDir()
 	cfgPath := filepath.Join(tmpDir, "config.json")
@@ -61,24 +52,10 @@ func newProvenanceTestEnv(t *testing.T, artifactPath string) provenanceTestEnv {
 	if err := os.WriteFile(filepath.Join(tmpDir, "quota_edges.jsonl"), []byte(provenanceTestEdges), 0644); err != nil {
 		t.Fatalf("write edge log: %v", err)
 	}
-	hub := NewDeltaHub(DeltaHubOptions{
+	return NewWebHandler(WebServerOptions{
 		Registry:            reg,
-		DurableDir:          tmpDir,
 		EdgeAttributionPath: artifactPath,
 	})
-	return provenanceTestEnv{
-		handler: NewWebHandler(WebServerOptions{
-			Registry:            reg,
-			Hub:                 hub,
-			EdgeAttributionPath: artifactPath,
-		}),
-		hub: hub,
-	}
-}
-
-func newProvenanceTestHandler(t *testing.T, artifactPath string) http.Handler {
-	t.Helper()
-	return newProvenanceTestEnv(t, artifactPath).handler
 }
 
 func fetchEdges(t *testing.T, handler http.Handler) EdgesResponse {
@@ -528,218 +505,6 @@ func TestEdgesEndpointAbsentVsZeroRawWireViaRealServer(t *testing.T) {
 		t.Fatalf("edge %s: reconstructed is not an object: %v", obsTS, obs["reconstructed"])
 	}
 	num(obsRec, obsTS+" reconstructed", "total_tokens", 55555)
-}
-
-// TestWebSocketEdgesSnapshotAbsentVsZeroRawWire asserts the same
-// absent-vs-zero key-presence contract as
-// TestEdgesEndpointAbsentVsZeroRawWireViaRealServer, but on the WebSocket
-// edges slice. Seam exercised: DeltaHub.sendSnapshot — the exact function
-// ServeWS calls when a subscribe arrives (websocket.go sendSnapshot ->
-// buildSectionSnapshot -> buildEdgesResponse -> formatEdgeItem +
-// applyReconstructed, projected via projectFullSnapshot). The payload is
-// captured from the client's send queue as raw JSON, so assertions are
-// about which KEYS are on the WS wire, not decoded struct fields.
-func TestWebSocketEdgesSnapshotAbsentVsZeroRawWire(t *testing.T) {
-	artifactPath := filepath.Join(t.TempDir(), "edge_attribution.json")
-	if err := os.WriteFile(artifactPath, []byte(provenanceTestArtifact), 0644); err != nil {
-		t.Fatalf("write artifact: %v", err)
-	}
-	env := newProvenanceTestEnv(t, artifactPath)
-	hub := env.hub
-
-	sub, err := parseSubscribe([]byte(`{"type":"subscribe","sections":{"edges":{"plan":"metamuse-coder"}}}`))
-	if err != nil {
-		t.Fatalf("parseSubscribe: %v", err)
-	}
-	c := hub.newTestClient()
-	defer hub.removeTestClient(c)
-	c.setSub(sub)
-	hub.sendSnapshot(context.Background(), c, "", 0)
-
-	var payload []byte
-	select {
-	case payload = <-c.sendCh:
-	case <-time.After(5 * time.Second):
-		t.Fatal("WS snapshot was not queued for the subscribed client")
-	}
-
-	var msg map[string]any
-	if err := json.Unmarshal(payload, &msg); err != nil {
-		t.Fatalf("invalid WS snapshot json: %v; payload %s", err, payload)
-	}
-	if msg["type"] != "snapshot" {
-		t.Fatalf("WS message type = %v, want snapshot; payload %s", msg["type"], payload)
-	}
-	snapshot, ok := msg["snapshot"].(map[string]any)
-	if !ok {
-		t.Fatalf("WS snapshot is not an object: %v", msg["snapshot"])
-	}
-	edgesSection, ok := snapshot["edges"].(map[string]any)
-	if !ok {
-		t.Fatalf("WS snapshot edges section is not an object: %v", snapshot)
-	}
-	edgesRaw, ok := edgesSection["edges"].([]any)
-	if !ok || len(edgesRaw) != 4 {
-		t.Fatalf("WS edges = %v, want 4 raw edges; payload %s", edgesSection["edges"], payload)
-	}
-	assertRawEdgesAbsentVsZero(t, edgesRaw, "WS snapshot")
-}
-
-// assertRawEdgesAbsentVsZero asserts the absent-vs-zero key-presence
-// contract on a raw (map-decoded) edges slice from any transport surface.
-func assertRawEdgesAbsentVsZero(t *testing.T, edgesRaw []any, surface string) {
-	t.Helper()
-	if len(edgesRaw) != 4 {
-		t.Fatalf("%s edges = %v, want 4 raw edges", surface, edgesRaw)
-	}
-	byTS := map[string]map[string]any{}
-	for _, e := range edgesRaw {
-		m, ok := e.(map[string]any)
-		if !ok {
-			t.Fatalf("WS edge is not a JSON object: %T %v", e, e)
-		}
-		ts, _ := m["timestamp"].(string)
-		byTS[ts] = m
-	}
-
-	present := func(edge map[string]any, ts, key string) any {
-		t.Helper()
-		v, ok := edge[key]
-		if !ok {
-			t.Fatalf("WS edge %s: key %q must be PRESENT on the wire, keys=%v", ts, key, edge)
-		}
-		return v
-	}
-	absent := func(edge map[string]any, ts, key string) {
-		t.Helper()
-		if v, ok := edge[key]; ok {
-			t.Fatalf("WS edge %s: key %q must be ABSENT on the wire (not zero), got %v", ts, key, v)
-		}
-	}
-	num := func(edge map[string]any, ts, key string, want float64) {
-		t.Helper()
-		v := present(edge, ts, key)
-		f, ok := v.(float64)
-		if !ok || f != want {
-			t.Fatalf("WS edge %s: %s = %v (%T), want %v", ts, key, v, v, want)
-		}
-	}
-	provenance := func(edge map[string]any, ts, want string) {
-		t.Helper()
-		if got := present(edge, ts, "provenance"); got != want {
-			t.Fatalf("WS edge %s: provenance = %v, want %q", ts, got, want)
-		}
-	}
-
-	// Observed-zero (edge-D): total_tokens/total_list_cost present and == 0.
-	zeroTS := "2026-07-04T01:00:00Z"
-	zero, ok := byTS[zeroTS]
-	if !ok {
-		t.Fatalf("no WS edge at %s; got %v", zeroTS, byTS)
-	}
-	provenance(zero, zeroTS, provenanceObserved)
-	num(zero, zeroTS, "total_tokens", 0)
-	num(zero, zeroTS, "total_list_cost", 0)
-	absent(zero, zeroTS, "models")
-	absent(zero, zeroTS, "reconstructed")
-
-	// Reconstructed (edge-B): observed keys absent as KEYS, derived values
-	// only inside reconstructed{...}.
-	recTS := "2026-07-02T01:00:00Z"
-	rec, ok := byTS[recTS]
-	if !ok {
-		t.Fatalf("no WS edge at %s", recTS)
-	}
-	provenance(rec, recTS, provenanceReconstructed)
-	absent(rec, recTS, "total_tokens")
-	absent(rec, recTS, "total_list_cost")
-	absent(rec, recTS, "models")
-	recObj, ok := present(rec, recTS, "reconstructed").(map[string]any)
-	if !ok {
-		t.Fatalf("WS edge %s: reconstructed is not an object: %v", recTS, rec["reconstructed"])
-	}
-	num(recObj, recTS+" reconstructed", "total_tokens", 9999)
-	num(recObj, recTS+" reconstructed", "total_list_cost", 0.5)
-	recModels, ok := present(recObj, recTS+" reconstructed", "models").(map[string]any)
-	if !ok {
-		t.Fatalf("WS edge %s: reconstructed.models is not an object: %v", recTS, recObj["models"])
-	}
-	astraRec, ok := recModels["gpt-6-astra"].(map[string]any)
-	if !ok {
-		t.Fatalf("WS edge %s: reconstructed.models missing gpt-6-astra: %v", recTS, recModels)
-	}
-	num(astraRec, recTS+" reconstructed.models.gpt-6-astra", "total_tokens", 9999)
-	num(astraRec, recTS+" reconstructed.models.gpt-6-astra", "calls", 3)
-
-	// None (edge-C): no observed keys, no reconstructed key.
-	noneTS := "2026-07-03T01:00:00Z"
-	none, ok := byTS[noneTS]
-	if !ok {
-		t.Fatalf("no WS edge at %s", noneTS)
-	}
-	provenance(none, noneTS, provenanceNone)
-	absent(none, noneTS, "total_tokens")
-	absent(none, noneTS, "total_list_cost")
-	absent(none, noneTS, "models")
-	absent(none, noneTS, "reconstructed")
-
-	// Observed with models (edge-A): top-level observed keys/models present,
-	// artifact value stays separate in reconstructed.
-	obsTS := "2026-07-01T01:00:00Z"
-	obs, ok := byTS[obsTS]
-	if !ok {
-		t.Fatalf("no WS edge at %s", obsTS)
-	}
-	provenance(obs, obsTS, provenanceObserved)
-	num(obs, obsTS, "total_tokens", 12345)
-	num(obs, obsTS, "total_list_cost", 1.5)
-	obsModels, ok := present(obs, obsTS, "models").(map[string]any)
-	if !ok {
-		t.Fatalf("WS edge %s: models is not an object: %v", obsTS, obs["models"])
-	}
-	astraObs, ok := obsModels["gpt-6-astra"].(map[string]any)
-	if !ok {
-		t.Fatalf("WS edge %s: models missing gpt-6-astra: %v", obsTS, obsModels)
-	}
-	num(astraObs, obsTS+" models.gpt-6-astra", "total_tokens", 12345)
-	num(astraObs, obsTS+" models.gpt-6-astra", "calls", 2)
-	obsRec, ok := present(obs, obsTS, "reconstructed").(map[string]any)
-	if !ok {
-		t.Fatalf("WS edge %s: reconstructed is not an object: %v", obsTS, obs["reconstructed"])
-	}
-	num(obsRec, obsTS+" reconstructed", "total_tokens", 55555)
-}
-
-// TestWebSocketEdgesDeltaAbsentVsZeroRawWire asserts the same contract on
-// the live WS delta slice (EdgesDelta.new_edges). Seam exercised:
-// DeltaHub.checkEdgeDeltas — the exact builder broadcastTick projects via
-// projectEdgesDelta into RollupDeltaMessage{deltas.edges} — marshalled to
-// raw JSON. Regression test for the divergence where checkEdgeDeltas used
-// formatEdgeItem without applyReconstructed, pushing reconstructed edges as
-// provenance "none" with no reconstructed{...}.
-func TestWebSocketEdgesDeltaAbsentVsZeroRawWire(t *testing.T) {
-	artifactPath := filepath.Join(t.TempDir(), "edge_attribution.json")
-	if err := os.WriteFile(artifactPath, []byte(provenanceTestArtifact), 0644); err != nil {
-		t.Fatalf("write artifact: %v", err)
-	}
-	env := newProvenanceTestEnv(t, artifactPath)
-	delta := env.hub.checkEdgeDeltas()
-	if delta == nil {
-		t.Fatal("checkEdgeDeltas returned nil for the fixture edge log")
-	}
-	raw, err := json.Marshal(delta)
-	if err != nil {
-		t.Fatalf("marshal edges delta: %v", err)
-	}
-	var wire map[string]any
-	if err := json.Unmarshal(raw, &wire); err != nil {
-		t.Fatalf("invalid edges delta json: %v", err)
-	}
-	edgesRaw, ok := wire["new_edges"].([]any)
-	if !ok {
-		t.Fatalf("WS delta new_edges is not an array: %v", wire)
-	}
-	assertRawEdgesAbsentVsZero(t, edgesRaw, "WS delta")
 }
 
 func TestEdgesEndpointArtifactEntryWithoutTokensAddsNothing(t *testing.T) {

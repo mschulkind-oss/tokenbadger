@@ -138,8 +138,8 @@ func TestEdgeAttributionPathOneSharedResolution(t *testing.T) {
 	}
 }
 
-// TestEdgesAPIReadersResolveThroughSharedHelper guards the two reader entry
-// points too: if either computes its own default instead of calling the shared
+// TestEdgesAPIReadersResolveThroughSharedHelper guards the reader entry
+// point: if it computes its own default instead of calling the shared
 // resolver, the spy records fewer calls and this fails.
 func TestEdgesAPIReadersResolveThroughSharedHelper(t *testing.T) {
 	calls := withResolverSpy(t)
@@ -152,13 +152,8 @@ func TestEdgesAPIReadersResolveThroughSharedHelper(t *testing.T) {
 	}
 	reg.SetDurableDir(dbDir)
 
-	hub := NewDeltaHub(DeltaHubOptions{Registry: reg, DurableDir: dbDir})
+	_ = NewWebHandler(WebServerOptions{Registry: reg, EdgeAttributionPath: ""})
 	if len(*calls) != 1 {
-		t.Fatalf("delta hub did not resolve through the shared helper (calls=%d)", len(*calls))
-	}
-
-	_ = NewWebHandler(WebServerOptions{Registry: reg, Hub: hub, EdgeAttributionPath: ""})
-	if len(*calls) != 2 {
 		t.Fatalf("web handler did not resolve through the shared helper (calls=%d)", len(*calls))
 	}
 
@@ -271,14 +266,6 @@ func TestBackfillDefaultArtifactReadByEdgesAPI(t *testing.T) {
 // the raw wire payload. Unlike TestEdgesEndpointProvenance (hand-written
 // artifact) and TestBackfillDefaultArtifactReadByEdgesAPI (single
 // reconstructed edge), this test proves both provenances together.
-//
-// Dashboard mapping (no JS test harness exists in this repo, so this payload
-// is the dashboard evidence): cmd/tokenbadger/web/static/app.js renders the
-// edge table by branching 1:1 on these exact fields — provenance "observed"
-// reads total_tokens/total_list_cost and adds the "observed" badge,
-// provenance "reconstructed" reads reconstructed.total_tokens and adds the
-// "reconstructed" badge, anything else renders '-'. Asserting the fields
-// below therefore asserts everything the badges consume.
 func TestBackfillToEdgesAPIEndToEndProvenancePayload(t *testing.T) {
 	dbDir := t.TempDir()
 	tracker := newBackfillPathTestTrackerWithEdges(t, dbDir, e2eProvenanceEdges)

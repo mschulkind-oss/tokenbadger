@@ -121,6 +121,13 @@ func (h *Hub) subscribeMode(typed bool) (chan Frame, Frame, bool) {
 }
 func (h *Hub) unsubscribe(ch chan Frame) { h.mu.Lock(); defer h.mu.Unlock(); delete(h.clients, ch) }
 
+// HasClients reports whether at least one SSE client is currently subscribed.
+func (h *Hub) HasClients() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.clients) > 0
+}
+
 type Config struct {
 	// Hosts are exact hostname:port authorities, never wildcard or suffix matches.
 	Hosts        []string

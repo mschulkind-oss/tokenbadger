@@ -48,14 +48,8 @@ type WebServerOptions struct {
 	Registry      *quota.Registry
 	SnapshotCache *exploreSnapshotCache
 	Observations  []local.Observation
-	Hub           *DeltaHub
-	// StaticDir serves dashboard assets from a disk directory instead of
-	// the embedded bundle (just dev live-reload). Empty means embedded.
-	StaticDir string
 	// Assets overrides the served static asset filesystem (defaults to web.Assets()).
 	Assets fs.FS
-	// DevMode arms the hub's one-shot reload-on-connect for live-reload.
-	DevMode bool
 	// DemoMode serves deterministic synthetic data from localfixture.DemoResult
 	// without reading local agent stores, user tags, or personal state.
 	DemoMode bool
@@ -147,7 +141,7 @@ const quotaLivenessDefaultInterval = 30 * time.Second
 
 // effectiveWatchInterval resolves the poll interval liveness is judged
 // against: an explicit daemon override (`quota watch --interval`, plumbed
-// via WebServerOptions/DeltaHubOptions) wins, then the registry config as
+// via WebServerOptions) wins, then the registry config as
 // loaded from disk (Registry.IntervalSec), then the 30s default.
 func effectiveWatchInterval(reg *quota.Registry, overrideSec int) time.Duration {
 	if overrideSec > 0 {
@@ -456,19 +450,6 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 		}
 	}
 
-	hub := opts.Hub
-	if hub == nil {
-		hub = NewDeltaHub(DeltaHubOptions{
-			Registry:         reg,
-			SnapshotCache:    snapshotCache,
-			DurableDir:       durableDir,
-			WatchIntervalSec: opts.WatchIntervalSec,
-		})
-	}
-	if opts.DevMode {
-		hub.SetDevMode(true)
-	}
-
 	// Read-time join of the derived backfill artifact for reconstructed
 	// provenance. Uses the same single resolution the 'quota backfill' writer
 	// uses, so an unconfigured reader still finds the default artifact instead of
@@ -717,19 +698,29 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 	registerBriefRoutes(mux, snapshotCache, tagsPath, generationsPath, subsFn)
 	registerModelRoutes(mux, snapshotCache, tagsPath, generationsPath, subsFn)
 	registerCacheRoutes(mux, snapshotCache, tagsPath, generationsPath, subsFn)
+	activityHub := opts.ActivityHub
+	if activityHub == nil {
+		mode := "live"
+		if offline {
+			mode = "offline"
+		} else if opts.DemoMode {
+			mode = "demo"
+		}
+		snap := activity.Empty(time.Now().UTC())
+		snap.Mode = mode
+		activityHub = server.NewHub(snap)
+	}
+
 	registerDrillRoutes(mux, snapshotCache, tagsPath, subsFn)
 	registerTagsRoutes(mux, tagsPath)
 	if opts.BackgroundRefresh && !offline {
 		notify := func(oldUnits, newUnits int) {
-			hub.BroadcastExploreUpdated()
-			if opts.ActivityHub != nil {
-				opts.ActivityHub.PublishEvent(server.EventExploreUpdated, map[string]int{"old_units": oldUnits, "new_units": newUnits})
-			}
+			activityHub.PublishEvent(server.EventExploreUpdated, map[string]int{"old_units": oldUnits, "new_units": newUnits})
 		}
 		hubCtx := context.Background()
 		// The refresh interval comes from the cache's own captured TTL (set by
 		// newExploreSnapshotCache), not a second read of the package var.
-		snapshotCache.startBackgroundRefresh(hubCtx, snapshotCache.ttl, hub.HasClients, notify)
+		snapshotCache.startBackgroundRefresh(hubCtx, snapshotCache.ttl, activityHub.HasClients, notify)
 		// Warm the telemetry summary the Edges/doctor reads derive from, so
 		// the request that would otherwise trigger the ~1.4s cold scan +
 		// snapshot persist does not pay it inline; the warmer re-persists
@@ -741,18 +732,11 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 		if durableDir != "" {
 			quota.StartBackgroundTelemetryWarm(hubCtx, filepath.Join(durableDir, "quota_telemetry.jsonl"))
 		}
-		hub.onFirstClient = func() {
-			snapshotCache.RefreshNow()
-		}
 	}
 
 	assets := opts.Assets
 	if assets == nil {
-		if opts.StaticDir != "" {
-			assets = os.DirFS(opts.StaticDir)
-		} else {
-			assets = webassets.Assets()
-		}
+		assets = webassets.Assets()
 	}
 
 	port := opts.Port
@@ -769,19 +753,6 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 		}
 	}
 	origins = append(origins, opts.Origins...)
-
-	activityHub := opts.ActivityHub
-	if activityHub == nil {
-		mode := "live"
-		if offline {
-			mode = "offline"
-		} else if opts.DemoMode {
-			mode = "demo"
-		}
-		snap := activity.Empty(time.Now().UTC())
-		snap.Mode = mode
-		activityHub = server.NewHub(snap)
-	}
 
 	todayBrief := opts.TodayBrief
 	if todayBrief == nil {
@@ -842,8 +813,6 @@ type webOptions struct {
 	offline          bool
 	snapshotPath     string
 	ledgerPath       string
-	staticDir        string
-	devMode          bool
 	demoMode         bool
 	noAutoSync       bool
 	tagsPath         string
@@ -896,8 +865,6 @@ func parseWebOptions(args []string, defaultHost string, defaultPort int, out io.
 	fs.BoolVar(&o.offline, "offline", false, "start in offline capability mode (disables SSE, quota probing, and auto-sync)")
 	fs.StringVar(&o.snapshotPath, "snapshot", "", "path to offline snapshot directory or JSON file (implies --offline)")
 	fs.StringVar(&o.ledgerPath, "ledger", "", "path to offline ledger.sqlite or state directory (implies --offline)")
-	fs.StringVar(&o.staticDir, "static-dir", "", "serve dashboard static assets from disk directory instead of embedded bundle (dev live-reload)")
-	fs.BoolVar(&o.devMode, "dev", false, "enable dev live-reload behavior")
 	fs.BoolVar(&o.demoMode, "demo", false, "serve deterministic synthetic demo data (no local store scan or personal files read)")
 	fs.BoolVar(&o.noAutoSync, "no-autosync", false, "disable continuous OpenRouter background sync even when enabled in user config")
 	fs.StringVar(&o.tagsPath, "tags-path", "", "tag store read path (default: config tags.path, then <db_dir>/tag_annotations.jsonl); read-only, the server never writes tags")
@@ -1092,20 +1059,6 @@ func runWeb(args []string, out, diag io.Writer) int {
 		}
 	}
 
-	var deltaHub *DeltaHub
-	hubCtx, cancelHub := context.WithCancel(context.Background())
-	defer cancelHub()
-	if !o.offline {
-		deltaHub = NewDeltaHub(DeltaHubOptions{
-			Registry:            reg,
-			SnapshotCache:       snapshotCache,
-			DurableDir:          durableDir,
-			RollupWindow:        500 * time.Millisecond,
-			EdgeAttributionPath: edgeAttributionReadPath(userCfg, durableDir),
-		})
-		go deltaHub.Run(hubCtx)
-	}
-
 	// OpenRouter auto-sync and quota probing are unconditionally disabled in
 	// offline mode and in the read-only web server.
 	_ = o.noAutoSync
@@ -1167,10 +1120,7 @@ func runWeb(args []string, out, diag io.Writer) int {
 		Port:                actualPort,
 		Registry:            reg,
 		SnapshotCache:       snapshotCache,
-		Hub:                 deltaHub,
 		ActivityHub:         activityHub,
-		StaticDir:           o.staticDir,
-		DevMode:             o.devMode,
 		DemoMode:            o.demoMode,
 		Offline:             o.offline,
 		SnapshotPath:        o.snapshotPath,
@@ -1189,11 +1139,6 @@ func runWeb(args []string, out, diag io.Writer) int {
 		// one-shot callers leave this false.
 		BackgroundRefresh: !o.demoMode && !o.offline,
 	})
-
-	// Dev live-reload: poll the disk static dir for changes in live mode only.
-	if o.devMode && o.staticDir != "" && !o.offline && deltaHub != nil {
-		go startDevLivePoller(hubCtx, deltaHub, o.staticDir)
-	}
 
 	srv := &http.Server{
 		Handler:           handler,
@@ -1722,4 +1667,22 @@ func buildInferenceSourcesResponse(obs []local.Observation, reg *quota.Registry)
 	})
 	res.TotalSources = len(res.Sources)
 	return res
+}
+
+func legacyTok(t local.Token) int64 {
+	if t.Value == nil {
+		return 0
+	}
+	return *t.Value
+}
+
+func legacyObsCost(o local.Observation) float64 {
+	if o.ActualUSD == nil {
+		return 0
+	}
+	v, err := strconv.ParseFloat(strings.TrimSpace(*o.ActualUSD), 64)
+	if err != nil {
+		return 0
+	}
+	return v
 }

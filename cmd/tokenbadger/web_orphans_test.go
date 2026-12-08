@@ -1,11 +1,11 @@
 package main
 
-// Orphan contract: every route the server registers has a
-// consumer. A consumer is a UI caller in web/static/*.js, a CLI parity command
-// (serve.AgentLink in cmd/tokenbadger/*.go), or a named agent contract in
-// docs/reference/tokenbadger-architecture.md. Reference tables no longer count.
+// Orphan contract: every /api/v1/* route registered in internal/server has a
+// consumer in frontend/src/ (production TS/TSX) or a retained endpoint
+// contract in docs/reference/internal-cli.md.
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -14,104 +14,87 @@ import (
 	"testing"
 )
 
-var routeLiteral = regexp.MustCompile(`mux\.HandleFunc\("(/[^"]*)"`)
+var v1RouteLiteral = regexp.MustCompile(`"(/api/v1/[^"]+)"`)
 
-// registeredRoutes reads every non-test file in this package and returns the
-// route literals passed to mux.HandleFunc, sorted.
-func registeredRoutes(t *testing.T) []string {
+// registeredV1Routes reads every non-test Go file in internal/server and
+// returns the unique /api/v1/* route literals, sorted.
+func registeredV1Routes(t *testing.T) []string {
 	t.Helper()
-	entries, err := os.ReadDir(".")
+	serverDir := filepath.Join("..", "..", "internal", "server")
+	entries, err := os.ReadDir(serverDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var routes []string
+	seen := map[string]bool{}
 	for _, e := range entries {
 		name := e.Name()
 		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
-		raw, err := os.ReadFile(name)
+		raw, err := os.ReadFile(filepath.Join(serverDir, name))
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, m := range routeLiteral.FindAllStringSubmatch(string(raw), -1) {
-			routes = append(routes, m[1])
+		for _, m := range v1RouteLiteral.FindAllStringSubmatch(string(raw), -1) {
+			route := m[1]
+			if route == "/api/v1/" {
+				continue
+			}
+			seen[route] = true
 		}
+	}
+	routes := make([]string, 0, len(seen))
+	for r := range seen {
+		routes = append(routes, r)
 	}
 	sort.Strings(routes)
 	return routes
 }
 
 func TestEveryEndpointHasConsumer(t *testing.T) {
-	routes := registeredRoutes(t)
+	routes := registeredV1Routes(t)
 	if len(routes) < 18 {
-		t.Fatalf("found %d route literals; the registration scan is broken", len(routes))
+		t.Fatalf("found %d /api/v1/* route literals in internal/server; the registration scan is broken", len(routes))
 	}
 
-	// 1. UI callers in web/static/*.js (excluding *.test.mjs).
+	// 1. UI callers in frontend/src/ (excluding *.test.ts / *.test.tsx).
 	var uiCorpus strings.Builder
-	static, err := filepath.Glob(filepath.Join("web", "static", "*.js"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range static {
-		if strings.HasSuffix(p, ".test.mjs") {
-			continue
-		}
-		raw, err := os.ReadFile(p)
+	frontendSrc := filepath.Join("..", "..", "frontend", "src")
+	err := filepath.WalkDir(frontendSrc, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			t.Fatal(err)
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		name := d.Name()
+		if (!strings.HasSuffix(name, ".ts") && !strings.HasSuffix(name, ".tsx")) ||
+			strings.HasSuffix(name, ".test.ts") || strings.HasSuffix(name, ".test.tsx") {
+			return nil
+		}
+		raw, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
 		}
 		uiCorpus.Write(raw)
 		uiCorpus.WriteString("\n")
-	}
-
-	// 2. CLI parity commands (serve.AgentLink in non-test Go files).
-	var cliCorpus strings.Builder
-	entries, err := os.ReadDir(".")
+		return nil
+	})
 	if err != nil {
-		t.Fatal(err)
-	}
-	for _, e := range entries {
-		name := e.Name()
-		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		raw, err := os.ReadFile(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, line := range strings.Split(string(raw), "\n") {
-			if strings.Contains(line, "AgentLink") {
-				cliCorpus.WriteString(line)
-				cliCorpus.WriteString("\n")
-			}
-		}
+		t.Fatalf("walk frontend/src: %v", err)
 	}
 
-	// 3. Named agent contracts in docs/reference/tokenbadger-architecture.md.
-	archRaw, err := os.ReadFile(filepath.Join("..", "..", "docs", "reference", "tokenbadger-architecture.md"))
+	// 2. Retained endpoint contracts in docs/reference/internal-cli.md.
+	cliDocRaw, err := os.ReadFile(filepath.Join("..", "..", "docs", "reference", "internal-cli.md"))
 	if err != nil {
-		t.Fatalf("read architecture reference doc: %v", err)
+		t.Fatalf("read internal-cli.md: %v", err)
 	}
-	archDoc := string(archRaw)
-
+	cliDoc := string(cliDocRaw)
 	ui := uiCorpus.String()
-	cli := cliCorpus.String()
+
 	for _, route := range routes {
-		needle := route
-		if i := strings.Index(route, "{"); i >= 0 {
-			needle = route[:i]
-		}
-		inUI := strings.Contains(ui, needle)
-		inCLI := strings.Contains(cli, needle)
-		inContract := strings.Contains(archDoc, needle)
-		if !inContract && strings.HasPrefix(needle, "/api/v1/") {
-			short := strings.TrimPrefix(needle, "/api/v1/")
-			inContract = strings.Contains(archDoc, "`"+short+"`")
-		}
-		if !inUI && !inCLI && !inContract {
-			t.Errorf("orphan endpoint %s: no UI caller in web/static/*.js, no CLI parity AgentLink, and no named agent contract in docs/reference/tokenbadger-architecture.md", route)
+		if !strings.Contains(ui, route) && !strings.Contains(cliDoc, route) {
+			t.Errorf("orphan endpoint %s: no UI caller in frontend/src/ and no retained contract in docs/reference/internal-cli.md", route)
 		}
 	}
 }

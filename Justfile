@@ -234,15 +234,14 @@ openrouter-sync *args:
 web port="":
     tokenbadger web {{ if port != "" { "--port " + port } else { "" } }}
 
-# Dev live-reload dashboard: SECOND parallel web instance (prod uses :8010)
-# with Go rebuild+restart and static-asset browser live-reload.
+# Dev live-reload dashboard: Go rebuild+restart web server (use `npm --prefix frontend run dev`
+# for Vite HMR on :8311 proxying /api to :8310).
 # Defaults to deterministic synthetic demo data (`just dev`); pass
-# `just dev 8099 live` to read real local agent stores. Ctrl+C stops all.
-dev port="8099" mode="demo":
+# `just dev 8310 live` to read real local agent stores. Ctrl+C stops all.
+dev port="8310" mode="demo":
     #!/usr/bin/env bash
     set -euo pipefail
     BIN=".yolo/durable/tokenbadger-dev"
-    STATIC_DIR="cmd/tokenbadger/web/static"
     DEMO_FLAG=""
     if [ "{{mode}}" = "demo" ]; then
         DEMO_FLAG="--demo"
@@ -253,7 +252,7 @@ dev port="8099" mode="demo":
     mkdir -p .yolo/durable
     go build -o "$BIN" ./cmd/tokenbadger
     start_srv() {
-        "$BIN" web --dev $DEMO_FLAG --static-dir "$STATIC_DIR" --port {{port}} --no-autosync &
+        "$BIN" web $DEMO_FLAG --port {{port}} --no-autosync &
         SRV=$!
     }
     start_srv
