@@ -31,7 +31,7 @@ import {
   type Capabilities,
   type ServeEnvelope,
 } from "./apiV1";
-import { CoordinatorsView } from "./CoordinatorsView";
+import { CoordinationView } from "./CoordinationView";
 import { QuotaView } from "./QuotaView";
 import { TodayView } from "./TodayView";
 import {
@@ -1270,7 +1270,9 @@ export function App() {
             />
           )}
 
-          {route.page === "coordination" && <CoordinatorsView active />}
+          {route.page === "coordination" && (
+            <CoordinationView scope={scope} />
+          )}
 
           {(route.page === "projects" ||
             route.page === "models" ||
