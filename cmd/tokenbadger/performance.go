@@ -33,7 +33,7 @@ func selectedPerformanceDirs(explicit homes) []string {
 }
 
 func printPerformanceHelp(w io.Writer) {
-	fmt.Fprintln(w, "usage: tokenbadger performance [--section speed|context|ttft|providers|matrix|wire|breakdown|all] [--grain sdk|tokstats|legacy_tokrate|core|or-upstream|ebpf_wire|all] [--model FAMILY] [--provider NAME] [--repo X] [--since RFC3339] [--as-of RFC3339] [--tag SLUG] [--format json|text] [--home PATH]... [--no-default-homes] [--cache-dir DIR] [--durable-dir DIR] [--revalidate]")
+	fmt.Fprintln(w, "usage: tokenbadger performance [--section speed|context|ttft|providers|matrix|wire|breakdown|cold-cache|all] [--grain sdk|tokstats|legacy_tokrate|core|or-upstream|ebpf_wire|all] [--model FAMILY] [--provider NAME] [--repo X] [--since RFC3339] [--as-of RFC3339] [--tag SLUG] [--format json|text] [--home PATH]... [--no-default-homes] [--cache-dir DIR] [--durable-dir DIR] [--revalidate]")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Speed analyses computed by the shared aggregation core over local")
 	fmt.Fprintln(w, "evidence. Grains are never pooled: each section names its grain and")
@@ -42,7 +42,7 @@ func printPerformanceHelp(w io.Writer) {
 	fmt.Fprintln(w, "matrix cells, separate and labeled). Use --tag for regime windows.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Flags:")
-	fmt.Fprintln(w, "  --section speed|context|ttft|providers|matrix|wire|breakdown|all")
+	fmt.Fprintln(w, "  --section speed|context|ttft|providers|matrix|wire|breakdown|cold-cache|all")
 	fmt.Fprintln(w, "                                 analysis section (default all)")
 	fmt.Fprintln(w, "  --grain sdk|tokstats|legacy_tokrate|core|or-upstream|ebpf_wire|all")
 	fmt.Fprintln(w, "                                 timing grain; never pooled (default all)")
@@ -93,9 +93,9 @@ func runPerformance(args []string, out, diag io.Writer) int {
 		printPerformanceHelp(diag)
 		return 1
 	}
-	validSections := map[string]bool{"speed": true, "context": true, "ttft": true, "providers": true, "matrix": true, "wire": true, "breakdown": true, "all": true}
+	validSections := map[string]bool{"speed": true, "context": true, "ttft": true, "providers": true, "matrix": true, "wire": true, "breakdown": true, "cold-cache": true, "all": true}
 	if !validSections[*section] {
-		fmt.Fprintf(diag, "invalid --section %q: want speed|context|ttft|providers|matrix|wire|breakdown|all\n", *section)
+		fmt.Fprintf(diag, "invalid --section %q: want speed|context|ttft|providers|matrix|wire|breakdown|cold-cache|all\n", *section)
 		printPerformanceHelp(diag)
 		return 1
 	}
@@ -146,6 +146,7 @@ func runPerformance(args []string, out, diag io.Writer) int {
 	needProvider := (*section == "all" || *section == "providers" || *section == "matrix") && *grain != "ebpf_wire"
 	needWire := *section == "wire" || *grain == "ebpf_wire" || *section == "all"
 	needBreakdown := (*section == "breakdown" || *section == "all") && *grain != "ebpf_wire"
+	needColdCache := (*section == "cold-cache" || *section == "all") && *grain != "ebpf_wire"
 	eraForFilters := string(provider.EraAll)
 	if needProvider {
 		eraForFilters = string(providerEra)
@@ -188,7 +189,7 @@ func runPerformance(args []string, out, diag io.Writer) int {
 		filters["repo"] = *repo
 	}
 	var r derive.PerformanceReport
-	if *section != "wire" && *section != "breakdown" && *grain != "ebpf_wire" {
+	if *section != "wire" && *section != "breakdown" && *section != "cold-cache" && *grain != "ebpf_wire" {
 		r, err = derive.BuildPerformance(res, buildSection, f, filters, up)
 		if err != nil {
 			fmt.Fprintf(diag, "invalid filter: %v\n", err)
@@ -222,15 +223,27 @@ func runPerformance(args []string, out, diag io.Writer) int {
 		}
 	}
 
+	var coldCache *ledger.ColdCacheReport
+	if needColdCache {
+		cc := loadColdCacheAttribution(start, asOf, *providerName)
+		if cc != nil && (*section == "cold-cache" || cc.Events > 0) {
+			coldCache = cc
+		} else if *section == "cold-cache" {
+			empty := emptyColdCacheAttribution(start, asOf)
+			coldCache = &empty
+		}
+	}
+
 	if *format == "json" {
 		e := json.NewEncoder(out)
 		e.SetIndent("", "  ")
-		if wirePerf != nil || breakdown != nil {
+		if wirePerf != nil || breakdown != nil || coldCache != nil {
 			envelope := struct {
 				derive.PerformanceReport
 				Wire      *ledger.WirePerfSummary            `json:"wire,omitempty"`
 				Breakdown *ledger.SessionTimeBreakdownReport `json:"breakdown,omitempty"`
-			}{PerformanceReport: r, Wire: wirePerf, Breakdown: breakdown}
+				ColdCache *ledger.ColdCacheReport            `json:"cold_cache,omitempty"`
+			}{PerformanceReport: r, Wire: wirePerf, Breakdown: breakdown, ColdCache: coldCache}
 			if err := e.Encode(envelope); err != nil {
 				fmt.Fprintln(diag, "output failed")
 				return 1
@@ -249,6 +262,9 @@ func runPerformance(args []string, out, diag io.Writer) int {
 	}
 	if breakdown != nil {
 		renderEfficiencyBreakdownText(out, *breakdown)
+	}
+	if coldCache != nil {
+		renderColdCacheText(out, *coldCache)
 	}
 	return 0
 }
@@ -370,6 +386,82 @@ func perfPct(v *float64) string {
 		return "—"
 	}
 	return fmt.Sprintf("%.1f%%", *v)
+}
+
+func emptyColdCacheAttribution(since, asOf time.Time) ledger.ColdCacheReport {
+	var sinceMS, untilMS int64
+	if !since.IsZero() {
+		sinceMS = since.UnixMilli()
+	}
+	if !asOf.IsZero() {
+		untilMS = asOf.UnixMilli() + 1
+	}
+	return ledger.ColdCacheReport{
+		SinceMS:       sinceMS,
+		UntilMS:       untilMS,
+		TTLMS:         ledger.DefaultColdCacheTTLMS,
+		MinWarmTokens: ledger.DefaultColdCacheMinWarmTokens,
+		ByCause:       []ledger.ColdCacheCauseSummary{},
+		TopSessions:   []ledger.ColdCacheSessionSummary{},
+		TopWorkspaces: []ledger.ColdCacheWorkspaceSummary{},
+	}
+}
+
+func loadColdCacheAttribution(since, asOf time.Time, providerFilter string) *ledger.ColdCacheReport {
+	stateDir := resolvePerfStateDir()
+	dbPath := filepath.Join(stateDir, "ledger.sqlite")
+	if _, err := os.Stat(dbPath); err != nil {
+		return nil
+	}
+	cat, err := price.Load(nil)
+	if err != nil {
+		return nil
+	}
+	reader, err := ledger.OpenReadOnly(context.Background(), stateDir, cat)
+	if err != nil {
+		return nil
+	}
+	defer reader.Close()
+	var sinceMS, untilMS int64
+	if !since.IsZero() {
+		sinceMS = since.UnixMilli()
+	}
+	if !asOf.IsZero() {
+		untilMS = asOf.UnixMilli() + 1
+	}
+	rep, err := reader.ColdCacheAttribution(context.Background(), ledger.ColdCacheOptions{
+		SinceMS:  sinceMS,
+		UntilMS:  untilMS,
+		Provider: providerFilter,
+		TTLMS:    ledger.DefaultColdCacheTTLMS,
+		Top:      ledger.DefaultColdCacheTop,
+	})
+	if err != nil {
+		return nil
+	}
+	return &rep
+}
+
+func renderColdCacheText(w io.Writer, cc ledger.ColdCacheReport) {
+	fmt.Fprintln(w, "\n## Cold-cache root-cause attribution")
+	fmt.Fprintf(w, "events=%d rebuild_cost=$%.4f unpriced_events=%d ttl_ms=%d\n",
+		cc.Events, cc.RebuildCostUSD, cc.UnpricedEvents, cc.TTLMS)
+	if cc.Events == 0 {
+		fmt.Fprintln(w, "no cold-cache events detected in window")
+		return
+	}
+	for _, c := range cc.ByCause {
+		fmt.Fprintf(w, "- %s: events=%d share=%.1f%% rebuild=$%.4f unpriced=%d\n",
+			c.Cause, c.Events, c.SharePct, c.RebuildCostUSD, c.UnpricedEvents)
+	}
+	for _, s := range cc.TopSessions {
+		fmt.Fprintf(w, "  session %s (%s, %s): events=%d rebuild=$%.4f top_cause=%s\n",
+			s.SessionID, s.Harness, s.Workspace, s.Events, s.RebuildCostUSD, s.TopCause)
+	}
+	for _, ws := range cc.TopWorkspaces {
+		fmt.Fprintf(w, "  workspace %s: events=%d rebuild=$%.4f top_cause=%s\n",
+			ws.Workspace, ws.Events, ws.RebuildCostUSD, ws.TopCause)
+	}
 }
 
 func renderWirePerfText(w io.Writer, wp ledger.WirePerfSummary) {

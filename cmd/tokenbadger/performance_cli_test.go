@@ -447,3 +447,37 @@ func TestPerformanceSectionBreakdown(t *testing.T) {
 		t.Fatalf("unexpected breakdown text:\n%s", out)
 	}
 }
+
+func TestPerformanceSectionColdCache(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "config"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+
+	code, out, diag := runPerf(t, "--no-default-homes", "--section", "cold-cache", "--format", "json")
+	if code != 0 {
+		t.Fatalf("cold-cache json: code=%d diag=%s", code, diag)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(out), &parsed); err != nil {
+		t.Fatalf("invalid json: %v\n%s", err, out)
+	}
+	if parsed["section"] != "cold-cache" {
+		t.Fatalf("section = %v, want cold-cache", parsed["section"])
+	}
+	cc, ok := parsed["cold_cache"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing cold_cache object in json: %s", out)
+	}
+	if cc["events"] != float64(0) || cc["rebuild_cost_usd"] != float64(0) {
+		t.Fatalf("unexpected cold_cache payload: %+v", cc)
+	}
+
+	code, out, diag = runPerf(t, "--no-default-homes", "--section", "cold-cache", "--format", "text")
+	if code != 0 {
+		t.Fatalf("cold-cache text: code=%d diag=%s", code, diag)
+	}
+	if !strings.Contains(out, "## Cold-cache root-cause attribution") || strings.Contains(out, "NaN") {
+		t.Fatalf("unexpected cold-cache text:\n%s", out)
+	}
+}
