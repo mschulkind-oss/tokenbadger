@@ -2,8 +2,8 @@
 title: "Local yeet.cx eBPF Wire-Usage Fallback Stack"
 date: 2026-12-08
 status: accepted
-stage: DECIDED
-next: "Complete companion implementation plan (yeet-wire-usage-stack-plan.md) and build Slice 1 (ledger schema v9 + wire_events)"
+stage: BUILT
+next: "Shipped — Slices 1–4 implemented; graduate to docs/reference/ when convenient"
 tags: [design, ebpf, yeet, ledger, fallback-source]
 summary: "Architecture and behavioral contracts for a 100% local, zero-cloud, content-free eBPF wire-usage fallback stack: signed-out yeetd TLS uprobe tap, ledger.sqlite schema v9 wire_events, deterministic deduplication against local transcripts, CLI/collector auto-ingest, and doctor diagnostics."
 vantage:
@@ -12,7 +12,7 @@ vantage:
 
 # Local `yeet.cx` eBPF Wire-Usage Fallback Stack
 
-**Status:** 2026-12-08. Nothing built. Evidence verified at `10cd527`.
+**Status:** 2026-12-08 (Slices 1–4 built through `3fdf726`). MEASURED: `just check-ci` (`gofmt`, `go vet`, `staticcheck`, and Go test suite across `cmd/...`, `internal/...`, `web/...` including `internal/ledger` schema v9 `wire_events`/reconciliation, `internal/activitycli` `ledger wire` + 30s auto-ingest, and `cmd/tokenbadger` `doctor` `wire-tap`), `just test-yeet-tap` (`node --test pack/yeet-tap/tests/*.test.js` across all 7 providers, SSE/chunked framing, truncation, and secret-canary non-leakage), and `GOOS=darwin GOARCH=arm64 go build ./cmd/tokenbadger` all pass. UNMEASURED: live Linux host `yeetd` + `clang`/`bpftool` eBPF kernel compilation (`make -C pack/yeet-tap bpf`) and live `SSL_read`/`SSL_write` ringbuf uprobe capture against running host LLM agents.
 
 > **In short.** An optional, signed-out local `yeetd` eBPF tap can observe unlogged LLM API calls off the request path and write strictly content-free usage metadata into a separate `ledger.sqlite` `wire_events` table, where deterministic deduplication against local transcripts measures coverage gaps and fallback spend without ever polluting primary transcript totals.
 

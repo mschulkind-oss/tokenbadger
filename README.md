@@ -63,11 +63,24 @@ The approach is deliberately offline: read what the agents have already written 
 
 ## Status
 
-**Live and in daily use.** Both the persistent SQLite usage ledger (`internal/ledger`, `spend`, `spend today --watch`, `ledger sync/status/series/coordinators/export/merge/reconcile`) and the offline multi-store collector (`collect`, `report`, `performance`, `quota`, `pricing`, `web`) ship in a single Go binary. Pricing runs through `internal/pricing` (schedule-aware rate cards, Bedrock CUR2 backtesting, Personal Pricing Index, and blended actual + subscription shadow cost).
+**Live and in daily use.** Both the persistent SQLite usage ledger (`internal/ledger`, `spend`, `spend today --watch`, `ledger sync/status/series/coordinators/export/merge/reconcile/wire`) and the offline multi-store collector (`collect`, `report`, `performance`, `quota`, `pricing`, `web`) ship in a single Go binary. Pricing runs through `internal/pricing` (schedule-aware rate cards, Bedrock CUR2 backtesting, Personal Pricing Index, and blended actual + subscription shadow cost).
 
 - **[docs/reference/sqlite-usage-ledger.md](docs/reference/sqlite-usage-ledger.md)** — the persistent SQLite usage ledger reference (schema, incremental sync, single-writer lock, repricing, export/merge).
 - **[docs/reference/usage-ledger.md](docs/reference/usage-ledger.md)** — the event model, per-field fidelity, reconciliation, and multi-machine portability; the offline reporting surface is in [usage report reference](docs/reference/usage-report.md).
 - **[roadmap.md](roadmap.md)** — the routing table: what is shipped, what is active, what is parked.
+
+### Optional local wire-usage fallback (`pack/yeet-tap/`)
+
+On Linux hosts, an optional, 100% local, signed-out `yeetd` eBPF TLS uprobe tap ([`pack/yeet-tap/`](pack/yeet-tap/README.md)) can observe unlogged LLM API calls (`curl`, ad-hoc scripts, unsupported agents) off the request path without any proxy, cloud login, or prompt/credential storage. It appends content-free usage metadata to `<state_dir>/wire-usage.jsonl`, which `tokenbadger` ingests into `ledger.sqlite` (`wire_events`, schema v9) and reconciles 1-to-1 against local transcripts (`request_id` then `(model, ±5s, input, output)`):
+
+```bash
+tokenbadger ledger wire ingest           # manual ingest + reconcile (activity service also auto-ingests every 30s)
+tokenbadger ledger wire status --days 7  # wire-vs-local coverage %, unlogged USD, and agent/provider/model breakdown
+tokenbadger doctor                       # checks optional wire-tap health (PASS when uninstalled or on macOS)
+just test-yeet-tap                       # cross-platform pure-JS parser unit tests (7 providers + secret-canary checks)
+```
+
+Known v1 blind spots (container TLS, Go `crypto/tls`, HTTP/3 QUIC, and non-streaming responses `> 32 KiB`) are surfaced explicitly rather than hidden; see [docs/design/yeet-wire-usage-stack.md](docs/design/yeet-wire-usage-stack.md).
 
 The only prior work on this project is a 2026-09-20 research prospectus written in a single Claude Code session. [docs/research/prior-prospectus.md](docs/research/prior-prospectus.md) preserves it verbatim and marks the body unverified; the session transcript it was extracted from is inventoried in [docs/reference/local-sources.md](docs/reference/local-sources.md).
 

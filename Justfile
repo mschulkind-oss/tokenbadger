@@ -173,6 +173,10 @@ test-pack:
     npm --prefix pack run lint
     npm --prefix pack test
 
+# Run yeet-tap pure-JS parser unit tests
+test-yeet-tap:
+    node --test pack/yeet-tap/tests/*.test.js
+
 # Run Python bedrock/pricing-index/backtest test suite
 test-python:
     PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
