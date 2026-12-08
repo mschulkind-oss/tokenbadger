@@ -1,0 +1,18 @@
+# Known coding agent process comm names (one per line, case-insensitive).
+# Child processes (bash, curl, node, python3, etc.) inherit their root agent label.
+claude
+codex
+gemini
+opencode
+pi
+aider
+cursor
+windsurf
+cline
+roo
+goose
+amp
+copilot
+zed
+continue
+cody

@@ -1,0 +1,821 @@
+// Pure ES module for reassembling HTTP/1.1 + chunked/SSE TLS streams
+// and emitting strictly allowlisted, content-free schema v1 JSONL records.
+// Zero yeet:* imports and zero external dependencies.
+
+export const MAX_CONN_BUFFER_BYTES = 256 * 1024; // 256 KiB per-connection cap
+export const IDLE_EVICT_MS = 120_000; // 120 seconds
+
+export const DEFAULT_AGENTS = Object.freeze([
+  "claude",
+  "codex",
+  "gemini",
+  "opencode",
+  "pi",
+  "aider",
+  "cursor",
+  "windsurf",
+  "cline",
+  "roo",
+  "goose",
+  "amp",
+  "copilot",
+  "zed",
+  "continue",
+  "cody",
+]);
+
+export const ALLOWED_PROVIDERS = new Set([
+  "anthropic",
+  "openai",
+  "bedrock",
+  "gemini",
+  "openrouter",
+  "deepseek",
+  "metamuse",
+  "unknown",
+]);
+
+export const ALLOWLIST_KEYS = Object.freeze([
+  "schema_version",
+  "at_ms",
+  "provider",
+  "model",
+  "request_id",
+  "input_tokens",
+  "output_tokens",
+  "cache_read_tokens",
+  "cache_write_tokens",
+  "reasoning_tokens",
+  "ttft_ms",
+  "duration_ms",
+  "http_status",
+  "host",
+  "path",
+  "pid",
+  "ppid",
+  "comm",
+  "agent",
+  "cwd",
+  "truncated",
+]);
+
+const REQUEST_ID_HEADERS = [
+  "request-id",
+  "x-request-id",
+  "x-amzn-requestid",
+  "x-goog-request-id",
+  "x-openrouter-request-id",
+];
+
+export function parseAgentsList(text) {
+  const set = new Set();
+  if (typeof text !== "string") return set;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.replace(/#.*$/, "").trim().toLowerCase();
+    if (line) set.add(line);
+  }
+  return set;
+}
+
+function toUtf8String(chunk) {
+  if (typeof chunk === "string") return chunk;
+  if (chunk instanceof Uint8Array) {
+    return new TextDecoder("utf-8", { fatal: false }).decode(chunk);
+  }
+  if (chunk && typeof chunk === "object" && typeof chunk.length === "number") {
+    return new TextDecoder("utf-8", { fatal: false }).decode(Uint8Array.from(chunk));
+  }
+  return "";
+}
+
+function sanitizeHost(rawHost) {
+  if (!rawHost) return "";
+  let h = String(rawHost).trim();
+  const atIdx = h.lastIndexOf("@");
+  if (atIdx >= 0) h = h.slice(atIdx + 1);
+  const slashIdx = h.indexOf("/");
+  if (slashIdx >= 0) h = h.slice(0, slashIdx);
+  const qIdx = h.indexOf("?");
+  if (qIdx >= 0) h = h.slice(0, qIdx);
+  // Strip optional :port (IPv6 bracketed or host:port)
+  if (h.startsWith("[")) {
+    const endBracket = h.indexOf("]");
+    if (endBracket >= 0) h = h.slice(0, endBracket + 1);
+  } else {
+    const colonIdx = h.indexOf(":");
+    if (colonIdx >= 0) h = h.slice(0, colonIdx);
+  }
+  return h.slice(0, 255).toLowerCase();
+}
+
+function sanitizePath(rawTarget) {
+  if (!rawTarget) return "";
+  let p = String(rawTarget).trim();
+  // Handle absolute-form URI if present
+  if (p.startsWith("http://") || p.startsWith("https://")) {
+    const schemeEnd = p.indexOf("://");
+    const slash = p.indexOf("/", schemeEnd + 3);
+    p = slash >= 0 ? p.slice(slash) : "/";
+  }
+  const qIdx = p.indexOf("?");
+  if (qIdx >= 0) p = p.slice(0, qIdx);
+  return p.slice(0, 256);
+}
+
+export function detectProvider(host, path, headers = {}) {
+  const h = (host || "").toLowerCase();
+  const p = (path || "").toLowerCase();
+
+  if (h.includes("anthropic.com") || h === "api.anthropic.com") return "anthropic";
+  if (h.includes("openrouter.ai")) return "openrouter";
+  if (h.includes("deepseek.com")) return "deepseek";
+  if (h.includes("metamuse.ai") || h.includes("metamuse")) return "metamuse";
+  if (
+    h.includes("generativelanguage.googleapis.com") ||
+    h.includes("aiplatform.googleapis.com") ||
+    p.includes(":generatecontent") ||
+    p.includes(":streamgeneratecontent")
+  ) {
+    return "gemini";
+  }
+  if (
+    (h.includes("bedrock") && h.includes("amazonaws.com")) ||
+    Boolean(headers["x-amzn-requestid"]) ||
+    /^\/model\/[^/]+\/(invoke|converse)/.test(p)
+  ) {
+    return "bedrock";
+  }
+  if (h.includes("openai.com") || h.includes("chatgpt.com")) return "openai";
+  if (p.startsWith("/v1/messages")) return "anthropic";
+  if (p.startsWith("/v1/chat/completions") || p.startsWith("/v1/responses")) return "openai";
+  return "unknown";
+}
+
+function extractModelFromPath(provider, path) {
+  if (!path) return "";
+  if (provider === "bedrock") {
+    const m = path.match(/^\/model\/([^/]+)\//);
+    if (m) {
+      try {
+        return decodeURIComponent(m[1]).slice(0, 128);
+      } catch {
+        return m[1].slice(0, 128);
+      }
+    }
+  }
+  if (provider === "gemini") {
+    const m = path.match(/\/models\/([^/:]+):/);
+    if (m) return m[1].slice(0, 128);
+  }
+  return "";
+}
+
+function nonNegInt(v) {
+  if (typeof v !== "number" || !Number.isFinite(v) || v < 0) return 0;
+  return Math.trunc(v);
+}
+
+function extractUsageFromObject(obj, state) {
+  if (!obj || typeof obj !== "object") return;
+
+  if (typeof obj.model === "string" && obj.model.trim()) {
+    state.model = obj.model.trim().slice(0, 128);
+  } else if (typeof obj.modelVersion === "string" && obj.modelVersion.trim()) {
+    state.model = obj.modelVersion.trim().slice(0, 128);
+  }
+
+  // Anthropic message_start: { type: "message_start", message: { model, usage } }
+  if (obj.message && typeof obj.message === "object") {
+    extractUsageFromObject(obj.message, state);
+  }
+
+  // OpenAI Responses API: { type: "response.completed", response: { model, usage } }
+  if (obj.response && typeof obj.response === "object") {
+    extractUsageFromObject(obj.response, state);
+  }
+
+  // Gemini usageMetadata
+  if (obj.usageMetadata && typeof obj.usageMetadata === "object") {
+    const u = obj.usageMetadata;
+    if (u.promptTokenCount != null) state.inputTokens = nonNegInt(u.promptTokenCount);
+    if (u.candidatesTokenCount != null) state.outputTokens = nonNegInt(u.candidatesTokenCount);
+    if (u.cachedContentTokenCount != null) state.cacheReadTokens = nonNegInt(u.cachedContentTokenCount);
+    if (u.thoughtsTokenCount != null) state.reasoningTokens = nonNegInt(u.thoughtsTokenCount);
+  }
+
+  // Standard usage object (Anthropic, OpenAI, Bedrock, OpenRouter, DeepSeek, MetaMuse)
+  if (obj.usage && typeof obj.usage === "object") {
+    const u = obj.usage;
+
+    // Input tokens
+    if (u.input_tokens != null) state.inputTokens = nonNegInt(u.input_tokens);
+    else if (u.prompt_tokens != null) state.inputTokens = nonNegInt(u.prompt_tokens);
+    else if (u.inputTokens != null) state.inputTokens = nonNegInt(u.inputTokens);
+
+    // Output tokens
+    if (u.output_tokens != null) state.outputTokens = nonNegInt(u.output_tokens);
+    else if (u.completion_tokens != null) state.outputTokens = nonNegInt(u.completion_tokens);
+    else if (u.outputTokens != null) state.outputTokens = nonNegInt(u.outputTokens);
+
+    // Cache read tokens
+    if (u.cache_read_input_tokens != null) {
+      state.cacheReadTokens = nonNegInt(u.cache_read_input_tokens);
+    } else if (u.cacheReadInputTokens != null) {
+      state.cacheReadTokens = nonNegInt(u.cacheReadInputTokens);
+    } else if (u.prompt_cache_hit_tokens != null) {
+      state.cacheReadTokens = nonNegInt(u.prompt_cache_hit_tokens);
+    } else if (u.prompt_tokens_details && u.prompt_tokens_details.cached_tokens != null) {
+      state.cacheReadTokens = nonNegInt(u.prompt_tokens_details.cached_tokens);
+    } else if (u.input_tokens_details && u.input_tokens_details.cached_tokens != null) {
+      state.cacheReadTokens = nonNegInt(u.input_tokens_details.cached_tokens);
+    }
+
+    // Cache write tokens
+    if (u.cache_creation_input_tokens != null) {
+      state.cacheWriteTokens = nonNegInt(u.cache_creation_input_tokens);
+    } else if (u.cacheWriteInputTokens != null) {
+      state.cacheWriteTokens = nonNegInt(u.cacheWriteInputTokens);
+    }
+
+    // Reasoning tokens
+    if (u.reasoning_tokens != null) {
+      state.reasoningTokens = nonNegInt(u.reasoning_tokens);
+    } else if (u.completion_tokens_details && u.completion_tokens_details.reasoning_tokens != null) {
+      state.reasoningTokens = nonNegInt(u.completion_tokens_details.reasoning_tokens);
+    } else if (u.output_tokens_details && u.output_tokens_details.reasoning_tokens != null) {
+      state.reasoningTokens = nonNegInt(u.output_tokens_details.reasoning_tokens);
+    }
+  }
+}
+
+function createRequestState(tsMs) {
+  return {
+    phase: "headers", // headers | body | done
+    buf: "",
+    method: "",
+    path: "",
+    host: "",
+    contentLength: 0,
+    chunked: false,
+    bodyRemaining: 0,
+    startedAtMs: tsMs,
+  };
+}
+
+function createResponseState() {
+  return {
+    phase: "headers", // headers | body | done
+    buf: "",
+    status: 0,
+    requestId: "",
+    contentType: "",
+    isSse: false,
+    chunked: false,
+    chunkState: "size", // size | data | crlf | trailers
+    chunkRemaining: 0,
+    contentLength: null,
+    bodyBytesSeen: 0,
+    bodyBuf: "",
+    sseTail: "",
+    firstSseDataAtMs: null,
+    lastByteAtMs: null,
+    model: "",
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    reasoningTokens: 0,
+    truncated: false,
+    streamDone: false,
+  };
+}
+
+function buildAllowlistedRecord(conn, req, resp, procMeta) {
+  const providerRaw = detectProvider(req.host, req.path, resp._headersForDetect || {});
+  const provider = ALLOWED_PROVIDERS.has(providerRaw) ? providerRaw : "unknown";
+  const model = (resp.model || extractModelFromPath(provider, req.path) || "").trim().slice(0, 128);
+
+  const hasTokens =
+    resp.inputTokens > 0 ||
+    resp.outputTokens > 0 ||
+    resp.cacheReadTokens > 0 ||
+    resp.cacheWriteTokens > 0 ||
+    resp.reasoningTokens > 0;
+
+  if (!hasTokens && resp.status < 400) {
+    return null;
+  }
+  if (!model) {
+    return null;
+  }
+
+  const atMs = Math.trunc(req.startedAtMs);
+  if (!(atMs > 0)) return null;
+
+  const ttftMs =
+    resp.isSse && resp.firstSseDataAtMs !== null
+      ? Math.max(0, Math.trunc(resp.firstSseDataAtMs - req.startedAtMs))
+      : null;
+  const durationMs =
+    resp.lastByteAtMs !== null
+      ? Math.max(0, Math.trunc(resp.lastByteAtMs - req.startedAtMs))
+      : null;
+
+  // Strictly construct allowlist-only object.
+  return {
+    schema_version: 1,
+    at_ms: atMs,
+    provider,
+    model,
+    request_id: (resp.requestId || "").slice(0, 128),
+    input_tokens: resp.inputTokens,
+    output_tokens: resp.outputTokens,
+    cache_read_tokens: resp.cacheReadTokens,
+    cache_write_tokens: resp.cacheWriteTokens,
+    reasoning_tokens: resp.reasoningTokens,
+    ttft_ms: ttftMs,
+    duration_ms: durationMs,
+    http_status: resp.status,
+    host: req.host,
+    path: req.path,
+    pid: Math.max(0, Math.trunc(conn.pid)),
+    ppid: Math.max(0, Math.trunc(procMeta.ppid)),
+    comm: (procMeta.comm || "").slice(0, 64),
+    agent: (procMeta.agent || "").slice(0, 64),
+    cwd: (conn.cwd || "").slice(0, 512),
+    truncated: Boolean(conn.truncated || resp.truncated),
+  };
+}
+
+export class LlmTapParser {
+  constructor(options = {}) {
+    this.agents =
+      options.agents instanceof Set
+        ? options.agents
+        : Array.isArray(options.agents)
+          ? new Set(options.agents.map((a) => String(a).trim().toLowerCase()).filter(Boolean))
+          : new Set(DEFAULT_AGENTS);
+    this.maxConnBufferBytes = options.maxConnBufferBytes ?? MAX_CONN_BUFFER_BYTES;
+    this.idleEvictMs = options.idleEvictMs ?? IDLE_EVICT_MS;
+    this.procs = new Map(); // pid -> { ppid, comm }
+    this.conns = new Map(); // `${pid}:${connId}` -> connState
+  }
+
+  onProcessFork({ pid, ppid, comm }) {
+    if (pid > 0) {
+      this.procs.set(pid, {
+        ppid: ppid > 0 ? ppid : 0,
+        comm: (comm || "").trim().slice(0, 64),
+      });
+    }
+  }
+
+  onProcessExec({ pid, ppid, comm }) {
+    if (pid > 0) {
+      const existing = this.procs.get(pid);
+      this.procs.set(pid, {
+        ppid: ppid > 0 ? ppid : existing?.ppid ?? 0,
+        comm: (comm || existing?.comm || "").trim().slice(0, 64),
+      });
+    }
+  }
+
+  onProcessExit({ pid }) {
+    if (pid > 0) {
+      this.procs.delete(pid);
+    }
+  }
+
+  resolveProcess(pid, fallbackPpid = 0, fallbackComm = "") {
+    const entry = this.procs.get(pid);
+    const comm = (entry?.comm || fallbackComm || "").trim().slice(0, 64);
+    const ppid = entry?.ppid ?? (fallbackPpid > 0 ? fallbackPpid : 0);
+
+    let agent = "";
+    let curPid = pid;
+    let curComm = comm;
+    const visited = new Set();
+
+    for (let depth = 0; depth < 32 && curPid > 0; depth++) {
+      if (visited.has(curPid)) break;
+      visited.add(curPid);
+
+      const p = this.procs.get(curPid);
+      const name = (p?.comm || (depth === 0 ? curComm : "")).toLowerCase();
+      if (name && this.agents.has(name)) {
+        agent = name;
+        break;
+      }
+      const nextPid = p?.ppid ?? (depth === 0 ? ppid : 0);
+      if (!nextPid || nextPid === curPid) break;
+      curPid = nextPid;
+    }
+
+    return { ppid, comm, agent };
+  }
+
+  evictIdle(nowMs) {
+    let evicted = 0;
+    for (const [key, conn] of this.conns.entries()) {
+      if (nowMs - conn.lastActivityMs > this.idleEvictMs) {
+        this.conns.delete(key);
+        evicted++;
+      }
+    }
+    return evicted;
+  }
+
+  _getOrCreateConn(pid, connId, tsMs, ppid, comm, cwd) {
+    const key = `${pid}:${connId}`;
+    let conn = this.conns.get(key);
+    if (!conn) {
+      conn = {
+        key,
+        pid,
+        connId,
+        ppid: ppid || 0,
+        comm: comm || "",
+        cwd: cwd || "",
+        truncated: false,
+        lastActivityMs: tsMs,
+        reqQueue: [],
+        activeReq: null,
+        activeResp: null,
+      };
+      this.conns.set(key, conn);
+    } else {
+      conn.lastActivityMs = tsMs;
+      if (ppid > 0 && !conn.ppid) conn.ppid = ppid;
+      if (comm && !conn.comm) conn.comm = comm;
+      if (cwd && !conn.cwd) conn.cwd = cwd;
+    }
+    return conn;
+  }
+
+  /**
+   * Feed one TLS read or write event.
+   * @param {object} event
+   * @param {"write"|"read"|0|1} event.dir - 0/"write" for TLS write, 1/"read" for TLS read
+   * @param {number} event.pid
+   * @param {number|string} event.connId
+   * @param {string|Uint8Array} event.data
+   * @param {number} event.tsMs - Unix epoch ms
+   * @param {number} [event.ppid]
+   * @param {string} [event.comm]
+   * @param {string} [event.cwd]
+   * @param {boolean} [event.truncated]
+   * @returns {Array<object>} Emitted allowlisted schema v1 records
+   */
+  onTlsData(event) {
+    const tsMs = event.tsMs;
+    const pid = event.pid || 0;
+    const connId = event.connId ?? 0;
+    const isWrite = event.dir === 0 || event.dir === "write";
+    const text = toUtf8String(event.data);
+
+    this.evictIdle(tsMs);
+
+    const conn = this._getOrCreateConn(pid, connId, tsMs, event.ppid, event.comm, event.cwd);
+    if (event.truncated) {
+      conn.truncated = true;
+    }
+
+    const emitted = [];
+    if (isWrite) {
+      this._feedRequest(conn, text, tsMs);
+    } else {
+      this._feedResponse(conn, text, tsMs, emitted);
+    }
+    return emitted;
+  }
+
+  /**
+   * Flush/close a connection (e.g. EOF or process exit) for non-chunked/non-Content-Length responses.
+   */
+  onConnClose(pid, connId) {
+    const key = `${pid}:${connId}`;
+    const conn = this.conns.get(key);
+    if (!conn) return [];
+    const emitted = [];
+    if (conn.activeResp && conn.activeResp.phase === "body") {
+      this._finalizeResponse(conn, emitted);
+    }
+    this.conns.delete(key);
+    return emitted;
+  }
+
+  _feedRequest(conn, text, tsMs) {
+    let pos = 0;
+    while (pos < text.length) {
+      if (!conn.activeReq || conn.activeReq.phase === "done") {
+        conn.activeReq = createRequestState(tsMs);
+      }
+      const req = conn.activeReq;
+
+      if (req.phase === "headers") {
+        const remainingCap = this.maxConnBufferBytes - req.buf.length;
+        const slice = text.slice(pos, pos + Math.max(0, remainingCap));
+        req.buf += slice;
+        pos += slice.length;
+
+        const hdrEnd = req.buf.indexOf("\r\n\r\n");
+        if (hdrEnd < 0) {
+          if (req.buf.length >= this.maxConnBufferBytes) {
+            // Discard oversized header buffer safely.
+            req.buf = req.buf.slice(-4096);
+          }
+          break;
+        }
+
+        const headerBlock = req.buf.slice(0, hdrEnd);
+        const leftover = req.buf.slice(hdrEnd + 4);
+        req.buf = "";
+
+        const lines = headerBlock.split("\r\n");
+        const reqLine = lines[0] || "";
+        const parts = reqLine.split(" ");
+        req.method = (parts[0] || "").toUpperCase();
+        req.path = sanitizePath(parts[1] || "");
+
+        for (let i = 1; i < lines.length; i++) {
+          const colon = lines[i].indexOf(":");
+          if (colon <= 0) continue;
+          const k = lines[i].slice(0, colon).trim().toLowerCase();
+          const v = lines[i].slice(colon + 1).trim();
+          if (k === "host") {
+            req.host = sanitizeHost(v);
+          } else if (k === "content-length") {
+            const cl = Number.parseInt(v, 10);
+            if (Number.isFinite(cl) && cl >= 0) req.contentLength = cl;
+          } else if (k === "transfer-encoding" && v.toLowerCase().includes("chunked")) {
+            req.chunked = true;
+          }
+          // All other headers (Authorization, x-api-key, Cookie, etc.) are dropped immediately.
+        }
+
+        req.bodyRemaining = req.contentLength;
+        req.phase = req.bodyRemaining > 0 ? "body" : "done";
+        if (req.phase === "done") {
+          conn.reqQueue.push(req);
+          conn.activeReq = null;
+        }
+        // Re-inject leftover as body/next request.
+        if (leftover.length > 0) {
+          text = leftover + text.slice(pos);
+          pos = 0;
+        }
+      } else if (req.phase === "body") {
+        // Request body is discarded immediately without buffering prompts/messages.
+        const avail = text.length - pos;
+        if (avail >= req.bodyRemaining) {
+          pos += req.bodyRemaining;
+          req.bodyRemaining = 0;
+          req.phase = "done";
+          conn.reqQueue.push(req);
+          conn.activeReq = null;
+        } else {
+          req.bodyRemaining -= avail;
+          pos = text.length;
+        }
+      }
+    }
+  }
+
+  _feedResponse(conn, text, tsMs, emitted) {
+    let pos = 0;
+    while (pos < text.length) {
+      if (!conn.activeResp || conn.activeResp.phase === "done") {
+        conn.activeResp = createResponseState();
+      }
+      const resp = conn.activeResp;
+      resp.lastByteAtMs = tsMs;
+
+      if (resp.phase === "headers") {
+        const remainingCap = this.maxConnBufferBytes - resp.buf.length;
+        const slice = text.slice(pos, pos + Math.max(0, remainingCap));
+        resp.buf += slice;
+        pos += slice.length;
+
+        const hdrEnd = resp.buf.indexOf("\r\n\r\n");
+        if (hdrEnd < 0) {
+          if (resp.buf.length >= this.maxConnBufferBytes) {
+            resp.buf = resp.buf.slice(-4096);
+          }
+          break;
+        }
+
+        const headerBlock = resp.buf.slice(0, hdrEnd);
+        const leftover = resp.buf.slice(hdrEnd + 4);
+        resp.buf = "";
+
+        const lines = headerBlock.split("\r\n");
+        const statusLine = lines[0] || "";
+        const statusMatch = statusLine.match(/^HTTP\/\d\.\d\s+(\d{3})/);
+        resp.status = statusMatch ? Number.parseInt(statusMatch[1], 10) : 0;
+        resp._headersForDetect = {};
+
+        for (let i = 1; i < lines.length; i++) {
+          const colon = lines[i].indexOf(":");
+          if (colon <= 0) continue;
+          const k = lines[i].slice(0, colon).trim().toLowerCase();
+          const v = lines[i].slice(colon + 1).trim();
+
+          if (REQUEST_ID_HEADERS.includes(k) && !resp.requestId) {
+            resp.requestId = v.slice(0, 128);
+            resp._headersForDetect[k] = true;
+          } else if (k === "content-type") {
+            resp.contentType = v.toLowerCase();
+            if (resp.contentType.includes("text/event-stream")) {
+              resp.isSse = true;
+            }
+          } else if (k === "transfer-encoding" && v.toLowerCase().includes("chunked")) {
+            resp.chunked = true;
+          } else if (k === "content-length") {
+            const cl = Number.parseInt(v, 10);
+            if (Number.isFinite(cl) && cl >= 0) resp.contentLength = cl;
+          }
+          // Set-Cookie and other headers are dropped immediately.
+        }
+
+        resp.phase = "body";
+        if (resp.contentLength === 0 && !resp.chunked) {
+          this._finalizeResponse(conn, emitted);
+        }
+        if (leftover.length > 0) {
+          text = leftover + text.slice(pos);
+          pos = 0;
+        }
+      } else if (resp.phase === "body") {
+        if (resp.chunked) {
+          const consumed = this._consumeChunkedBody(conn, resp, text.slice(pos), tsMs, emitted);
+          pos += consumed;
+        } else if (resp.contentLength !== null) {
+          const need = resp.contentLength - resp.bodyBytesSeen;
+          const take = Math.min(need, text.length - pos);
+          const chunk = text.slice(pos, pos + take);
+          pos += take;
+          resp.bodyBytesSeen += take;
+          this._processBodyChunk(resp, chunk, tsMs);
+          if (resp.bodyBytesSeen >= resp.contentLength) {
+            this._finalizeResponse(conn, emitted);
+          }
+        } else {
+          // Streaming / Connection-close without Content-Length or chunked
+          const chunk = text.slice(pos);
+          pos = text.length;
+          resp.bodyBytesSeen += chunk.length;
+          this._processBodyChunk(resp, chunk, tsMs);
+          if (resp.isSse && resp.streamDone) {
+            this._finalizeResponse(conn, emitted);
+          }
+        }
+      }
+    }
+  }
+
+  _consumeChunkedBody(conn, resp, data, tsMs, emitted) {
+    resp.buf += data;
+    let idx = 0;
+
+    while (idx < resp.buf.length) {
+      if (resp.chunkState === "size") {
+        const crlf = resp.buf.indexOf("\r\n", idx);
+        if (crlf < 0) break;
+        const sizeLine = resp.buf.slice(idx, crlf).split(";")[0].trim();
+        const size = Number.parseInt(sizeLine, 16);
+        idx = crlf + 2;
+        if (!Number.isFinite(size) || size < 0) {
+          resp.buf = "";
+          this._finalizeResponse(conn, emitted);
+          return data.length;
+        }
+        if (size === 0) {
+          resp.chunkState = "trailers";
+        } else {
+          resp.chunkRemaining = size;
+          resp.chunkState = "data";
+        }
+      } else if (resp.chunkState === "data") {
+        const avail = resp.buf.length - idx;
+        if (avail === 0) break;
+        const take = Math.min(avail, resp.chunkRemaining);
+        const slice = resp.buf.slice(idx, idx + take);
+        idx += take;
+        resp.chunkRemaining -= take;
+        resp.bodyBytesSeen += take;
+        this._processBodyChunk(resp, slice, tsMs);
+        if (resp.chunkRemaining === 0) {
+          resp.chunkState = "crlf";
+        }
+      } else if (resp.chunkState === "crlf") {
+        if (resp.buf.length - idx < 2) break;
+        idx += 2; // skip \r\n
+        resp.chunkState = "size";
+      } else if (resp.chunkState === "trailers") {
+        const rest = resp.buf.slice(idx);
+        if (rest.startsWith("\r\n")) {
+          idx += 2;
+          resp.buf = resp.buf.slice(idx);
+          this._finalizeResponse(conn, emitted);
+          return data.length;
+        }
+        const endTrailers = resp.buf.indexOf("\r\n\r\n", idx);
+        if (endTrailers < 0) break;
+        resp.buf = resp.buf.slice(endTrailers + 4);
+        this._finalizeResponse(conn, emitted);
+        return data.length;
+      }
+    }
+
+    resp.buf = resp.buf.slice(idx);
+    if (resp.buf.length > this.maxConnBufferBytes) {
+      resp.buf = resp.buf.slice(-4096);
+    }
+    return data.length;
+  }
+
+  _processBodyChunk(resp, chunk, tsMs) {
+    if (!chunk) return;
+    if (resp.isSse) {
+      this._processSseChunk(resp, chunk, tsMs);
+      return;
+    }
+
+    // Non-SSE JSON body: enforce 256 KiB cap.
+    if (resp.bodyBuf.length < this.maxConnBufferBytes) {
+      const room = this.maxConnBufferBytes - resp.bodyBuf.length;
+      if (chunk.length > room) {
+        resp.bodyBuf += chunk.slice(0, room);
+        resp.truncated = true;
+      } else {
+        resp.bodyBuf += chunk;
+      }
+    } else {
+      resp.truncated = true;
+    }
+  }
+
+  _processSseChunk(resp, chunk, tsMs) {
+    resp.sseTail += chunk;
+    // Cap sseTail if a single giant line arrives without newlines.
+    if (resp.sseTail.length > this.maxConnBufferBytes) {
+      resp.sseTail = resp.sseTail.slice(-this.maxConnBufferBytes);
+      resp.truncated = true;
+    }
+
+    let nlIdx;
+    while ((nlIdx = resp.sseTail.indexOf("\n")) >= 0) {
+      const line = resp.sseTail.slice(0, nlIdx).replace(/\r$/, "");
+      resp.sseTail = resp.sseTail.slice(nlIdx + 1);
+
+      if (!line.startsWith("data:")) continue;
+      const payload = line.slice(5).trim();
+      if (!payload) continue;
+
+      if (resp.firstSseDataAtMs === null) {
+        resp.firstSseDataAtMs = tsMs;
+      }
+      if (payload === "[DONE]") {
+        resp.streamDone = true;
+        continue;
+      }
+
+      try {
+        const obj = JSON.parse(payload);
+        extractUsageFromObject(obj, resp);
+        if (obj.type === "message_stop" || obj.type === "response.completed") {
+          resp.streamDone = true;
+        }
+      } catch {
+        // Ignore partial or non-JSON SSE data lines.
+      }
+    }
+  }
+
+  _finalizeResponse(conn, emitted) {
+    const resp = conn.activeResp;
+    if (!resp) return;
+    resp.phase = "done";
+
+    if (resp.isSse && resp.sseTail.trim()) {
+      this._processSseChunk(resp, "\n", resp.lastByteAtMs ?? Date.now());
+    } else if (!resp.isSse && resp.bodyBuf.trim()) {
+      try {
+        const obj = JSON.parse(resp.bodyBuf);
+        extractUsageFromObject(obj, resp);
+      } catch {
+        // Truncated or non-JSON error body; ignore parse error.
+      }
+    }
+
+    const req = conn.reqQueue.shift() || createRequestState(resp.lastByteAtMs ?? 0);
+    const procMeta = this.resolveProcess(conn.pid, conn.ppid, conn.comm);
+    const record = buildAllowlistedRecord(conn, req, resp, procMeta);
+    if (record) {
+      emitted.push(record);
+    }
+
+    conn.activeResp = null;
+    conn.truncated = false;
+  }
+}

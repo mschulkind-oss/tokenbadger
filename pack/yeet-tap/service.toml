@@ -1,0 +1,19 @@
+[service]
+name = "tokenbadger-yeet-tap"
+description = "Optional local, content-free eBPF TLS wire-usage tap for TokenBadger"
+version = "0.1.0"
+entrypoint = "src/main.js"
+bpf_object = "bin/tls_tap.bpf.o"
+signed_out = true
+listen = false
+
+[output]
+# Append-only schema v1 JSONL; TokenBadger ledger auto-ingests every 30s.
+wire_usage_jsonl = "~/.local/state/tokenbadger/wire-usage.jsonl"
+mode = "0600"
+dir_mode = "0700"
+
+[privacy]
+# Enforced in src/llm_parser.js: auth headers and prompt/completion bodies are dropped in memory.
+content_free = true
+allowlist_only = true
