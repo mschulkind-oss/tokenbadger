@@ -51,11 +51,11 @@ Inspection of the current repository (`167a0d5`) confirms two parallel web stack
 | Dimension | `tokenbadger web` (`:8080`) | `tokenbadger activity serve` (`:8310`) |
 | :--- | :--- | :--- |
 | **CLI & server** | [`cmd/tokenbadger/web.go`](../../cmd/tokenbadger/web.go), default `127.0.0.1:8080` | [`internal/activitycli/main.go`](../../internal/activitycli/main.go) + [`internal/server/server.go`](../../internal/server/server.go), default `127.0.0.1:8310` |
-| **Frontend stack** | Vanilla HTML/CSS/ES modules ([`cmd/tokenbadger/web/static/`](../../cmd/tokenbadger/web/static/), ~7.6k LOC) + vendored Apache ECharts | React 19 + TypeScript 6 + Vite 8 + Tailwind CSS v4 ([`frontend/`](../../frontend/), ~9.2k LOC) + custom CSS; no charting library |
-| **Embed pipeline** | [`cmd/tokenbadger/web/embed.go`](../../cmd/tokenbadger/web/embed.go) | [`web/assets.go`](../../web/assets.go) (`//go:embed all:dist*`) |
+| **Frontend stack** | Vanilla HTML/CSS/ES modules (`cmd/tokenbadger/web/static/`, ~7.6k LOC) + vendored Apache ECharts | React 19 + TypeScript 6 + Vite 8 + Tailwind CSS v4 ([`frontend/`](../../frontend/), ~9.2k LOC) + custom CSS; no charting library |
+| **Embed pipeline** | `cmd/tokenbadger/web/embed.go` | [`web/assets.go`](../../web/assets.go) (`//go:embed all:dist*`) |
 | **Surfaces rendered** | 5 story surfaces (**Brief**, **Projects**, **Models**, **Coordination**, **Cache**) + shared **Sessions** drill | 4 tabs (**Activity**, **Usage**, **Quota**, **Coordinators**) |
 | **API namespace** | 34 routes under `/api/v1/*` (`brief`, `projects/summary`, `models`, `cache`, `coordination/*`, `sessions/*`, `costs/price`, `tags`, `explore/*`, `performance/*`, `quota/*`) | 13 routes under `/api/*` (`snapshot`, `usage`, `quota`, `quota/history`, `health`, `process`, `events`) and `/api/ledger/*` (`capabilities`, `status`, `coordinators`, `series`, `coverage`, `sessions/:id`) |
-| **Live transport** | Bespoke WebSocket hub (`/api/v1/ws`, [`cmd/tokenbadger/websocket.go`](../../cmd/tokenbadger/websocket.go)) | SSE (`/api/events`) for Activity + interval/generation polling for Usage, Quota, and Coordinators |
+| **Live transport** | Bespoke WebSocket hub (`/api/v1/ws`, `cmd/tokenbadger/websocket.go`) | SSE (`/api/events`) for Activity + interval/generation polling for Usage, Quota, and Coordinators |
 | **URL state** | Full URL hash router + scroll restoration (`url_state.js`, `uistate_vectors.json`) | None — all navigation and filter state lives in React `useState` and resets on reload |
 | **HTTP hardening** | Loopback default; lacks Host/Origin whitelists, GET-only guard, and strict CSP | Enforces literal IP bind, `--allow-non-loopback`, GET-only, Host & Origin whitelists, strict CSP, dotfile/traversal rejection, 64-client SSE cap |
 
@@ -187,7 +187,7 @@ Per [OQ-UI6](#decision-ledger), every endpoint uses one envelope and one live st
   - `GET /api/v1/capabilities` — lightweight descriptor (does not open heavy stores) returning server mode (`live` | `offline`), available profiles, enabled planes (`activity`, `ledger`, `quota`, `analytics`), build metadata, and freshness summary.
   - `GET /api/v1/today` — unified Today projection (dual-query generation-matched `spend today` tables + Brief summary/events + observed quota strip).
   - `GET /api/v1/activity/snapshot` — current live activity snapshot.
-  - `GET /api/v1/events` — single **Server-Sent Events** stream carrying typed frames: `activity_snapshot` (live tree updates), `ledger_generation` (monotonic generation bump triggering client revalidation of visible analytics views), `quota_updated`, and `explore_updated`. Replaces both `/api/events` and the bespoke WebSocket hub (`/api/v1/ws`, [`cmd/tokenbadger/websocket.go`](../../cmd/tokenbadger/websocket.go)).
+  - `GET /api/v1/events` — single **Server-Sent Events** stream carrying typed frames: `activity_snapshot` (live tree updates), `ledger_generation` (monotonic generation bump triggering client revalidation of visible analytics views), `quota_updated`, and `explore_updated`. Replaces both `/api/events` and the bespoke WebSocket hub (`/api/v1/ws`, `cmd/tokenbadger/websocket.go`).
   - `GET /api/v1/quota` and `GET /api/v1/quota/history` — observed provider allowance state and recent edge history.
   - `GET /api/v1/projects/summary`, `GET /api/v1/models`, `GET /api/v1/cache`, `GET /api/v1/coordination/rollups`, `GET /api/v1/coordination/runs`, `GET /api/v1/coordination/runs/{runKey}/lanes`, `GET /api/v1/sessions`, `GET /api/v1/sessions/{sessionKey}`, `GET /api/v1/costs/price`, `GET /api/v1/tags`, `GET /api/v1/health` — canonical analytics and drill endpoints accepting `?profile=<name|all>` plus `internal/uistate` scope params.
   - Retained CLI/agent endpoints (`/api/v1/explore/*`, `/api/v1/performance/*`, `/api/v1/system/doctor`) stay mounted under the same security middleware for agent/script parity.
@@ -213,8 +213,8 @@ Per [OQ-UI3](#decision-ledger), the UI adapts deterministically to `GET /api/v1/
 
 Per [OQ-UI2](#decision-ledger), the React codebase becomes the sole frontend shell:
 
-- **Keep [`frontend/`](../../frontend/) as the single UI codebase**, compiled into `web/dist/` and embedded via [`web/assets.go`](../../web/assets.go) (`just activity-web-sync`).
-- **Retire [`cmd/tokenbadger/web/static/`](../../cmd/tokenbadger/web/static/)** (~7.6k LOC vanilla JS) and [`cmd/tokenbadger/web/embed.go`](../../cmd/tokenbadger/web/embed.go) once all five story surfaces and session drill reach functional and test-vector parity in `frontend/`.
+- **Keep [`frontend/`](../../frontend/) as the single UI codebase**, compiled into `web/dist/` (`npm --prefix frontend run build`, also run by `just build`) and embedded via [`web/assets.go`](../../web/assets.go).
+- **Retire `cmd/tokenbadger/web/static/`** (~7.6k LOC vanilla JS) and `cmd/tokenbadger/web/embed.go` once all five story surfaces and session drill reach functional and test-vector parity in `frontend/`.
 - **Why not start from scratch or stay on vanilla JS:** `frontend/` already has strict TypeScript, React 19, Tailwind v4, Vitest + Testing Library (18 test suites), and working Activity/Quota/Coordinators components. Rewriting in vanilla JS forfeits type safety across the multi-profile API contract; starting a third framework discards ~9.2k LOC of tested ledger/activity integration without solving the actual design problem (visual hierarchy and shared design-system primitives).
 
 ### 6.2 Design system layer (`PD`)
@@ -241,7 +241,7 @@ To leave zero behavior ambiguous for the planner and implementer, every operatio
 
 | Input / condition | Required behavior |
 | :--- | :--- |
-| **Zero configured profiles** | Server serves the default implicit profile (`discovery.DefaultPath()`); profile selector hides switching chrome and displays `default`. |
+| **Zero configured profiles** | Server serves the default implicit profile (`config.DefaultPath()` in [`internal/config/profile.go`](../../internal/config/profile.go)); profile selector hides switching chrome and displays `default`. |
 | **Empty window (0 sessions / 0 events)** | Panels render `"No activity in window."` with the provenance line intact — never all-zero KPI cards or fabricated `0%` cache hit rates. |
 | **Unknown-rate models** | Cost renders `"unknown"` (never `$0.00`); rows sort by tokens in cost tables; totals mark `partial` with a count of excluded unpriced models/events. |
 | **Missing `ledger.sqlite` or uninitialized daemon** | Server returns explicit `unavailable: missing_ledger` in capabilities/envelope; UI displays an actionable notice directing the operator to start the daemon or pass `--snapshot` — never triggers ingestion from an HTTP request. |
@@ -253,7 +253,7 @@ To leave zero behavior ambiguous for the planner and implementer, every operatio
 - **SSE disconnect:** Browser `EventSource` reconnects with native backoff; on `open` after disconnect, the client issues one fresh `GET /api/v1/activity/snapshot` and `GET /api/v1/capabilities` to repair any missed frames. While disconnected >`5s`, the freshness strip displays `reconnecting`.
 - **Query timeout / slow SQLite read:** Every `/api/v1/` ledger query runs under a `5s` context deadline. On timeout, the server returns `504 query-timeout` with sanitized JSON; the UI preserves the last good view (if any) marked `stale` with an inline retry action rather than wiping the screen.
 - **Partial / exit-2 evidence:** Retained and rendered with `partial` in the freshness strip and panel warnings; never silently promoted to complete.
-- **Unbuilt `web/dist` during development:** `internal/server` serves the existing plain-text diagnostic page pointing to the Vite dev server (`http://127.0.0.1:8311`) or `just activity-web-sync`.
+- **Unbuilt `web/dist` during development:** `internal/server` serves the existing plain-text `503` diagnostic page pointing to the Vite dev server (`http://127.0.0.1:8311`) or building the frontend and rebuilding the binary to embed `web/dist` (`just build`), while keeping the read-only `/api` endpoints available.
 
 ### 7.3 Concurrency, ordering, triggers, and defaults
 
@@ -319,7 +319,7 @@ The converged server and frontend must **never**:
 1. **Phase 1 — Server & API convergence:** Extend [`internal/server/`](../../internal/server/) to mount all `/api/v1/*` analytics/drill routes, add `/api/v1/capabilities` and `/api/v1/today`, emit `ledger_generation` and `explore_updated` frames on SSE `/api/v1/events`, wire `tokenbadger web` to `internal/server`, and keep `tokenbadger activity serve` + legacy `/api/*` aliases active.
 2. **Phase 2 — Frontend foundation (`PD`):** Build `frontend/src/design-system/` tokens and primitives, implement `urlState.ts` + `scrollRestore.ts` verified against `uistate_vectors.json`, add the persistent global chrome (Profile, Range, Scope, Freshness, CLI/JSON link), and wire capability-driven live/offline mode switching.
 3. **Phase 3 — Surface convergence:** Ship **Today** (combining `spend today` tables/sparklines, observed quota strip, and Brief events), upgrade **Activity** and **Quota** to the new design system, and port **Projects**, **Models**, **Cache**, **Coordination**, and **Session detail** into `frontend/` with CLI/JSON parity tests.
-4. **Phase 4 — Retirement:** Verify `web_orphans_test.go`, Vitest, and offline snapshot parity; delete [`cmd/tokenbadger/web/static/`](../../cmd/tokenbadger/web/static/), [`cmd/tokenbadger/web/embed.go`](../../cmd/tokenbadger/web/embed.go), [`cmd/tokenbadger/websocket.go`](../../cmd/tokenbadger/websocket.go), and legacy server duplication.
+4. **Phase 4 — Retirement:** Verify `web_orphans_test.go`, Vitest, and offline snapshot parity; delete `cmd/tokenbadger/web/static/`, `cmd/tokenbadger/web/embed.go`, `cmd/tokenbadger/websocket.go`, and legacy server duplication.
 
 ### 8.5 Observable done criteria
 
