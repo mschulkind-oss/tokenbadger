@@ -46,3 +46,57 @@ func TestAGYIngestCommandEmitsStatuslineGrain(t *testing.T) {
 		t.Fatal("expected usage diagnostic")
 	}
 }
+
+func TestAGYSeriesCommandEmitsSidescopeChartV1(t *testing.T) {
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "code", "demo")
+	tf := filepath.Join(ws, ".yolo", "unified-home", ".gemini", "antigravity-cli", "brain", "conv-1", ".system_generated", "logs", "transcript_full.jsonl")
+	if err := os.MkdirAll(filepath.Dir(tf), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	line := `{"created_at":"2026-12-07T15:00:00Z","input_tokens":2000000,"cache_read_tokens":5000000,"output_tokens":500000}` + "\n"
+	if err := os.WriteFile(tf, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	profPath := filepath.Join(tmp, "profile.json")
+	if err := os.WriteFile(profPath, []byte(`{"version":1,"workspaces":["`+ws+`"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", filepath.Join(tmp, "empty-home"))
+
+	var out, diag bytes.Buffer
+	code := runAGY([]string{
+		"series",
+		"--from", "2026-12-07T05:00:00Z",
+		"--to", "2026-12-08T05:00:00Z",
+		"--timezone", "America/New_York",
+		"--profile", profPath,
+	}, &out, &diag)
+	if code != 0 {
+		t.Fatalf("code=%d diag=%s", code, diag.String())
+	}
+	var payload struct {
+		Version   string `json:"version"`
+		Intervals []any  `json:"intervals"`
+		Series    []struct {
+			Dimensions map[string]string `json:"dimensions"`
+			Metrics    map[string]struct {
+				Values []string `json:"values"`
+			} `json:"metrics"`
+		} `json:"series"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &payload); err != nil {
+		t.Fatalf("invalid json: %v\n%s", err, out.String())
+	}
+	if payload.Version != "sidescope-chart-v1" || len(payload.Intervals) != 1 || len(payload.Series) != 1 {
+		t.Fatalf("unexpected payload: %s", out.String())
+	}
+	if payload.Series[0].Dimensions["project"] != "demo" || payload.Series[0].Metrics["uncached_mtok"].Values[0] != "2.500" {
+		t.Fatalf("unexpected series: %+v", payload.Series[0])
+	}
+
+	diag.Reset()
+	if bad := runAGY([]string{"series"}, &out, &diag); bad == 0 {
+		t.Fatal("missing --from/--to must fail")
+	}
+}

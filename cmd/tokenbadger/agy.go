@@ -6,25 +6,36 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/agy"
 )
 
-// runAGY implements `tokenbadger agy ingest --input PATH`: a standalone
-// collector source for AGY statusline capture JSONL, consistent with
-// the quota/backfill pattern of one-shot commands emitting evidence
-// JSON. Daemon integration is deliberately out of scope until a live
-// payload confirms the documented field names (internal/agy).
+const agyUsage = "usage: tokenbadger agy <ingest|series> [flags]"
+
+// runAGY implements `tokenbadger agy ingest` and `tokenbadger agy series`.
 func runAGY(args []string, out, diag io.Writer) int {
-	if len(args) == 0 || args[0] != "ingest" {
-		fmt.Fprintln(diag, "usage: tokenbadger agy ingest --input PATH [--format json|text]")
+	if len(args) == 0 {
+		fmt.Fprintln(diag, agyUsage)
 		return 1
 	}
+	switch args[0] {
+	case "ingest":
+		return runAGYIngest(args[1:], out, diag)
+	case "series":
+		return runAGYSeries(args[1:], out, diag)
+	default:
+		fmt.Fprintln(diag, agyUsage)
+		return 1
+	}
+}
+
+func runAGYIngest(args []string, out, diag io.Writer) int {
 	fs := flag.NewFlagSet("agy ingest", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	input := fs.String("input", "", "AGY statusline capture JSONL path")
 	format := fs.String("format", "json", "json or text")
-	if fs.Parse(args[1:]) != nil || *input == "" || (*format != "json" && *format != "text") {
+	if fs.Parse(args) != nil || *input == "" || (*format != "json" && *format != "text") {
 		fmt.Fprintln(diag, "usage: tokenbadger agy ingest --input PATH [--format json|text]")
 		return 1
 	}
@@ -46,6 +57,58 @@ func runAGY(args []string, out, diag io.Writer) int {
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(res); err != nil {
 		fmt.Fprintln(diag, "agy ingest: output failed")
+		return 1
+	}
+	return 0
+}
+
+func runAGYSeries(args []string, out, diag io.Writer) int {
+	const usage = "usage: tokenbadger agy series --from RFC3339 --to RFC3339 [--timezone ZONE] [--profile PATH] [--format sidescope-chart-v1]"
+	fs := flag.NewFlagSet("agy series", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fromStr := fs.String("from", "", "inclusive RFC3339 start")
+	toStr := fs.String("to", "", "exclusive RFC3339 end")
+	tzName := fs.String("timezone", "UTC", "IANA time zone for calendar-day buckets")
+	profilePath := fs.String("profile", "", "optional tokenbadger profile name or path")
+	format := fs.String("format", agy.ChartVersion, "output format (sidescope-chart-v1)")
+	if fs.Parse(args) != nil || *fromStr == "" || *toStr == "" || *format != agy.ChartVersion {
+		fmt.Fprintln(diag, usage)
+		return 2
+	}
+	from, err := time.Parse(time.RFC3339Nano, *fromStr)
+	if err != nil {
+		fmt.Fprintf(diag, "agy series: invalid --from: %v\n", err)
+		return 2
+	}
+	to, err := time.Parse(time.RFC3339Nano, *toStr)
+	if err != nil {
+		fmt.Fprintf(diag, "agy series: invalid --to: %v\n", err)
+		return 2
+	}
+	if !to.After(from) {
+		fmt.Fprintln(diag, "agy series: --to must be after --from")
+		return 2
+	}
+	loc, err := time.LoadLocation(*tzName)
+	if err != nil {
+		fmt.Fprintf(diag, "agy series: invalid --timezone %q: %v\n", *tzName, err)
+		return 2
+	}
+	payload, err := agy.BuildSeries(agy.SeriesOptions{
+		From:        from,
+		To:          to,
+		Location:    loc,
+		Timezone:    *tzName,
+		Now:         time.Now().UTC(),
+		ProfilePath: *profilePath,
+	})
+	if err != nil {
+		fmt.Fprintf(diag, "agy series: %v\n", err)
+		return 1
+	}
+	enc := json.NewEncoder(out)
+	if err := enc.Encode(payload); err != nil {
+		fmt.Fprintln(diag, "agy series: output failed")
 		return 1
 	}
 	return 0
