@@ -1,33 +1,33 @@
 ---
 title: "Agent Efficiency & Resource Observatory: Wire Reality, Wall-Clock Time, Compute Telemetry, and Cold-Cache Attribution"
 date: 2026-12-08
-status: accepted
-stage: DECIDED
-next: "Implement Slices 2–4 in docs/design/agent-efficiency-observatory-plan.md (Slice 1 shipped at a773ed7)"
+status: implemented
+stage: BUILT
+next: "Built — all four slices landed on main (s1 a773ed7, s3 133c845, s2 9b44cce, s4 8165a23)"
 depends-on:
   - ../charter.md
   - ../reference/yeet-wire-usage-stack.md
   - ../reference/sqlite-usage-ledger.md
   - ../reference/performance-analytics.md
 tags: [design, performance, wire, resources, cache, ledger]
-summary: "Expands TokenBadger from inference spend accounting into a local, content-free Agent Efficiency & Resource Observatory across four composable slices: unlogged wire spend & ebpf_wire retry analytics (s1, shipped), session wall-clock time breakdown (s2), schema v10 per-agent/jail CPU/RAM/GPU telemetry (s3), and cold-cache root-cause attribution (s4)."
+summary: "Expands TokenBadger from inference spend accounting into a local, content-free Agent Efficiency & Resource Observatory across four composable shipped slices: unlogged wire spend & ebpf_wire retry analytics (s1), session wall-clock time breakdown (s2), schema v10 per-agent/jail CPU/RAM/GPU telemetry (s3), and cold-cache root-cause attribution (s4)."
 vantage:
   status-chip: true
 ---
 
 # Agent Efficiency & Resource Observatory: Wire Reality, Wall-Clock Time, Compute Telemetry, and Cold-Cache Attribution
 
-**Status:** 2026-12-08 (audited against `0c5fac6`). Slice 1 (`s1`) shipped at `a773ed7`; Slices 2–4 (`s2`–`s4`) are unbuilt and ready for implementation. All architectural decisions ([D-E1](#decision-ledger)–[D-C3](#decision-ledger)) are settled as designer decisions (overturnable by the owner) in the [Decision Ledger](#decision-ledger).
+**Status:** 2026-12-08 (verified against `2feb3fc`). All four slices have shipped on `main`: [Slice 1 (`s1`)](#2-slice-1-s1--unlogged-wire-spend--ebpf_wire-performance-shipped) at `a773ed7`, [Slice 3 (`s3`)](#4-slice-3-s3--per-agent--per-jail-cpu-ram-and-gpu-telemetry-schema-v10-shipped) at `133c845`, [Slice 2 (`s2`)](#3-slice-2-s2--session-wall-clock-time-breakdown-shipped) at `9b44cce`, and [Slice 4 (`s4`)](#5-slice-4-s4--cold-cache-root-cause-attribution-shipped) at `8165a23`. All architectural decisions ([D-E1](#decision-ledger)–[D-C3](#decision-ledger)) are settled as designer decisions (overturnable by the owner) in the [Decision Ledger](#decision-ledger).
 
 > **In short.** Joining local eBPF (extended Berkeley Packet Filter) wire events (`wire_events`), transcript `facts`, and read-only Linux cgroup v2 (control groups v2), `/proc`, and GPU telemetry (`resource_samples`) on one `ledger.sqlite` timeline turns TokenBadger into a local, content-free observatory. It attributes both dollars and wall-clock time, and it explains *why* prompt caches go cold.
 
 **Why it matters.** Roughly a third of jailed-agent calls (ephemeral subagents, `--no-session` runs) and 100% of HTTP 429/5xx retries never appear in local transcripts. Wall-clock session time is currently unattributed. Cold prompt caches show up only as silent cost spikes with no link to the local build, retry storm, or idle gap that caused them.
 
-**The shape.** Four composable slices layer onto the single-writer SQLite ledger: ([s1](#2-slice-1-s1--unlogged-wire-spend--ebpf_wire-performance-shipped), shipped) unmatched wire spend and `ebpf_wire` retry analytics; ([s2](#3-slice-2-s2--session-wall-clock-time-breakdown)) non-overlapping session wall-clock partitioning; ([s3](#4-slice-3-s3--per-agent--per-jail-cpu-ram-and-gpu-telemetry-schema-v10)) `ledger.sqlite` schema v10 `resource_samples` fed by a 30 s read-only Linux sampler in `activity serve`; and ([s4](#5-slice-4-s4--cold-cache-root-cause-attribution)) deterministic cold-cache root-cause classification priced via `price.Catalog` in `internal/ledger/price/price.go`.
+**The shape.** Four composable shipped slices layer onto the single-writer SQLite ledger: ([s1](#2-slice-1-s1--unlogged-wire-spend--ebpf_wire-performance-shipped)) unmatched wire spend and `ebpf_wire` retry analytics; ([s2](#3-slice-2-s2--session-wall-clock-time-breakdown-shipped)) non-overlapping session wall-clock partitioning; ([s3](#4-slice-3-s3--per-agent--per-jail-cpu-ram-and-gpu-telemetry-schema-v10-shipped)) `ledger.sqlite` schema v10 `resource_samples` fed by a 30 s read-only Linux sampler in `activity serve`; and ([s4](#5-slice-4-s4--cold-cache-root-cause-attribution-shipped)) deterministic cold-cache root-cause classification priced via `price.Catalog` in `internal/ledger/price/price.go`.
 
 **Cost.** Adds one new SQLite table (`resource_samples`, ~2–5 MB/month at 30 s cadence with 30-day pruning) and a Linux-only sampler reading `/proc`, cgroup v2 (Linux control groups v2 resource-accounting hierarchy), DRM (Linux Direct Rendering Manager sysfs), and optional `nvidia-smi` (NVIDIA GPU management CLI). Non-Linux builds compile via stubbed build tags with zero runtime overhead.
 
-**Start at [§2](#2-slice-1-s1--unlogged-wire-spend--ebpf_wire-performance-shipped)** for what already shipped, or [§3](#3-slice-2-s2--session-wall-clock-time-breakdown) for the first unbuilt slice.
+**Start at [§2](#2-slice-1-s1--unlogged-wire-spend--ebpf_wire-performance-shipped)** for the four shipped slices, or [§6](#6-observable-done-criteria--verification) for verification outcomes.
 
 **Needs your ruling:** None.
 
@@ -43,7 +43,7 @@ Every slice obeys the settled invariants of TokenBadger's [Charter](../charter.m
 2. **Content-free by construction.** Zero prompt bodies, completion bodies, command arguments (`/proc/[pid]/cmdline`), environment variables (`/proc/[pid]/environ`), or auth headers are read or stored.
 3. **No double-counting.** `wire_events` enter spend totals strictly via `WHERE matched_fact_id IS NULL` and are always rendered under an explicit `Unlogged (wire)` label separate from billed transcript totals.
 4. **Timing grains never pooled.** `ebpf_wire` (eBPF socket/TLS write-to-read boundary) remains a distinct, labeled grain in `tokenbadger performance`; it is never averaged with `sdk`, `tokstats`, `legacy_tokrate`, `core`, or `or-upstream`.
-5. **Single writer, serialized mutations.** Only the `ledger.Store` held by `tokenbadger activity serve` (`internal/activitycli/ledger_serve.go`, `db.SetMaxOpenConns(1)`) writes `resource_samples` alongside `collect.Run` and `runWireIngestLoop`. CLI query commands open `ledger.sqlite` read-only (`OpenReadOnly`).
+5. **Single writer, serialized mutations.** Only the `ledger.Store` held by `tokenbadger activity serve` (`internal/activitycli/ledger_serve.go`, `db.SetMaxOpenConns(1)`) writes `resource_samples` alongside `(*collect.Collector).Run` (`internal/ledger/collect/collect.go`) and `runWireIngestLoop`. CLI query commands open `ledger.sqlite` read-only (`OpenReadOnly`).
 6. **Honest degradation, no silent fallbacks.** Missing `wire_events`, missing `resource_samples`, or unpriced models are surfaced explicitly as `null` / `unknown` / coverage flags — never fabricated as `$0` or `0%`.
 7. **Cross-platform builds.** Non-Linux targets (macOS/Darwin) remain green via `//go:build linux` and `//go:build !linux` build tags; non-Linux samplers return an empty slice and `nil` error.
 
@@ -63,11 +63,13 @@ Every slice obeys the settled invariants of TokenBadger's [Charter](../charter.m
 
 ---
 
-## 3. Slice 2 (`s2`) — Session Wall-Clock Time Breakdown
+## 3. Slice 2 (`s2`) — Session Wall-Clock Time Breakdown (Shipped)
+
+*Shipped at `9b44cce`.*
 
 ### 3.1 Pure Timeline Derivation (`internal/ledger/efficiency.go`)
 
-Given a query window `[sinceMS, untilMS)` (optional filters: `agent`, `provider`, `session_id`; configurable `idleThreshold`, default `15m` = `900_000 ms`, and `retryBackoffMax`, default `60s` = `60_000 ms`), separate pure timeline partitioning from SQLite I/O:
+Given a query window `[sinceMS, untilMS)` (optional filters: `agent`, `provider`, `session_id`; configurable `IdleThresholdMS`, default `DefaultIdleThresholdMS` = `15m` / `900_000 ms`, and `RetryBackoffMaxMS`, default `DefaultRetryBackoffMaxMS` = `60s` / `60_000 ms`), separate pure timeline partitioning from SQLite I/O:
 
 1. **Source Precedence & Session Grouping (`D-E1`):**
    - **Wire-enriched sessions (default when `wire_events` exist in the window):**
@@ -89,13 +91,13 @@ Given a query window `[sinceMS, untilMS)` (optional filters: `agent`, `provider`
 
 3. **Inter-Event Gap Partitioning (`D-E2`, `D-E3`):**
    - For each positive gap `(prev_end_ms, next_start_ms)` between consecutive merged request spans in a session:
-     - **`retry_ms` (backoff):** `prev` ended with HTTP `429` or `5xx` (`500 <= status < 600`), `next` targets the same `(provider, model)` (or same `provider` if `model == ""`), and `gap_ms <= retryBackoffMax` (`60s`).
-     - **`idle_ms`:** `gap_ms > idleThreshold` (`15m`). Tracked **outside** `active_ms` so overnight or lunch pauses do not distort active session percentages.
-     - **`local_exec_ms`:** all other positive gaps `<= idleThreshold`.
-   - **Optional compute vs. wait sub-split (`D-E3`):** When `resource_samples` ([Slice 3](#4-slice-3-s3--per-agent--per-jail-cpu-ram-and-gpu-telemetry-schema-v10)) exist in `[gap_start, gap_end]`, sub-classify each `local_exec` gap into:
+     - **`retry_ms` (backoff):** `prev` ended with HTTP `429` or `5xx` (`500 <= status < 600`), `next` targets the same `(provider, model)` (or same `provider` if `model == ""`), and `gap_ms <= RetryBackoffMaxMS` (`60s`).
+     - **`idle_ms`:** `gap_ms > IdleThresholdMS` (`15m`). Tracked **outside** `active_ms` so overnight or lunch pauses do not distort active session percentages.
+     - **`local_exec_ms`:** all other positive gaps `<= IdleThresholdMS`.
+   - **Optional compute vs. wait sub-split (`D-E3`):** When `resource_samples` ([Slice 3](#4-slice-3-s3--per-agent--per-jail-cpu-ram-and-gpu-telemetry-schema-v10-shipped)) exist in `[gap_start, gap_end]`, sub-classify each `local_exec` gap into:
      - `local_compute_ms`: gap overlaps at least one matching `jail`/`agent` (or `host` fallback) sample with `cpu_pct >= 50.0` or `gpu_util_pct >= 25.0`.
      - `local_wait_ms`: gap has resource samples, all below compute thresholds (low-CPU tool I/O, network waits, human reading).
-     - When no `resource_samples` exist for the window, set `resource_coverage = false` and leave `local_compute_ms` / `local_wait_ms` as `null` (omitted in JSON, `—` in text).
+     - When no `resource_samples` exist for the window, set `resource_coverage = false` and leave `local_compute_ms` / `local_wait_ms` as `null` (`null` in JSON, `—` in text).
 
 4. **Degenerate Inputs:**
    - Zero events in window: `sessions: 0`, `active_ms: 0`, `idle_ms: 0`, all percentage fields `null` (rendered as `—`, never `NaN` or `0.0%`).
@@ -110,7 +112,9 @@ Given a query window `[sinceMS, untilMS)` (optional filters: `agent`, `provider`
 
 ---
 
-## 4. Slice 3 (`s3`) — Per-Agent & Per-Jail CPU, RAM, and GPU Telemetry (Schema v10)
+## 4. Slice 3 (`s3`) — Per-Agent & Per-Jail CPU, RAM, and GPU Telemetry (Schema v10, Shipped)
+
+*Shipped at `133c845`.*
 
 ### 4.1 Schema v10 & Migration (`D-R1`)
 
@@ -163,12 +167,14 @@ Keep OS parsing pure and testable by accepting injectable filesystem roots (`/pr
 
 - **Trigger:** In `internal/activitycli/ledger_serve.go`, start `runResourceSampleLoop(ctx, store, sampler, 30*time.Second)` alongside `runWireIngestLoop` inside `startLedger`, and wait for its `done` channel on shutdown before closing `store`.
 - **Single-writer safety:** Writes go through `store.InsertResourceSamples(ctx, samples)` inside `s.write(...)` on the single `ledger.Store` handle (`db.SetMaxOpenConns(1)`).
-- **Retention pruning:** Retention is `30 days` (`resourceRetentionDays = 30`). Prune `WHERE at_ms < nowMS - 30d` once after the first successful sample insert and every `120` ticks (~1 hour) thereafter, keeping database growth bounded (~2–5 MB/month) without per-tick delete overhead.
+- **Retention pruning:** Retention is `30 days` (`ledger.ResourceRetentionDays = 30` in `internal/ledger/resource_samples.go`). Prune `WHERE at_ms < nowMS - 30d` once after the first successful sample insert and every `120` ticks (~1 hour) thereafter, keeping database growth bounded (~2–5 MB/month) without per-tick delete overhead.
 - **Failure path:** Individual unreadable cgroups, vanished PIDs, or missing GPU files are skipped silently (`slog.Debug`). A failed SQLite write logs a warning (`slog.Warn`) and retries on the next 30 s tick; it never crashes or blocks `activity serve`.
 
 ---
 
-## 5. Slice 4 (`s4`) — Cold-Cache Root-Cause Attribution
+## 5. Slice 4 (`s4`) — Cold-Cache Root-Cause Attribution (Shipped)
+
+*Shipped at `8165a23`.*
 
 ### 5.1 Detection Algorithm (`internal/ledger/cold_cache.go`, `D-C1`)
 
@@ -228,9 +234,9 @@ For each cold-cache event with `gap_ms = curr.at_ms - prev.at_ms` (clamped `>= 0
 Each slice is complete when an operator can verify these outcomes directly:
 
 - **s1 (shipped at `a773ed7`):** `tokenbadger spend today --include-wire` displays `Unlogged (wire)` without changing billed totals; `tokenbadger performance --section wire` and `--grain ebpf_wire` report `ebpf_wire` latency and 429/5xx retry stats without pooling into SDK grains.
-- **s2:** `tokenbadger ledger efficiency --days 7` and `tokenbadger performance --section breakdown` partition active session time into percentages summing to `100%` (disclosing `wire_enriched` vs. `facts_only` and `idle_ms` separately), verified by unit tests covering 2xx streaming, overlapping parallel turns, 429 retry + backoff, local execution, overnight idle, and empty/single-event sessions.
-- **s3:** Opening a v9 ledger migrates idempotently to schema v10 (`resource_samples` `STRICT`), `tokenbadger activity serve` populates host/jail/agent samples every 30 s and prunes rows older than 30 days hourly, and `GOOS=darwin GOARCH=arm64 go build ./cmd/tokenbadger` succeeds alongside Linux `/proc`/cgroup/DRM parser unit tests.
-- **s4:** `tokenbadger ledger cold-cache --days 7` and `tokenbadger performance --section cold-cache` detect cold-cache transitions, price rebuild cost via `price.Catalog` (disclosing unpriced events), and classify all six root causes accurately, verified by unit tests covering each cause and priority tie-breaking.
+- **s2 (shipped at `9b44cce`):** `tokenbadger ledger efficiency --days 7` and `tokenbadger performance --section breakdown` partition active session time into percentages summing to `100%` (disclosing `wire_enriched` vs. `facts_only` and `idle_ms` separately), verified by unit tests covering 2xx streaming, overlapping parallel turns, 429 retry + backoff, local execution, overnight idle, and empty/single-event sessions.
+- **s3 (shipped at `133c845`):** Opening a v9 ledger migrates idempotently to schema v10 (`resource_samples` `STRICT`), `tokenbadger activity serve` populates host/jail/agent samples every 30 s and prunes rows older than 30 days hourly, and `GOOS=darwin GOARCH=arm64 go build ./cmd/tokenbadger` succeeds alongside Linux `/proc`/cgroup/DRM parser unit tests.
+- **s4 (shipped at `8165a23`):** `tokenbadger ledger cold-cache --days 7` and `tokenbadger performance --section cold-cache` detect cold-cache transitions, price rebuild cost via `price.Catalog` (disclosing unpriced events), and classify all six root causes accurately, verified by unit tests covering each cause and priority tie-breaking.
 
 ---
 
@@ -242,8 +248,8 @@ All entries below are **designer decisions** dated `2026-12-08` (overturnable by
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **D-E1** | 2026-12-08 | Session breakdown joins `facts`+`runs` with matched `wire_events`, absorbs nearby unmatched non-2xx retries, groups remaining unlogged wire events by `(agent, cwd)`, and falls back to `facts_only` (no fabricated TTFT/streaming) when wire data is absent. | (a) Grouping exclusively by `wire_events` (loses `session_id` and breaks hosts without eBPF); (b) synthesizing TTFT/streaming splits from transcript timestamps (fabricates unmeasured timing). | `wire_events` lacks `session_id`; absorbing retries keeps 429 storms visible while `facts_only` honors no-silent-fallbacks. | Designer decision (overturnable by owner) |
 | **D-E2** | 2026-12-08 | Overlapping spans resolve by strict millisecond sweep with priority `retry > ttft > streaming > local_exec`; retry backoff requires prior `429`/`5xx`, same `(provider, model)`, and gap `<= 60s`; gaps `> 15m` are reported separately as `idle_ms`. | (a) Summing overlapping spans directly (pushes percentages above 100% during parallel subagents); (b) folding `> 15m` pauses into `local_exec_ms` (distorts active ratios with overnight idle). | Keeps active buckets bounded at 100% of wall-clock active time and isolates long human pauses. | Designer decision (overturnable by owner) |
-| **D-E3** | 2026-12-08 | `local_exec_ms` splits into `local_compute_ms` / `local_wait_ms` only when overlapping `resource_samples` exist (`cpu_pct >= 50%` or `gpu_util_pct >= 25%`); otherwise reports `resource_coverage: false` and `null` sub-fields. | Defaulting `local_compute_ms` to `0` when `resource_samples` are absent (misleads readers into seeing 0% compute on unsampled hosts). | Preserves honest degradation on hosts where [Slice 3](#4-slice-3-s3--per-agent--per-jail-cpu-ram-and-gpu-telemetry-schema-v10) telemetry is not running. | Designer decision (overturnable by owner) |
-| **D-R1** | 2026-12-08 | `resource_samples` uses SQLite `STRICT`, `INTEGER PRIMARY KEY`, and `CHECK (scope IN ('host','jail','agent'))` in schema v10 (`migrateResourceSamples` in `internal/ledger/migrate.go`), with graceful empty reads on pre-v10 read-only DBs. | (a) Non-`STRICT` SQLite table or `AUTOINCREMENT` (breaks schema convention); (b) failing `OpenReadOnly` on pre-v10 databases (breaks CLI queries before daemon restart). | All 15 existing tables in `internal/ledger/schema.sql` (including `CREATE TABLE IF NOT EXISTS wire_events (...) STRICT;`, verified via `rg "CREATE TABLE\|STRICT" internal/ledger/schema.sql` on 2026-12-08) use `STRICT`, and graceful empty reads preserve read-only compatibility during rollout. | Designer decision (overturnable by owner) |
+| **D-E3** | 2026-12-08 | `local_exec_ms` splits into `local_compute_ms` / `local_wait_ms` only when overlapping `resource_samples` exist (`cpu_pct >= 50%` or `gpu_util_pct >= 25%`); otherwise reports `resource_coverage: false` and `null` sub-fields. | Defaulting `local_compute_ms` to `0` when `resource_samples` are absent (misleads readers into seeing 0% compute on unsampled hosts). | Preserves honest degradation on hosts where [Slice 3](#4-slice-3-s3--per-agent--per-jail-cpu-ram-and-gpu-telemetry-schema-v10-shipped) telemetry is not running. | Designer decision (overturnable by owner) |
+| **D-R1** | 2026-12-08 | `resource_samples` uses SQLite `STRICT`, `INTEGER PRIMARY KEY`, and `CHECK (scope IN ('host','jail','agent'))` in schema v10 (`migrateResourceSamples` in `internal/ledger/migrate.go`), with graceful empty reads on pre-v10 read-only DBs. | (a) Non-`STRICT` SQLite table or `AUTOINCREMENT` (breaks schema convention); (b) failing `OpenReadOnly` on pre-v10 databases (breaks CLI queries before daemon restart). | All 15 tables in `internal/ledger/schema.sql` (including `CREATE TABLE IF NOT EXISTS wire_events (...) STRICT;` and `CREATE TABLE IF NOT EXISTS resource_samples (...) STRICT;`, verified via `rg -n "CREATE TABLE\|STRICT" internal/ledger/schema.sql` returning 15 tables, all `STRICT`, on 2026-12-08) use `STRICT`, and graceful empty reads preserve read-only compatibility during rollout. | Designer decision (overturnable by owner) |
 | **D-R2** | 2026-12-08 | Resource sampling runs every 30 s inside `internal/activitycli/ledger_serve.go` on the single `ledger.Store` writer, seeding CPU baselines on tick 0 and pruning rows `> 30d` hourly (every 120 ticks). | (a) A separate SQLite writer process (violates single-writer invariant); (b) per-tick `DELETE` pruning (unnecessary write churn); (c) emitting tick-0 CPU deltas (produces cold-start spikes). | Upholds the one-writer invariant (`db.SetMaxOpenConns(1)`), avoids cold-start spikes, and bounds DB size. | Designer decision (overturnable by owner) |
 | **D-R3** | 2026-12-08 | Linux sampler bounds `/sys/fs/cgroup` walks (depth `<= 4`, `<= 256` dirs), reads only `/proc/[pid]/comm` + `stat` (never `cmdline` or `environ`), scales CPU consistently (`100.0 = 1 core`), and probes DRM sysfs before optional `nvidia-smi` (2 s timeout). | (a) Unbounded `/sys/fs/cgroup` traversal (risks unbounded tick latency); (b) reading `/proc/[pid]/cmdline` or `environ` (violates content-free privacy); (c) invoking `nvidia-smi` unconditionally every tick (adds subprocess overhead on non-NVIDIA hosts). | Guarantees bounded latency, strict content-free privacy, and zero hard GPU dependencies. | Designer decision (overturnable by owner) |
 | **D-C1** | 2026-12-08 | Cold-cache detection uses `prev.warm_tokens = max(prev.cache_read, prev.cache_write) >= 2000`, `curr.cache_read < 0.25 * prev.warm_tokens`, and `curr.cache_write >= 2000 \|\| curr.input >= 2000` (with `cache_write = cw5m + cw1h + cw_unsplit`). | (a) Checking only `prev.cache_read` (misses turn-2 drops immediately after a large initial cache write); (b) reading only `cw5m` (ignores `cw1h` and `cw_unsplit` writes). | Matches actual `facts` columns in `internal/ledger/schema.sql` and catches turn-2 misses. | Designer decision (overturnable by owner) |
