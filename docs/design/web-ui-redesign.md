@@ -1,9 +1,9 @@
 ---
 title: "One web server, one React shell, one canonical Today view"
 date: 2026-12-07
-status: accepted
-stage: DECIDED
-next: "Execute docs/design/web-ui-redesign-plan.md (P0 #1 multi-profile and P0 #2 unified Go pricing layer have landed)"
+status: implemented
+stage: BUILT
+next: "Built — all convergence phases shipped (internal/server, frontend/ design system + converged surfaces, legacy static/WebSocket retired)"
 depends-on: [../reference/tokenbadger-architecture.md, activity-architecture.md]
 tags: [design, web-ui, frontend, server, convergence]
 summary: "Target architecture for converging TokenBadger's two HTTP servers (:8080 and :8310) and two web frontends (cmd/tokenbadger/web/static/ and frontend/) into one hardened read-only server and one profile-aware React/TypeScript dashboard."
@@ -13,7 +13,7 @@ vantage:
 
 # One web server, one React shell, one canonical Today view
 
-**Status:** 2026-12-07 (design verified against `167a0d5`; implementation plan written against `5abbeaa` in [`web-ui-redesign-plan.md`](web-ui-redesign-plan.md)). Unbuilt; P0 #1 (named multi-profile model: `4cdbeb9`, `e430731`) and P0 #2 (unified Go pricing layer: `be090ed`, `3317ff8`, `05f16d9`) have landed. All six convergence decisions ([OQ-UI1](#decision-ledger)–[OQ-UI6](#decision-ledger)) are settled as designer decisions (overturnable by the owner) in the [Decision Ledger](#decision-ledger).
+**Status:** 2026-12-08 (shipped convergence verified on `main` against `34f9275`; implementation plan executed from [`web-ui-redesign-plan.md`](web-ui-redesign-plan.md)). Built: `internal/uistate` + `serve.Envelope` multi-profile/harness scope (`26cf9dd`), converged `internal/server` `/api/v1/*` + typed SSE `/api/v1/events`, `tokenbadger web` + `--offline`/`--snapshot`/`--ledger` (`b0d1efd`), `frontend/` design system + URL state + Today/Activity/Quota/Projects/Models/Cache/Coordination/SessionDetail surfaces (`2305275`–`9639488`), and retirement of `cmd/tokenbadger/web/static/` and `cmd/tokenbadger/websocket.go` (`60954ea`). All six convergence decisions ([OQ-UI1](#decision-ledger)–[OQ-UI6](#decision-ledger)) are built in the [Decision Ledger](#decision-ledger).
 
 > **In short.** TokenBadger currently ships two separate HTTP servers, two separate frontends, and two real-time transports that split the operator's mental model. Converging them onto one hardened read-only server (`internal/server`, default `127.0.0.1:8310`), one SSE-backed `/api/v1/` envelope contract, and one design-system-driven React shell (`frontend/`) anchored by a scannable **Today** landing view eliminates duplicate plumbing while preserving every honesty invariant and offline snapshot workflow.
 
@@ -337,9 +337,9 @@ All rows below are **designer decisions** made from standing rulings and reposit
 
 | ID | Ruling / Decision | Date | Settled in | Built |
 | :--- | :--- | :--- | :--- | :--- |
-| OQ-UI1 | *(Designer, overturnable by owner)* Default landing is a fixed, opinionated **Today** overview combining `tokenbadger spend today` density, observed quota bars, and Brief events — no configurable workspace dashboard. | 2026-12-07 | [§3.1 The Today landing view](#31-the-today-landing-view) | — |
-| OQ-UI2 | *(Designer, overturnable by owner)* Keep React 19 + TypeScript 6 + Vite 8 + Tailwind CSS v4 (`frontend/`) as the single web shell with a shared design-system layer (`PD`), inline SVG sparklines/bars, and tree-shaken ECharts; retire `cmd/tokenbadger/web/static/`. | 2026-12-07 | [§6 Frontend stack and design system](#6-frontend-stack-and-design-system) | — |
-| OQ-UI3 | *(Designer, overturnable by owner)* Live vs. offline degradation is driven by `GET /api/v1/capabilities`: offline snapshots skip SSE/polling and show explicit offline disclosure on Activity while rendering all historical surfaces read-only with `as-of` freshness. | 2026-12-07 | [§5.3 Live vs. offline snapshot modes](#53-live-vs-offline-snapshot-modes) | — |
-| OQ-UI4 | *(Designer, overturnable by owner)* Reconcile `ee69a9cb`/`PF` with `D6`/P2 #6: display read-only observed provider quota bars (5h/weekly % and reset times) inline on Today and on the Quota surface, while keeping speculative burn-rate projections and prober/edge/calibration debugging strictly in CLI/doctor. | 2026-12-07 | [§3.2 Reconciling Quota display with ee69a9cb and PF](#32-reconciling-quota-display-with-ee69a9cb-and-pf) | — |
-| OQ-UI5 | *(Designer, overturnable by owner)* Converge onto one hardened read-only HTTP server (`internal/server`) exposed as `tokenbadger web` on default `127.0.0.1:8310`, retaining `tokenbadger activity serve` and legacy `/api/*` aliases for 2 releases. | 2026-12-07 | [§5.1 Single server and CLI entrypoint](#51-single-server-and-cli-entrypoint) | — |
-| OQ-UI6 | *(Designer, overturnable by owner)* Standardize live updates on SSE (`GET /api/v1/events`) with `serve.Envelope` across `/api/v1/*`, retiring the bespoke WebSocket hub (`cmd/tokenbadger/websocket.go`). | 2026-12-07 | [§5.2 Unified /api/v1/ contract and SSE transport](#52-unified-apiv1-contract-and-sse-transport) | — |
+| OQ-UI1 | *(Designer, overturnable by owner)* Default landing is a fixed, opinionated **Today** overview combining `tokenbadger spend today` density, observed quota bars, and Brief events — no configurable workspace dashboard. | 2026-12-07 | [§3.1 The Today landing view](#31-the-today-landing-view) | yes |
+| OQ-UI2 | *(Designer, overturnable by owner)* Keep React 19 + TypeScript 6 + Vite 8 + Tailwind CSS v4 (`frontend/`) as the single web shell with a shared design-system layer (`PD`), inline SVG sparklines/bars, and tree-shaken ECharts; retire `cmd/tokenbadger/web/static/`. | 2026-12-07 | [§6 Frontend stack and design system](#6-frontend-stack-and-design-system) | yes |
+| OQ-UI3 | *(Designer, overturnable by owner)* Live vs. offline degradation is driven by `GET /api/v1/capabilities`: offline snapshots skip SSE/polling and show explicit offline disclosure on Activity while rendering all historical surfaces read-only with `as-of` freshness. | 2026-12-07 | [§5.3 Live vs. offline snapshot modes](#53-live-vs-offline-snapshot-modes) | yes |
+| OQ-UI4 | *(Designer, overturnable by owner)* Reconcile `ee69a9cb`/`PF` with `D6`/P2 #6: display read-only observed provider quota bars (5h/weekly % and reset times) inline on Today and on the Quota surface, while keeping speculative burn-rate projections and prober/edge/calibration debugging strictly in CLI/doctor. | 2026-12-07 | [§3.2 Reconciling Quota display with ee69a9cb and PF](#32-reconciling-quota-display-with-ee69a9cb-and-pf) | yes |
+| OQ-UI5 | *(Designer, overturnable by owner)* Converge onto one hardened read-only HTTP server (`internal/server`) exposed as `tokenbadger web` on default `127.0.0.1:8310`, retaining `tokenbadger activity serve` and legacy `/api/*` aliases for 2 releases. | 2026-12-07 | [§5.1 Single server and CLI entrypoint](#51-single-server-and-cli-entrypoint) | yes |
+| OQ-UI6 | *(Designer, overturnable by owner)* Standardize live updates on SSE (`GET /api/v1/events`) with `serve.Envelope` across `/api/v1/*`, retiring the bespoke WebSocket hub (`cmd/tokenbadger/websocket.go`). | 2026-12-07 | [§5.2 Unified /api/v1/ contract and SSE transport](#52-unified-apiv1-contract-and-sse-transport) | yes |
