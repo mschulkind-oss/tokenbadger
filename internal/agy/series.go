@@ -265,7 +265,15 @@ func buildDayIntervals(from, to time.Time, loc *time.Location) []dayInterval {
 	var out []dayInterval
 	for cur.Before(to) || len(out) == 0 {
 		next := time.Date(cur.Year(), cur.Month(), cur.Day()+1, 0, 0, 0, 0, loc)
-		out = append(out, dayInterval{Start: cur, End: next})
+		start := cur
+		if start.Before(from) {
+			start = from
+		}
+		end := next
+		if end.After(to) {
+			end = to
+		}
+		out = append(out, dayInterval{Start: start, End: end})
 		cur = next
 		if !cur.Before(to) {
 			break

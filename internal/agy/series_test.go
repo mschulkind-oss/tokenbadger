@@ -201,3 +201,63 @@ func TestBuildSeriesDisambiguatesCollidingBasenamesAndEmptyWindow(t *testing.T) 
 		t.Fatalf("empty payload unexpected: intervals=%d series=%d", len(emptyPayload.Intervals), len(emptyPayload.Series))
 	}
 }
+
+func TestBuildSeriesClampsPartialDayIntervalToWindowEnd(t *testing.T) {
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "proj")
+	brain := filepath.Join(ws, ".yolo", "unified-home", ".gemini", "antigravity-cli", "brain")
+
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	from := time.Date(2026, 12, 7, 0, 0, 0, 0, loc)
+	to := time.Date(2026, 12, 7, 17, 30, 0, 0, loc)
+
+	writeTranscript(t, brain, filepath.Join("c1", ".system_generated", "logs", "transcript_full.jsonl"), []string{
+		`{"created_at":"2026-12-07T15:00:00Z","input_tokens":1000000,"output_tokens":500000}`,
+		`{"created_at":"2026-12-07T23:00:00Z","input_tokens":9000000,"output_tokens":0}`, // after `to`
+	}, to)
+
+	profPath := filepath.Join(tmp, "profile.json")
+	profBody, _ := json.Marshal(map[string]any{
+		"version":    1,
+		"workspaces": []string{ws},
+	})
+	if err := os.WriteFile(profPath, profBody, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", filepath.Join(tmp, "empty-home"))
+
+	payload, err := BuildSeries(SeriesOptions{
+		From:        from,
+		To:          to,
+		Location:    loc,
+		Timezone:    "America/New_York",
+		Now:         to,
+		ProfilePath: profPath,
+	})
+	if err != nil {
+		t.Fatalf("BuildSeries failed: %v", err)
+	}
+	if len(payload.Intervals) != 1 {
+		t.Fatalf("intervals = %d, want 1: %+v", len(payload.Intervals), payload.Intervals)
+	}
+	wantEnd := to.UTC().Format(time.RFC3339)
+	if payload.Intervals[0].End != wantEnd {
+		t.Fatalf("interval end = %q, want %q", payload.Intervals[0].End, wantEnd)
+	}
+	if payload.Range.End != wantEnd {
+		t.Fatalf("range end = %q, want %q", payload.Range.End, wantEnd)
+	}
+	if len(payload.Series) != 1 {
+		t.Fatalf("series = %d, want 1", len(payload.Series))
+	}
+	m := payload.Series[0].Metrics[metricUncachedMtok]
+	if len(m.Quality) != 1 || m.Quality[0] != "complete" {
+		t.Fatalf("quality = %v, want [complete]", m.Quality)
+	}
+	if len(m.Values) != 1 || m.Values[0] != "1.500" {
+		t.Fatalf("values = %v, want [1.500]", m.Values)
+	}
+}
