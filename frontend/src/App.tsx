@@ -32,6 +32,7 @@ import {
   type ServeEnvelope,
 } from "./apiV1";
 import { CoordinationView } from "./CoordinationView";
+import { ModelsView } from "./ModelsView";
 import { ProjectsView } from "./ProjectsView";
 import { QuotaView } from "./QuotaView";
 import { TodayView } from "./TodayView";
@@ -1291,8 +1292,9 @@ export function App() {
             />
           )}
 
-          {(route.page === "models" ||
-            route.page === "cache" ||
+          {route.page === "models" && <ModelsView scope={scope} />}
+
+          {(route.page === "cache" ||
             route.page === "sessions") && (
             <section aria-label={route.page}>
               <h1 style={{ textTransform: "capitalize" }}>
