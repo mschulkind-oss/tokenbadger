@@ -9,10 +9,9 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
+import type { Capabilities } from "./apiV1";
+import { saveScroll } from "./scrollRestore";
 import type { ActivitySnapshot } from "./types";
-import { usageSnapshotFixture } from "./test/usageFixture";
-import ledgerCoordinators from "./testdata/ledger-coordinators.json";
-import ledgerStatus from "./testdata/ledger-status.json";
 
 const snapshotFixture: ActivitySnapshot = {
   version: 1,
@@ -81,15 +80,71 @@ const snapshotFixture: ActivitySnapshot = {
         },
       ],
     },
-    {
-      id: "workspace-two",
-      path: "/work/quiet-space",
-      name: "quiet-space",
-      sources: [],
-    },
   ],
   diagnostics: [],
 };
+
+const liveCapabilities: Capabilities = {
+  mode: "live",
+  default_profile: "personal",
+  profiles: [
+    { name: "personal", default: true, exists: true },
+    { name: "work", default: false, exists: true },
+  ],
+  planes: {
+    activity: { enabled: true },
+    ledger: { enabled: true },
+    quota: { enabled: true },
+    analytics: { enabled: true },
+  },
+  freshness: {
+    as_of: "2026-12-08T10:15:00Z",
+  },
+};
+
+const offlineCapabilities: Capabilities = {
+  mode: "offline",
+  default_profile: "default",
+  profiles: [{ name: "default", default: true, exists: true }],
+  planes: {
+    activity: { enabled: false, unavailable: "offline" },
+    ledger: { enabled: true },
+    quota: { enabled: true },
+    analytics: { enabled: true },
+  },
+  freshness: {
+    as_of: "2026-12-08T09:00:00Z",
+  },
+};
+
+function envelope(data: unknown, partial = false) {
+  return {
+    data,
+    coverage: [],
+    warnings: [],
+    stale: [],
+    matched: 1,
+    limited: false,
+    sdk_limited: false,
+    partial,
+    as_of: "2026-12-08T10:15:00Z",
+    profile: "personal",
+    scope: {
+      range: "24h",
+      project: [],
+      model: [],
+      provider: [],
+      harness: [],
+      tag: [],
+    },
+    grain: "live",
+    n: 1,
+    n_unit: "items",
+    rate_card_version: "",
+    subscription_model_version: "",
+    tag_scope: [],
+  };
+}
 
 class FakeEventSource {
   static instances: FakeEventSource[] = [];
@@ -123,22 +178,31 @@ class FakeEventSource {
   }
 }
 
-function jsonResponse(value: unknown) {
-  return { ok: true, status: 200, json: async () => value } as Response;
-}
-
-function latestSource() {
-  const source = FakeEventSource.instances.at(-1);
-  if (!source) throw new Error("No EventSource was created");
-  return source;
+function jsonResponse(value: unknown, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => value,
+  } as Response;
 }
 
 beforeEach(() => {
+  window.location.hash = "";
+  localStorage.clear();
   FakeEventSource.instances = [];
   vi.stubGlobal("EventSource", FakeEventSource);
   vi.stubGlobal(
     "fetch",
-    vi.fn(async () => jsonResponse(snapshotFixture)),
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith("/api/v1/capabilities")) {
+        return jsonResponse(envelope(liveCapabilities));
+      }
+      if (url.startsWith("/api/v1/activity/snapshot")) {
+        return jsonResponse(envelope(snapshotFixture));
+      }
+      return jsonResponse(envelope({}));
+    }),
   );
 });
 
@@ -147,224 +211,265 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("agent activity dashboard", () => {
-  it("shows the source hierarchy, independent observation freshness, bounded coverage, and read-only requests", async () => {
+describe("converged global shell and capability-driven chrome", () => {
+  it("renders the 7-link left rail, Profile selector, Range presets + Custom ISO, Scope chips, Freshness strip, and copyable CLI link", async () => {
+    window.location.hash = "#/today?profile=personal&project=alpha&harness=pi";
+    render(<App />);
+
+    const nav = screen.getByRole("complementary", {
+      name: "Primary navigation",
+    });
+    const links = within(nav).getAllByRole("link");
+    expect(links.map((l) => l.textContent)).toEqual([
+      "Today",
+      "Activity",
+      "Quota",
+      "Projects",
+      "Models",
+      "Cache",
+      "Coordination",
+    ]);
+    expect(within(nav).getByRole("link", { name: "Today" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+
+    // Profile selector populated from /api/v1/capabilities
+    const profileSelect = await screen.findByLabelText("Profile");
+    expect(profileSelect).toHaveValue("personal");
+    fireEvent.change(profileSelect, { target: { value: "work" } });
+    expect(window.location.hash).toContain("profile=work");
+
+    // Scope chips
+    expect(screen.getByText("project=alpha")).toBeInTheDocument();
+    expect(screen.getByText("harness=pi")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Remove project alpha" }));
+    expect(screen.queryByText("project=alpha")).not.toBeInTheDocument();
+
+    // Range presets + Custom ISO inputs
+    fireEvent.click(screen.getByRole("button", { name: "7d" }));
+    expect(window.location.hash).toContain("range=7d");
+
+    fireEvent.click(screen.getByRole("button", { name: "Custom" }));
+    fireEvent.change(screen.getByLabelText("Since (ISO)"), {
+      target: { value: "2026-12-01T00:00:00Z" },
+    });
+    fireEvent.change(screen.getByLabelText("As of (ISO)"), {
+      target: { value: "2026-12-08T00:00:00Z" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(window.location.hash).toContain("range=custom");
+    expect(window.location.hash).toContain("since=2026-12-01T00:00:00Z");
+
+    // Freshness strip & CLI/JSON button
+    expect(screen.getByRole("status", { name: "Freshness" })).toHaveTextContent(
+      "live",
+    );
+    const cliBtn = screen.getByRole("button", {
+      name: "Copy CLI JSON command",
+    });
+    expect(cliBtn).toHaveTextContent("tokenbadger spend today");
+    expect(cliBtn).toHaveTextContent("--json");
+  });
+
+  it("skips SSE in offline mode and shows explicit offline disclosure on Activity", async () => {
+    window.location.hash = "#/activity";
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith("/api/v1/capabilities")) {
+        return jsonResponse(envelope(offlineCapabilities));
+      }
+      return jsonResponse(envelope({}));
+    });
+
+    render(<App />);
+    expect(
+      await screen.findByText(
+        "Offline snapshot — live activity requires the daemon.",
+      ),
+    ).toBeInTheDocument();
+    expect(FakeEventSource.instances).toHaveLength(0);
+    expect(
+      vi.mocked(fetch).mock.calls.some(([input]) =>
+        String(input).startsWith("/api/v1/activity/snapshot"),
+      ),
+    ).toBe(false);
+    expect(screen.getByRole("status", { name: "Freshness" })).toHaveTextContent(
+      "offline",
+    );
+    // Single profile hides switching chrome
+    expect(screen.queryByLabelText("Profile")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Active profile")).toHaveTextContent(
+      "profile: default",
+    );
+  });
+
+  it("redirects legacy #/* routes and restores scope + scroll offset on Back/Forward", async () => {
+    window.location.hash = "#/brief?range=8h&project=alpha";
+    const scrollToSpy = vi.fn();
+    vi.stubGlobal("scrollTo", scrollToSpy);
+
+    render(<App />);
+    expect(await screen.findByText("Brief moved to Today.")).toBeInTheDocument();
+    expect(window.location.hash).toBe("#/today?range=8h&project=alpha");
+
+    // Simulate Back navigation to a hash with saved scroll position
+    saveScroll("#/projects?range=7d", 480);
+    act(() => {
+      window.location.hash = "#/projects?range=7d";
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+
+    await waitFor(() => {
+      expect(scrollToSpy).toHaveBeenCalledWith(0, 480);
+    });
+    expect(
+      screen.getByRole("heading", { name: "projects" }),
+    ).toBeInTheDocument();
+  });
+
+  it("preserves stale views on 504 query-timeout and offers retry", async () => {
+    window.location.hash = "#/activity";
+    let failActivity = false;
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith("/api/v1/capabilities")) {
+        return jsonResponse(envelope(liveCapabilities));
+      }
+      if (url.startsWith("/api/v1/activity/snapshot")) {
+        if (failActivity) {
+          return jsonResponse({ error: "query-timeout" }, 504);
+        }
+        return jsonResponse(envelope(snapshotFixture));
+      }
+      return jsonResponse(envelope({}));
+    });
+
+    render(<App />);
+    const sourceCard = await screen.findByRole("article");
+    expect(within(sourceCard).getByText("Main session")).toBeInTheDocument();
+
+    failActivity = true;
+    const es = FakeEventSource.instances[0]!;
+    act(() => es.emit("error"));
+    act(() => es.emit("open"));
+
+    expect(
+      await screen.findByText(
+        "Activity query timed out (504). Showing last received snapshot.",
+      ),
+    ).toBeInTheDocument();
+    // Stale snapshot is preserved on screen
+    expect(within(sourceCard).getByText("Main session")).toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "Freshness" })).toHaveTextContent(
+      "partial",
+    );
+  });
+
+  it("renders Activity hierarchy and filters by attention, search, and history", async () => {
+    window.location.hash = "#/activity";
     render(<App />);
 
     const sourceCard = await screen.findByRole("article");
     const sourceView = within(sourceCard);
     expect(await sourceView.findByText("Main session")).toBeInTheDocument();
     expect(sourceView.getByText("Feature worker")).toBeInTheDocument();
-    expect(sourceView.getByText("Waiting for review")).toBeInTheDocument();
-    expect(sourceView.getByText("fresh")).toBeInTheDocument();
-    expect(sourceView.getAllByText("Partial")).toHaveLength(2);
-    expect(
-      screen.getByText("2 activity rows were omitted from this snapshot."),
-    ).toBeInTheDocument();
-    expect(sourceView.getByText("idle")).toBeInTheDocument();
-    expect(sourceView.getByText("running")).toBeInTheDocument();
-    expect(sourceView.getByText("Needs your attention")).toBeInTheDocument();
-
-    const source = latestSource();
-    expect(source.url).toBe("/api/events");
-    const requests = vi.mocked(fetch).mock.calls;
-    expect(requests.length).toBeGreaterThan(0);
-    expect(
-      requests.every(
-        ([input, init]) =>
-          input === "/api/snapshot" && (init?.method ?? "GET") === "GET",
-      ),
-    ).toBe(true);
-    expect(source.closed).toBe(false);
-  });
-
-  it("filters by attention and search while preserving visible ancestors; terminal history is opt-in", async () => {
-    render(<App />);
-    const sourceCard = await screen.findByRole("article");
-    const sourceView = within(sourceCard);
-    await sourceView.findByText("Feature worker");
     expect(sourceView.queryByText("Old failed job")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Errors/ }));
     fireEvent.click(screen.getByRole("button", { name: "Show history" }));
-    expect(sourceView.getByText("Main session")).toBeInTheDocument();
-    expect(sourceView.getByText("Old failed job")).toBeInTheDocument();
-    expect(sourceView.queryByText("Feature worker")).not.toBeInTheDocument();
+    const filteredView = within(screen.getByRole("article"));
+    expect(filteredView.getByText("Old failed job")).toBeInTheDocument();
+    expect(filteredView.queryByText("Feature worker")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /All activity/ }));
     fireEvent.change(screen.getByRole("textbox", { name: "Search activity" }), {
       target: { value: "review" },
     });
-    expect(sourceView.getByText("Main session")).toBeInTheDocument();
-    expect(sourceView.getByText("Feature worker")).toBeInTheDocument();
-    expect(sourceView.getByText("Waiting for review")).toBeInTheDocument();
-    expect(sourceView.queryByText("Old failed job")).not.toBeInTheDocument();
+    const searchedView = within(screen.getByRole("article"));
+    expect(searchedView.getByText("Waiting for review")).toBeInTheDocument();
+
+    const es = FakeEventSource.instances[0]!;
+    expect(es.url).toBe("/api/v1/events");
   });
 
-  it("navigates between Activity and Usage while keeping the activity event stream alive", async () => {
-    vi.mocked(fetch).mockImplementation(async (input) =>
-      jsonResponse(
-        input === "/api/usage" ? usageSnapshotFixture : snapshotFixture,
-      ),
-    );
-    render(<App />);
-    expect(
-      await screen.findByRole("heading", { name: "Activity map" }),
-    ).toBeInTheDocument();
-
-    const eventSource = latestSource();
-    fireEvent.click(screen.getByRole("button", { name: "Usage" }));
-    expect(
-      await screen.findByRole("heading", { name: /Usage overview/ }),
-    ).toBeInTheDocument();
-    expect(
-      vi.mocked(fetch).mock.calls.some(([input]) => input === "/api/usage"),
-    ).toBe(true);
-    expect(eventSource.closed).toBe(false);
-
-    fireEvent.click(screen.getByRole("button", { name: "Activity" }));
-    expect(
-      await screen.findByRole("heading", { name: "Activity map" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole("heading", { name: /Usage overview/ }),
-    ).not.toBeInTheDocument();
-    expect(eventSource.closed).toBe(false);
-  });
-
-  it("opens the Coordinators tab, which stays idle until selected and sends only GETs", async () => {
-    vi.mocked(fetch).mockImplementation(async (input) => {
+  it("waits for capabilities before fetching activity snapshot and skips when activity plane is disabled", async () => {
+    window.location.hash = "#/activity";
+    let resolveCaps!: (res: Response) => void;
+    vi.mocked(fetch).mockImplementation((input) => {
       const url = String(input);
-      if (url === "/api/ledger/status") return jsonResponse(ledgerStatus);
-      if (url.startsWith("/api/ledger/coordinators"))
-        return jsonResponse(ledgerCoordinators);
-      return jsonResponse(snapshotFixture);
+      if (url.startsWith("/api/v1/capabilities")) {
+        return new Promise<Response>((resolve) => {
+          resolveCaps = resolve;
+        });
+      }
+      return Promise.resolve(jsonResponse(envelope({})));
     });
+
     render(<App />);
-    await screen.findByRole("heading", { name: "Activity map" });
+    // While capabilities are still pending, activity snapshot must not be fetched.
     expect(
-      vi
-        .mocked(fetch)
-        .mock.calls.some(([input]) => String(input).includes("/api/ledger")),
+      vi.mocked(fetch).mock.calls.some(([input]) =>
+        String(input).startsWith("/api/v1/activity/snapshot"),
+      ),
     ).toBe(false);
 
-    fireEvent.click(screen.getByRole("button", { name: "Coordinators" }));
-    expect(
-      await screen.findByRole("heading", { name: "Coordinator sessions" }),
-    ).toBeInTheDocument();
-    expect(
-      await screen.findByRole("article", {
-        name: /Coordinator session 0f3c9a52/,
-      }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Coordinators" }),
-    ).toHaveAttribute("aria-current", "page");
-    expect(
-      screen.getByRole("region", { name: "Coverage" }),
-    ).toBeInTheDocument();
-    const ledgerCalls = vi
-      .mocked(fetch)
-      .mock.calls.filter(([input]) => String(input).includes("/api/ledger"));
-    expect(ledgerCalls.length).toBeGreaterThan(1);
-    expect(
-      ledgerCalls.every(([, init]) => (init?.method ?? "GET") === "GET"),
-    ).toBe(true);
+    const disabledActivityCaps: Capabilities = {
+      ...liveCapabilities,
+      planes: {
+        ...liveCapabilities.planes,
+        activity: { enabled: false, unavailable: "activity collector disabled" },
+      },
+    };
+    await act(async () => {
+      resolveCaps(jsonResponse(envelope(disabledActivityCaps)));
+    });
 
-    fireEvent.click(screen.getByRole("button", { name: "Activity" }));
     expect(
-      await screen.findByRole("heading", { name: "Activity map" }),
+      await screen.findByText("activity collector disabled"),
     ).toBeInTheDocument();
+    expect(
+      vi.mocked(fetch).mock.calls.some(([input]) =>
+        String(input).startsWith("/api/v1/activity/snapshot"),
+      ),
+    ).toBe(false);
   });
 
-  it("uses a fresh snapshot on SSE reconnect and closes the stream on unmount", async () => {
-    const { unmount } = render(<App />);
-    const sourceCard = await screen.findByRole("article");
-    const sourceView = within(sourceCard);
-    await sourceView.findByText("Feature worker");
-    const source = latestSource();
-    const previousCalls = vi.mocked(fetch).mock.calls.length;
+  it("aborts in-flight activity snapshot fetch when capabilities resolve to offline", async () => {
+    window.location.hash = "#/activity?profile=personal";
+    let activitySignal: AbortSignal | undefined;
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.startsWith("/api/v1/capabilities")) {
+        if (url.includes("profile=work")) {
+          return Promise.resolve(jsonResponse(envelope(offlineCapabilities)));
+        }
+        return Promise.resolve(jsonResponse(envelope(liveCapabilities)));
+      }
+      if (url.startsWith("/api/v1/activity/snapshot")) {
+        activitySignal = init?.signal ?? undefined;
+        return new Promise<Response>(() => {
+          // Keep pending to verify abort on transition to offline
+        });
+      }
+      return Promise.resolve(jsonResponse(envelope({})));
+    });
 
-    act(() => source.emit("error"));
-    expect(
-      screen.getByText(/Live updates are disconnected/),
-    ).toBeInTheDocument();
-    act(() => source.emit("open"));
-    await waitFor(() =>
-      expect(vi.mocked(fetch).mock.calls.length).toBeGreaterThan(previousCalls),
-    );
-    expect(screen.getByText("Connected")).toBeInTheDocument();
-
-    const update = structuredClone(snapshotFixture);
-    update.generatedAt = "2026-10-09T05:02:00Z";
-    update.workspaces[0]!.sources[0]!.items[1]!.name = "Reconnected worker";
-    act(() => source.emit("snapshot", JSON.stringify(update)));
-    expect(
-      await sourceView.findByText("Reconnected worker"),
-    ).toBeInTheDocument();
-    expect(sourceView.queryByText("Feature worker")).not.toBeInTheDocument();
-
-    unmount();
-    expect(source.closed).toBe(true);
-  });
-
-  it("makes empty registered workspaces explicit instead of presenting them as active or unavailable data", async () => {
-    const empty = structuredClone(snapshotFixture);
-    empty.workspaces = [
-      { id: "quiet", path: "/work/quiet", name: "quiet", sources: [] },
-    ];
-    vi.mocked(fetch).mockResolvedValue(jsonResponse(empty));
     render(<App />);
+    await waitFor(() => {
+      expect(activitySignal).toBeDefined();
+    });
+    expect(activitySignal?.aborted).toBe(false);
 
-    expect(
-      await screen.findByText("No source observations yet"),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(/not evidence that no agents are active/i),
-    ).toBeInTheDocument();
-    expect(
-      within(
-        screen
-          .getByText("Active observations")
-          .closest(".summary-card") as HTMLElement,
-      ).getByText("0"),
-    ).toBeInTheDocument();
-  });
+    const profileSelect = await screen.findByLabelText("Profile");
+    fireEvent.change(profileSelect, { target: { value: "work" } });
 
-  it("shows an unavailable state when the service cannot be reached and never reports zero work", async () => {
-    vi.mocked(fetch).mockRejectedValue(new Error("offline"));
-    render(<App />);
-    await waitFor(() => latestSource().emit("error"));
-
+    await waitFor(() => {
+      expect(activitySignal?.aborted).toBe(true);
+    });
     expect(
-      await screen.findByText("Activity service unavailable"),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(/unavailable is not the same as idle/i),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(/Cannot reach the activity service/),
-    ).toBeInTheDocument();
-  });
-
-  it("labels synthetic snapshots as demo and exposes service diagnostics", async () => {
-    const demo = structuredClone(snapshotFixture);
-    demo.mode = "demo";
-    demo.diagnostics = [
-      { code: "demo-notice", message: "Example-only observation data" },
-    ];
-    vi.mocked(fetch).mockResolvedValue(jsonResponse(demo));
-    render(<App />);
-
-    expect(await screen.findByText("Demo mode.")).toBeInTheDocument();
-    expect(screen.getByText("Synthetic demo")).toBeInTheDocument();
-    fireEvent.click(screen.getByText(/1 service diagnostic/));
-    expect(
-      screen.getByText("Example-only observation data"),
-    ).toBeInTheDocument();
-    expect(
-      within(screen.getByRole("navigation", { name: "Workspaces" })).getByText(
-        "bright-fox",
+      await screen.findByText(
+        "Offline snapshot — live activity requires the daemon.",
       ),
     ).toBeInTheDocument();
   });

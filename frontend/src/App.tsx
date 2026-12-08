@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
   Activity,
@@ -7,35 +7,100 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  CircleHelp,
-  CircleDollarSign,
   Clock3,
-  Command,
+  Copy,
   Cpu,
   FolderKanban,
+  Gauge,
   GitBranch,
   Layers3,
   Network,
-  Radio,
   Search,
   ShieldCheck,
   Sparkles,
+  Sun,
   UsersRound,
-  Wifi,
   WifiOff,
-  X,
 } from "lucide-react";
+import { parseSnapshot } from "./api";
+import {
+  ApiV1Error,
+  createSupersededFetcher,
+  fetchActivitySnapshotV1,
+  fetchCapabilities,
+  type Capabilities,
+  type ServeEnvelope,
+} from "./apiV1";
+import { CoordinatorsView } from "./CoordinatorsView";
+import { QuotaView } from "./QuotaView";
+import {
+  FreshnessStrip,
+  ProvenanceLine,
+  SurfaceState,
+} from "./design-system";
+import { takeScroll, wireScrollRestore } from "./scrollRestore";
+import { dateTimeFormatter } from "./time";
 import type {
   ActivityItem,
   ActivitySnapshot,
   Attention,
   SourceSnapshot,
 } from "./types";
-import { useActivity } from "./useActivity";
-import { CoordinatorsView } from "./CoordinatorsView";
-import { QuotaView } from "./QuotaView";
-import { dateTimeFormatter } from "./time";
-import { UsageView } from "./UsageView";
+import {
+  DEFAULT_PAGE,
+  encodeScope,
+  isConvergedPage,
+  legacyRedirect,
+  parseScope,
+  recordLegacyHit,
+  resolveLastSeen,
+  type ConvergedPage,
+  type Route,
+  type Scope,
+  emptyScope,
+} from "./urlState";
+import { useEvents } from "./useEvents";
+
+const NAV_GROUPS: Array<{
+  label: string;
+  items: Array<{ page: ConvergedPage; label: string; icon: ReactNode }>;
+}> = [
+  {
+    label: "Overview & Live",
+    items: [
+      { page: "today", label: "Today", icon: <Sun size={15} /> },
+      { page: "activity", label: "Activity", icon: <Activity size={15} /> },
+      { page: "quota", label: "Quota", icon: <Gauge size={15} /> },
+    ],
+  },
+  {
+    label: "Analytics",
+    items: [
+      {
+        page: "projects",
+        label: "Projects",
+        icon: <FolderKanban size={15} />,
+      },
+      { page: "models", label: "Models", icon: <Cpu size={15} /> },
+      { page: "cache", label: "Cache", icon: <Layers3 size={15} /> },
+      {
+        page: "coordination",
+        label: "Coordination",
+        icon: <Network size={15} />,
+      },
+    ],
+  },
+];
+
+const RANGE_PRESETS: Array<{ id: string; label: string }> = [
+  { id: "last-seen", label: "Since last seen" },
+  { id: "today", label: "Today" },
+  { id: "8h", label: "8h" },
+  { id: "24h", label: "24h" },
+  { id: "7d", label: "7d" },
+  { id: "30d", label: "30d" },
+  { id: "custom", label: "Custom" },
+];
 
 const attentionFilters: Array<{ label: string; value: Attention | "all" }> = [
   { label: "All activity", value: "all" },
@@ -149,113 +214,29 @@ function ItemRow({
         >
           {depth > 0 && <GitBranch size={14} />}
         </div>
-        <div className={`kind-icon kind-${item.kind}`} aria-hidden="true">
-          {item.kind === "session" ? (
-            <Command size={16} />
-          ) : item.kind === "workflow" ? (
-            <Layers3 size={16} />
-          ) : item.kind === "task" ? (
-            <Check size={16} />
-          ) : (
-            <Cpu size={16} />
-          )}
-        </div>
-        <div className="item-main">
-          <div className="item-title-line">
+        <div className="activity-main">
+          <div className="activity-title-row">
+            <span className="kind-tag">{item.kind}</span>
             <span className="item-name">{item.name}</span>
-            {item.attention !== "none" && item.attention !== "unknown" && (
-              <span className={`attention-tag tag-${item.attention}`}>
+            {item.model && <span className="meta-pill">{item.model}</span>}
+            {item.tool && <span className="meta-pill">{item.tool}</span>}
+          </div>
+          <div className="activity-meta-row">
+            <span className={`state-badge state-${item.state}`}>
+              {stateLabel(item.state)}
+            </span>
+            {item.attention !== "none" && (
+              <span className={`attention-badge attention-${item.attention}`}>
                 {attentionLabel(item.attention)}
               </span>
             )}
-          </div>
-          <div className="item-meta">
-            <span>{item.kind}</span>
-            {item.model && (
-              <>
-                <span className="dot-separator">·</span>
-                <span>{item.model}</span>
-              </>
-            )}
-            {item.tool && (
-              <>
-                <span className="dot-separator">·</span>
-                <span>{item.tool}</span>
-              </>
-            )}
+            <span className="time-label">{shortTime(item.updatedAt)}</span>
           </div>
         </div>
-        <span className={`state-pill state-${item.state}`}>
-          <span className="state-dot" />
-          {stateLabel(item.state)}
-        </span>
-        <span className="item-time">{shortTime(item.updatedAt)}</span>
       </div>
-      {children && <div className="tree-children">{children}</div>}
+      {children}
     </>
   );
-}
-
-function ActivityTree({
-  source,
-  search,
-  attention,
-  showHistory,
-  sourceMatches,
-}: {
-  source: SourceSnapshot;
-  search: string;
-  attention: Attention | "all";
-  showHistory: boolean;
-  sourceMatches: boolean;
-}) {
-  const visible = collectVisibleItems(
-    source.items,
-    search,
-    attention,
-    showHistory,
-    sourceMatches,
-  );
-  if (!visible.size) {
-    return <p className="filtered-empty">No activity matches these filters.</p>;
-  }
-  const byParent = new Map<string | null, ActivityItem[]>();
-  for (const item of source.items) {
-    const parentId =
-      item.parentId &&
-      source.items.some((candidate) => candidate.id === item.parentId)
-        ? item.parentId
-        : null;
-    byParent.set(parentId, [...(byParent.get(parentId) ?? []), item]);
-  }
-  const rendered = new Set<string>();
-  const renderItem = (item: ActivityItem, depth: number): React.ReactNode => {
-    if (rendered.has(item.id) || !visible.has(item.id)) return null;
-    rendered.add(item.id);
-    return (
-      <div key={item.id} className="tree-node">
-        <ItemRow
-          item={item}
-          depth={depth}
-          children={(byParent.get(item.id) ?? [])
-            .filter((child) => visible.has(child.id))
-            .map((child) => renderItem(child, depth + 1))}
-        />
-      </div>
-    );
-  };
-  // Render tree structure without trusting source ordering; any cyclic orphan is surfaced as a root.
-  const tree = getItemTree(source.items);
-  const roots = [
-    ...tree,
-    ...source.items.filter((item) => !tree.includes(item)),
-  ];
-  const rows = roots.map((item) => renderItem(item, 0)).filter(Boolean);
-  for (const item of source.items) {
-    if (!rendered.has(item.id) && visible.has(item.id))
-      rows.push(renderItem(item, 0));
-  }
-  return <div className="activity-tree">{rows}</div>;
 }
 
 function SourceCard({
@@ -271,691 +252,1033 @@ function SourceCard({
   showHistory: boolean;
   sourceMatches: boolean;
 }) {
-  const active = source.items.filter((item) =>
-    activeStates.has(item.state),
-  ).length;
-  const attentionCount = source.items.filter(
-    (item) => item.attention !== "none",
-  ).length;
-  const coverage = [
-    ["Children", source.capabilities.children],
-    ["Tasks", source.capabilities.tasks],
-    ["Attention", source.capabilities.attention],
-  ] as const;
+  const visible = useMemo(
+    () =>
+      collectVisibleItems(
+        source.items,
+        search,
+        attention,
+        showHistory,
+        sourceMatches,
+      ),
+    [source.items, search, attention, showHistory, sourceMatches],
+  );
+
+  const byParent = useMemo(() => {
+    const map = new Map<string, ActivityItem[]>();
+    for (const item of source.items) {
+      if (!visible.has(item.id) || !item.parentId) continue;
+      const group = map.get(item.parentId) ?? [];
+      group.push(item);
+      map.set(item.parentId, group);
+    }
+    return map;
+  }, [source.items, visible]);
+
+  const roots = useMemo(
+    () => getItemTree(source.items).filter((item) => visible.has(item.id)),
+    [source.items, visible],
+  );
+
+  const renderTree = (
+    item: ActivityItem,
+    depth: number,
+    seen: Set<string>,
+  ): ReactNode => {
+    if (seen.has(item.id)) return null;
+    const nextSeen = new Set(seen);
+    nextSeen.add(item.id);
+    const childItems = byParent.get(item.id) ?? [];
+    return (
+      <ItemRow key={item.id} item={item} depth={depth}>
+        {childItems.map((child) => renderTree(child, depth + 1, nextSeen))}
+      </ItemRow>
+    );
+  };
+
+  if (roots.length === 0) return null;
+
   return (
     <article className="source-card">
-      <div className="source-heading">
-        <div className="source-identity">
-          <div className="source-mark">
-            <Radio size={16} />
+      <header className="source-header">
+        <div>
+          <div className="source-eyebrow">
+            <span className="harness-tag">{source.harness}</span>
+            <span className={`freshness-badge freshness-${source.freshness}`}>
+              {source.freshness}
+            </span>
           </div>
-          <div>
-            <div className="source-title-row">
-              <h3>{source.harness} session</h3>
-              <span className="source-id">{source.sessionId}</span>
-            </div>
-            <p className="source-observed">
-              <Clock3 size={13} />
-              {relativeTime(source.observedAt)} <span>·</span>{" "}
-              {source.items.length} reported rows
-            </p>
+          <h3>{source.sessionId}</h3>
+        </div>
+        <div className="source-meta">
+          <span>{relativeTime(source.observedAt)}</span>
+          <div className="capabilities-row" aria-label="Source capabilities">
+            <span>Children: {capabilityLabel(source.capabilities.children)}</span>
+            <span>Tasks: {capabilityLabel(source.capabilities.tasks)}</span>
+            <span>
+              Attention: {capabilityLabel(source.capabilities.attention)}
+            </span>
           </div>
         </div>
-        <div className={`freshness freshness-${source.freshness}`}>
-          <span className="freshness-dot" />
-          {source.freshness}
-        </div>
-      </div>
-      <div className="source-stats">
-        <span>
-          <Activity size={13} />
-          {active} active
-        </span>
-        <span>
-          <AlertCircle size={13} />
-          {attentionCount} flagged
-        </span>
-        <span>
-          <ShieldCheck size={13} />
-          {source.capabilities.heartbeat
-            ? "Heartbeat reported"
-            : "No heartbeat"}
-        </span>
-      </div>
-      <div className="coverage-strip" aria-label="Source coverage">
-        {coverage.map(([label, value]) => (
-          <span
-            key={label}
-            className={`coverage coverage-${value}`}
-            title={`${label}: ${capabilityLabel(value)}`}
-          >
-            <span className="coverage-label">{label}</span>
-            <span>{capabilityLabel(value)}</span>
-          </span>
-        ))}
+      </header>
+      <div className="tree-list">
+        {roots.map((root) => renderTree(root, 0, new Set()))}
       </div>
       {source.omitted > 0 && (
-        <div className="omitted-note">
-          <AlertCircle size={14} />
-          {source.omitted}{" "}
-          {source.omitted === 1 ? "activity row was" : "activity rows were"}{" "}
+        <p className="omitted-note">
+          {source.omitted} activity {source.omitted === 1 ? "row was" : "rows were"}{" "}
           omitted from this snapshot.
-        </div>
+        </p>
       )}
-      <ActivityTree
-        source={source}
-        search={search}
-        attention={attention}
-        showHistory={showHistory}
-        sourceMatches={sourceMatches}
-      />
     </article>
   );
 }
 
-function SnapshotEmptyState({ snapshot }: { snapshot: ActivitySnapshot }) {
-  const sources = snapshot.workspaces.reduce(
-    (count, workspace) => count + workspace.sources.length,
-    0,
-  );
-  if (snapshot.mode === "demo") {
-    return (
-      <div className="empty-card">
-        <div className="empty-icon">
-          <Sparkles size={22} />
-        </div>
-        <h2>Demo observations are not real activity</h2>
-        <p>
-          This built-in example is synthetic. Normal launch discovers configured
-          workspace collections automatically; live observations require
-          supported observers.
-        </p>
-      </div>
-    );
+function buildCliCommand(route: Route, scope: Scope): string {
+  const parts = ["tokenbadger"];
+  switch (route.page) {
+    case "today":
+      parts.push("spend", "today");
+      break;
+    case "activity":
+      parts.push("activity", "snapshot");
+      break;
+    case "quota":
+      parts.push("quota");
+      break;
+    case "projects":
+      parts.push("report", "--group-by", "project");
+      break;
+    case "models":
+      parts.push("performance");
+      break;
+    case "cache":
+      parts.push("report", "--cache");
+      break;
+    case "coordination":
+      parts.push("ledger", "coordinators");
+      break;
+    case "sessions":
+      parts.push("requests");
+      if (route.key) parts.push("--session", route.key);
+      break;
+    default:
+      parts.push("spend", "today");
   }
-  if (sources === 0 && snapshot.diagnostics.length) {
-    return (
-      <div className="empty-card">
-        <div className="empty-icon">
-          <WifiOff size={22} />
-        </div>
-        <h2>No source is available yet</h2>
-        <p>
-          The service is reachable, but it could not provide a registered
-          activity source. Review the diagnostics below. This does not mean
-          there is no activity.
-        </p>
-      </div>
-    );
+  if (scope.profile) parts.push("--profile", scope.profile);
+  if (scope.range && scope.range !== "24h") {
+    parts.push("--range", scope.range);
   }
-  if (sources === 0) {
-    return (
-      <div className="empty-card">
-        <div className="empty-icon">
-          <FolderKanban size={22} />
-        </div>
-        <h2>No activity sources registered</h2>
-        <p>
-          When an activity source is registered and publishes an observation,
-          its workspace will appear here.
-        </p>
-      </div>
-    );
-  }
-  return null;
+  if (scope.since) parts.push("--since", scope.since);
+  if (scope.as_of) parts.push("--as-of", scope.as_of);
+  if (scope.project.length) parts.push("--project", scope.project.join(","));
+  if (scope.model.length) parts.push("--model", scope.model.join(","));
+  if (scope.provider.length) parts.push("--provider", scope.provider.join(","));
+  if (scope.harness.length) parts.push("--harness", scope.harness.join(","));
+  if (scope.tag.length) parts.push("--tag", scope.tag.join(","));
+  parts.push("--json");
+  return parts.join(" ");
 }
 
-function App() {
-  const { snapshot, connection, error } = useActivity();
-  const [activeView, setActiveView] = useState<
-    "activity" | "usage" | "quota" | "coordinators"
-  >("activity");
-  const [workspaceId, setWorkspaceId] = useState<string | null>(null);
+function resolveRouteAndScope(rawHash: string): {
+  route: Route;
+  scope: Scope;
+  redirectNotice: string | null;
+  parseError: string | null;
+} {
+  const h = rawHash || "";
+  if (!h || h === "#" || h === "#/") {
+    return {
+      route: { page: DEFAULT_PAGE, key: "" },
+      scope: emptyScope(),
+      redirectNotice: null,
+      parseError: null,
+    };
+  }
+  const redir = legacyRedirect(h);
+  if (redir) {
+    recordLegacyHit(redir.from);
+    const parsed = parseScope(redir.hash);
+    if (parsed.ok) {
+      return {
+        route: parsed.route,
+        scope: parsed.scope,
+        redirectNotice: redir.notice || null,
+        parseError: null,
+      };
+    }
+  }
+  const parsed = parseScope(h);
+  if (parsed.ok && isConvergedPage(parsed.route.page)) {
+    return {
+      route: parsed.route,
+      scope: parsed.scope,
+      redirectNotice: null,
+      parseError: null,
+    };
+  }
+  return {
+    route: { page: DEFAULT_PAGE, key: "" },
+    scope: emptyScope(),
+    redirectNotice: null,
+    parseError: parsed.ok ? "route_invalid" : parsed.error,
+  };
+}
+
+export function App() {
+  const initial = useMemo(
+    () => resolveRouteAndScope(window.location.hash),
+    [],
+  );
+  const [route, setRoute] = useState<Route>(initial.route);
+  const [scope, setScope] = useState<Scope>(initial.scope);
+  const [redirectNotice, setRedirectNotice] = useState<string | null>(
+    initial.redirectNotice,
+  );
+  const [urlError, setUrlError] = useState<string | null>(initial.parseError);
+
+  const [capabilitiesEnv, setCapabilitiesEnv] =
+    useState<ServeEnvelope<Capabilities> | null>(null);
+  const [capsError, setCapsError] = useState<string | null>(null);
+  const [capsStale, setCapsStale] = useState(false);
+
+  const [snapshot, setSnapshot] = useState<ActivitySnapshot | null>(null);
+  const hasSnapshotRef = useRef(false);
+  useEffect(() => {
+    hasSnapshotRef.current = snapshot !== null;
+  }, [snapshot]);
+  const [activityError, setActivityError] = useState<string | null>(null);
+  const [activityStale, setActivityStale] = useState(false);
+
+  const [customMode, setCustomMode] = useState(
+    initial.scope.range === "custom",
+  );
+  const [customSince, setCustomSince] = useState(initial.scope.since);
+  const [customAsOf, setCustomAsOf] = useState(initial.scope.as_of);
+  const [copiedCli, setCopiedCli] = useState(false);
+
   const [search, setSearch] = useState("");
   const [attention, setAttention] = useState<Attention | "all">("all");
   const [showHistory, setShowHistory] = useState(false);
-  const [showHelp, setShowHelp] = useState(false);
 
-  const workspaces = snapshot?.workspaces ?? [];
-  const selectedWorkspace =
-    workspaces.find((workspace) => workspace.id === workspaceId) ??
-    workspaces[0];
-  const visibleSources = useMemo(() => {
-    if (!selectedWorkspace) return [];
-    const query = search.trim().toLocaleLowerCase();
-    return selectedWorkspace.sources.filter((source) => {
-      const sourceMatches = [
-        source.harness,
-        source.sessionId,
-        selectedWorkspace.name,
-        selectedWorkspace.path,
-      ].some((value) => value.toLocaleLowerCase().includes(query));
-      const itemMatches = source.items.some((item) =>
-        item.name.toLocaleLowerCase().includes(query),
+  const fetcherRef = useRef(createSupersededFetcher());
+
+  const mode: "live" | "offline" = capabilitiesEnv?.data.mode ?? "live";
+  const activityEnabled =
+    capabilitiesEnv?.data.mode === "live" &&
+    Boolean(capabilitiesEnv.data.planes.activity.enabled);
+  const eventsMode: "live" | "offline" =
+    capabilitiesEnv?.data.mode === "live" ? "live" : "offline";
+
+  // Sync canonical hash on initial legacy redirect
+  useEffect(() => {
+    const redir = legacyRedirect(window.location.hash);
+    if (redir) {
+      window.history.replaceState(null, "", redir.hash);
+    } else if (!window.location.hash || window.location.hash === "#") {
+      window.history.replaceState(
+        null,
+        "",
+        encodeScope(initial.route, initial.scope),
       );
-      const attentionMatches =
-        attention === "all" ||
-        source.items.some((item) => item.attention === attention);
-      const historyMatches =
-        showHistory ||
-        source.items.some((item) => !terminalStates.has(item.state));
-      return (
-        (!query || sourceMatches || itemMatches) &&
-        attentionMatches &&
-        historyMatches
-      );
+    }
+  }, [initial.route, initial.scope]);
+
+  // Wire scroll restoration for in-page links and pushState/replaceState
+  useEffect(() => {
+    const wired = wireScrollRestore({
+      history: window.history,
+      location: window.location,
+      document,
+      scrollY: () => window.scrollY,
     });
-  }, [selectedWorkspace, search, attention, showHistory]);
+    return () => wired.detach();
+  }, []);
 
-  const recentObservations = useMemo(() => {
-    if (!selectedWorkspace) return [];
-    const query = search.trim().toLocaleLowerCase();
-    return visibleSources
-      .flatMap((source) => {
-        const sourceMatches = [
-          source.harness,
-          source.sessionId,
-          selectedWorkspace.name,
-          selectedWorkspace.path,
-        ].some((value) => value.toLocaleLowerCase().includes(query));
-        return source.items
-          .filter((item) => {
-            if (!item.updatedAt || Number.isNaN(Date.parse(item.updatedAt)))
-              return false;
-            if (!showHistory && terminalStates.has(item.state)) return false;
-            if (attention !== "all" && item.attention !== attention)
-              return false;
-            return (
-              !query ||
-              sourceMatches ||
-              item.name.toLocaleLowerCase().includes(query)
-            );
-          })
-          .map((item) => ({ item, source }));
-      })
-      .sort(
-        (left, right) =>
-          Date.parse(right.item.updatedAt!) - Date.parse(left.item.updatedAt!),
-      )
-      .slice(0, 4);
-  }, [selectedWorkspace, visibleSources, search, attention, showHistory]);
-  const allItems = workspaces.flatMap((workspace) =>
-    workspace.sources.flatMap((source) => source.items),
+  // Listen to browser Back/Forward (hashchange) and restore scope + scroll offset
+  useEffect(() => {
+    const onHashChange = () => {
+      const resolved = resolveRouteAndScope(window.location.hash);
+      setRoute(resolved.route);
+      setScope(resolved.scope);
+      setUrlError(resolved.parseError);
+      setCustomMode(resolved.scope.range === "custom");
+      setCustomSince(resolved.scope.since);
+      setCustomAsOf(resolved.scope.as_of);
+      if (resolved.redirectNotice) {
+        setRedirectNotice(resolved.redirectNotice);
+      }
+      const savedY = takeScroll(window.location.hash);
+      if (savedY !== null && typeof window.scrollTo === "function") {
+        window.scrollTo(0, savedY);
+      }
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
+  const navigate = useCallback((nextRoute: Route, nextScope: Scope) => {
+    const nextHash = encodeScope(nextRoute, nextScope);
+    if (nextHash !== window.location.hash) {
+      window.history.pushState(null, "", nextHash);
+    }
+    setRoute(nextRoute);
+    setScope(nextScope);
+    setUrlError(null);
+    setRedirectNotice(null);
+    setCustomMode(nextScope.range === "custom");
+    setCustomSince(nextScope.since);
+    setCustomAsOf(nextScope.as_of);
+  }, []);
+
+  const loadCapabilities = useCallback(async (profile?: string) => {
+    try {
+      const env = await fetcherRef.current.run("capabilities", (signal) =>
+        fetchCapabilities(profile || undefined, signal),
+      );
+      setCapabilitiesEnv(env);
+      setCapsError(null);
+      setCapsStale(false);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      if (err instanceof ApiV1Error && err.isTimeout) {
+        setCapsStale(true);
+        setCapsError("Query timed out (504). Showing stale capabilities.");
+        return;
+      }
+      setCapsError(
+        err instanceof Error ? err.message : "Could not load capabilities.",
+      );
+    }
+  }, []);
+
+  const loadActivity = useCallback(
+    async (profile?: string) => {
+      if (!activityEnabled) {
+        fetcherRef.current.abort("activity");
+        return;
+      }
+      try {
+        const env = await fetcherRef.current.run("activity", (signal) =>
+          fetchActivitySnapshotV1(profile || undefined, signal),
+        );
+        const parsed = parseSnapshot(env.data);
+        if (!parsed) {
+          throw new Error(
+            "The activity snapshot has an unsupported or invalid shape",
+          );
+        }
+        setSnapshot(parsed);
+        setActivityError(null);
+        setActivityStale(false);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        if (err instanceof ApiV1Error && err.isTimeout) {
+          setActivityStale(true);
+          setActivityError(
+            "Activity query timed out (504). Showing last received snapshot.",
+          );
+          return;
+        }
+        setActivityError(
+          hasSnapshotRef.current
+            ? "Could not refresh the latest activity snapshot. Showing the last received data."
+            : "Cannot reach the activity service. Retrying automatically…",
+        );
+      }
+    },
+    [activityEnabled],
   );
-  const attentionTotal = allItems.filter(
-    (item) => item.attention !== "none",
-  ).length;
-  const activeTotal = allItems.filter((item) =>
-    activeStates.has(item.state),
-  ).length;
-  const sourcesTotal = workspaces.reduce(
-    (total, workspace) => total + workspace.sources.length,
-    0,
+
+  useEffect(() => {
+    void loadCapabilities(scope.profile);
+  }, [loadCapabilities, scope.profile]);
+
+  useEffect(() => {
+    if (activityEnabled) {
+      void loadActivity(scope.profile);
+    } else {
+      fetcherRef.current.abort("activity");
+    }
+  }, [activityEnabled, loadActivity, scope.profile]);
+
+  useEffect(() => {
+    const fetcher = fetcherRef.current;
+    return () => fetcher.abortAll();
+  }, []);
+
+  const { connection, reconnecting } = useEvents({
+    mode: eventsMode,
+    onActivitySnapshot: (payload) => {
+      if (!activityEnabled) return;
+      const parsed = parseSnapshot(payload);
+      if (parsed) {
+        setSnapshot(parsed);
+        setActivityError(null);
+        setActivityStale(false);
+      }
+    },
+    onReconnect: () => {
+      void loadCapabilities(scope.profile);
+      if (activityEnabled) {
+        void loadActivity(scope.profile);
+      }
+    },
+    onFallbackPoll: () => {
+      if (activityEnabled) {
+        void loadActivity(scope.profile);
+      }
+    },
+  });
+
+  const profiles = capabilitiesEnv?.data.profiles ?? [];
+  const showProfileSwitcher = profiles.length > 1;
+  const activeProfileLabel =
+    scope.profile || capabilitiesEnv?.data.default_profile || "default";
+
+  const cliCommand = useMemo(() => buildCliCommand(route, scope), [route, scope]);
+
+  const handleCopyCli = async () => {
+    try {
+      await navigator.clipboard?.writeText(cliCommand);
+      setCopiedCli(true);
+      setTimeout(() => setCopiedCli(false), 1500);
+    } catch {
+      // Clipboard unavailable in some test/headless contexts
+    }
+  };
+
+  const handleRangePreset = (presetId: string) => {
+    if (presetId === "custom") {
+      setCustomMode(true);
+      return;
+    }
+    if (presetId === "last-seen") {
+      const resolved = resolveLastSeen(capabilitiesEnv?.data.freshness.as_of);
+      navigate(route, {
+        ...scope,
+        range: "custom",
+        since: resolved.since,
+        as_of: resolved.as_of,
+      });
+      return;
+    }
+    navigate(route, {
+      ...scope,
+      range: presetId,
+      since: "",
+      as_of: "",
+    });
+  };
+
+  const handleApplyCustomRange = () => {
+    if (!customSince.trim() || !customAsOf.trim()) return;
+    navigate(route, {
+      ...scope,
+      range: "custom",
+      since: customSince.trim(),
+      as_of: customAsOf.trim(),
+    });
+  };
+
+  const removeScopeValue = (
+    key: "project" | "model" | "provider" | "harness" | "tag",
+    val: string,
+  ) => {
+    navigate(route, {
+      ...scope,
+      [key]: scope[key].filter((item) => item !== val),
+    });
+  };
+
+  const clearAllFilters = () => {
+    navigate(route, {
+      ...scope,
+      project: [],
+      model: [],
+      provider: [],
+      harness: [],
+      tag: [],
+    });
+  };
+
+  const scopeChips: Array<{
+    key: "project" | "model" | "provider" | "harness" | "tag";
+    value: string;
+  }> = [
+    ...scope.project.map((value) => ({ key: "project" as const, value })),
+    ...scope.model.map((value) => ({ key: "model" as const, value })),
+    ...scope.provider.map((value) => ({ key: "provider" as const, value })),
+    ...scope.harness.map((value) => ({ key: "harness" as const, value })),
+    ...scope.tag.map((value) => ({ key: "tag" as const, value })),
+  ];
+
+  // Activity derived values
+  const allSources = useMemo(
+    () => snapshot?.workspaces.flatMap((w) => w.sources) ?? [],
+    [snapshot],
   );
-  const omittedTotal = workspaces.reduce(
-    (total, workspace) =>
-      total +
-      workspace.sources.reduce((count, source) => count + source.omitted, 0),
-    0,
+  const allItems = useMemo(
+    () => allSources.flatMap((s) => s.items),
+    [allSources],
   );
+  const activeTotal = useMemo(
+    () => allItems.filter((item) => activeStates.has(item.state)).length,
+    [allItems],
+  );
+  const attentionTotal = useMemo(
+    () => allItems.filter((item) => item.attention !== "none").length,
+    [allItems],
+  );
+  const omittedTotal = useMemo(
+    () => allSources.reduce((total, s) => total + s.omitted, 0),
+    [allSources],
+  );
+  const recentObservations = useMemo(
+    () =>
+      allSources
+        .flatMap((source) => source.items.map((item) => ({ source, item })))
+        .filter(({ item }) => Boolean(item.updatedAt))
+        .sort((a, b) =>
+          (b.item.updatedAt ?? "").localeCompare(a.item.updatedAt ?? ""),
+        )
+        .slice(0, 6),
+    [allSources],
+  );
+
+  const freshnessAsOf =
+    capabilitiesEnv?.data.freshness.as_of ??
+    capabilitiesEnv?.as_of ??
+    snapshot?.generatedAt ??
+    null;
 
   return (
-    <div className="app-shell">
-      <header className="topbar">
-        <a className="brand" href="#home" aria-label="TokenBadger home">
-          <span className="brand-mark">
-            <Activity size={18} />
-          </span>
-          <span className="brand-name">TokenBadger</span>
-          <span className="brand-divider" />
-          <span className="brand-context">read-only view</span>
-        </a>
-        <div className="topbar-right">
-          {activeView === "activity" && (
-            <div className={`connection-chip connection-${connection}`}>
-              {connection === "connected" ? (
-                <Wifi size={14} />
-              ) : connection === "disconnected" ? (
-                <WifiOff size={14} />
-              ) : (
-                <Radio size={14} />
-              )}
-              <span>
-                {connection === "connected"
-                  ? "Connected"
-                  : connection === "disconnected"
-                    ? "Reconnecting"
-                    : "Connecting"}
-              </span>
-            </div>
-          )}
-          {activeView === "activity" && snapshot?.mode === "demo" && (
-            <div className="demo-chip">
-              <Sparkles size={13} />
-              Synthetic demo
-            </div>
-          )}
-          <button
-            className="help-button"
-            type="button"
-            onClick={() => setShowHelp((value) => !value)}
-            aria-expanded={showHelp}
-            aria-label="About this dashboard"
-          >
-            <CircleHelp size={18} />
-          </button>
-          <div className="avatar" aria-hidden="true">
-            A
-          </div>
+    <div className="tb-shell">
+      <aside className="tb-rail" aria-label="Primary navigation">
+        <div className="tb-rail-brand">
+          <span>TokenBadger</span>
+          <span className="tb-pill tb-pill-offline tb-mono">{mode}</span>
         </div>
-      </header>
-
-      {showHelp && (
-        <aside className="help-popover" aria-label="About this dashboard">
-          <div className="help-popover-heading">
-            <ShieldCheck size={16} />
-            <strong>Read-only by design</strong>
-            <button
-              type="button"
-              onClick={() => setShowHelp(false)}
-              aria-label="Close about panel"
-            >
-              <X size={16} />
-            </button>
-          </div>
-          <p>
-            This dashboard displays bounded observations from registered
-            sources. It never starts, stops, or sends instructions to agents.
-          </p>
-          <p>
-            Freshness describes when a source was observed—not whether work is
-            still running.
-          </p>
-        </aside>
-      )}
-
-      <div className="layout">
-        <aside className="workspace-rail">
-          <div className="rail-label">VIEWS</div>
-          <nav className="view-nav" aria-label="Dashboard views">
-            <button
-              type="button"
-              className={activeView === "activity" ? "view-nav-selected" : ""}
-              aria-current={activeView === "activity" ? "page" : undefined}
-              onClick={() => setActiveView("activity")}
-            >
-              <Activity size={16} />
-              Activity
-            </button>
-            <button
-              type="button"
-              className={activeView === "usage" ? "view-nav-selected" : ""}
-              aria-current={activeView === "usage" ? "page" : undefined}
-              onClick={() => setActiveView("usage")}
-            >
-              <CircleDollarSign size={16} />
-              Usage
-            </button>
-            <button
-              type="button"
-              className={activeView === "quota" ? "view-nav-selected" : ""}
-              aria-current={activeView === "quota" ? "page" : undefined}
-              onClick={() => setActiveView("quota")}
-            >
-              <Clock3 size={16} /> Quota
-            </button>
-            <button
-              type="button"
-              className={
-                activeView === "coordinators" ? "view-nav-selected" : ""
-              }
-              aria-current={activeView === "coordinators" ? "page" : undefined}
-              onClick={() => setActiveView("coordinators")}
-            >
-              <Network size={16} /> Coordinators
-            </button>
-          </nav>
-          <div
-            className="rail-label workspace-rail-label"
-            hidden={activeView !== "activity"}
-          >
-            YOUR WORKSPACES
-          </div>
+        {NAV_GROUPS.map((group) => (
           <nav
-            className="workspace-list"
-            aria-label="Workspaces"
-            hidden={activeView !== "activity"}
+            key={group.label}
+            className="tb-rail-group"
+            aria-label={group.label}
           >
-            {workspaces.map((workspace) => {
-              const active = workspace.sources
-                .flatMap((source) => source.items)
-                .filter((item) => activeStates.has(item.state)).length;
-              const selected = selectedWorkspace?.id === workspace.id;
+            <div className="tb-rail-group-label">{group.label}</div>
+            {group.items.map((item) => {
+              const targetHash = encodeScope(item.page, scope);
+              const isCurrent = route.page === item.page;
               return (
-                <button
-                  key={workspace.id}
-                  className={`workspace-nav-item ${selected ? "selected" : ""}`}
-                  onClick={() => setWorkspaceId(workspace.id)}
-                  type="button"
-                  aria-current={selected ? "page" : undefined}
+                <a
+                  key={item.page}
+                  href={targetHash}
+                  className="tb-rail-link"
+                  aria-current={isCurrent ? "page" : undefined}
                 >
-                  <span className="workspace-glyph">
-                    <FolderKanban size={17} />
-                  </span>
-                  <span className="workspace-nav-copy">
-                    <span>{workspace.name}</span>
-                    <small>
-                      {workspace.sources.length}{" "}
-                      {workspace.sources.length === 1 ? "source" : "sources"}
-                    </small>
-                  </span>
-                  {active > 0 && (
-                    <span className="workspace-count">{active}</span>
-                  )}
-                </button>
+                  {item.icon}
+                  <span>{item.label}</span>
+                </a>
               );
             })}
           </nav>
-          {activeView === "activity" && workspaces.length === 0 && snapshot && (
-            <div className="rail-empty">No registered workspace yet</div>
-          )}
-          {activeView === "usage" && (
-            <div className="rail-usage-note">
-              Historical totals are grouped by registered workspace; they do not
-              indicate current activity.
-            </div>
-          )}
-          <div className="rail-bottom">
-            <span className="rail-bottom-icon">
-              <ShieldCheck size={16} />
-            </span>
-            <span>
-              <strong>Observation only</strong>
-              <small>No agent controls</small>
-            </span>
-          </div>
-        </aside>
+        ))}
+      </aside>
 
-        <main className="main-content" hidden={activeView !== "activity"}>
-          <div className="page-heading">
-            <div>
-              <div className="eyebrow">
-                <span className="eyebrow-dot" /> LIVE WORKSPACE VIEW
-              </div>
-              <h1>
-                {selectedWorkspace?.name ?? "Activity overview"}
-                <span className="heading-period">.</span>
-              </h1>
-              <p>
-                {selectedWorkspace?.path ??
-                  "An at-a-glance view of observed agent sessions across your workspaces."}
-              </p>
-            </div>
-            <div className="updated-stamp">
-              <Clock3 size={14} />
-              <span>
-                {snapshot
-                  ? `Updated ${shortTime(snapshot.generatedAt)}`
-                  : "Waiting for first snapshot"}
-              </span>
-            </div>
-          </div>
-
-          {snapshot?.mode === "demo" && (
-            <div className="demo-banner">
-              <Sparkles size={16} />
-              <span>
-                <strong>Demo mode.</strong> These observations are synthetic and
-                do not represent real agents or workspaces.
-              </span>
-            </div>
-          )}
-          {error && (
-            <div
-              className={`network-banner ${connection === "disconnected" ? "banner-disconnected" : ""}`}
-              role="status"
-            >
-              <WifiOff size={17} />
-              <span>{error}</span>
-            </div>
-          )}
-          {!snapshot && connection === "connecting" && (
-            <div className="loading-panel">
-              <span className="loading-spinner" />
-              Connecting to the local activity service…
-            </div>
-          )}
-          {!snapshot && connection === "disconnected" && (
-            <div className="empty-card unavailable-card">
-              <div className="empty-icon">
-                <WifiOff size={22} />
-              </div>
-              <h2>Activity service unavailable</h2>
-              <p>
-                No activity data could be loaded. The dashboard will reconnect
-                automatically; unavailable is not the same as idle.
-              </p>
-            </div>
-          )}
-
-          {snapshot && (
-            <>
-              <section className="summary-grid" aria-label="Activity summary">
-                <div className="summary-card">
-                  <span className="summary-icon icon-active">
-                    <Activity size={17} />
+      <div className="tb-main-col">
+        <header className="tb-chrome" aria-label="Global controls">
+          <div className="tb-chrome-row">
+            <div className="tb-chrome-controls">
+              {showProfileSwitcher ? (
+                <label
+                  style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+                >
+                  <span style={{ fontSize: 11, color: "var(--tb-ink-muted)" }}>
+                    Profile
                   </span>
-                  <span className="summary-label">Active observations</span>
-                  <strong>{activeTotal}</strong>
-                  <small>running, queued, or paused</small>
-                </div>
-                <div className="summary-card">
-                  <span className="summary-icon icon-attention">
-                    <AlertCircle size={17} />
-                  </span>
-                  <span className="summary-label">Attention flags</span>
-                  <strong>{attentionTotal}</strong>
-                  <small>reported by sources</small>
-                </div>
-                <div className="summary-card">
-                  <span className="summary-icon icon-sources">
-                    <UsersRound size={17} />
-                  </span>
-                  <span className="summary-label">Connected sources</span>
-                  <strong>{sourcesTotal}</strong>
-                  <small>registered observations</small>
-                </div>
-                <div className="summary-card">
-                  <span className="summary-icon icon-omitted">
-                    <Layers3 size={17} />
-                  </span>
-                  <span className="summary-label">Omitted rows</span>
-                  <strong>{omittedTotal}</strong>
-                  <small>coverage is bounded</small>
-                </div>
-              </section>
-
-              <section className="activity-section">
-                <div className="section-heading">
-                  <div>
-                    <h2>Activity map</h2>
-                    <p>Sessions, child work, and their last reported state.</p>
-                  </div>
-                  <div className="section-actions">
-                    <label className="search-box">
-                      <Search size={16} />
-                      <input
-                        value={search}
-                        onChange={(event) => setSearch(event.target.value)}
-                        placeholder="Search activity"
-                        aria-label="Search activity"
-                      />
-                      <kbd>⌘ K</kbd>
-                    </label>
-                  </div>
-                </div>
-                <div className="filter-row" aria-label="Activity filters">
-                  <div
-                    className="filter-tabs"
-                    role="group"
-                    aria-label="Filter by attention"
+                  <select
+                    aria-label="Profile"
+                    className="tb-select"
+                    value={scope.profile || capabilitiesEnv?.data.default_profile || ""}
+                    onChange={(e) =>
+                      navigate(route, { ...scope, profile: e.target.value })
+                    }
                   >
-                    {attentionFilters.map((filter) => (
-                      <button
-                        type="button"
-                        key={filter.value}
-                        className={
-                          attention === filter.value ? "filter-active" : ""
-                        }
-                        onClick={() => setAttention(filter.value)}
-                      >
-                        {filter.label}
-                        {filter.value !== "all" && (
-                          <span className="filter-count">
-                            {
-                              allItems.filter(
-                                (item) => item.attention === filter.value,
-                              ).length
-                            }
-                          </span>
-                        )}
-                      </button>
+                    {profiles.map((p) => (
+                      <option key={p.name} value={p.name}>
+                        {p.name}
+                      </option>
                     ))}
-                  </div>
+                    <option value="all">all</option>
+                  </select>
+                </label>
+              ) : (
+                <span
+                  className="tb-chip tb-mono"
+                  aria-label="Active profile"
+                >
+                  profile: {activeProfileLabel}
+                </span>
+              )}
+
+              <div
+                className="tb-range-presets"
+                role="group"
+                aria-label="Time range"
+              >
+                {RANGE_PRESETS.map((preset) => {
+                  const pressed =
+                    preset.id === "custom"
+                      ? customMode
+                      : !customMode && scope.range === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      className="tb-btn"
+                      aria-pressed={pressed}
+                      onClick={() => handleRangePreset(preset.id)}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {customMode && (
+                <div className="tb-custom-range">
+                  <input
+                    type="text"
+                    className="tb-input tb-mono"
+                    aria-label="Since (ISO)"
+                    placeholder="2026-12-01T00:00:00Z"
+                    value={customSince}
+                    onChange={(e) => setCustomSince(e.target.value)}
+                  />
+                  <input
+                    type="text"
+                    className="tb-input tb-mono"
+                    aria-label="As of (ISO)"
+                    placeholder="2026-12-08T00:00:00Z"
+                    value={customAsOf}
+                    onChange={(e) => setCustomAsOf(e.target.value)}
+                  />
                   <button
-                    className="history-toggle"
                     type="button"
-                    onClick={() => setShowHistory((value) => !value)}
-                    aria-pressed={showHistory}
+                    className="tb-btn"
+                    onClick={handleApplyCustomRange}
                   >
-                    {showHistory ? (
-                      <ChevronDown size={15} />
-                    ) : (
-                      <ChevronRight size={15} />
-                    )}
-                    {showHistory ? "Hide history" : "Show history"}
+                    Apply
                   </button>
                 </div>
+              )}
+            </div>
 
-                {!selectedWorkspace && (
-                  <SnapshotEmptyState snapshot={snapshot} />
-                )}
-                {selectedWorkspace && visibleSources.length === 0 && (
-                  <div className="empty-card compact-empty">
-                    <div className="empty-icon">
-                      <Search size={20} />
-                    </div>
-                    <h2>
-                      {selectedWorkspace.sources.length
-                        ? "No matching activity"
-                        : "No source observations yet"}
-                    </h2>
-                    <p>
-                      {selectedWorkspace.sources.length
-                        ? "Try a different search or attention filter."
-                        : "This workspace has no source snapshot to display. That is not evidence that no agents are active."}
-                    </p>
-                  </div>
-                )}
-                <div className="source-stack">
-                  {visibleSources.map((source) => {
-                    const query = search.trim().toLocaleLowerCase();
-                    const sourceMatches = [
-                      source.harness,
-                      source.sessionId,
-                      selectedWorkspace?.name ?? "",
-                      selectedWorkspace?.path ?? "",
-                    ].some((value) =>
-                      value.toLocaleLowerCase().includes(query),
-                    );
-                    return (
-                      <SourceCard
-                        key={source.id}
-                        source={source}
-                        search={search}
-                        attention={attention}
-                        showHistory={showHistory}
-                        sourceMatches={sourceMatches}
-                      />
-                    );
-                  })}
-                </div>
-                {recentObservations.length > 0 && (
-                  <section
-                    className="recent-panel"
-                    aria-label="Recent observations"
+            <button
+              type="button"
+              className="tb-btn tb-mono"
+              aria-label="Copy CLI JSON command"
+              title={cliCommand}
+              onClick={() => void handleCopyCli()}
+            >
+              {copiedCli ? <Check size={13} /> : <Copy size={13} />}
+              <span>{copiedCli ? "Copied" : cliCommand}</span>
+            </button>
+          </div>
+
+          <div className="tb-chrome-row" style={{ justifyContent: "space-between" }}>
+            <div className="tb-scope-chips" aria-label="Scope filters">
+              {scopeChips.length === 0 ? (
+                <span style={{ fontSize: 11, color: "var(--tb-ink-subtle)" }}>
+                  Scope: all projects, models, providers, harnesses, tags
+                </span>
+              ) : (
+                <>
+                  {scopeChips.map((chip) => (
+                    <span
+                      key={`${chip.key}:${chip.value}`}
+                      className="tb-chip tb-mono"
+                    >
+                      {chip.key}={chip.value}
+                      <button
+                        type="button"
+                        aria-label={`Remove ${chip.key} ${chip.value}`}
+                        onClick={() => removeScopeValue(chip.key, chip.value)}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                  <button
+                    type="button"
+                    className="tb-btn"
+                    onClick={clearAllFilters}
                   >
-                    <div className="recent-heading">
-                      <div>
-                        <h3>Recent observations</h3>
-                        <p>Last-reported item update times—not an event log.</p>
-                      </div>
-                      <Clock3 size={16} />
-                    </div>
-                    <ul>
-                      {recentObservations.map(({ item, source }) => (
-                        <li key={`${source.id}-${item.id}`}>
-                          <span
-                            className={`recent-state-dot state-${item.state}`}
-                          />
-                          <span className="recent-name">{item.name}</span>
-                          <span className="recent-source">
-                            {source.sessionId}
-                          </span>
-                          <span className="recent-time">
-                            {shortTime(item.updatedAt)}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  </section>
-                )}
-                {snapshot.diagnostics.length > 0 && (
-                  <details className="diagnostics-panel">
-                    <summary>
-                      <AlertCircle size={15} />
-                      {snapshot.diagnostics.length} service{" "}
-                      {snapshot.diagnostics.length === 1
-                        ? "diagnostic"
-                        : "diagnostics"}
-                      <ArrowUpRight size={14} />
-                    </summary>
-                    <ul>
-                      {snapshot.diagnostics.map((diagnostic, index) => (
-                        <li key={`${diagnostic.code}-${index}`}>
-                          <strong>{diagnostic.code}</strong>
-                          <span>{diagnostic.message}</span>
-                          {diagnostic.source && (
-                            <small>{diagnostic.source}</small>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                  </details>
-                )}
-              </section>
-            </>
+                    Clear scope
+                  </button>
+                </>
+              )}
+            </div>
+
+            <FreshnessStrip
+              mode={mode}
+              asOf={freshnessAsOf}
+              partial={Boolean(capabilitiesEnv?.partial || capsStale || activityStale)}
+              reconnecting={reconnecting}
+              onRetry={
+                capsStale || activityStale
+                  ? () => {
+                      void loadCapabilities(scope.profile);
+                      if (activityEnabled) {
+                        void loadActivity(scope.profile);
+                      }
+                    }
+                  : undefined
+              }
+            />
+          </div>
+        </header>
+
+        <main className="tb-content">
+          {redirectNotice && (
+            <SurfaceState
+              kind="partial"
+              message={redirectNotice}
+              action={
+                <button
+                  type="button"
+                  className="tb-btn"
+                  onClick={() => setRedirectNotice(null)}
+                >
+                  Dismiss
+                </button>
+              }
+            />
           )}
-          <footer className="page-footer">
-            <span>
-              <ShieldCheck size={14} />
-              Read-only local observations
-            </span>
-            <span>Freshness is not a work-state signal</span>
-          </footer>
-        </main>
-        <main
-          className="main-content usage-main"
-          hidden={activeView !== "usage"}
-        >
-          <UsageView active={activeView === "usage"} />
-          <QuotaView active={activeView === "quota"} />
-        </main>
-        <main
-          className="main-content usage-main"
-          hidden={activeView !== "coordinators"}
-        >
-          <CoordinatorsView active={activeView === "coordinators"} />
+
+          {urlError && (
+            <SurfaceState
+              kind="error"
+              title="Invalid URL scope"
+              message={`Could not parse URL scope (${urlError}). Showing default view.`}
+            />
+          )}
+
+          {capsError && (
+            <SurfaceState
+              kind={capsStale ? "partial" : "error"}
+              message={capsError}
+              staleData={capsStale}
+              onRetry={() => void loadCapabilities(scope.profile)}
+            />
+          )}
+
+          {route.page === "today" && (
+            <section aria-label="Today overview">
+              <h1>Today</h1>
+              <ProvenanceLine
+                windowLabel={scope.range}
+                tagScope={scope.tag}
+                grain="today"
+                partial={capabilitiesEnv?.partial}
+              />
+              <SurfaceState
+                kind={mode === "offline" ? "offline" : "empty"}
+                title="Today landing surface"
+                message={
+                  mode === "offline"
+                    ? "Offline snapshot mode active. Today KPIs and tables render from local ledger/snapshot."
+                    : "Ready for Today dual-query spend, quota, and brief feed."
+                }
+              />
+            </section>
+          )}
+
+          {route.page === "activity" && (
+            <section aria-label="Activity">
+              <h1>Activity map</h1>
+              {mode === "offline" ? (
+                <SurfaceState
+                  kind="offline"
+                  title="Offline mode"
+                  message="Offline snapshot — live activity requires the daemon."
+                />
+              ) : capabilitiesEnv &&
+                !capabilitiesEnv.data.planes.activity.enabled ? (
+                <SurfaceState
+                  kind="empty"
+                  title="Activity unavailable"
+                  message={
+                    capabilitiesEnv.data.planes.activity.unavailable ||
+                    "Activity plane is disabled on this server."
+                  }
+                />
+              ) : (
+                <>
+                  {snapshot?.mode === "demo" && (
+                    <div className="demo-banner">
+                      <Sparkles size={16} />
+                      <span>
+                        <strong>Demo mode.</strong> These observations are
+                        synthetic and do not represent real agents or
+                        workspaces.
+                      </span>
+                    </div>
+                  )}
+                  {activityError && (
+                    <SurfaceState
+                      kind={activityStale ? "partial" : "error"}
+                      message={activityError}
+                      staleData={activityStale}
+                      onRetry={() => void loadActivity(scope.profile)}
+                    />
+                  )}
+                  {!snapshot && connection === "connecting" && (
+                    <SurfaceState
+                      kind="loading"
+                      message="Connecting to the local activity service…"
+                    />
+                  )}
+                  {!snapshot && connection === "disconnected" && (
+                    <div className="empty-card unavailable-card">
+                      <div className="empty-icon">
+                        <WifiOff size={22} />
+                      </div>
+                      <h2>Activity service unavailable</h2>
+                      <p>
+                        No activity data could be loaded. The dashboard will
+                        reconnect automatically; unavailable is not the same as
+                        idle.
+                      </p>
+                    </div>
+                  )}
+                  {snapshot && (
+                    <>
+                      <section
+                        className="summary-grid"
+                        aria-label="Activity summary"
+                      >
+                        <div className="summary-card">
+                          <span className="summary-icon icon-active">
+                            <Activity size={17} />
+                          </span>
+                          <span className="summary-label">
+                            Active observations
+                          </span>
+                          <strong className="tb-num">{activeTotal}</strong>
+                          <small>running, queued, or paused</small>
+                        </div>
+                        <div className="summary-card">
+                          <span className="summary-icon icon-attention">
+                            <AlertCircle size={17} />
+                          </span>
+                          <span className="summary-label">Attention flags</span>
+                          <strong className="tb-num">{attentionTotal}</strong>
+                          <small>reported by sources</small>
+                        </div>
+                        <div className="summary-card">
+                          <span className="summary-icon icon-sources">
+                            <UsersRound size={17} />
+                          </span>
+                          <span className="summary-label">
+                            Connected sources
+                          </span>
+                          <strong className="tb-num">{allSources.length}</strong>
+                          <small>registered observations</small>
+                        </div>
+                        <div className="summary-card">
+                          <span className="summary-icon icon-omitted">
+                            <Layers3 size={17} />
+                          </span>
+                          <span className="summary-label">Omitted rows</span>
+                          <strong className="tb-num">{omittedTotal}</strong>
+                          <small>coverage is bounded</small>
+                        </div>
+                      </section>
+
+                      <div className="section-actions">
+                        <label className="search-box">
+                          <Search size={16} />
+                          <input
+                            value={search}
+                            onChange={(event) => setSearch(event.target.value)}
+                            placeholder="Search activity"
+                            aria-label="Search activity"
+                          />
+                        </label>
+                      </div>
+
+                      <div className="filter-row" aria-label="Activity filters">
+                        <div
+                          className="filter-tabs"
+                          role="group"
+                          aria-label="Filter by attention"
+                        >
+                          {attentionFilters.map((filter) => (
+                            <button
+                              type="button"
+                              key={filter.value}
+                              className={
+                                attention === filter.value
+                                  ? "filter-active"
+                                  : ""
+                              }
+                              onClick={() => setAttention(filter.value)}
+                            >
+                              {filter.label}
+                              {filter.value !== "all" && (
+                                <span className="filter-count">
+                                  {
+                                    allItems.filter(
+                                      (item) =>
+                                        item.attention === filter.value,
+                                    ).length
+                                  }
+                                </span>
+                              )}
+                            </button>
+                          ))}
+                        </div>
+                        <button
+                          className="history-toggle"
+                          type="button"
+                          onClick={() => setShowHistory((value) => !value)}
+                          aria-pressed={showHistory}
+                        >
+                          {showHistory ? (
+                            <ChevronDown size={15} />
+                          ) : (
+                            <ChevronRight size={15} />
+                          )}
+                          {showHistory ? "Hide history" : "Show history"}
+                        </button>
+                      </div>
+
+                      {allSources.length === 0 ? (
+                        <SurfaceState
+                          kind="empty"
+                          title="No source observations yet"
+                          message="This workspace has no source snapshot to display. That is not evidence that no agents are active."
+                        />
+                      ) : (
+                        <div className="source-stack">
+                          {allSources.map((source) => {
+                            const query = search.trim().toLocaleLowerCase();
+                            const sourceMatches =
+                              Boolean(query) &&
+                              [source.harness, source.sessionId].some((value) =>
+                                value.toLocaleLowerCase().includes(query),
+                              );
+                            return (
+                              <SourceCard
+                                key={source.id}
+                                source={source}
+                                search={search}
+                                attention={attention}
+                                showHistory={showHistory}
+                                sourceMatches={sourceMatches}
+                              />
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {recentObservations.length > 0 && (
+                        <section
+                          className="recent-panel"
+                          aria-label="Recent observations"
+                        >
+                          <div className="recent-heading">
+                            <div>
+                              <h3>Recent observations</h3>
+                              <p>
+                                Last-reported item update times—not an event
+                                log.
+                              </p>
+                            </div>
+                            <Clock3 size={16} />
+                          </div>
+                          <ul>
+                            {recentObservations.map(({ item, source }) => (
+                              <li key={`${source.id}-${item.id}`}>
+                                <span
+                                  className={`recent-state-dot state-${item.state}`}
+                                />
+                                <span className="recent-name">{item.name}</span>
+                                <span className="recent-source">
+                                  {source.sessionId}
+                                </span>
+                                <span className="recent-time">
+                                  {shortTime(item.updatedAt)}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        </section>
+                      )}
+
+                      {snapshot.diagnostics.length > 0 && (
+                        <details className="diagnostics-panel">
+                          <summary>
+                            <AlertCircle size={15} />
+                            {snapshot.diagnostics.length} service{" "}
+                            {snapshot.diagnostics.length === 1
+                              ? "diagnostic"
+                              : "diagnostics"}
+                            <ArrowUpRight size={14} />
+                          </summary>
+                          <ul>
+                            {snapshot.diagnostics.map((diagnostic, index) => (
+                              <li key={`${diagnostic.code}-${index}`}>
+                                <strong>{diagnostic.code}</strong>
+                                <span>{diagnostic.message}</span>
+                                {diagnostic.source && (
+                                  <small>{diagnostic.source}</small>
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                        </details>
+                      )}
+                    </>
+                  )}
+                </>
+              )}
+              <footer className="page-footer">
+                <span>
+                  <ShieldCheck size={14} />
+                  Read-only local observations
+                </span>
+                <span>Freshness is not a work-state signal</span>
+              </footer>
+            </section>
+          )}
+
+          {route.page === "quota" && <QuotaView active />}
+
+          {route.page === "coordination" && <CoordinatorsView active />}
+
+          {(route.page === "projects" ||
+            route.page === "models" ||
+            route.page === "cache" ||
+            route.page === "sessions") && (
+            <section aria-label={route.page}>
+              <h1 style={{ textTransform: "capitalize" }}>
+                {route.page}
+                {route.key ? ` · ${route.key}` : ""}
+              </h1>
+              <ProvenanceLine
+                windowLabel={scope.range}
+                tagScope={scope.tag}
+                grain={route.page}
+                partial={capabilitiesEnv?.partial}
+              />
+              <SurfaceState
+                kind="empty"
+                message={`No ${route.page} data loaded yet.`}
+              />
+            </section>
+          )}
         </main>
       </div>
     </div>
