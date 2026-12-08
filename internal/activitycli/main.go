@@ -102,7 +102,14 @@ func parseOptions(args []string, output io.Writer) (options, error) {
 	return o, nil
 }
 
-func run(ctx context.Context, args []string) (resultErr error) {
+func run(ctx context.Context, args []string) error {
+	return runWithStderr(ctx, args, os.Stderr)
+}
+
+func runWithStderr(ctx context.Context, args []string, stderr io.Writer) (resultErr error) {
+	if stderr == nil {
+		stderr = os.Stderr
+	}
 	if len(args) > 0 {
 		switch args[0] {
 		case "version", "--version", "-version":
@@ -119,6 +126,7 @@ func run(ctx context.Context, args []string) (resultErr error) {
 		case "report", "inventory":
 			return applicationCommand(ctx, args, os.Stdout)
 		case "serve":
+			fmt.Fprintln(stderr, "warning: 'tokenbadger activity serve' is deprecated and will be removed in a future release; use 'tokenbadger web' instead")
 			args = args[1:]
 		}
 	}
@@ -271,7 +279,23 @@ func run(ctx context.Context, args []string) (resultErr error) {
 		b, _ := json.Marshal(recorder.Snapshot(time.Now().UTC()))
 		return b
 	}
-	handler := server.Handler(hub, server.Config{Hosts: hosts, Origins: origins, Assets: assets, UsageSnapshot: usageJSON, ProcessSnapshot: processJSON, QuotaSnapshot: quotaSnapshot, QuotaHistory: quotaHistory, Ledger: ledgerReader, LedgerZone: ledgerZone})
+	defaultProfile := o.profile
+	if defaultProfile == "" {
+		defaultProfile = "default"
+	}
+	handler := server.Handler(hub, server.Config{
+		Hosts:           hosts,
+		Origins:         origins,
+		Assets:          assets,
+		UsageSnapshot:   usageJSON,
+		ProcessSnapshot: processJSON,
+		QuotaSnapshot:   quotaSnapshot,
+		QuotaHistory:    quotaHistory,
+		Ledger:          ledgerReader,
+		LedgerZone:      ledgerZone,
+		Mode:            "live",
+		DefaultProfile:  defaultProfile,
+	})
 	if verbose {
 		handler = verboseHTTPMiddleware(handler, log.Printf)
 	}
@@ -382,7 +406,7 @@ func processExit(err error, stderr io.Writer) int {
 func Run(args []string, stderr io.Writer) int {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	return processExit(run(ctx, args), stderr)
+	return processExit(runWithStderr(ctx, args, stderr), stderr)
 }
 
 // RunSpend executes `tokenbadger spend ...`.

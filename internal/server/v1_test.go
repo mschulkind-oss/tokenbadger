@@ -406,10 +406,13 @@ func TestV1TypedSSEEventsAndGuards(t *testing.T) {
 		t.Fatalf("expected bounded write deadline + reset on /api/v1/events, got %d", len(dr.deadlines))
 	}
 
-	// Verify offline mode rejects /api/v1/events with 503.
+	// Verify offline mode rejects both /api/v1/events and legacy /api/events with 503.
 	hOff := Handler(NewHub(activity.Empty(time.Now())), Config{Hosts: hosts, Origins: origins, Offline: true})
 	if wOff := get(hOff, "/api/v1/events"); wOff.Code != 503 || errorCode(t, wOff) != "stream-unavailable" {
-		t.Fatalf("expected 503 stream-unavailable in offline mode, got %d %s", wOff.Code, wOff.Body.String())
+		t.Fatalf("expected 503 stream-unavailable in offline mode for /api/v1/events, got %d %s", wOff.Code, wOff.Body.String())
+	}
+	if wOffLegacy := get(hOff, "/api/events"); wOffLegacy.Code != 503 || errorCode(t, wOffLegacy) != "stream-unavailable" {
+		t.Fatalf("expected 503 stream-unavailable in offline mode for /api/events, got %d %s", wOffLegacy.Code, wOffLegacy.Body.String())
 	}
 }
 

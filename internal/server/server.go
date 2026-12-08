@@ -236,7 +236,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			_ = json.NewEncoder(w).Encode(quota.Initial("live", "disabled"))
 		}
-	case "/api/health":
+	case "/api/health", "/healthz":
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(struct {
 			Status string         `json:"status"`
@@ -266,7 +266,7 @@ func safeError(w http.ResponseWriter, status int, code string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
 }
 func (h *handler) eventsStream(w http.ResponseWriter, r *http.Request, typed bool) {
-	if typed && h.isOffline() {
+	if h.isOffline() {
 		safeError(w, 503, "stream-unavailable")
 		return
 	}

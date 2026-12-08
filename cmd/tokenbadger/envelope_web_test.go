@@ -374,7 +374,7 @@ func TestEnvelopeOnRetainedQuotaDiagnosticRoutes(t *testing.T) {
 	}
 	for _, path := range routes {
 		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080"+path, nil))
 		if rec.Code != http.StatusOK {
 			t.Errorf("GET %s status %d: %s", path, rec.Code, rec.Body.String())
 			continue

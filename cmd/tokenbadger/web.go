@@ -7,7 +7,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -18,16 +20,26 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/mschulkind-oss/tokenbadger/cmd/tokenbadger/web"
+	"github.com/mschulkind-oss/tokenbadger/internal/activity"
 	"github.com/mschulkind-oss/tokenbadger/internal/config"
 	"github.com/mschulkind-oss/tokenbadger/internal/derive"
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger"
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger/price"
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger/wire"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/localfixture"
 	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
+	"github.com/mschulkind-oss/tokenbadger/internal/procstat"
 	"github.com/mschulkind-oss/tokenbadger/internal/quota"
+	activityquota "github.com/mschulkind-oss/tokenbadger/internal/quota/activity"
 	"github.com/mschulkind-oss/tokenbadger/internal/serve"
+	"github.com/mschulkind-oss/tokenbadger/internal/server"
 	"github.com/mschulkind-oss/tokenbadger/internal/tags"
+	"github.com/mschulkind-oss/tokenbadger/internal/uistate"
+	webassets "github.com/mschulkind-oss/tokenbadger/web"
 )
+
+const convergedDefaultWebPort = 8310
 
 // WebServerOptions configures the read-only HTTP server dependencies.
 type WebServerOptions struct {
@@ -40,18 +52,27 @@ type WebServerOptions struct {
 	// StaticDir serves dashboard assets from a disk directory instead of
 	// the embedded bundle (just dev live-reload). Empty means embedded.
 	StaticDir string
+	// Assets overrides the served static asset filesystem (defaults to web.Assets()).
+	Assets fs.FS
 	// DevMode arms the hub's one-shot reload-on-connect for live-reload.
 	DevMode bool
 	// DemoMode serves deterministic synthetic data from localfixture.DemoResult
 	// without reading local agent stores, user tags, or personal state.
 	DemoMode bool
+	// Offline starts the server in explicit offline capability mode with SSE,
+	// quota probing, and background refresh/auto-sync unconditionally disabled.
+	Offline bool
+	// SnapshotPath is an optional offline snapshot directory or JSON file.
+	SnapshotPath string
+	// LedgerPath is an optional offline ledger.sqlite or state directory.
+	LedgerPath string
 	// Subscriptions overrides costSubscriptions when non-nil (used by DemoMode
 	// and tests).
 	Subscriptions func() []pricing.Subscription
 	// BackgroundRefresh eagerly rescans the evidence snapshots in the
 	// background so interactive requests never pay a cold full scan.
-	// Set only by the long-running web server path (runWeb), never by
-	// tests or one-shot handlers.
+	// Set only by the long-running live web server path, never by
+	// tests, offline mode, or one-shot handlers.
 	BackgroundRefresh bool
 	// EdgeAttributionPath is the derived edge attribution artifact read for
 	// reconstructed provenance. Empty falls back to
@@ -67,6 +88,21 @@ type WebServerOptions struct {
 	// (`quota watch --interval`); 0 means derive it from the registry
 	// config (Registry.IntervalSec), falling back to the 30s default.
 	WatchIntervalSec int
+
+	// Converged internal/server dependencies.
+	Hosts           []string
+	Origins         []string
+	ActivityHub     *server.Hub
+	Ledger          wire.Reader
+	LedgerZone      string
+	DefaultProfile  string
+	Profiles        func() ([]config.ProfileInfo, error)
+	Freshness       func() server.CapabilitiesFreshness
+	TodayBrief      func(ctx context.Context, scope uistate.Scope) (*server.TodayBriefData, error)
+	UsageSnapshot   func() []byte
+	QuotaSnapshot   func() []byte
+	QuotaHistory    func() []byte
+	ProcessSnapshot func() []byte
 }
 
 // tagsReadPath is the one read-time resolution of the tag store: an explicit
@@ -78,6 +114,20 @@ func tagsReadPath(explicit, dbDir string) string {
 	if explicit == "" {
 		if _, cfg, err := config.EnsureUserConfig(); err == nil && cfg != nil {
 			configured = cfg.Tags.Path
+		}
+	}
+	return tags.Resolve(explicit, configured, dbDir)
+}
+
+func tagsReadPathReadOnly(explicit, dbDir string) string {
+	configured := ""
+	if explicit == "" {
+		if cfgPath, err := config.DefaultConfigPath(); err == nil && cfgPath != "" {
+			if _, statErr := os.Stat(cfgPath); statErr == nil {
+				if cfg, loadErr := config.LoadUserConfig(cfgPath); loadErr == nil && cfg != nil {
+					configured = cfg.Tags.Path
+				}
+			}
 		}
 	}
 	return tags.Resolve(explicit, configured, dbDir)
@@ -424,21 +474,12 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 	// uses, so an unconfigured reader still finds the default artifact instead of
 	// computing its own default. A missing file is a normal no-backfill state,
 	// never an error.
-	edgeAttributionPath := resolveEdgeAttributionPath(opts.EdgeAttributionPath, nil, reg.DurableDir())
-
-	// GET /api/v1/ws (WebSocket real-time delta stream)
-	mux.HandleFunc("/api/v1/ws", func(w http.ResponseWriter, r *http.Request) {
-		hub.ServeWS(w, r)
-	})
-
-	// GET /healthz
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"status": "ok",
-			"time":   time.Now().UTC().Format(time.RFC3339),
-		})
-	})
+	edgeAttributionPath := ""
+	if reg != nil {
+		edgeAttributionPath = resolveEdgeAttributionPath(opts.EdgeAttributionPath, nil, reg.DurableDir())
+	} else if opts.EdgeAttributionPath != "" {
+		edgeAttributionPath = opts.EdgeAttributionPath
+	}
 
 	writeWebJSONError := func(w http.ResponseWriter, status int, msg string) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -631,11 +672,24 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 		_ = json.NewEncoder(w).Encode(env)
 	})
 
+	offline := opts.Offline || opts.SnapshotPath != "" || opts.LedgerPath != ""
 	subsFn := opts.Subscriptions
 	if subsFn == nil {
 		if opts.DemoMode {
 			demoSubs := localfixture.DemoSubscriptions(time.Now().UTC())
 			subsFn = func() []pricing.Subscription { return demoSubs }
+		} else if offline {
+			subsFn = func() []pricing.Subscription {
+				p, err := config.DefaultConfigPath()
+				if err != nil {
+					return nil
+				}
+				cfg, err := config.LoadUserConfig(p)
+				if err != nil || cfg == nil {
+					return nil
+				}
+				return cfg.Pricing.Subscriptions
+			}
 		} else {
 			subsFn = costSubscriptions
 		}
@@ -648,9 +702,15 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 		} else {
 			tagsPath = filepath.Join(os.TempDir(), "tokenbadger-demo-tags-nonexistent.jsonl")
 		}
+	} else if offline {
+		// Offline mode must never trigger EnsureUserConfig() writes.
+		tagsPath = tags.Resolve(opts.TagsPath, "", durableDir)
+		if durableDir != "" {
+			generationsPath = filepath.Join(durableDir, "openrouter_generations.jsonl")
+		}
 	} else {
-		tagsPath = tagsReadPath(opts.TagsPath, reg.DurableDir())
-		generationsPath = filepath.Join(reg.DurableDir(), "openrouter_generations.jsonl")
+		tagsPath = tagsReadPathReadOnly(opts.TagsPath, durableDir)
+		generationsPath = filepath.Join(durableDir, "openrouter_generations.jsonl")
 	}
 	registerCostRoutes(mux, snapshotCache, tagsPath, subsFn)
 	registerProjectRoutes(mux, snapshotCache, tagsPath, subsFn)
@@ -659,8 +719,13 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 	registerCacheRoutes(mux, snapshotCache, tagsPath, generationsPath, subsFn)
 	registerDrillRoutes(mux, snapshotCache, tagsPath, subsFn)
 	registerTagsRoutes(mux, tagsPath)
-	if opts.BackgroundRefresh {
-		notify := func(oldUnits, newUnits int) { hub.BroadcastExploreUpdated() }
+	if opts.BackgroundRefresh && !offline {
+		notify := func(oldUnits, newUnits int) {
+			hub.BroadcastExploreUpdated()
+			if opts.ActivityHub != nil {
+				opts.ActivityHub.PublishEvent(server.EventExploreUpdated, map[string]int{"old_units": oldUnits, "new_units": newUnits})
+			}
+		}
 		hubCtx := context.Background()
 		// The refresh interval comes from the cache's own captured TTL (set by
 		// newExploreSnapshotCache), not a second read of the package var.
@@ -681,138 +746,475 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 		}
 	}
 
-	// Static Assets: index.html, style.css, app.js (disk dir in dev mode,
-	// embedded bundle otherwise).
-	staticHandler := http.FileServer(http.FS(web.FS()))
-	if opts.StaticDir != "" {
-		staticHandler = http.FileServer(http.Dir(opts.StaticDir))
+	assets := opts.Assets
+	if assets == nil {
+		if opts.StaticDir != "" {
+			assets = os.DirFS(opts.StaticDir)
+		} else {
+			assets = webassets.Assets()
+		}
 	}
-	mux.Handle("/", staticHandler)
 
-	return securityHeaders(mux)
+	port := opts.Port
+	if port <= 0 {
+		port = convergedDefaultWebPort
+	}
+	portStr := strconv.Itoa(port)
+	hosts, origins := server.LocalAuthorities(portStr, opts.Hosts)
+	if opts.Host != "" {
+		if ip := net.ParseIP(opts.Host); ip != nil && !ip.IsUnspecified() {
+			hp := net.JoinHostPort(opts.Host, portStr)
+			hosts = append(hosts, hp)
+			origins = append(origins, "http://"+hp)
+		}
+	}
+	origins = append(origins, opts.Origins...)
+
+	activityHub := opts.ActivityHub
+	if activityHub == nil {
+		mode := "live"
+		if offline {
+			mode = "offline"
+		} else if opts.DemoMode {
+			mode = "demo"
+		}
+		snap := activity.Empty(time.Now().UTC())
+		snap.Mode = mode
+		activityHub = server.NewHub(snap)
+	}
+
+	todayBrief := opts.TodayBrief
+	if todayBrief == nil {
+		todayBrief = func(ctx context.Context, scope uistate.Scope) (*server.TodayBriefData, error) {
+			res, at := snapshotCache.getWithTime()
+			since, asOf, err := derive.ScopeWindow(scope, nil, at)
+			if err != nil {
+				return nil, err
+			}
+			card, err := pricing.ResolveCard("")
+			if err != nil {
+				return nil, err
+			}
+			brief, _, warnings, partial, code := buildBrief(res, scope, since, asOf, &card, subsFn(), tagsPath, generationsPath)
+			if code != "" {
+				return &server.TodayBriefData{Warnings: warnings, Partial: partial}, nil
+			}
+			return &server.TodayBriefData{
+				Events:          brief.Events,
+				EventsOmitted:   brief.EventsOmitted,
+				PeakConcurrency: &brief.PeakConcurrency,
+				Warnings:        warnings,
+				Partial:         partial,
+			}, nil
+		}
+	}
+
+	mode := "live"
+	if offline {
+		mode = "offline"
+	}
+
+	return server.Handler(activityHub, server.Config{
+		Hosts:            hosts,
+		Origins:          origins,
+		Assets:           assets,
+		UsageSnapshot:    opts.UsageSnapshot,
+		QuotaSnapshot:    opts.QuotaSnapshot,
+		QuotaHistory:     opts.QuotaHistory,
+		ProcessSnapshot:  opts.ProcessSnapshot,
+		Ledger:           opts.Ledger,
+		LedgerZone:       opts.LedgerZone,
+		Offline:          offline,
+		Mode:             mode,
+		DefaultProfile:   opts.DefaultProfile,
+		Profiles:         opts.Profiles,
+		Freshness:        opts.Freshness,
+		TodayBrief:       todayBrief,
+		AnalyticsHandler: mux,
+	})
 }
 
-// securityHeaders enforces strict read-only methods and security headers.
-func securityHeaders(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			w.Header().Set("Allow", "GET, HEAD")
-			http.Error(w, "Method Not Allowed: tokenbadger web server is strictly read-only", http.StatusMethodNotAllowed)
-			return
+type webOptions struct {
+	host             string
+	port             int
+	listen           string
+	allowNonLoopback bool
+	offline          bool
+	snapshotPath     string
+	ledgerPath       string
+	staticDir        string
+	devMode          bool
+	demoMode         bool
+	noAutoSync       bool
+	tagsPath         string
+	profile          string
+}
+
+func resolveWebBindDefaults(configPath string, offline bool) (string, int, *config.UserConfig) {
+	defaultHost := config.DefaultHost
+	defaultPort := convergedDefaultWebPort
+	if configPath == "" {
+		configPath, _ = config.DefaultConfigPath()
+	}
+
+	var userCfg *config.UserConfig
+	if configPath != "" {
+		if data, err := os.ReadFile(configPath); err == nil {
+			userCfg, _ = config.LoadUserConfig(configPath)
+			var raw struct {
+				Web *struct {
+					Host *string `json:"host"`
+					Port *int    `json:"port"`
+				} `json:"web"`
+			}
+			if json.Unmarshal(data, &raw) == nil && raw.Web != nil {
+				if raw.Web.Port != nil && *raw.Web.Port > 0 && *raw.Web.Port <= 65535 {
+					defaultPort = *raw.Web.Port
+				}
+				if raw.Web.Host != nil && *raw.Web.Host != "" {
+					defaultHost = *raw.Web.Host
+				}
+			}
 		}
+	}
+	if userCfg == nil {
+		userCfg = config.DefaultUserConfig()
+	}
+	return defaultHost, defaultPort, userCfg
+}
 
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("Content-Security-Policy", "default-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none';")
-		w.Header().Set("Cache-Control", "no-store")
+func parseWebOptions(args []string, defaultHost string, defaultPort int, out io.Writer) (webOptions, error) {
+	var o webOptions
+	fs := flag.NewFlagSet("web", flag.ContinueOnError)
+	if out != nil {
+		fs.SetOutput(out)
+	}
+	fs.IntVar(&o.port, "port", defaultPort, "server listening port")
+	fs.StringVar(&o.host, "host", defaultHost, "server binding network host interface")
+	fs.StringVar(&o.listen, "listen", "", "listen address IP:PORT (overrides --host/--port; non-loopback requires --allow-non-loopback)")
+	fs.BoolVar(&o.allowNonLoopback, "allow-non-loopback", false, "explicitly permit non-loopback bind")
+	fs.BoolVar(&o.offline, "offline", false, "start in offline capability mode (disables SSE, quota probing, and auto-sync)")
+	fs.StringVar(&o.snapshotPath, "snapshot", "", "path to offline snapshot directory or JSON file (implies --offline)")
+	fs.StringVar(&o.ledgerPath, "ledger", "", "path to offline ledger.sqlite or state directory (implies --offline)")
+	fs.StringVar(&o.staticDir, "static-dir", "", "serve dashboard static assets from disk directory instead of embedded bundle (dev live-reload)")
+	fs.BoolVar(&o.devMode, "dev", false, "enable dev live-reload behavior")
+	fs.BoolVar(&o.demoMode, "demo", false, "serve deterministic synthetic demo data (no local store scan or personal files read)")
+	fs.BoolVar(&o.noAutoSync, "no-autosync", false, "disable continuous OpenRouter background sync even when enabled in user config")
+	fs.StringVar(&o.tagsPath, "tags-path", "", "tag store read path (default: config tags.path, then <db_dir>/tag_annotations.jsonl); read-only, the server never writes tags")
+	fs.StringVar(&o.profile, "profile", "", "durable profile name or path")
+	if err := fs.Parse(args); err != nil {
+		return o, err
+	}
+	if fs.NArg() != 0 {
+		return o, errors.New("unexpected positional arguments")
+	}
+	if o.snapshotPath != "" || o.ledgerPath != "" {
+		o.offline = true
+	}
+	if o.listen == "" {
+		o.listen = net.JoinHostPort(o.host, strconv.Itoa(o.port))
+	}
+	host, portStr, err := net.SplitHostPort(o.listen)
+	if err != nil {
+		return o, errors.New("listen must be IP:PORT")
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return o, errors.New("listen must use a literal IP address")
+	}
+	p, err := strconv.Atoi(portStr)
+	if err != nil || p < 0 || p > 65535 {
+		return o, errors.New("invalid listen port")
+	}
+	if !ip.IsLoopback() && !o.allowNonLoopback {
+		return o, errors.New("non-loopback bind requires explicit --allow-non-loopback")
+	}
+	o.host = host
+	o.port = p
+	return o, nil
+}
 
-		next.ServeHTTP(w, r)
-	})
+func openOfflineOrLiveLedger(ctx context.Context, explicitLedger, snapshotDir, stateDir string, required bool) (*ledger.Reader, error) {
+	targetDir := stateDir
+	if explicitLedger != "" {
+		info, err := os.Stat(explicitLedger)
+		if err != nil {
+			return nil, fmt.Errorf("ledger path %q: %w", explicitLedger, err)
+		}
+		if info.IsDir() {
+			targetDir = explicitLedger
+		} else {
+			if filepath.Base(explicitLedger) != ledger.FileName {
+				return nil, fmt.Errorf("ledger file must be named %s: %s", ledger.FileName, explicitLedger)
+			}
+			targetDir = filepath.Dir(explicitLedger)
+		}
+	} else if snapshotDir != "" {
+		dbPath := filepath.Join(snapshotDir, ledger.FileName)
+		if _, err := os.Stat(dbPath); err != nil {
+			if os.IsNotExist(err) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		targetDir = snapshotDir
+	}
+	if targetDir == "" {
+		if required {
+			return nil, errors.New("ledger path is empty")
+		}
+		return nil, nil
+	}
+	cat, err := price.Load(nil)
+	if err != nil {
+		return nil, err
+	}
+	r, err := ledger.OpenReadOnly(ctx, targetDir, cat)
+	if err != nil {
+		if !required && errors.Is(err, ledger.ErrMissing) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return r, nil
+}
+
+func hasOfflineFlag(args []string) bool {
+	for _, a := range args {
+		trimmed := strings.TrimPrefix(a, "--")
+		if trimmed == a {
+			trimmed = strings.TrimPrefix(a, "-")
+		}
+		if trimmed == a {
+			continue
+		}
+		if trimmed == "offline" || strings.HasPrefix(trimmed, "offline=") ||
+			trimmed == "snapshot" || strings.HasPrefix(trimmed, "snapshot=") ||
+			trimmed == "ledger" || strings.HasPrefix(trimmed, "ledger=") {
+			return true
+		}
+	}
+	return false
 }
 
 // runWeb executes the web dashboard CLI subcommand.
 func runWeb(args []string, out, diag io.Writer) int {
-	_, userCfg, _ := config.EnsureUserConfig()
-	defaultPort := config.DefaultPort
-	defaultHost := config.DefaultHost
-	if userCfg != nil {
-		if userCfg.Web.Port > 0 {
-			defaultPort = userCfg.Web.Port
-		}
-		if userCfg.Web.Host != "" {
-			defaultHost = userCfg.Web.Host
-		}
-	}
+	defaultHost, defaultPort, userCfg := resolveWebBindDefaults("", hasOfflineFlag(args))
 
-	fs := flag.NewFlagSet("web", flag.ContinueOnError)
-	port := fs.Int("port", defaultPort, "server listening port")
-	host := fs.String("host", defaultHost, "server binding network host interface")
-	staticDir := fs.String("static-dir", "", "serve dashboard static assets from disk directory instead of embedded bundle (dev live-reload)")
-	devMode := fs.Bool("dev", false, "enable dev live-reload behavior (one-shot reload-on-connect)")
-	demoMode := fs.Bool("demo", false, "serve deterministic synthetic demo data (no local store scan or personal files read)")
-	noAutoSync := fs.Bool("no-autosync", false, "disable continuous OpenRouter background sync even when enabled in user config")
-	tagsPathFlag := fs.String("tags-path", "", "tag store read path (default: config tags.path, then <db_dir>/tag_annotations.jsonl); read-only, the server never writes tags")
-	if err := fs.Parse(args); err != nil {
+	o, err := parseWebOptions(args, defaultHost, defaultPort, diag)
+	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
+		fmt.Fprintf(diag, "web flag error: %v\n", err)
 		return 1
 	}
 
-	reg, err := quota.NewRegistry("")
+	profile, err := config.Load(o.profile)
+	if err != nil {
+		fmt.Fprintf(diag, "profile error: %v\n", err)
+		return 1
+	}
+
+	regCfgPath := ""
+	snapshotDir := ""
+	snapshotActivity := activity.Empty(time.Now().UTC())
+	if o.offline {
+		snapshotActivity.Mode = "offline"
+	} else if o.demoMode {
+		snapshotActivity = activity.Demo(time.Now().UTC())
+	} else {
+		snapshotActivity.Mode = "live"
+	}
+
+	if o.snapshotPath != "" {
+		info, statErr := os.Stat(o.snapshotPath)
+		if statErr != nil {
+			fmt.Fprintf(diag, "snapshot error: %v\n", statErr)
+			return 1
+		}
+		if info.IsDir() {
+			snapshotDir = o.snapshotPath
+			candidateQuotaCfg := filepath.Join(snapshotDir, "quota_config.json")
+			if _, stErr := os.Stat(candidateQuotaCfg); stErr == nil {
+				regCfgPath = candidateQuotaCfg
+			}
+		} else {
+			raw, readErr := os.ReadFile(o.snapshotPath)
+			if readErr != nil {
+				fmt.Fprintf(diag, "snapshot read error: %v\n", readErr)
+				return 1
+			}
+			var parsed activity.Snapshot
+			if jsonErr := json.Unmarshal(raw, &parsed); jsonErr != nil {
+				fmt.Fprintf(diag, "snapshot decode error: %v\n", jsonErr)
+				return 1
+			}
+			parsed.Mode = "offline"
+			snapshotActivity = parsed
+			snapshotDir = filepath.Dir(o.snapshotPath)
+		}
+	}
+
+	reg, err := quota.NewRegistry(regCfgPath)
 	if err != nil {
 		fmt.Fprintf(diag, "warning: registry init: %v\n", err)
 	}
 
 	durableDir := ""
-	if reg != nil {
+	if snapshotDir != "" {
+		durableDir = snapshotDir
+	} else if reg != nil {
 		durableDir = reg.DurableDir()
 	}
 
-	hubCtx, cancelHub := context.WithCancel(context.Background())
-	defer cancelHub()
+	stateDir := profile.StateDir
+	if snapshotDir != "" {
+		stateDir = snapshotDir
+	}
+
+	ctx := context.Background()
+	ledgerReader, err := openOfflineOrLiveLedger(ctx, o.ledgerPath, snapshotDir, stateDir, o.ledgerPath != "")
+	if err != nil {
+		fmt.Fprintf(diag, "ledger error: %v\n", err)
+		return 1
+	}
+	if ledgerReader != nil {
+		defer ledgerReader.Close()
+	}
 
 	snapshotCache := newExploreSnapshotCache(durableDir)
-	if *demoMode {
+	if o.demoMode {
 		demoAt := time.Now().UTC()
 		demoRes := localfixture.DemoResult(demoAt)
 		snapshotCache.scan = func(string) local.Result {
 			return demoRes
 		}
 	}
-	hub := NewDeltaHub(DeltaHubOptions{
-		Registry:            reg,
-		SnapshotCache:       snapshotCache,
-		DurableDir:          durableDir,
-		RollupWindow:        500 * time.Millisecond,
-		EdgeAttributionPath: edgeAttributionReadPath(userCfg, durableDir),
-	})
-	go hub.Run(hubCtx)
 
-	_ = *noAutoSync // read-only web tier never runs provider autosync
+	var deltaHub *DeltaHub
+	hubCtx, cancelHub := context.WithCancel(context.Background())
+	defer cancelHub()
+	if !o.offline {
+		deltaHub = NewDeltaHub(DeltaHubOptions{
+			Registry:            reg,
+			SnapshotCache:       snapshotCache,
+			DurableDir:          durableDir,
+			RollupWindow:        500 * time.Millisecond,
+			EdgeAttributionPath: edgeAttributionReadPath(userCfg, durableDir),
+		})
+		go deltaHub.Run(hubCtx)
+	}
+
+	// OpenRouter auto-sync and quota probing are unconditionally disabled in
+	// offline mode and in the read-only web server.
+	_ = o.noAutoSync
+
+	var quotaSnapshotFn, quotaHistoryFn func() []byte
+	quotaDir := filepath.Join(stateDir, "quota")
+	if _, stErr := os.Stat(quotaDir); stErr == nil {
+		quotaSnapshotFn = func() []byte {
+			s, _ := activityquota.ReadRetained(quotaDir, time.Now())
+			if o.offline {
+				s.Mode = "offline"
+			}
+			b, _ := json.Marshal(s)
+			return b
+		}
+		quotaHistoryFn = func() []byte {
+			_, h := activityquota.ReadRetained(quotaDir, time.Now())
+			if o.offline {
+				h.Mode = "offline"
+			}
+			b, _ := json.Marshal(h)
+			return b
+		}
+	}
+
+	recorder := procstat.NewRecorder(procstat.SystemReader{}, os.Getpid(), time.Now().UTC(), 30*time.Second)
+	recorder.Sample(time.Now().UTC())
+	processJSON := func() []byte {
+		b, _ := json.Marshal(recorder.Snapshot(time.Now().UTC()))
+		return b
+	}
+
+	activityHub := server.NewHub(snapshotActivity)
+	ledgerZone := ""
+	if profile.Timezone != "Local" {
+		ledgerZone = profile.Timezone
+	}
+	defaultProfileName := o.profile
+	if defaultProfileName == "" {
+		defaultProfileName = "default"
+	}
+
+	listener, err := net.Listen("tcp", o.listen)
+	if err != nil {
+		fmt.Fprintf(diag, "web server listen error: %v\n", err)
+		return 1
+	}
+	defer listener.Close()
+	_, actualPortStr, _ := net.SplitHostPort(listener.Addr().String())
+	actualPort, _ := strconv.Atoi(actualPortStr)
+
+	var wireLedger wire.Reader
+	if ledgerReader != nil {
+		wireLedger = ledgerReader
+	}
 
 	handler := NewWebHandler(WebServerOptions{
-		Host:          *host,
-		Port:          *port,
-		Registry:      reg,
-		SnapshotCache: snapshotCache,
-		Hub:           hub,
-		StaticDir:     *staticDir,
-		DevMode:       *devMode,
-		DemoMode:      *demoMode,
-		// Config-driven (default <db_dir>/edge_attribution.json) so the
-		// read-time join matches where 'quota backfill' writes the artifact.
+		Host:                o.host,
+		Port:                actualPort,
+		Registry:            reg,
+		SnapshotCache:       snapshotCache,
+		Hub:                 deltaHub,
+		ActivityHub:         activityHub,
+		StaticDir:           o.staticDir,
+		DevMode:             o.devMode,
+		DemoMode:            o.demoMode,
+		Offline:             o.offline,
+		SnapshotPath:        o.snapshotPath,
+		LedgerPath:          o.ledgerPath,
+		Ledger:              wireLedger,
+		LedgerZone:          ledgerZone,
+		DefaultProfile:      defaultProfileName,
+		QuotaSnapshot:       quotaSnapshotFn,
+		QuotaHistory:        quotaHistoryFn,
+		ProcessSnapshot:     processJSON,
 		EdgeAttributionPath: edgeAttributionReadPath(userCfg, durableDir),
-		TagsPath:            *tagsPathFlag,
+		TagsPath:            o.tagsPath,
 		// Eager snapshot warming: interactive Explore/Performance
 		// requests must never pay a ~26s cold scan (measured) when the
-		// ~0.3s warm aggregation is available. Test, demo, and one-shot
-		// callers leave this false.
-		BackgroundRefresh: !*demoMode,
+		// ~0.3s warm aggregation is available. Test, demo, offline, and
+		// one-shot callers leave this false.
+		BackgroundRefresh: !o.demoMode && !o.offline,
 	})
 
-	// Dev live-reload: poll the disk static dir for changes and push
-	// dev_reload over client WebSockets (static edits need no restart).
-	if *devMode && *staticDir != "" {
-		go startDevLivePoller(hubCtx, hub, *staticDir)
+	// Dev live-reload: poll the disk static dir for changes in live mode only.
+	if o.devMode && o.staticDir != "" && !o.offline && deltaHub != nil {
+		go startDevLivePoller(hubCtx, deltaHub, o.staticDir)
 	}
 
-	addr := fmt.Sprintf("%s:%d", *host, *port)
-	server := &http.Server{
-		Addr:    addr,
-		Handler: handler,
+	srv := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    16 << 10,
 	}
 
-	fmt.Fprintf(out, "🦡 tokenbadger web dashboard listening on http://%s\n", addr)
-	if *demoMode {
+	fmt.Fprintf(out, "🦡 tokenbadger web dashboard listening on http://%s\n", listener.Addr().String())
+	if o.offline {
+		fmt.Fprintln(out, "   Mode: offline (SSE, quota probing, and auto-sync disabled)")
+	} else if o.demoMode {
 		fmt.Fprintln(out, "   Mode: demo (synthetic data; no local stores read)")
 	}
-	fmt.Fprintln(out, "   Endpoints: /api/v1/brief, /api/v1/projects/summary, /api/v1/models, /api/v1/cache, /api/v1/coordination/rollups, /api/v1/sessions, /api/v1/costs/price, /api/v1/tags, /api/v1/quota/current, /api/v1/quota/edges, /api/v1/ws, /healthz")
+	fmt.Fprintln(out, "   Endpoints: /api/v1/capabilities, /api/v1/today, /api/v1/events, /api/v1/brief, /api/v1/projects/summary, /api/v1/models, /api/v1/cache, /api/v1/coordination/rollups, /api/v1/sessions, /api/v1/costs/price, /api/v1/tags, /api/v1/quota/current, /api/v1/quota/edges, /api/v1/health")
 	fmt.Fprintln(out, "   Press Ctrl+C to stop.")
 
 	serverErrCh := make(chan error, 1)
 	go func() {
-		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serverErrCh <- err
 		}
 	}()
@@ -826,9 +1228,9 @@ func runWeb(args []string, out, diag io.Writer) int {
 		return 1
 	case sig := <-sigCh:
 		fmt.Fprintf(out, "\nReceived signal %v; gracefully shutting down tokenbadger web server...\n", sig)
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if err := server.Shutdown(ctx); err != nil {
+		if err := srv.Shutdown(shutdownCtx); err != nil {
 			fmt.Fprintf(diag, "shutdown error: %v\n", err)
 			return 1
 		}

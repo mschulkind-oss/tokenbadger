@@ -51,3 +51,16 @@ func TestDemoNeverReadsRootAndShutsDown(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestActivityServeEmitsDeprecationNotice(t *testing.T) {
+	t.Setenv("TOKENBADGER_ACTIVITY_ROOT", "relative-invalid-root")
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	var stderr bytes.Buffer
+	if err := runWithStderr(ctx, []string{"serve", "--demo", "--listen", "127.0.0.1:0", "--rescan-interval", "100ms"}, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stderr.String(), "deprecated") || !strings.Contains(stderr.String(), "tokenbadger web") {
+		t.Fatalf("expected deprecation notice on stderr, got: %q", stderr.String())
+	}
+}

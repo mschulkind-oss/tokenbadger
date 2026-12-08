@@ -294,7 +294,7 @@ func TestBackfillToEdgesAPIEndToEndProvenancePayload(t *testing.T) {
 	handler := NewWebHandler(WebServerOptions{
 		Registry: tracker.Registry(),
 	})
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/quota/edges?limit=10", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8310/api/v1/quota/edges?limit=10", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {

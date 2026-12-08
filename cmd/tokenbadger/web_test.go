@@ -11,12 +11,18 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
+	"github.com/mschulkind-oss/tokenbadger/internal/activity"
 	"github.com/mschulkind-oss/tokenbadger/internal/derive"
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger"
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger/price"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/provider"
 	"github.com/mschulkind-oss/tokenbadger/internal/quota"
+	"github.com/mschulkind-oss/tokenbadger/internal/server"
+	webassets "github.com/mschulkind-oss/tokenbadger/web"
 )
 
 func setupTestWebHandler(t *testing.T) http.Handler {
@@ -63,46 +69,46 @@ func setupTestWebHandler(t *testing.T) http.Handler {
 }
 
 func TestStaticFilesServing(t *testing.T) {
+	// Default web.Assets() serves index.html when built or 503 guidance when unbuilt.
 	handler := setupTestWebHandler(t)
-
-	// Test GET / (index.html)
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET / returned status %d; expected 200", rec.Code)
-	}
-	body := rec.Body.String()
-	if !strings.Contains(body, "tokenbadger") {
-		t.Fatalf("GET / body missing brand 'tokenbadger'")
-	}
-	if !strings.Contains(body, `data-nav="brief"`) {
-		t.Fatalf("GET / body missing the Brief nav link")
+	if _, err := webassets.Assets().Open("index.html"); err == nil {
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET / returned status %d; expected 200", rec.Code)
+		}
+	} else {
+		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "Frontend not built") {
+			t.Fatalf("GET / unbuilt status=%d body=%q; expected 503 with Vite guidance", rec.Code, rec.Body.String())
+		}
 	}
 
-	// Test GET /style.css
-	reqCSS := httptest.NewRequest(http.MethodGet, "/style.css", nil)
-	recCSS := httptest.NewRecorder()
-	handler.ServeHTTP(recCSS, reqCSS)
-
-	if recCSS.Code != http.StatusOK {
-		t.Fatalf("GET /style.css returned status %d; expected 200", recCSS.Code)
+	// Custom Assets fs.FS is served through server.Handler with SPA fallback and dotfile rejection.
+	spaHandler := NewWebHandler(WebServerOptions{
+		Host: "127.0.0.1",
+		Port: 8310,
+		Assets: fstest.MapFS{
+			"index.html": {Data: []byte("<!doctype html><html><body>tokenbadger-spa</body></html>")},
+			"app.js":     {Data: []byte("console.log('ok');")},
+		},
+	})
+	recRoot := httptest.NewRecorder()
+	spaHandler.ServeHTTP(recRoot, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8310/", nil))
+	if recRoot.Code != http.StatusOK || !strings.Contains(recRoot.Body.String(), "tokenbadger-spa") {
+		t.Fatalf("GET / status=%d body=%q", recRoot.Code, recRoot.Body.String())
 	}
-	if !strings.Contains(recCSS.Body.String(), "--bg-primary") {
-		t.Fatalf("GET /style.css missing dark theme css variable")
-	}
 
-	// Test GET /app.js
-	reqJS := httptest.NewRequest(http.MethodGet, "/app.js", nil)
 	recJS := httptest.NewRecorder()
-	handler.ServeHTTP(recJS, reqJS)
-
-	if recJS.Code != http.StatusOK {
-		t.Fatalf("GET /app.js returned status %d; expected 200", recJS.Code)
+	spaHandler.ServeHTTP(recJS, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8310/app.js", nil))
+	if recJS.Code != http.StatusOK || !strings.Contains(recJS.Body.String(), "console.log('ok')") {
+		t.Fatalf("GET /app.js status=%d body=%q", recJS.Code, recJS.Body.String())
 	}
-	if !strings.Contains(recJS.Body.String(), "fetchBrief") {
-		t.Fatalf("GET /app.js missing app controller code")
+
+	recDot := httptest.NewRecorder()
+	spaHandler.ServeHTTP(recDot, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8310/.env", nil))
+	if recDot.Code != http.StatusNotFound {
+		t.Fatalf("GET /.env status=%d; expected 404", recDot.Code)
 	}
 }
 
@@ -110,7 +116,7 @@ func TestSecurityHeadersAndMethods(t *testing.T) {
 	handler := setupTestWebHandler(t)
 
 	// Test Security Headers on GET
-	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/healthz", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
@@ -129,7 +135,7 @@ func TestSecurityHeadersAndMethods(t *testing.T) {
 	}
 
 	// Test rejecting POST method (405 Method Not Allowed)
-	postReq := httptest.NewRequest(http.MethodPost, "/api/v1/quota/current", strings.NewReader(`{}`))
+	postReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/api/v1/quota/current", strings.NewReader(`{}`))
 	postRec := httptest.NewRecorder()
 	handler.ServeHTTP(postRec, postReq)
 
@@ -138,19 +144,27 @@ func TestSecurityHeadersAndMethods(t *testing.T) {
 	}
 
 	// Test rejecting DELETE method (405 Method Not Allowed)
-	delReq := httptest.NewRequest(http.MethodDelete, "/healthz", nil)
+	delReq := httptest.NewRequest(http.MethodDelete, "http://127.0.0.1:8080/healthz", nil)
 	delRec := httptest.NewRecorder()
 	handler.ServeHTTP(delRec, delReq)
 
 	if delRec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("DELETE request returned status %d; expected 405 Method Not Allowed", delRec.Code)
 	}
+
+	// Test rejecting foreign Host (403 host-denied)
+	hostReq := httptest.NewRequest(http.MethodGet, "http://evil.example:8080/healthz", nil)
+	hostRec := httptest.NewRecorder()
+	handler.ServeHTTP(hostRec, hostReq)
+	if hostRec.Code != http.StatusForbidden {
+		t.Fatalf("foreign Host returned status %d; expected 403", hostRec.Code)
+	}
 }
 
 func TestHealthzEndpoint(t *testing.T) {
 	handler := setupTestWebHandler(t)
 
-	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/healthz", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
@@ -172,7 +186,7 @@ func TestHealthzEndpoint(t *testing.T) {
 func TestSystemDoctorEndpoint(t *testing.T) {
 	handler := setupTestWebHandler(t)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/system/doctor", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/v1/system/doctor", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
@@ -193,7 +207,7 @@ func TestSystemDoctorEndpoint(t *testing.T) {
 func TestCurrentQuotaEndpoint(t *testing.T) {
 	handler := setupTestWebHandler(t)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/quota/current", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/v1/quota/current", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
@@ -264,7 +278,7 @@ func TestEdgesEndpoint(t *testing.T) {
 	})
 
 	// Test All Edges
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/quota/edges?limit=10", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8310/api/v1/quota/edges?limit=10", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
@@ -279,7 +293,7 @@ func TestEdgesEndpoint(t *testing.T) {
 	}
 
 	// Test filter by step_type=single_step
-	reqSingle := httptest.NewRequest(http.MethodGet, "/api/v1/quota/edges?step_type=single_step", nil)
+	reqSingle := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8310/api/v1/quota/edges?step_type=single_step", nil)
 	recSingle := httptest.NewRecorder()
 	handler.ServeHTTP(recSingle, reqSingle)
 
@@ -324,7 +338,7 @@ func TestEdgesEndpointCarriesGapRecovery(t *testing.T) {
 
 	handler := NewWebHandler(WebServerOptions{Registry: reg})
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/quota/edges", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8310/api/v1/quota/edges", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -378,7 +392,7 @@ func TestEdgesEndpointSingleStepFilterExcludesBoundaries(t *testing.T) {
 
 	handler := NewWebHandler(WebServerOptions{Registry: reg})
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/quota/edges?step_type=single_step", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8310/api/v1/quota/edges?step_type=single_step", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -397,7 +411,7 @@ func TestEdgesEndpointSingleStepFilterExcludesBoundaries(t *testing.T) {
 func TestCorrelateEndpoint(t *testing.T) {
 	handler := setupTestWebHandler(t)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/quota/correlate", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/v1/quota/correlate", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
@@ -433,7 +447,7 @@ func TestMainUsageHelpIncludesWeb(t *testing.T) {
 func TestQuotaAnalysisEndpoint(t *testing.T) {
 	handler := setupTestWebHandler(t)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/quota/analysis?plan=metamuse-coder", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/v1/quota/analysis?plan=metamuse-coder", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
@@ -458,7 +472,7 @@ func TestQuotaAnalysisEndpoint(t *testing.T) {
 func TestQuotaCacheLifetimesEndpoint(t *testing.T) {
 	handler := setupTestWebHandler(t)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/quota/cache-lifetimes?vendor=meta", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/v1/quota/cache-lifetimes?vendor=meta", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
@@ -502,7 +516,7 @@ func TestInferenceSourcesEndpoint(t *testing.T) {
 		Observations: obs,
 	})
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/quota/sources", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8310/api/v1/quota/sources", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
@@ -528,5 +542,178 @@ func TestInferenceSourcesEndpoint(t *testing.T) {
 	}
 	if !foundAnthropic {
 		t.Errorf("expected anthropic source to be found in historical sources")
+	}
+}
+
+func TestWebBindDefaultsOverridesAndNonLoopbackGuard(t *testing.T) {
+	// Missing config.json in both offline and live modes: defaults to 127.0.0.1:8310 and does not write config.json.
+	cfgDir := t.TempDir()
+	var host string
+	var port int
+	for _, offline := range []bool{true, false} {
+		missingCfg := filepath.Join(cfgDir, fmt.Sprintf("missing-config-%v.json", offline))
+		host, port, _ = resolveWebBindDefaults(missingCfg, offline)
+		if host != "127.0.0.1" || port != 8310 {
+			t.Fatalf("missing config (offline=%v) defaults = %s:%d, want 127.0.0.1:8310", offline, host, port)
+		}
+		if _, err := os.Stat(missingCfg); !os.IsNotExist(err) {
+			t.Fatalf("resolveWebBindDefaults (offline=%v) created %s", offline, missingCfg)
+		}
+	}
+
+	// NewWebHandler in live mode must also not write TOKENBADGER_CONFIG.
+	liveMissingCfg := filepath.Join(cfgDir, "live-never-created.json")
+	t.Setenv("TOKENBADGER_CONFIG", liveMissingCfg)
+	_ = NewWebHandler(WebServerOptions{
+		Host:        "127.0.0.1",
+		Port:        8310,
+		ActivityHub: server.NewHub(activity.Empty(time.Now().UTC())),
+	})
+	if _, err := os.Stat(liveMissingCfg); !os.IsNotExist(err) {
+		t.Fatalf("live NewWebHandler created %s", liveMissingCfg)
+	}
+
+	// Config without explicit web.port still defaults to 8310.
+	noPortCfg := filepath.Join(cfgDir, "no-port.json")
+	if err := os.WriteFile(noPortCfg, []byte(`{"openrouter":{"auto_sync":true}}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	host, port, _ = resolveWebBindDefaults(noPortCfg, true)
+	if host != "127.0.0.1" || port != 8310 {
+		t.Fatalf("no-port config defaults = %s:%d, want 127.0.0.1:8310", host, port)
+	}
+
+	// Explicit userCfg.Web.Port (e.g. 8080) is honored.
+	explicitCfg := filepath.Join(cfgDir, "explicit.json")
+	if err := os.WriteFile(explicitCfg, []byte(`{"web":{"port":8080,"host":"127.0.0.1"}}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	host, port, _ = resolveWebBindDefaults(explicitCfg, true)
+	if host != "127.0.0.1" || port != 8080 {
+		t.Fatalf("explicit config = %s:%d, want 127.0.0.1:8080", host, port)
+	}
+
+	// Non-loopback bind requires --allow-non-loopback.
+	if _, err := parseWebOptions([]string{"--listen", "0.0.0.0:8310"}, "127.0.0.1", 8310, &bytes.Buffer{}); err == nil {
+		t.Fatalf("expected non-loopback bind without --allow-non-loopback to fail")
+	}
+	o, err := parseWebOptions([]string{"--listen", "0.0.0.0:8310", "--allow-non-loopback"}, "127.0.0.1", 8310, &bytes.Buffer{})
+	if err != nil || o.host != "0.0.0.0" || o.port != 8310 || !o.allowNonLoopback {
+		t.Fatalf("non-loopback with flag = %+v, err=%v", o, err)
+	}
+
+	// --offline, --snapshot, --ledger (both single-dash and double-dash) all force offline mode.
+	for _, args := range [][]string{
+		{"--offline"},
+		{"-offline"},
+		{"--snapshot", "/tmp/snap"},
+		{"-snapshot", "/tmp/snap"},
+		{"--ledger", "/tmp/ledger.sqlite"},
+		{"-ledger", "/tmp/ledger.sqlite"},
+	} {
+		if !hasOfflineFlag(args) {
+			t.Fatalf("hasOfflineFlag(%v) = false, want true", args)
+		}
+		opt, err := parseWebOptions(args, "127.0.0.1", 8310, &bytes.Buffer{})
+		if err != nil || !opt.offline {
+			t.Fatalf("args %v: offline=%v err=%v", args, opt.offline, err)
+		}
+	}
+	if hasOfflineFlag([]string{"--port", "8310", "--demo"}) {
+		t.Fatalf("hasOfflineFlag unexpectedly returned true for live/demo flags")
+	}
+}
+
+func TestWebOfflineModeCapabilitiesSSEAndZeroWriteSideEffects(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cat, err := price.Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := ledger.Open(context.Background(), dir, cat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = store.Close()
+
+	dbPath := filepath.Join(dir, ledger.FileName)
+	beforeInfo, err := os.Stat(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Ensure offline mode never writes TOKENBADGER_CONFIG.
+	cfgPath := filepath.Join(dir, "never-created-config.json")
+	t.Setenv("TOKENBADGER_CONFIG", cfgPath)
+
+	reader, err := openOfflineOrLiveLedger(context.Background(), dbPath, "", "", true)
+	if err != nil {
+		t.Fatalf("openOfflineOrLiveLedger file: %v", err)
+	}
+	defer reader.Close()
+
+	snap := activity.Empty(time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC))
+	snap.Mode = "offline"
+	handler := NewWebHandler(WebServerOptions{
+		Host:        "127.0.0.1",
+		Port:        8310,
+		Offline:     true,
+		Ledger:      reader,
+		ActivityHub: server.NewHub(snap),
+	})
+
+	// 1. Capabilities reports offline mode and activity unavailable.
+	capsRec := httptest.NewRecorder()
+	handler.ServeHTTP(capsRec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8310/api/v1/capabilities", nil))
+	if capsRec.Code != http.StatusOK {
+		t.Fatalf("capabilities status %d: %s", capsRec.Code, capsRec.Body.String())
+	}
+	var caps server.Capabilities
+	decodeData(t, capsRec.Body.Bytes(), &caps)
+	if caps.Mode != "offline" {
+		t.Fatalf("capabilities mode = %q, want offline", caps.Mode)
+	}
+	if caps.Planes.Activity.Enabled || caps.Planes.Activity.Unavailable != "offline" {
+		t.Fatalf("activity plane = %+v, want disabled/offline", caps.Planes.Activity)
+	}
+	if !caps.Planes.Ledger.Enabled || !caps.Planes.Analytics.Enabled {
+		t.Fatalf("expected ledger and analytics enabled in offline mode with ledger: %+v", caps.Planes)
+	}
+
+	// 2. SSE /api/v1/events and legacy /api/events are unconditionally disabled in offline mode.
+	for _, path := range []string{"/api/v1/events", "/api/events"} {
+		sseRec := httptest.NewRecorder()
+		handler.ServeHTTP(sseRec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8310"+path, nil))
+		if sseRec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("SSE %s status %d, want 503", path, sseRec.Code)
+		}
+	}
+
+	// 3. Today endpoint returns offline summary inside serve.Envelope.
+	todayRec := httptest.NewRecorder()
+	handler.ServeHTTP(todayRec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8310/api/v1/today", nil))
+	if todayRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/today status %d: %s", todayRec.Code, todayRec.Body.String())
+	}
+	var today server.TodayPayload
+	decodeData(t, todayRec.Body.Bytes(), &today)
+	if today.Summary.Mode != "offline" {
+		t.Fatalf("today summary mode = %q, want offline", today.Summary.Mode)
+	}
+
+	// 4. Zero write/ingest side effects.
+	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
+		t.Fatalf("offline mode created config file %s", cfgPath)
+	}
+	afterInfo, err := os.Stat(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !afterInfo.ModTime().Equal(beforeInfo.ModTime()) || afterInfo.Size() != beforeInfo.Size() {
+		t.Fatalf("offline mode modified ledger.sqlite: before=(%v,%d) after=(%v,%d)",
+			beforeInfo.ModTime(), beforeInfo.Size(), afterInfo.ModTime(), afterInfo.Size())
 	}
 }

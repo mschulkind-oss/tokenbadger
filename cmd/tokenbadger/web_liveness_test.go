@@ -429,7 +429,7 @@ func TestQuotaLivenessHandler(t *testing.T) {
 	})
 	handler := NewWebHandler(WebServerOptions{Registry: reg})
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/quota/current", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8310/api/v1/quota/current", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {

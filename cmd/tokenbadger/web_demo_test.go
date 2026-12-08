@@ -23,7 +23,7 @@ func TestWebDemoEndpoints(t *testing.T) {
 
 	for _, ep := range endpoints {
 		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, ep, nil))
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8310"+ep, nil))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET %s: status = %d, body = %s", ep, rec.Code, rec.Body.String())
 		}
@@ -41,7 +41,7 @@ func TestWebDemoEndpoints(t *testing.T) {
 
 	// Verify Brief specifically has non-null blended cost, sparkline, projects, and events.
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/brief?range=24h", nil))
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8310/api/v1/brief?range=24h", nil))
 	var brief briefEnvelope
 	if err := json.Unmarshal(rec.Body.Bytes(), &brief); err != nil {
 		t.Fatalf("decode brief: %v", err)

@@ -83,7 +83,7 @@ func newProvenanceTestHandler(t *testing.T, artifactPath string) http.Handler {
 
 func fetchEdges(t *testing.T, handler http.Handler) EdgesResponse {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/quota/edges?limit=10", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8310/api/v1/quota/edges?limit=10", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -232,7 +232,7 @@ func TestEdgesEndpointAbsentVsZeroOnWire(t *testing.T) {
 		t.Fatalf("write artifact: %v", err)
 	}
 	handler := newProvenanceTestHandler(t, artifactPath)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/quota/edges?limit=10", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8310/api/v1/quota/edges?limit=10", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -386,7 +386,12 @@ func TestEdgesEndpointAbsentVsZeroRawWireViaRealServer(t *testing.T) {
 	srv := httptest.NewServer(newProvenanceTestHandler(t, artifactPath))
 	defer srv.Close()
 
-	resp, err := http.Get(srv.URL + "/api/v1/quota/edges?limit=10")
+	req, err := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/quota/edges?limit=10", nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Host = "127.0.0.1:8310"
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("GET edges over real HTTP: %v", err)
 	}
