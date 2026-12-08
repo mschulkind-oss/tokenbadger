@@ -577,3 +577,34 @@ test("truncated 300 KiB request body preserves provider/host/path/timing and res
   assert.equal(out2[0].duration_ms, 310);
   assert.equal(out2[0].agent, "pi");
 });
+
+test("resolveProcess prefers live group-leader comm over stale exec-time comm (node -> pi)", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_000_600_000;
+
+  // Process initially execs as "node", then renames itself via process.title to "pi".
+  parser.onProcessExec({ pid: 900, ppid: 50, comm: "node" });
+
+  const req =
+    "POST /provider/github-copilot/chat/completions HTTP/1.1\r\n" +
+    "Host: 127.0.0.1:8216\r\n" +
+    "Content-Length: 2\r\n\r\n{}";
+  parser.onTlsData({ dir: 0, pid: 900, ppid: 50, comm: "pi", connId: 77, data: req, tsMs: t0 });
+
+  const body = JSON.stringify({
+    id: "chatcmpl_rename_1",
+    model: "gemini-4-neon",
+    usage: { prompt_tokens: 100, completion_tokens: 20 },
+  });
+  const resp =
+    `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n${body}`;
+  const out = parser.onTlsData({ dir: 1, pid: 900, ppid: 50, comm: "pi", connId: 77, data: resp, tsMs: t0 + 90 });
+
+  assert.equal(out.length, 1);
+  assert.equal(out[0].comm, "pi");
+  assert.equal(out[0].agent, "pi");
+
+  // Child forked after rename inherits refreshed parent comm "pi".
+  parser.onProcessFork({ pid: 901, ppid: 900, comm: "curl" });
+  assert.equal(parser.resolveProcess(901, 900, "curl").agent, "pi");
+});

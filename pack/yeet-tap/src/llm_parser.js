@@ -392,8 +392,14 @@ export class LlmTapParser {
 
   resolveProcess(pid, fallbackPpid = 0, fallbackComm = "") {
     const entry = this.procs.get(pid);
-    const comm = (entry?.comm || fallbackComm || "").trim().slice(0, 64);
+    const liveComm = (fallbackComm || "").trim().slice(0, 64);
+    const comm = liveComm || (entry?.comm || "").trim().slice(0, 64);
     const ppid = entry?.ppid ?? (fallbackPpid > 0 ? fallbackPpid : 0);
+    if (pid > 0 && liveComm && entry && entry.comm !== liveComm) {
+      // Refresh stale exec-time comm (e.g. "node" renamed via process.title to "pi")
+      // so both this process and any children walking up proc_tree see the live name.
+      entry.comm = liveComm;
+    }
 
     let agent = "";
     let curPid = pid;
@@ -405,7 +411,7 @@ export class LlmTapParser {
       visited.add(curPid);
 
       const p = this.procs.get(curPid);
-      const name = (p?.comm || (depth === 0 ? curComm : "")).toLowerCase();
+      const name = (depth === 0 ? curComm : p?.comm || "").toLowerCase();
       if (name && this.agents.has(name)) {
         agent = name;
         break;
