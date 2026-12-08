@@ -173,6 +173,10 @@ func Open(ctx context.Context, stateDir string, cat *price.Catalog) (*Store, err
 		if err := s.migrateWireReconcileIndexes(ctx); err != nil {
 			return fail(coded(ErrMigration, err))
 		}
+		if err := s.migrateStatusIndexes(ctx); err != nil {
+			return fail(coded(ErrMigration, err))
+		}
+		pruneOldBackups(path, h.version)
 	}
 	for _, suffix := range []string{"", "-wal", "-shm"} {
 		if err := os.Chmod(path+suffix, 0o600); err != nil && !os.IsNotExist(err) {
@@ -236,6 +240,24 @@ func (s *Store) backupBefore(ctx context.Context, path string, from int64) error
 			fmt.Sprintf("backup_v%d", from), outcome)
 		return true, err
 	})
+}
+
+// pruneOldBackups removes pre-migration backup files older than keepVersion so
+// repeated schema upgrades do not accumulate gigabytes of stale snapshots.
+func pruneOldBackups(path string, keepVersion int64) {
+	prefix := path + ".bak-v"
+	matches, err := filepath.Glob(prefix + "*")
+	if err != nil {
+		return
+	}
+	for _, m := range matches {
+		verStr := strings.TrimPrefix(m, prefix)
+		ver, err := strconv.ParseInt(verStr, 10, 64)
+		if err != nil || ver >= keepVersion {
+			continue
+		}
+		_ = os.Remove(m)
+	}
 }
 
 // refuseOlder backs up a file of a schema older than any migration, then refuses.

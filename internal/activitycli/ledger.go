@@ -428,7 +428,43 @@ func parseInterspersed(f *flag.FlagSet, args []string) ([]string, error) {
 func usageError(msg string) error { return exitError{exitUsage, "ledger: " + msg} }
 
 func runtimeError(command string, err error) error {
-	return exitError{exitFailure, fmt.Sprintf("ledger %s: %s", command, err)}
+	msg := err.Error()
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return exitError{exitFailure, fmt.Sprintf("ledger %s: %s (context deadline exceeded; pass --timeout <dur> to increase)", command, msg)}
+	case errors.Is(err, context.Canceled):
+		return exitError{exitFailure, fmt.Sprintf("ledger %s: %s (canceled)", command, msg)}
+	}
+	if cause := unwrapCauseText(err); cause != "" {
+		lower := strings.ToLower(cause)
+		switch {
+		case strings.Contains(lower, "locked") || strings.Contains(lower, "busy"):
+			return exitError{exitFailure, fmt.Sprintf("ledger %s: %s (database locked / busy)", command, msg)}
+		case strings.Contains(lower, "corrupt") || strings.Contains(lower, "malformed"):
+			return exitError{exitFailure, fmt.Sprintf("ledger %s: %s (database corrupt)", command, msg)}
+		case strings.Contains(lower, "disk i/o") || strings.Contains(lower, "no space"):
+			return exitError{exitFailure, fmt.Sprintf("ledger %s: %s (storage I/O error)", command, msg)}
+		}
+	}
+	return exitError{exitFailure, fmt.Sprintf("ledger %s: %s", command, msg)}
+}
+
+func unwrapCauseText(err error) string {
+	type multiUnwrap interface{ Unwrap() []error }
+	var mu multiUnwrap
+	if errors.As(err, &mu) {
+		var parts []string
+		for _, sub := range mu.Unwrap() {
+			if sub != nil && sub.Error() != err.Error() {
+				parts = append(parts, sub.Error())
+			}
+		}
+		return strings.Join(parts, "; ")
+	}
+	if u := errors.Unwrap(err); u != nil {
+		return u.Error()
+	}
+	return ""
 }
 
 // refusal maps a refused query (wire.Error 400/404) or a bad parameter to exit 2.

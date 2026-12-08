@@ -488,6 +488,34 @@ func (s *Store) migrateWireReconcileIndexes(ctx context.Context) error {
 	})
 }
 
+// migrateStatusIndexes upgrades schema 11 to 12 in one transaction: it adds targeted
+// indexes for ledger status summary queries (facts_cross_run_dups, runs_agent_id,
+// requests_status_flags) so Status() never full-scans facts, runs, or requests.
+func (s *Store) migrateStatusIndexes(ctx context.Context) error {
+	return s.write(ctx, func(tx *sql.Tx) (bool, error) {
+		var version int64
+		if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+			return false, err
+		}
+		if version != 11 {
+			return false, nil
+		}
+		stmts := []string{
+			`CREATE INDEX IF NOT EXISTS facts_cross_run_dups ON facts (id) WHERE claims > 1`,
+			`CREATE INDEX IF NOT EXISTS runs_agent_id ON runs (agent_id, id)`,
+			`CREATE INDEX IF NOT EXISTS requests_status_flags ON requests (recorded, twin, held, ambiguous, token_mismatch, channel_mismatch, id_conflict) WHERE recorded != 0 OR token_mismatch != 0 OR channel_mismatch != 0 OR held != 0 OR id_conflict != 0`,
+			`PRAGMA user_version = 12`,
+		}
+		for _, q := range stmts {
+			if _, err := tx.ExecContext(ctx, q); err != nil {
+				return false, err
+			}
+		}
+		_, err := bumpGeneration(ctx, tx)
+		return true, err
+	})
+}
+
 const (
 	requestsDDL     = "-- One provider request:"
 	priceHistoryDDL = "-- Append-only derived price history"

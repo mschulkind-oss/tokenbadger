@@ -1,5 +1,5 @@
 PRAGMA application_id = 1279543122; -- 0x4C444752
-PRAGMA user_version = 11;
+PRAGMA user_version = 12;
 
 CREATE TABLE meta (
   key   TEXT PRIMARY KEY,   -- generation, catalog_revision, last_commit_ms, created_ms, catalog_models:<revision>, backup_v<N>
@@ -60,6 +60,7 @@ CREATE TABLE runs (
 ) STRICT;
 CREATE INDEX runs_parent ON runs (parent_run_id);
 CREATE INDEX runs_workspace ON runs (workspace, role);
+CREATE INDEX runs_agent_id ON runs (agent_id, id);
 
 CREATE TABLE launches (
   harness        TEXT NOT NULL,
@@ -132,6 +133,7 @@ CREATE INDEX facts_run_time ON facts (run_id, at_ms, model, priced, cost_pico,
   input, output, cache_read, cw5m, cw1h, cw_unsplit, terminal, unknown_counter);
 CREATE INDEX facts_workspace_time ON facts (workspace, at_ms);
 CREATE INDEX facts_at_ms ON facts (at_ms) WHERE at_ms IS NOT NULL;
+CREATE INDEX facts_cross_run_dups ON facts (id) WHERE claims > 1;
 CREATE INDEX facts_unpriced ON facts (workspace, at_ms, reason) WHERE priced = 0;
 CREATE INDEX facts_revision ON facts (catalog_revision);
 
@@ -247,6 +249,8 @@ CREATE TABLE requests (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX requests_fact ON requests (fact_id);
 CREATE INDEX requests_request_id ON requests (request_id, fact_id);
+CREATE INDEX requests_status_flags ON requests (recorded, twin, held, ambiguous, token_mismatch, channel_mismatch, id_conflict)
+  WHERE recorded != 0 OR token_mismatch != 0 OR channel_mismatch != 0 OR held != 0 OR id_conflict != 0;
 CREATE INDEX requests_unresolved ON requests (harness, session, held, at_ms) WHERE twin = 0;
 CREATE INDEX facts_legacy ON facts (run_id, at_ms)
   WHERE harness = 'claude' AND request_named = 0 AND substr(response_id, 1, 8) != 'request:';

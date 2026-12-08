@@ -728,12 +728,10 @@ func TestMigrateV10ToV11(t *testing.T) {
 		`PRAGMA user_version = 10`,
 	)
 
-	// Read-only open on v10 must still succeed (SchemaVersion-1 compatibility).
-	preReader, err := OpenReadOnly(ctx, dir, cat)
-	if err != nil {
-		t.Fatalf("OpenReadOnly on v10 ledger: %v", err)
+	// Pre-v11 read-only open is refused when SchemaVersion >= 12.
+	if _, err := OpenReadOnly(ctx, dir, cat); err == nil {
+		t.Fatal("reader opened a schema 10 ledger")
 	}
-	_ = preReader.Close()
 
 	// Reopening read-write migrates v10 -> v11.
 	s = openAt(t, dir, cat)

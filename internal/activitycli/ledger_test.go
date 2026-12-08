@@ -534,3 +534,23 @@ func TestSubCellShowsCopilotCost(t *testing.T) {
 		}
 	}
 }
+
+func TestRuntimeErrorReportsCause(t *testing.T) {
+	deadlineErr := errors.Join(ledger.ErrReadFailed, context.DeadlineExceeded)
+	got := runtimeError("status", deadlineErr).Error()
+	if !strings.Contains(got, "deadline exceeded") || !strings.Contains(got, "--timeout") {
+		t.Errorf("deadline runtimeError = %q, want deadline exceeded + --timeout hint", got)
+	}
+
+	cancelErr := errors.Join(ledger.ErrReadFailed, context.Canceled)
+	gotCancel := runtimeError("status", cancelErr).Error()
+	if !strings.Contains(gotCancel, "canceled") {
+		t.Errorf("canceled runtimeError = %q, want canceled", gotCancel)
+	}
+
+	busyErr := errors.Join(ledger.ErrReadFailed, errors.New("database is locked (SQLITE_BUSY)"))
+	gotBusy := runtimeError("status", busyErr).Error()
+	if !strings.Contains(gotBusy, "database locked") {
+		t.Errorf("locked runtimeError = %q, want database locked", gotBusy)
+	}
+}

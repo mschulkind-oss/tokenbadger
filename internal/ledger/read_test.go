@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -766,4 +767,91 @@ func testWeights(t testing.TB) *quotaweights.Weights {
 		t.Fatal(err)
 	}
 	return w
+}
+
+func TestStatusQueryPlansUseIndexes(t *testing.T) {
+	dir := stateDir(t)
+	cat := testCatalog(t, "r1", "1")
+	s := openAt(t, dir, cat)
+	defer s.Close()
+
+	pDups := explainPlan(t, s, `SELECT count(*) FROM facts WHERE claims > 1`)
+	if !strings.Contains(pDups, "facts_cross_run_dups") {
+		t.Errorf("facts claims > 1 query does not use facts_cross_run_dups index:\n%s", pDups)
+	}
+
+	pUnlinked := explainPlan(t, s, `SELECT count(*) FROM facts f JOIN runs r ON r.id = f.run_id WHERE r.agent_id = ?`, UnlinkedWorkerAgent)
+	if !strings.Contains(pUnlinked, "runs_agent_id") {
+		t.Errorf("unlinked worker query does not use runs_agent_id index:\n%s", pUnlinked)
+	}
+
+	pReqs := explainPlan(t, s, `SELECT coalesce(sum(recorded), 0), coalesce(sum(recorded AND twin), 0),
+  coalesce(sum(recorded AND NOT twin AND NOT held), 0), coalesce(sum(token_mismatch), 0), coalesce(sum(channel_mismatch), 0),
+  coalesce(sum(held), 0), coalesce(sum(held AND ambiguous), 0), coalesce(sum(id_conflict), 0)
+FROM requests
+WHERE recorded != 0 OR token_mismatch != 0 OR channel_mismatch != 0 OR held != 0 OR id_conflict != 0`)
+	if !strings.Contains(pReqs, "requests_status_flags") {
+		t.Errorf("requests status flags query does not use requests_status_flags index:\n%s", pReqs)
+	}
+}
+
+func TestMigrateV11ToV12AndBackupPruning(t *testing.T) {
+	ctx := context.Background()
+	dir := stateDir(t)
+	cat := testCatalog(t, "r1", "1")
+	s := openAt(t, dir, cat)
+	c := fileCursor(t, s, event.Claude, "/p/a.jsonl", "ws", "s1", "", false)
+	k := claudeKey("s1", "")
+	apply(t, s, c,
+		rl(rsp{run: k, id: "m1", model: "claude-test-1", at: t0, in: ip(1000), out: ip(10), terminal: true}.ev()),
+	)
+	before := snap(t, s)
+	g := gen(t, s)
+	s.Close()
+
+	path := filepath.Join(dir, FileName)
+	// Plant older pre-migration backups to verify they are pruned once v11->v12 succeeds.
+	for _, old := range []string{".bak-v6", ".bak-v8", ".bak-v9"} {
+		if err := os.WriteFile(path+old, []byte("old-backup"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rawDB(t, path,
+		`DROP INDEX IF EXISTS facts_cross_run_dups`,
+		`DROP INDEX IF EXISTS runs_agent_id`,
+		`DROP INDEX IF EXISTS requests_status_flags`,
+		`PRAGMA user_version = 11`,
+	)
+
+	// Read-only open on v11 must still succeed.
+	preReader, err := OpenReadOnly(ctx, dir, cat)
+	if err != nil {
+		t.Fatalf("OpenReadOnly on v11 ledger: %v", err)
+	}
+	_ = preReader.Close()
+
+	s = openAt(t, dir, cat)
+	defer s.Close()
+	if got := q1(t, s, `PRAGMA user_version`); got != fmt.Sprint(SchemaVersion) {
+		t.Fatalf("user_version = %s, want %d", got, SchemaVersion)
+	}
+	if wantGen := g + int64(SchemaVersion-11); gen(t, s) != wantGen {
+		t.Errorf("generation = %d, want %d", gen(t, s), wantGen)
+	}
+	if after := snap(t, s); !reflect.DeepEqual(after, before) {
+		t.Errorf("migration altered existing rows:\nbefore: %+v\nafter:  %+v", before, after)
+	}
+	if _, err := os.Stat(path + ".bak-v11"); err != nil {
+		t.Errorf("latest backup .bak-v11 missing: %v", err)
+	}
+	for _, old := range []string{".bak-v6", ".bak-v8", ".bak-v9"} {
+		if _, err := os.Stat(path + old); !os.IsNotExist(err) {
+			t.Errorf("older backup %s was not pruned", old)
+		}
+	}
+	for _, idx := range []string{"facts_cross_run_dups", "runs_agent_id", "requests_status_flags"} {
+		if got := q1(t, s, fmt.Sprintf(`SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = '%s'`, idx)); got != "1" {
+			t.Errorf("index %s missing after v11->v12 migration", idx)
+		}
+	}
 }

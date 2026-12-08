@@ -476,7 +476,9 @@ func (a *answer) status() (wire.Status, error) {
 	if err := a.row(`SELECT coalesce(sum(recorded), 0), coalesce(sum(recorded AND twin), 0),
 	  coalesce(sum(recorded AND NOT twin AND NOT held), 0), coalesce(sum(token_mismatch), 0), coalesce(sum(channel_mismatch), 0),
 	  coalesce(sum(held), 0), coalesce(sum(held AND ambiguous), 0), coalesce(sum(id_conflict), 0),
-	  (SELECT count(*) FROM facts f JOIN runs r ON r.id = f.run_id WHERE r.agent_id = ?) FROM requests`, UnlinkedWorkerAgent).Scan(
+	  (SELECT count(*) FROM facts f JOIN runs r ON r.id = f.run_id WHERE r.agent_id = ?)
+	  FROM requests
+	  WHERE recorded != 0 OR token_mismatch != 0 OR channel_mismatch != 0 OR held != 0 OR id_conflict != 0`, UnlinkedWorkerAgent).Scan(
 		&st.Requests.Recorded, &st.Requests.Twinned, &st.Requests.Background, &st.Requests.TokenMismatch,
 		&st.Requests.ChannelMismatch, &st.Requests.Unmatched, &st.Requests.Ambiguous, &st.Requests.IDConflict,
 		&st.Requests.UnlinkedWorker); err != nil {
