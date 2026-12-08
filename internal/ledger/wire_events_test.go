@@ -557,6 +557,23 @@ ORDER BY ABS(f.at_ms - ?) ASC, f.id ASC`, int64(1000), int64(20000), "claude-tes
 	if !strings.Contains(p2, "facts_at_ms") {
 		t.Errorf("Pass 2 query plan does not use facts_at_ms index:\n%s", p2)
 	}
+
+	p3 := explainPlan(t, s, `SELECT event_id
+FROM wire_events
+WHERE request_id != '' AND request_id = ? AND matched_fact_id IS NULL AND reconcile_checked = 1
+ORDER BY at_ms ASC, event_id ASC`, "req_123")
+	if !strings.Contains(p3, "wire_events_request_id") {
+		t.Errorf("Phase B Delta Pass 1 query plan does not use wire_events_request_id index:\n%s", p3)
+	}
+
+	p4 := explainPlan(t, s, `SELECT event_id, at_ms, COALESCE(duration_ms, 0), model, input_tokens, cache_read_tokens, output_tokens
+FROM wire_events INDEXED BY wire_events_unmatched
+WHERE matched_fact_id IS NULL AND reconcile_checked = 1
+  AND at_ms >= ? AND at_ms <= ?
+ORDER BY ABS(at_ms - ?) ASC, event_id ASC`, int64(1000), int64(20000), int64(10000))
+	if !strings.Contains(p4, "wire_events_unmatched") {
+		t.Errorf("Phase B Delta Pass 2 query plan does not use wire_events_unmatched index:\n%s", p4)
+	}
 }
 
 func TestReconcileWireEventsScaleAndIncremental(t *testing.T) {
@@ -632,6 +649,12 @@ func TestReconcileWireEventsScaleAndIncremental(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Errorf("ReconcileWireEvents #1 took %v, want < 5s", elapsed)
+	}
+	if got := q1(t, s, `SELECT value FROM meta WHERE key = 'wire_reconcile_max_fact_id'`); got != "2000" {
+		t.Errorf("wire_reconcile_max_fact_id = %q, want 2000", got)
+	}
+	if got := q1(t, s, `SELECT count(*) FROM wire_events WHERE matched_fact_id IS NULL AND reconcile_checked = 1`); got != "1001" {
+		t.Errorf("reconcile_checked unmatched = %s, want 1001", got)
 	}
 
 	// Second pass with no new facts and no new wire events must be a fast no-op

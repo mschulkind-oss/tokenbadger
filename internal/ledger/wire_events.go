@@ -753,8 +753,17 @@ ORDER BY ABS(f.at_ms - ?) ASC, f.id ASC`,
 	}
 
 	// Phase B: incremental delta reconciliation for already-checked unmatched wire events
-	// ONLY when new facts arrived since the last reconcile pass (curMaxFactID > lastFactID).
-	if curMaxFactID > lastFactID {
+	// ONLY when new facts arrived since the last reconcile pass (curMaxFactID > lastFactID)
+	// AND at least one already-checked unmatched wire event exists (skips Phase B completely
+	// on initial v11 bootstrap when lastFactID == 0 and all unmatched events were just handled
+	// in Phase A).
+	var hasCheckedUnmatched int
+	if curMaxFactID > lastFactID && lastFactID > 0 {
+		if err := rdb.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM wire_events WHERE matched_fact_id IS NULL AND reconcile_checked = 1)`).Scan(&hasCheckedUnmatched); err != nil {
+			return res, err
+		}
+	}
+	if curMaxFactID > lastFactID && hasCheckedUnmatched == 1 {
 		// Delta Pass 1: newly-facted requests matched against wire_events_request_id.
 		type newReq struct {
 			factID    int64
@@ -788,7 +797,7 @@ ORDER BY r.fact_id ASC`, lastFactID)
 			}
 			wrows, err := rdb.QueryContext(ctx, `SELECT event_id
 FROM wire_events
-WHERE request_id = ? AND matched_fact_id IS NULL AND reconcile_checked = 1
+WHERE request_id != '' AND request_id = ? AND matched_fact_id IS NULL AND reconcile_checked = 1
 ORDER BY at_ms ASC, event_id ASC`, nr.requestID)
 			if err != nil {
 				return res, err
@@ -855,7 +864,7 @@ ORDER BY f.id ASC`, lastFactID)
 				continue
 			}
 			wrows, err := rdb.QueryContext(ctx, `SELECT event_id, at_ms, COALESCE(duration_ms, 0), model, input_tokens, cache_read_tokens, output_tokens
-FROM wire_events
+FROM wire_events INDEXED BY wire_events_unmatched
 WHERE matched_fact_id IS NULL AND reconcile_checked = 1
   AND at_ms >= ? AND at_ms <= ?
 ORDER BY ABS(at_ms - ?) ASC, event_id ASC`,
