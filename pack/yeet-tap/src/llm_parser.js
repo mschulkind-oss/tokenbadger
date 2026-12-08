@@ -395,10 +395,16 @@ export class LlmTapParser {
     const liveComm = (fallbackComm || "").trim().slice(0, 64);
     const comm = liveComm || (entry?.comm || "").trim().slice(0, 64);
     const ppid = entry?.ppid ?? (fallbackPpid > 0 ? fallbackPpid : 0);
-    if (pid > 0 && liveComm && entry && entry.comm !== liveComm) {
-      // Refresh stale exec-time comm (e.g. "node" renamed via process.title to "pi")
-      // so both this process and any children walking up proc_tree see the live name.
-      entry.comm = liveComm;
+    if (pid > 0 && liveComm) {
+      // Seed or refresh proc_tree from live group-leader comm so pre-existing
+      // parent processes (started before tap attach) and renamed processes (node -> pi)
+      // attribute both themselves and any children walking up proc_tree.
+      if (entry) {
+        if (entry.comm !== liveComm) entry.comm = liveComm;
+        if (!entry.ppid && fallbackPpid > 0) entry.ppid = fallbackPpid;
+      } else {
+        this.procs.set(pid, { ppid: fallbackPpid > 0 ? fallbackPpid : 0, comm: liveComm });
+      }
     }
 
     let agent = "";

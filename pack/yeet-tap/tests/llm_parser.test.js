@@ -607,4 +607,9 @@ test("resolveProcess prefers live group-leader comm over stale exec-time comm (n
   // Child forked after rename inherits refreshed parent comm "pi".
   parser.onProcessFork({ pid: 901, ppid: 900, comm: "curl" });
   assert.equal(parser.resolveProcess(901, 900, "curl").agent, "pi");
+
+  // Parent started BEFORE tap attach (never seen in proc_tree): its first TLS event
+  // seeds proc_tree so short-lived child "MainThread" inherits agent "pi".
+  assert.equal(parser.resolveProcess(1348550, 1, "pi").agent, "pi");
+  assert.equal(parser.resolveProcess(1348999, 1348550, "MainThread").agent, "pi");
 });
