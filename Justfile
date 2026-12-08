@@ -3,13 +3,25 @@
 default:
     @just --list
 
-# Build release binary into .yolo/durable/tokenbadger (including embedded frontend assets)
-build:
+# Sync frontend/node_modules whenever frontend/package-lock.json changes (cross-platform hash stamp)
+frontend-deps:
     #!/usr/bin/env bash
     set -euo pipefail
-    if [ ! -d frontend/node_modules ]; then
-        npm --prefix frontend ci --no-audit --no-fund
+    STAMP="frontend/node_modules/.package-lock.sha256"
+    if command -v sha256sum >/dev/null 2>&1; then
+        LOCK_HASH="$(sha256sum frontend/package-lock.json | awk '{print $1}')"
+    else
+        LOCK_HASH="$(shasum -a 256 frontend/package-lock.json | awk '{print $1}')"
     fi
+    if [ ! -d frontend/node_modules ] || [ ! -f "$STAMP" ] || [ "$(cat "$STAMP")" != "$LOCK_HASH" ]; then
+        npm --prefix frontend ci --no-audit --no-fund
+        printf '%s\n' "$LOCK_HASH" > "$STAMP"
+    fi
+
+# Build release binary into .yolo/durable/tokenbadger (including embedded frontend assets)
+build: frontend-deps
+    #!/usr/bin/env bash
+    set -euo pipefail
     npm --prefix frontend run build
     mkdir -p .yolo/durable
     rm -f .yolo/durable/usage
@@ -163,7 +175,7 @@ test *args:
     go test -p 1 ./cmd/... ./internal/... ./web/... {{args}}
 
 # Run frontend lint, typecheck, and vitest suite
-test-frontend:
+test-frontend: frontend-deps
     npm --prefix frontend run lint
     npm --prefix frontend run typecheck
     npm --prefix frontend test
