@@ -48,14 +48,16 @@ type AntigravityModelAttribution struct {
 // to them. Models lists the operator-supplied pool membership, never a
 // measured join.
 type AntigravityLabelAttribution struct {
-	Label            string   `json:"label"`
-	WindowMinutes    int      `json:"window_minutes"`
-	Models           []string `json:"models,omitempty"`
-	Edges            int      `json:"edges"`
-	DeltaPercent     float64  `json:"delta_percent"`
-	AttributedTokens int64    `json:"attributed_tokens"`
-	TokensPerPercent float64  `json:"tokens_per_percent"`
-	PercentPerMtok   float64  `json:"percent_per_mtok"`
+	Label             string   `json:"label"`
+	WindowMinutes     int      `json:"window_minutes"`
+	Models            []string `json:"models,omitempty"`
+	Edges             int      `json:"edges"`
+	UnattributedEdges int      `json:"unattributed_edges,omitempty"`
+	DeltaPercent      float64  `json:"delta_percent"`
+	AttributedTokens  int64    `json:"attributed_tokens"`
+	TokensPerPercent  float64  `json:"tokens_per_percent"`
+	PercentPerMtok    float64  `json:"percent_per_mtok"`
+	NoSessionEvidence bool     `json:"no_session_evidence,omitempty"`
 }
 
 // AntigravityProjectModelAttribution is one project+model's share of
@@ -83,6 +85,8 @@ type AntigravityAttribution struct {
 	Plan                 string                               `json:"plan"`
 	Edges                int                                  `json:"edges"`
 	ConsumptionEdges     int                                  `json:"consumption_edges"`
+	UnattributedEdges    int                                  `json:"unattributed_edges,omitempty"`
+	NoSessionEvidence    bool                                 `json:"no_session_evidence,omitempty"`
 	TotalDeltaPercent    float64                              `json:"total_delta_percent"`
 	AttributedTokens     int64                                `json:"attributed_tokens"`
 	UnattributedTokens   int64                                `json:"unattributed_tokens"`
@@ -225,6 +229,30 @@ func AttributeAntigravity(edges []*quota.EdgeRecord, segments []local.Antigravit
 	pmSessions := map[projectModelKey]map[string]bool{}
 	labels := map[string]*AntigravityLabelAttribution{}
 	labelEdges := map[string]map[string]bool{}
+	labelBurn := map[string][]*quota.EdgeRecord{}
+	for _, e := range burn {
+		lk := labelKey(e)
+		l := labels[lk]
+		if l == nil {
+			l = &AntigravityLabelAttribution{
+				Label:         e.HeadlineWindowLabel,
+				WindowMinutes: e.WindowMinutes,
+				Models:        antigravityLabelModels[e.HeadlineWindowLabel],
+			}
+			labels[lk] = l
+			labelEdges[lk] = map[string]bool{}
+		}
+		if e.EdgeID == "" || !labelEdges[lk][e.EdgeID] {
+			if e.EdgeID != "" {
+				labelEdges[lk][e.EdgeID] = true
+			}
+			l.Edges++
+			l.DeltaPercent += e.DeltaPercent
+			labelBurn[lk] = append(labelBurn[lk], e)
+		}
+	}
+	matchedEdge := map[*quota.EdgeRecord]bool{}
+	matchedEdgeID := map[string]bool{}
 	edgeModels := map[string]map[modelKey]bool{}
 	edgeProjectModels := map[string]map[projectModelKey]bool{}
 
@@ -301,19 +329,12 @@ func AttributeAntigravity(edges []*quota.EdgeRecord, segments []local.Antigravit
 				}
 				partTok = total - prior
 			}
+			matchedEdge[e] = true
+			if e.EdgeID != "" {
+				matchedEdgeID[e.EdgeID] = true
+			}
 			lk := labelKey(e)
-			l := labels[lk]
-			if l == nil {
-				l = &AntigravityLabelAttribution{Label: e.HeadlineWindowLabel, WindowMinutes: e.WindowMinutes, Models: antigravityLabelModels[e.HeadlineWindowLabel]}
-				labels[lk] = l
-				labelEdges[lk] = map[string]bool{}
-			}
-			l.AttributedTokens += partTok
-			if !labelEdges[lk][e.EdgeID] {
-				labelEdges[lk][e.EdgeID] = true
-				l.Edges++
-				l.DeltaPercent += e.DeltaPercent
-			}
+			labels[lk].AttributedTokens += partTok
 			if edgeModels[e.EdgeID] == nil {
 				edgeModels[e.EdgeID] = map[modelKey]bool{}
 			}
@@ -335,7 +356,9 @@ func AttributeAntigravity(edges []*quota.EdgeRecord, segments []local.Antigravit
 		}
 		if m.DeltaPercent > 0 {
 			m.TokensPerPercent = float64(m.Total) / m.DeltaPercent
-			m.PercentPerMtok = m.DeltaPercent / (float64(m.Total) / 1e6)
+			if m.Total > 0 {
+				m.PercentPerMtok = m.DeltaPercent / (float64(m.Total) / 1e6)
+			}
 		}
 		rep.Models = append(rep.Models, *m)
 	}
@@ -351,7 +374,9 @@ func AttributeAntigravity(edges []*quota.EdgeRecord, segments []local.Antigravit
 		}
 		if pm.DeltaPercent > 0 {
 			pm.TokensPerPercent = float64(pm.Total) / pm.DeltaPercent
-			pm.PercentPerMtok = pm.DeltaPercent / (float64(pm.Total) / 1e6)
+			if pm.Total > 0 {
+				pm.PercentPerMtok = pm.DeltaPercent / (float64(pm.Total) / 1e6)
+			}
 		}
 		if rep.AttributedTokens > 0 {
 			pm.SharePercent = float64(pm.Total) * 100 / float64(rep.AttributedTokens)
@@ -360,13 +385,23 @@ func AttributeAntigravity(edges []*quota.EdgeRecord, segments []local.Antigravit
 	}
 	sort.Slice(rep.ProjectModels, func(i, j int) bool { return rep.ProjectModels[i].Total > rep.ProjectModels[j].Total })
 
-	for _, l := range labels {
+	for lk, l := range labels {
+		for _, e := range labelBurn[lk] {
+			if !matchedEdge[e] && (e.EdgeID == "" || !matchedEdgeID[e.EdgeID]) {
+				l.UnattributedEdges++
+			}
+		}
+		l.NoSessionEvidence = l.Edges > 0 && l.UnattributedEdges == l.Edges
+		rep.UnattributedEdges += l.UnattributedEdges
 		if l.DeltaPercent > 0 {
 			l.TokensPerPercent = float64(l.AttributedTokens) / l.DeltaPercent
-			l.PercentPerMtok = l.DeltaPercent / (float64(l.AttributedTokens) / 1e6)
+			if l.AttributedTokens > 0 {
+				l.PercentPerMtok = l.DeltaPercent / (float64(l.AttributedTokens) / 1e6)
+			}
 		}
 		rep.Labels = append(rep.Labels, *l)
 	}
+	rep.NoSessionEvidence = rep.ConsumptionEdges > 0 && rep.UnattributedEdges == rep.ConsumptionEdges
 	sort.Slice(rep.Labels, func(i, j int) bool {
 		if rep.Labels[i].WindowMinutes != rep.Labels[j].WindowMinutes {
 			return rep.Labels[i].WindowMinutes < rep.Labels[j].WindowMinutes
@@ -376,6 +411,11 @@ func AttributeAntigravity(edges []*quota.EdgeRecord, segments []local.Antigravit
 
 	rep.Notes = append(rep.Notes,
 		"label->model mapping is operator-supplied, not measured: Gemini = unified Gemini pool (Flash + Hydrogen + Argon; historical pre-unification edges may still carry a separate Argon/Weekly label), Claude & GPT OSS = unused models")
+	if rep.NoSessionEvidence {
+		rep.Notes = append(rep.Notes, fmt.Sprintf("%d consumption edge(s) recorded across %d quota window(s) have no matching session evidence", rep.ConsumptionEdges, len(rep.Labels)))
+	} else if rep.UnattributedEdges > 0 {
+		rep.Notes = append(rep.Notes, fmt.Sprintf("%d of %d consumption edge(s) have no matching session evidence", rep.UnattributedEdges, rep.ConsumptionEdges))
+	}
 	if rep.UnattributedSegments > 0 {
 		rep.Notes = append(rep.Notes, fmt.Sprintf("%d segment(s) fall outside every recorded consumption edge and are reported as unattributed, not zero", rep.UnattributedSegments))
 	}
@@ -396,6 +436,11 @@ func RenderAntigravityAttribution(w io.Writer, rep *AntigravityAttribution) {
 	fmt.Fprintf(w, "Total Quota Consumed:  %.1f%%\n", rep.TotalDeltaPercent)
 	fmt.Fprintf(w, "Attributed Tokens:     %d (%s)\n", rep.AttributedTokens, FormatBigNumber(rep.AttributedTokens))
 	fmt.Fprintf(w, "Unattributed Tokens:   %d (%s, %d segment(s))\n", rep.UnattributedTokens, FormatBigNumber(rep.UnattributedTokens), rep.UnattributedSegments)
+	if rep.NoSessionEvidence {
+		fmt.Fprintf(w, "Session Evidence:      none (%d consumption edge(s) with no matching session segments)\n", rep.UnattributedEdges)
+	} else if rep.UnattributedEdges > 0 {
+		fmt.Fprintf(w, "Unattributed Edges:    %d of %d consumption edge(s) have no matching session evidence\n", rep.UnattributedEdges, rep.ConsumptionEdges)
+	}
 	if rep.TotalDeltaPercent > 0 && rep.AttributedTokens > 0 {
 		fmt.Fprintf(w, "Tokens / 1%%:           %s\n", FormatBigNumber(int64(float64(rep.AttributedTokens)/rep.TotalDeltaPercent)))
 		fmt.Fprintf(w, "%% / Mtok:              %.4f\n", rep.TotalDeltaPercent/(float64(rep.AttributedTokens)/1e6))
@@ -416,9 +461,15 @@ func RenderAntigravityAttribution(w io.Writer, rep *AntigravityAttribution) {
 	}
 	if len(rep.Labels) > 0 {
 		fmt.Fprintf(w, "------------------------------------------\n")
-		fmt.Fprintf(w, "%-20s %8s %8s %10s %10s %10s\n", "WINDOW LABEL", "MINUTES", "EDGES", "DELTA%", "TOKENS", "%/MTOK")
+		fmt.Fprintf(w, "%-20s %8s %8s %10s %10s %10s  %s\n", "WINDOW LABEL", "MINUTES", "EDGES", "DELTA%", "TOKENS", "%/MTOK", "EVIDENCE")
 		for _, l := range rep.Labels {
-			fmt.Fprintf(w, "%-20s %8d %8d %10.1f %10d %10.4f\n", l.Label, l.WindowMinutes, l.Edges, l.DeltaPercent, l.AttributedTokens, l.PercentPerMtok)
+			evidence := "matched"
+			if l.NoSessionEvidence {
+				evidence = "no session evidence"
+			} else if l.UnattributedEdges > 0 {
+				evidence = fmt.Sprintf("partial (%d/%d edges unmatched)", l.UnattributedEdges, l.Edges)
+			}
+			fmt.Fprintf(w, "%-20s %8d %8d %10.1f %10d %10.4f  %s\n", l.Label, l.WindowMinutes, l.Edges, l.DeltaPercent, l.AttributedTokens, l.PercentPerMtok, evidence)
 		}
 	}
 	for _, n := range rep.Notes {

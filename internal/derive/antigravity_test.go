@@ -1,6 +1,9 @@
 package derive
 
 import (
+	"bytes"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -117,5 +120,101 @@ func TestAttributeAntigravityDedupesSharedSegments(t *testing.T) {
 	}
 	if len(rep.ProjectModels) != 1 || rep.ProjectModels[0].Repo != "code/tokenbadger" {
 		t.Fatalf("expected preferred repo code/tokenbadger, got %+v", rep.ProjectModels)
+	}
+}
+
+func TestAttributeAntigravityEdgesWithoutSessionEvidence(t *testing.T) {
+	base := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	edges := []*quota.EdgeRecord{
+		{Plan: "antigravity", EdgeID: "e1", StartTime: base, EndTime: base.Add(5 * time.Minute), DeltaPercent: 5, HeadlineWindowLabel: "Gemini", WindowMinutes: 300},
+		{Plan: "antigravity", EdgeID: "e2", StartTime: base.Add(10 * time.Minute), EndTime: base.Add(15 * time.Minute), DeltaPercent: 3, HeadlineWindowLabel: "Weekly", WindowMinutes: 10080},
+		{Plan: "antigravity", EdgeID: "e3", StartTime: base.Add(20 * time.Minute), EndTime: base.Add(25 * time.Minute), DeltaPercent: -5, IsReset: true, HeadlineWindowLabel: "Gemini", WindowMinutes: 300},
+	}
+
+	rep := AttributeAntigravity(edges, nil)
+	if rep.ConsumptionEdges != 2 || rep.UnattributedEdges != 2 || !rep.NoSessionEvidence {
+		t.Fatalf("expected 2/2 unattributed edges with NoSessionEvidence=true, got consumption=%d unattributed=%d noSession=%v",
+			rep.ConsumptionEdges, rep.UnattributedEdges, rep.NoSessionEvidence)
+	}
+	if len(rep.Labels) != 2 {
+		t.Fatalf("expected 2 window labels even with no segments, got %+v", rep.Labels)
+	}
+	for _, l := range rep.Labels {
+		if l.Edges != 1 || l.UnattributedEdges != 1 || !l.NoSessionEvidence || l.AttributedTokens != 0 {
+			t.Fatalf("expected unattributed window label with NoSessionEvidence=true, got %+v", l)
+		}
+	}
+
+	raw, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+	if decoded["no_session_evidence"] != true {
+		t.Fatalf("expected no_session_evidence=true in JSON, got %v", decoded["no_session_evidence"])
+	}
+	if decoded["unattributed_edges"] != float64(2) {
+		t.Fatalf("expected unattributed_edges=2 in JSON, got %v", decoded["unattributed_edges"])
+	}
+
+	var buf bytes.Buffer
+	RenderAntigravityAttribution(&buf, rep)
+	rendered := buf.String()
+	for _, want := range []string{
+		"Session Evidence:      none (2 consumption edge(s) with no matching session segments)",
+		"Gemini",
+		"Weekly",
+		"no session evidence",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("rendered output missing %q:\n%s", want, rendered)
+		}
+	}
+}
+
+func TestAttributeAntigravityMixedAndPartialWindowEvidence(t *testing.T) {
+	p64 := func(v int64) *int64 { return &v }
+	base := time.Date(2026, 12, 7, 11, 0, 0, 0, time.UTC)
+	edges := []*quota.EdgeRecord{
+		{Plan: "antigravity", EdgeID: "e1", StartTime: base, EndTime: base.Add(5 * time.Minute), DeltaPercent: 4, HeadlineWindowLabel: "Gemini", WindowMinutes: 300},
+		{Plan: "antigravity", EdgeID: "e2", StartTime: base.Add(10 * time.Minute), EndTime: base.Add(15 * time.Minute), DeltaPercent: 2, HeadlineWindowLabel: "Gemini", WindowMinutes: 300},
+		{Plan: "antigravity", EdgeID: "e3", StartTime: base.Add(20 * time.Minute), EndTime: base.Add(25 * time.Minute), DeltaPercent: 6, HeadlineWindowLabel: "Weekly", WindowMinutes: 10080},
+	}
+	segments := []local.AntigravitySegment{
+		{Session: "s1", Model: "Gemini 4 Hydrogen", ReasoningLevel: "Medium", First: base.Add(1 * time.Minute), Last: base.Add(3 * time.Minute), Input: p64(1000), CacheRead: p64(500), Output: p64(100)},
+	}
+
+	rep := AttributeAntigravity(edges, segments)
+	if rep.ConsumptionEdges != 3 || rep.UnattributedEdges != 2 || rep.NoSessionEvidence {
+		t.Fatalf("expected consumption=3 unattributed=2 NoSessionEvidence=false, got %d/%d/%v",
+			rep.ConsumptionEdges, rep.UnattributedEdges, rep.NoSessionEvidence)
+	}
+	byLabel := map[string]AntigravityLabelAttribution{}
+	for _, l := range rep.Labels {
+		byLabel[l.Label] = l
+	}
+	gem := byLabel["Gemini"]
+	if gem.Edges != 2 || gem.UnattributedEdges != 1 || gem.NoSessionEvidence || gem.DeltaPercent != 6 || gem.AttributedTokens != 1600 {
+		t.Fatalf("unexpected Gemini window attribution: %+v", gem)
+	}
+	weekly := byLabel["Weekly"]
+	if weekly.Edges != 1 || weekly.UnattributedEdges != 1 || !weekly.NoSessionEvidence || weekly.DeltaPercent != 6 || weekly.AttributedTokens != 0 {
+		t.Fatalf("unexpected Weekly window attribution: %+v", weekly)
+	}
+
+	var buf bytes.Buffer
+	RenderAntigravityAttribution(&buf, rep)
+	rendered := buf.String()
+	for _, want := range []string{
+		"Unattributed Edges:    2 of 3 consumption edge(s) have no matching session evidence",
+		"partial (1/2 edges unmatched)",
+		"no session evidence",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("rendered output missing %q:\n%s", want, rendered)
+		}
 	}
 }
