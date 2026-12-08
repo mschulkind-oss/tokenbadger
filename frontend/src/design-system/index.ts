@@ -9,3 +9,4 @@ export * from "./ShareBar";
 export * from "./Sparkline";
 export * from "./DataTable";
 export * from "./SurfaceState";
+export * from "./EChart";

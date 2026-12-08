@@ -377,7 +377,7 @@ describe("converged global shell and capability-driven chrome", () => {
       expect(scrollToSpy).toHaveBeenCalledWith(0, 480);
     });
     expect(
-      screen.getByRole("heading", { name: "projects" }),
+      screen.getByRole("heading", { name: /projects/i }),
     ).toBeInTheDocument();
   });
 

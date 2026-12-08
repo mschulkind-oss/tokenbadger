@@ -32,6 +32,7 @@ import {
   type ServeEnvelope,
 } from "./apiV1";
 import { CoordinationView } from "./CoordinationView";
+import { ProjectsView } from "./ProjectsView";
 import { QuotaView } from "./QuotaView";
 import { TodayView } from "./TodayView";
 import {
@@ -531,6 +532,15 @@ export function App() {
     setCustomSince(nextScope.since);
     setCustomAsOf(nextScope.as_of);
   }, []);
+
+  const handleSelectProject = useCallback(
+    (repo: string) => {
+      const nextProjects =
+        scope.project.length === 1 && scope.project[0] === repo ? [] : [repo];
+      navigate(route, { ...scope, project: nextProjects });
+    },
+    [navigate, route, scope],
+  );
 
   const loadCapabilities = useCallback(async (profile?: string) => {
     try {
@@ -1274,8 +1284,14 @@ export function App() {
             <CoordinationView scope={scope} />
           )}
 
-          {(route.page === "projects" ||
-            route.page === "models" ||
+          {route.page === "projects" && (
+            <ProjectsView
+              scope={scope}
+              onSelectProject={handleSelectProject}
+            />
+          )}
+
+          {(route.page === "models" ||
             route.page === "cache" ||
             route.page === "sessions") && (
             <section aria-label={route.page}>
