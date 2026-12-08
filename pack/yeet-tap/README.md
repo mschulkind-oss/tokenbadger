@@ -2,7 +2,7 @@
 
 An opt-in, 100% local, signed-out `yeetd` eBPF observer that captures LLM API token/timing metadata off the request path and prints strictly content-free schema v1 JSONL records to stdout (one JSON object per line) for a user systemd unit to append to `~/.local/state/tokenbadger/wire-usage.jsonl`.
 
-> **Status:** Pure-JS parser, BTF bridge, and Go ledger ingestion are unit-tested; live end-to-end host verification on Linux 7.x (`TOKENBADGER-5`/`6`/`7`) is in progress.
+> **Status:** Verified end-to-end on Linux 7.3 (`yeet` 0.26.0 signed-out, `tokenbadger-yeet-tap.service`, `cc018c3`): 279/279 live `github-copilot` / `agent: pi` records ingested with zero duplicates, zero content leaks, and `tokenbadger doctor` `wire-tap` PASS.
 
 ## Architecture & Privacy
 

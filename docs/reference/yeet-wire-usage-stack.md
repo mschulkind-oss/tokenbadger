@@ -3,7 +3,7 @@ title: "Local yeet.cx eBPF Wire-Usage Fallback Stack"
 status: accepted
 stage: CURRENT
 verified: 2026-12-08
-verified_commit: 3a0da3b
+verified_commit: cc018c3
 covers:
   - internal/ledger/wire_events.go
   - internal/ledger/schema.sql
@@ -29,7 +29,7 @@ vantage:
 
 # Local `yeet.cx` eBPF Wire-Usage Fallback Stack
 
-**Status:** Core Go ledger/CLI/daemon/doctor path verified; **live Linux `yeetd` end-to-end capture & user systemd unit verification is IN PROGRESS (`TOKENBADGER-5`, `TOKENBADGER-6`, `TOKENBADGER-7`).** **MEASURED:** `just check-ci` (all 33 Go packages), `just test-yeet-tap` (pure-JS parser + BTF bridge across 8 providers including `github-copilot`, SSE/chunked framing, truncation, and secret-canary non-leakage), and `GOOS=darwin GOARCH=arm64 go build ./cmd/tokenbadger` pass. **PENDING LIVE VERIFICATION:** `make -C pack/yeet-tap bpf`, `yeet run -T pack/yeet-tap/src/main.js` under `tokenbadger-yeet-tap.service`, and live `github-copilot` loopback bridge + OpenSSL capture on Linux 7.x.
+**Status:** Verified end-to-end 2026-12-08 against `cc018c3`. **MEASURED:** (1) `just check-ci` (all 33 Go packages), `just test-yeet-tap` (15/15 pure-JS parser + BTF bridge + reorder-buffer tests across 8 providers including `github-copilot`), and `GOOS=darwin GOARCH=arm64 go build ./cmd/tokenbadger` pass; (2) live Linux 7.3 host verification with signed-out `yeet` 0.26.0 and `tokenbadger-yeet-tap.service` (`TOKENBADGER-5`/`6`/`7`) passed: 20/20 synthetic API capture, 279/279 live jailed-`pi` `github-copilot` records ingested with zero duplicates or content leaks, and `tokenbadger doctor` `wire-tap` PASS.
 
 An optional, signed-out local `yeetd` eBPF tap observes unlogged LLM API calls off the request path and writes strictly content-free usage metadata into a separate `ledger.sqlite` `wire_events` table, where deterministic 1-to-1 deduplication against local transcripts measures coverage gaps and fallback spend without mutating primary transcript totals.
 
