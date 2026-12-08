@@ -26,8 +26,34 @@ const INITIAL_FEED: QuotaFeed = {
   historyError: null,
 };
 
-export function useQuota(active: boolean): QuotaFeed {
+export interface UseQuotaOptions {
+  mode?: "live" | "offline";
+  profile?: string;
+  useV1?: boolean;
+  refreshKey?: number;
+}
+
+function unwrapEnvelope(body: unknown): unknown {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    !Array.isArray(body) &&
+    "data" in body
+  ) {
+    return (body as { data: unknown }).data;
+  }
+  return body;
+}
+
+export function useQuota(
+  active: boolean,
+  options?: UseQuotaOptions,
+): QuotaFeed {
   const [feed, setFeed] = useState<QuotaFeed>(INITIAL_FEED);
+  const mode = options?.mode ?? "live";
+  const profile = options?.profile ?? "";
+  const useV1 = options?.useV1 ?? false;
+  const refreshKey = options?.refreshKey ?? 0;
 
   useEffect(() => {
     if (!active) return;
@@ -36,6 +62,13 @@ export function useQuota(active: boolean): QuotaFeed {
     let historyTimer: ReturnType<typeof setTimeout> | undefined;
     let snapshotController: AbortController | undefined;
     let historyController: AbortController | undefined;
+
+    const suffix =
+      useV1 && profile ? `?profile=${encodeURIComponent(profile)}` : "";
+    const snapshotPath = useV1 ? `/api/v1/quota${suffix}` : "/api/quota";
+    const historyPath = useV1
+      ? `/api/v1/quota/history${suffix}`
+      : "/api/quota/history";
 
     const request = async <T>(
       path: string,
@@ -59,7 +92,8 @@ export function useQuota(active: boolean): QuotaFeed {
           signal: controller.signal,
         });
         if (!response.ok) throw new Error("Quota request failed");
-        const value = parse(await response.json());
+        const raw = await response.json();
+        const value = parse(useV1 ? unwrapEnvelope(raw) : raw);
         if (!value) throw new Error("Quota response was malformed");
         if (running) onSuccess(value);
       } catch {
@@ -73,7 +107,7 @@ export function useQuota(active: boolean): QuotaFeed {
     const loadSnapshot = async () => {
       if (!running) return;
       await request(
-        "/api/quota",
+        snapshotPath,
         parseQuotaSnapshot,
         (snapshot) =>
           setFeed((previous) => ({
@@ -94,7 +128,7 @@ export function useQuota(active: boolean): QuotaFeed {
           snapshotController = controller;
         },
       );
-      if (running) {
+      if (running && mode !== "offline") {
         snapshotTimer = setTimeout(
           () => void loadSnapshot(),
           QUOTA_POLL_INTERVAL_MS,
@@ -105,7 +139,7 @@ export function useQuota(active: boolean): QuotaFeed {
     const loadHistory = async () => {
       if (!running) return;
       await request(
-        "/api/quota/history",
+        historyPath,
         parseQuotaHistory,
         (history) =>
           setFeed((previous) => ({
@@ -126,7 +160,7 @@ export function useQuota(active: boolean): QuotaFeed {
           historyController = controller;
         },
       );
-      if (running) {
+      if (running && mode !== "offline") {
         historyTimer = setTimeout(
           () => void loadHistory(),
           QUOTA_HISTORY_POLL_INTERVAL_MS,
@@ -143,7 +177,7 @@ export function useQuota(active: boolean): QuotaFeed {
       snapshotController?.abort();
       historyController?.abort();
     };
-  }, [active]);
+  }, [active, mode, profile, useV1, refreshKey]);
 
   return feed;
 }

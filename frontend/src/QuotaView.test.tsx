@@ -146,5 +146,32 @@ describe("QuotaView", () => {
     expect(screen.getByText(/Quota source unsupported/)).toBeInTheDocument();
     expect(screen.getAllByText(/account identity unverified/).length).toBe(3);
     expect(screen.getByText(/last validated snapshot/i)).toBeInTheDocument();
+
+    // Design-system primitives (KpiStrip, ShareBar, ProvenanceLine) & zero speculative projections
+    expect(
+      screen.getByRole("region", { name: "Quota coverage summary" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("img", { name: "5-hour window utilization" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("img", { name: "Extra usage threshold utilization" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/burn rate|time to exhaustion|projected/i)).not.toBeInTheDocument();
+  });
+
+  it("renders reset countdowns and offline snapshot disclosure without speculative projections", () => {
+    const feed = makeFeed();
+    feed.snapshot!.accounts[0]!.current!.windows[0]!.resetsAt = new Date(
+      Date.now() + 3 * 3600_000 + 15 * 60_000,
+    ).toISOString();
+    vi.mocked(useQuota).mockReturnValue(feed);
+
+    render(<QuotaView active mode="offline" profile="personal" />);
+    expect(screen.getByText(/resets in 3h/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Offline snapshot — showing retained quota observations/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/burn rate|time to exhaustion|projected/i)).not.toBeInTheDocument();
   });
 });

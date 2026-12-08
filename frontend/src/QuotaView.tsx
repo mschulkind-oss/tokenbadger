@@ -1,5 +1,13 @@
 import { useMemo } from "react";
-import { AlertCircle, Clock3, ShieldAlert, WifiOff } from "lucide-react";
+import { AlertCircle, Clock3, ShieldAlert } from "lucide-react";
+import {
+  KpiStrip,
+  ProvenanceLine,
+  ShareBar,
+  SurfaceState,
+  formatCount,
+  type KpiItem,
+} from "./design-system";
 import { dateTimeFormatter, DEFAULT_TIMEZONE } from "./time";
 import { useQuota } from "./useQuota";
 import type {
@@ -13,6 +21,9 @@ import "./quota.css";
 
 export interface QuotaViewProps {
   active: boolean;
+  mode?: "live" | "offline";
+  profile?: string;
+  refreshKey?: number;
 }
 
 function formatDateTime(value: string | null): string {
@@ -23,6 +34,24 @@ function formatDateTime(value: string | null): string {
     dateStyle: "medium",
     timeStyle: "short",
   }).format(date);
+}
+
+function formatResetCountdown(resetsAt: string | null): string | null {
+  if (!resetsAt) return null;
+  const target = Date.parse(resetsAt);
+  if (!Number.isFinite(target)) return null;
+  const diffMs = target - Date.now();
+  if (diffMs <= 0) return "reset due";
+  const totalMinutes = Math.floor(diffMs / 60_000);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (hours >= 24) {
+    const days = Math.floor(hours / 24);
+    const remHours = hours % 24;
+    return `resets in ${days}d ${remHours}h`;
+  }
+  if (hours > 0) return `resets in ${hours}h ${minutes}m`;
+  return `resets in ${minutes}m`;
 }
 
 function formatNumber(value: number | null): string {
@@ -99,7 +128,7 @@ function RecentAccountEdges({
               reported change {formatNumber(edge.utilizationDelta)} points
             </small>
           )}
-          <small>{formatDateTime(observation.observedAt)}</small>
+          <small className="tb-num">{formatDateTime(observation.observedAt)}</small>
         </li>
       ))}
     </ul>
@@ -107,6 +136,7 @@ function RecentAccountEdges({
 }
 
 function WindowCard({ window }: { window: QuotaWindow }) {
+  const countdown = formatResetCountdown(window.resetsAt);
   return (
     <article
       className="quota-window"
@@ -117,16 +147,26 @@ function WindowCard({ window }: { window: QuotaWindow }) {
           <span className="quota-kicker">ALLOWANCE WINDOW</span>
           <h4>{window.label}</h4>
         </div>
-        <strong className="quota-percent">
+        <strong className="quota-percent tb-num">
           {window.utilizationPercent === null
             ? "Unknown"
             : `${formatNumber(window.utilizationPercent)}%`}
         </strong>
       </div>
+      <div style={{ margin: "6px 0" }}>
+        <ShareBar
+          pct={window.utilizationPercent}
+          tone="plan"
+          ariaLabel={`${window.label} utilization`}
+        />
+      </div>
       <dl className="quota-window-values">
         <div>
           <dt>Observed reset</dt>
-          <dd>{formatDateTime(window.resetsAt)}</dd>
+          <dd className="tb-num">
+            {formatDateTime(window.resetsAt)}
+            {countdown ? ` (${countdown})` : ""}
+          </dd>
         </div>
         <div>
           <dt>Availability</dt>
@@ -140,7 +180,7 @@ function WindowCard({ window }: { window: QuotaWindow }) {
         </div>
         <div>
           <dt>Reported limit</dt>
-          <dd>
+          <dd className="tb-num">
             {window.limit === null
               ? "Unknown"
               : `${formatNumber(window.limit)}${window.unit ? ` ${window.unit}` : ""}`}
@@ -148,7 +188,7 @@ function WindowCard({ window }: { window: QuotaWindow }) {
         </div>
         <div>
           <dt>Reported remaining</dt>
-          <dd>
+          <dd className="tb-num">
             {window.remaining === null
               ? "Unknown"
               : `${formatNumber(window.remaining)}${window.unit ? ` ${window.unit}` : ""}`}
@@ -182,11 +222,18 @@ function ExtraUsageCard({ evidence }: { evidence: QuotaExtraUsage }) {
           <span className="quota-kicker">EXTRA-USAGE POLICY EVIDENCE</span>
           <h4>Extra usage</h4>
         </div>
-        <strong className="quota-percent">
+        <strong className="quota-percent tb-num">
           {evidence.utilizationPercent === null
             ? "Unknown"
             : `${formatNumber(evidence.utilizationPercent)}%`}
         </strong>
+      </div>
+      <div style={{ margin: "6px 0" }}>
+        <ShareBar
+          pct={evidence.utilizationPercent}
+          tone="accent"
+          ariaLabel="Extra usage threshold utilization"
+        />
       </div>
       <dl className="quota-window-values">
         <div>
@@ -203,11 +250,11 @@ function ExtraUsageCard({ evidence }: { evidence: QuotaExtraUsage }) {
         </div>
         <div>
           <dt>Monthly limit (unit not inferred)</dt>
-          <dd>{formatNumber(evidence.monthlyLimit)}</dd>
+          <dd className="tb-num">{formatNumber(evidence.monthlyLimit)}</dd>
         </div>
         <div>
           <dt>Used credits</dt>
-          <dd>{formatNumber(evidence.usedCredits)}</dd>
+          <dd className="tb-num">{formatNumber(evidence.usedCredits)}</dd>
         </div>
         <div>
           <dt>Reported currency</dt>
@@ -318,12 +365,52 @@ function AccountCard({
   );
 }
 
-export function QuotaView({ active }: QuotaViewProps) {
-  const feed = useQuota(active);
+export function QuotaView({
+  active,
+  mode = "live",
+  profile,
+  refreshKey = 0,
+}: QuotaViewProps) {
+  const feed = useQuota(active, {
+    mode,
+    profile,
+    useV1: true,
+    refreshKey,
+  });
   const hasData = feed.snapshot !== null;
   const disconnected =
     feed.snapshotConnection === "disconnected" ||
     feed.historyConnection === "disconnected";
+
+  const kpiItems = useMemo<KpiItem[]>(() => {
+    const accounts = feed.snapshot?.accounts ?? [];
+    const supported = accounts.filter((a) => a.coverage === "supported").length;
+    const fresh = accounts.filter((a) => a.freshness === "fresh").length;
+    return [
+      {
+        id: "accounts",
+        label: "Accounts",
+        value: formatCount(accounts.length),
+      },
+      {
+        id: "supported",
+        label: "Supported",
+        value: formatCount(supported),
+      },
+      {
+        id: "fresh",
+        label: "Fresh",
+        value: formatCount(fresh),
+        tone: fresh > 0 ? "plan" : "muted",
+      },
+      {
+        id: "mode",
+        label: "Mode",
+        value: mode === "offline" ? "offline" : "observed",
+        tone: mode === "offline" ? "muted" : "default",
+      },
+    ];
+  }, [feed.snapshot, mode]);
 
   return (
     <section className="quota-view" aria-labelledby="quota-title">
@@ -340,25 +427,43 @@ export function QuotaView({ active }: QuotaViewProps) {
           <span className="quota-demo-badge">Synthetic demo data</span>
         )}
       </header>
+      <ProvenanceLine
+        windowLabel={mode === "offline" ? "snapshot" : "observed"}
+        grain="observed"
+        n={feed.snapshot?.accounts.length}
+        nUnit="accounts"
+        partial={mode === "offline"}
+      />
+      {mode === "offline" && feed.snapshot && (
+        <SurfaceState
+          kind="offline"
+          message={`Offline snapshot — showing retained quota observations as of ${formatDateTime(feed.snapshot.generatedAt)}.`}
+        />
+      )}
       {disconnected && (
-        <div className="quota-disconnected" role="status">
-          <WifiOff size={17} aria-hidden="true" />
-          <span>
-            {feed.snapshotError ??
-              feed.historyError ??
-              "Quota data disconnected."}
-          </span>
-        </div>
+        <SurfaceState
+          kind="partial"
+          staleData
+          message={
+            feed.snapshotError ??
+            feed.historyError ??
+            "Quota data disconnected."
+          }
+        />
       )}
       {feed.snapshotError && feed.historyError && (
         <p className="quota-secondary-error">{feed.historyError}</p>
       )}
       {!hasData ? (
-        <p className="quota-loading" role="status">
-          {active ? "Loading quota coverage…" : "Quota panel is inactive."}
-        </p>
+        <SurfaceState
+          kind="loading"
+          message={
+            active ? "Loading quota coverage…" : "Quota panel is inactive."
+          }
+        />
       ) : (
         <>
+          <KpiStrip items={kpiItems} ariaLabel="Quota coverage summary" />
           {feed.snapshot?.status === "loading" && (
             <p className="quota-loading">Quota collection is starting.</p>
           )}
@@ -381,9 +486,14 @@ export function QuotaView({ active }: QuotaViewProps) {
               ))}
             </section>
           ) : (
-            <p className="quota-empty">
-              No quota account coverage is available.
-            </p>
+            <SurfaceState
+              kind="empty"
+              message={
+                mode === "offline"
+                  ? "No quota observations in snapshot."
+                  : "No quota account coverage is available."
+              }
+            />
           )}
           {feed.snapshot && (
             <footer className="quota-retention">

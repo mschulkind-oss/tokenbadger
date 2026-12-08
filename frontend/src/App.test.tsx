@@ -186,6 +186,56 @@ function jsonResponse(value: unknown, status = 200) {
   } as Response;
 }
 
+const todayFixture = {
+  summary: {
+    billed_usd: 4.5,
+    last_hour_usd: 1.2,
+    metered_usd: 4.5,
+    copilot_usd: 0,
+    plan_weekly_pct: 12.0,
+    plan_list_usd: 6.0,
+    responses: 25,
+    unpriced_responses: 0,
+    plan_unpriced_responses: 0,
+    active_agents: 2,
+    mode: "live",
+    ledger_generation: 3,
+    generation_settled: true,
+  },
+  projects: {
+    rows: [
+      {
+        project: "beta",
+        today_usd: 4.5,
+        last_hour_usd: 1.2,
+        share_pct: 100,
+        weekly_pct: 12.0,
+        plan_list_usd: 6.0,
+        responses: 25,
+        unpriced_responses: 0,
+        hourly_usd: [1, 2, 1.5],
+        hourly_weekly_pct: [4, 4, 4],
+      },
+    ],
+    total: {
+      project: "TOTAL",
+      today_usd: 4.5,
+      last_hour_usd: 1.2,
+      share_pct: 100,
+      weekly_pct: 12.0,
+      plan_list_usd: 6.0,
+      responses: 25,
+      unpriced_responses: 0,
+      hourly_usd: [],
+      hourly_weekly_pct: [],
+    },
+  },
+  billed_models: [],
+  plan_models: [],
+  brief: { events: [], events_omitted: [] },
+  quota: [],
+};
+
 beforeEach(() => {
   window.location.hash = "";
   localStorage.clear();
@@ -200,6 +250,9 @@ beforeEach(() => {
       }
       if (url.startsWith("/api/v1/activity/snapshot")) {
         return jsonResponse(envelope(snapshotFixture));
+      }
+      if (url.startsWith("/api/v1/today")) {
+        return jsonResponse(envelope(todayFixture));
       }
       return jsonResponse(envelope({}));
     }),
@@ -472,5 +525,35 @@ describe("converged global shell and capability-driven chrome", () => {
         "Offline snapshot — live activity requires the daemon.",
       ),
     ).toBeInTheDocument();
+  });
+
+  it("renders TodayView as default landing, sets project scope on row click, and revalidates on ledger_generation SSE", async () => {
+    window.location.hash = "#/today?profile=personal";
+    render(<App />);
+
+    const projectTable = await screen.findByRole("region", {
+      name: "By project",
+    });
+    const betaCell = await within(projectTable).findByText("beta");
+    fireEvent.click(betaCell);
+    expect(window.location.hash).toContain("project=beta");
+
+    const todayCallsBefore = vi
+      .mocked(fetch)
+      .mock.calls.filter(([input]) =>
+        String(input).startsWith("/api/v1/today"),
+      ).length;
+
+    const es = FakeEventSource.instances[0]!;
+    act(() => es.emit("ledger_generation", JSON.stringify({ generation: 4 })));
+
+    await waitFor(() => {
+      const todayCallsAfter = vi
+        .mocked(fetch)
+        .mock.calls.filter(([input]) =>
+          String(input).startsWith("/api/v1/today"),
+        ).length;
+      expect(todayCallsAfter).toBeGreaterThan(todayCallsBefore);
+    });
   });
 });

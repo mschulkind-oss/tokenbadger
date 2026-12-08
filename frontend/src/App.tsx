@@ -33,6 +33,7 @@ import {
 } from "./apiV1";
 import { CoordinatorsView } from "./CoordinatorsView";
 import { QuotaView } from "./QuotaView";
+import { TodayView } from "./TodayView";
 import {
   FreshnessStrip,
   ProvenanceLine,
@@ -607,6 +608,9 @@ export function App() {
     return () => fetcher.abortAll();
   }, []);
 
+  const [ledgerGeneration, setLedgerGeneration] = useState(0);
+  const [quotaGeneration, setQuotaGeneration] = useState(0);
+
   const { connection, reconnecting } = useEvents({
     mode: eventsMode,
     onActivitySnapshot: (payload) => {
@@ -617,6 +621,12 @@ export function App() {
         setActivityError(null);
         setActivityStale(false);
       }
+    },
+    onLedgerGeneration: () => {
+      setLedgerGeneration((n) => n + 1);
+    },
+    onQuotaUpdated: () => {
+      setQuotaGeneration((n) => n + 1);
     },
     onReconnect: () => {
       void loadCapabilities(scope.profile);
@@ -974,24 +984,21 @@ export function App() {
           )}
 
           {route.page === "today" && (
-            <section aria-label="Today overview">
-              <h1>Today</h1>
-              <ProvenanceLine
-                windowLabel={scope.range}
-                tagScope={scope.tag}
-                grain="today"
-                partial={capabilitiesEnv?.partial}
-              />
-              <SurfaceState
-                kind={mode === "offline" ? "offline" : "empty"}
-                title="Today landing surface"
-                message={
-                  mode === "offline"
-                    ? "Offline snapshot mode active. Today KPIs and tables render from local ledger/snapshot."
-                    : "Ready for Today dual-query spend, quota, and brief feed."
-                }
-              />
-            </section>
+            <TodayView
+              scope={scope}
+              mode={mode}
+              capabilities={capabilitiesEnv?.data ?? null}
+              ledgerGeneration={ledgerGeneration}
+              onSelectProject={(project) =>
+                navigate(route, {
+                  ...scope,
+                  project: scope.project.includes(project)
+                    ? scope.project
+                    : [...scope.project, project],
+                })
+              }
+              onNavigate={(nextRoute) => navigate(nextRoute, scope)}
+            />
           )}
 
           {route.page === "activity" && (
@@ -1254,7 +1261,14 @@ export function App() {
             </section>
           )}
 
-          {route.page === "quota" && <QuotaView active />}
+          {route.page === "quota" && (
+            <QuotaView
+              active
+              mode={mode}
+              profile={scope.profile}
+              refreshKey={quotaGeneration}
+            />
+          )}
 
           {route.page === "coordination" && <CoordinatorsView active />}
 
