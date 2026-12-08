@@ -11,7 +11,7 @@ UNIT_NAME := tokenbadger-yeet-tap.service
 VMLINUX_H := bpf/vmlinux.h
 BPF_OBJS := bin/tls_classic.bpf.o bin/tls_ex.bpf.o bin/proc_tree.bpf.o bin/loopback_tap.bpf.o
 
-.PHONY: all bpf test install-user uninstall-user clean
+.PHONY: all bpf test check-load install-user uninstall-user clean
 
 all: bpf
 
@@ -28,6 +28,10 @@ bpf: $(BPF_OBJS)
 
 test:
 	$(NODE) --test tests/*.test.js
+
+# Verify compiled BPF objects pass the kernel verifier and attach via yeetd (Linux host only).
+check-load: bpf
+	timeout 5 $(YEET_BIN) run -T src/main.js >/dev/null 2>&1 || [ $$? -eq 124 ]
 
 install-user: bpf
 	@mkdir -p "$(INSTALL_DIR)/src" "$(INSTALL_DIR)/bin" "$(SYSTEMD_USER_DIR)"

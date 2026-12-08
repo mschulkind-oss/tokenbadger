@@ -187,8 +187,11 @@ static __always_inline void emit_tls_chunks(u64 conn_id, u64 base_ptr, u32 total
 			bpf_get_current_comm(&ev->comm, sizeof(ev->comm));
 		}
 
-		if (bpf_probe_read_user(ev->data, chunk_len & (MAX_CHUNK_SIZE - 1) ? chunk_len : MAX_CHUNK_SIZE,
-					(const void *)(base_ptr + offset)) != 0) {
+		u32 safe_len = chunk_len >= MAX_CHUNK_SIZE
+			? MAX_CHUNK_SIZE
+			: (chunk_len & (MAX_CHUNK_SIZE - 1));
+		if (safe_len == 0 ||
+		    bpf_probe_read_user(ev->data, safe_len, (const void *)(base_ptr + offset)) != 0) {
 			bpf_ringbuf_discard(ev, 0);
 			break;
 		}
