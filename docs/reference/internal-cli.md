@@ -14,8 +14,7 @@ vantage:
 and kept every endpoint behind them: quota, edges, calibration regressions and
 sources are answered by the commands below, not by a tab. This document is the
 durable list the web notice points at (PA-R6-3); the decision and its story
-checks are in the [R6 cleanup design](../design/ui/r6-cleanup.md) and its
-[implementation plan](../design/ui/r6-cleanup-plan.md).
+checks are in the [R6 cleanup design](../design/ui/r6-cleanup.md).
 
 Measurement debugging is **CLI/doctor only**. There is no operator drawer, no
 `#/operator` route, and no `#/cli` page: the web notice names a command, and
@@ -100,18 +99,20 @@ with no notice, and the counter stops.
 route, and only their nav link is gone. A redirect target is always a live
 `PAGES` entry or that drill route, never another redirect. Hits are counted
 client-side in `localStorage['tb.legacyHits']` (`{from: count}`) and reviewed
-before the silent phase (PA-R6-5); nothing is sent to a server. The parameter
-forwarding and dropped-parameter lists are in the
-[plan's §3.1](../design/ui/r6-cleanup-plan.md#31-the-redirect-map-permanent-and-the-notice-window-two-releases).
+before the silent phase (PA-R6-5); nothing is sent to a server. The redirect
+policy and notice window are specified in the
+[R6 cleanup design](../design/ui/r6-cleanup.md).
 
 ## 4. The `--era` expiry
 
 `tokenbadger performance --era` has been **removed** (after its two-release
-deprecation window). An explicit `--era` on `tokenbadger performance` is now a
-usage error (exit 1) — never a silently ignored filter, because returning an
-unfiltered report to a caller who asked for `era2` is a wrong number. `--tag` is
-the replacement: a routing era is owner data and arrives as a tag, not a
-built-in constant.
+deprecation window): `runPerformance` in `cmd/tokenbadger/performance.go`
+defines `flag.NewFlagSet("performance", flag.ContinueOnError)` without an
+`--era` flag, so `fs.Parse(args)` rejects `--era` as an unknown flag and
+returns exit 1 — never a silently ignored filter, because returning an
+unfiltered report to a caller who asked for `era2` is a wrong number. `--tag`
+(`cmd/tokenbadger/performance.go`) is the replacement: a routing era is owner
+data and arrives as a tag, not a built-in constant.
 
 `tokenbadger openrouter timing --era` and `tokenbadger quota correlate --era`
 are **not** in scope: they keep their own contracts.
