@@ -1,5 +1,5 @@
 PRAGMA application_id = 1279543122; -- 0x4C444752
-PRAGMA user_version = 9;
+PRAGMA user_version = 10;
 
 CREATE TABLE meta (
   key   TEXT PRIMARY KEY,   -- generation, catalog_revision, last_commit_ms, created_ms, catalog_models:<revision>, backup_v<N>
@@ -344,3 +344,18 @@ CREATE INDEX IF NOT EXISTS wire_events_matched ON wire_events (matched_fact_id);
 CREATE UNIQUE INDEX IF NOT EXISTS wire_events_matched_unique
   ON wire_events (matched_fact_id) WHERE matched_fact_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS wire_events_agent_at ON wire_events (agent, at_ms);
+
+-- Periodic read-only host, jail, and agent CPU/RAM/GPU telemetry (schema 10).
+CREATE TABLE IF NOT EXISTS resource_samples (
+  id            INTEGER PRIMARY KEY,
+  at_ms         INTEGER NOT NULL,
+  scope         TEXT    NOT NULL CHECK (scope IN ('host','jail','agent')),
+  scope_id      TEXT    NOT NULL,
+  cpu_pct       REAL    NOT NULL DEFAULT 0, -- 100.0 = 1 full core
+  mem_rss_bytes INTEGER NOT NULL DEFAULT 0,
+  gpu_util_pct  REAL,                       -- NULL when no GPU or unavailable
+  gpu_mem_bytes INTEGER,                    -- NULL when no GPU or unavailable
+  active_procs  INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS resource_samples_at ON resource_samples (at_ms, scope, scope_id);

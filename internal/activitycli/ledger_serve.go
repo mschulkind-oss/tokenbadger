@@ -14,15 +14,18 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/collect"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/price"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/wire"
+	"github.com/mschulkind-oss/tokenbadger/internal/resstat"
 )
 
 const (
-	ledgerRetryEvery   = 5 * time.Second
-	wireIngestInterval = 30 * time.Second
-	reasonElsewhere    = "collector-elsewhere"
-	codeCatalogFailed  = "catalog-load-failed"
-	codeLedgerUnopened = "ledger-unavailable"
-	ledgerPhaseReady   = "ready"
+	ledgerRetryEvery       = 5 * time.Second
+	wireIngestInterval     = 30 * time.Second
+	resourceSampleInterval = 30 * time.Second
+	resourcePruneEvery     = 120 // ticks (~1 hour at 30 s cadence)
+	reasonElsewhere        = "collector-elsewhere"
+	codeCatalogFailed      = "catalog-load-failed"
+	codeLedgerUnopened     = "ledger-unavailable"
+	ledgerPhaseReady       = "ready"
 )
 
 // ledgerHandle is an open read-only ledger; *ledger.Reader implements it.
@@ -189,10 +192,17 @@ func startLedger(ctx context.Context, stateDir string, holdErr error, inventory 
 		defer close(wireDone)
 		runWireIngestLoop(ctx, store, wirePath, wireIngestInterval)
 	}()
+	resSampler := resstat.NewSampler(resstat.Options{})
+	resDone := make(chan struct{})
+	go func() {
+		defer close(resDone)
+		runResourceSampleLoop(ctx, store, resSampler, resourceSampleInterval)
+	}()
 	return r, ledgerPhaseReady, func() {
 		cancel()
 		<-done
 		<-wireDone
+		<-resDone
 		r.Close()
 		_ = store.Close()
 	}
@@ -236,6 +246,81 @@ func ingestWireOnce(ctx context.Context, store wireIngester, wirePath string) {
 	}
 	if _, err := store.ReconcileWireEvents(ctx); err != nil && ctx.Err() == nil {
 		slog.Warn("wire-usage reconcile failed", "path", wirePath, "err", err)
+	}
+}
+
+type resourceSampleStore interface {
+	InsertResourceSamples(ctx context.Context, samples []ledger.ResourceSample) (int, error)
+	PruneResourceSamples(ctx context.Context, cutoffMS int64) (int64, error)
+}
+
+type resourceSampler interface {
+	Sample(ctx context.Context) ([]resstat.Sample, error)
+}
+
+func runResourceSampleLoop(ctx context.Context, store resourceSampleStore, sampler resourceSampler, interval time.Duration) {
+	if store == nil || sampler == nil {
+		return
+	}
+	var prunedInitial bool
+	var ticksSincePrune int
+	sampleResourceOnce(ctx, store, sampler, &prunedInitial, &ticksSincePrune)
+	if interval <= 0 {
+		interval = resourceSampleInterval
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			sampleResourceOnce(ctx, store, sampler, &prunedInitial, &ticksSincePrune)
+		}
+	}
+}
+
+func sampleResourceOnce(ctx context.Context, store resourceSampleStore, sampler resourceSampler, prunedInitial *bool, ticksSincePrune *int) {
+	if ctx.Err() != nil {
+		return
+	}
+	samples, err := sampler.Sample(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Debug("resource sample failed", "err", err)
+		}
+		return
+	}
+	if len(samples) == 0 {
+		return
+	}
+	rows := make([]ledger.ResourceSample, len(samples))
+	for i, s := range samples {
+		rows[i] = ledger.ResourceSample{
+			AtMS:        s.AtMS,
+			Scope:       s.Scope,
+			ScopeID:     s.ScopeID,
+			CPUPct:      s.CPUPct,
+			MemRSSBytes: s.MemRSSBytes,
+			GPUUtilPct:  s.GPUUtilPct,
+			GPUMemBytes: s.GPUMemBytes,
+			ActiveProcs: s.ActiveProcs,
+		}
+	}
+	if _, err := store.InsertResourceSamples(ctx, rows); err != nil {
+		if ctx.Err() == nil {
+			slog.Warn("resource sample insert failed", "err", err)
+		}
+		return
+	}
+	*ticksSincePrune++
+	if !*prunedInitial || *ticksSincePrune >= resourcePruneEvery {
+		cutoffMS := time.Now().Add(-time.Duration(ledger.ResourceRetentionDays) * 24 * time.Hour).UnixMilli()
+		if _, err := store.PruneResourceSamples(ctx, cutoffMS); err != nil && ctx.Err() == nil {
+			slog.Warn("resource sample prune failed", "err", err)
+		}
+		*prunedInitial = true
+		*ticksSincePrune = 0
 	}
 }
 

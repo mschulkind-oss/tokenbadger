@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/ledgertest"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/wire"
+	"github.com/mschulkind-oss/tokenbadger/internal/resstat"
 	"golang.org/x/sys/unix"
 )
 
@@ -382,5 +384,106 @@ func TestLedgerRootsWithNoCollectionsAreExactlyTheNativeRoots(t *testing.T) {
 	}
 	if roots[0].Path != filepath.Join(home, ".claude", "projects") || roots[1].Path != filepath.Join(home, ".pi", "agent", "sessions") {
 		t.Fatalf("roots = %+v", roots)
+	}
+}
+
+type fakeResourceStore struct {
+	mu       sync.Mutex
+	inserted [][]ledger.ResourceSample
+	pruned   []int64
+}
+
+func (f *fakeResourceStore) InsertResourceSamples(_ context.Context, samples []ledger.ResourceSample) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cp := make([]ledger.ResourceSample, len(samples))
+	copy(cp, samples)
+	f.inserted = append(f.inserted, cp)
+	return len(samples), nil
+}
+
+func (f *fakeResourceStore) PruneResourceSamples(_ context.Context, cutoffMS int64) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pruned = append(f.pruned, cutoffMS)
+	return 0, nil
+}
+
+type fakeResourceSampler struct {
+	mu    sync.Mutex
+	calls int
+	ch    chan struct{}
+}
+
+func (f *fakeResourceSampler) Sample(_ context.Context) ([]resstat.Sample, error) {
+	f.mu.Lock()
+	f.calls++
+	call := f.calls
+	f.mu.Unlock()
+	if call == 1 {
+		// Tick 0 baseline seeding returns no rows.
+		return nil, nil
+	}
+	if call == 2 && f.ch != nil {
+		select {
+		case f.ch <- struct{}{}:
+		default:
+		}
+	}
+	return []resstat.Sample{{
+		AtMS:        time.Now().UnixMilli(),
+		Scope:       resstat.ScopeHost,
+		ScopeID:     "host",
+		CPUPct:      42.0,
+		MemRSSBytes: 1024,
+		ActiveProcs: 10,
+	}}, nil
+}
+
+func TestRunResourceSampleLoop(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	store := &fakeResourceStore{}
+	sampler := &fakeResourceSampler{ch: make(chan struct{}, 1)}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runResourceSampleLoop(ctx, store, sampler, 5*time.Millisecond)
+	}()
+
+	select {
+	case <-sampler.ch:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for resource sample tick")
+	}
+
+	// Give the loop a moment to finish the insert + initial prune.
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		store.mu.Lock()
+		nIns := len(store.inserted)
+		nPrune := len(store.pruned)
+		store.mu.Unlock()
+		if nIns >= 1 && nPrune >= 1 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("runResourceSampleLoop did not stop on context cancellation")
+	}
+
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if len(store.inserted) == 0 {
+		t.Fatal("expected at least one InsertResourceSamples call")
+	}
+	if len(store.pruned) == 0 {
+		t.Fatal("expected initial PruneResourceSamples call after first insert")
 	}
 }

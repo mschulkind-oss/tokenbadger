@@ -413,6 +413,42 @@ func (s *Store) migrateWireEvents(ctx context.Context) error {
 	})
 }
 
+// migrateResourceSamples upgrades schema 9 to 10 in one transaction: it creates the
+// resource_samples table and its index idempotently.
+func (s *Store) migrateResourceSamples(ctx context.Context) error {
+	return s.write(ctx, func(tx *sql.Tx) (bool, error) {
+		var version int64
+		if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+			return false, err
+		}
+		if version != 9 {
+			return false, nil
+		}
+		stmts := []string{
+			`CREATE TABLE IF NOT EXISTS resource_samples (
+  id            INTEGER PRIMARY KEY,
+  at_ms         INTEGER NOT NULL,
+  scope         TEXT    NOT NULL CHECK (scope IN ('host','jail','agent')),
+  scope_id      TEXT    NOT NULL,
+  cpu_pct       REAL    NOT NULL DEFAULT 0,
+  mem_rss_bytes INTEGER NOT NULL DEFAULT 0,
+  gpu_util_pct  REAL,
+  gpu_mem_bytes INTEGER,
+  active_procs  INTEGER NOT NULL DEFAULT 0
+) STRICT`,
+			`CREATE INDEX IF NOT EXISTS resource_samples_at ON resource_samples (at_ms, scope, scope_id)`,
+			`PRAGMA user_version = 10`,
+		}
+		for _, q := range stmts {
+			if _, err := tx.ExecContext(ctx, q); err != nil {
+				return false, err
+			}
+		}
+		_, err := bumpGeneration(ctx, tx)
+		return true, err
+	})
+}
+
 const (
 	requestsDDL     = "-- One provider request:"
 	priceHistoryDDL = "-- Append-only derived price history"

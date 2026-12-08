@@ -167,6 +167,9 @@ func Open(ctx context.Context, stateDir string, cat *price.Catalog) (*Store, err
 		if err := s.migrateWireEvents(ctx); err != nil {
 			return fail(coded(ErrMigration, err))
 		}
+		if err := s.migrateResourceSamples(ctx); err != nil {
+			return fail(coded(ErrMigration, err))
+		}
 	}
 	for _, suffix := range []string{"", "-wal", "-shm"} {
 		if err := os.Chmod(path+suffix, 0o600); err != nil && !os.IsNotExist(err) {
@@ -282,7 +285,7 @@ func OpenReadOnly(ctx context.Context, stateDir string, cat *price.Catalog) (*Re
 		err = ErrMissing
 	case h.check() != nil:
 		err = h.check()
-	case h.version < SchemaVersion:
+	case h.version < SchemaVersion-1:
 		err = fmt.Errorf("%w: on-disk schema v%d is older than expected v%d; restart tokenbadger-activity.service or run 'tokenbadger ledger sync' to migrate", ErrMigration, h.version, SchemaVersion)
 	}
 	if err != nil {
