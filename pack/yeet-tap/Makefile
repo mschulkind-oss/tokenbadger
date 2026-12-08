@@ -31,7 +31,10 @@ test:
 
 # Verify compiled BPF objects pass the kernel verifier and attach via yeetd (Linux host only).
 check-load: bpf
-	timeout 5 $(YEET_BIN) run -T src/main.js >/dev/null 2>&1 || [ $$? -eq 124 ]
+	@out=$$(timeout 5 $(YEET_BIN) run -T src/main.js 2>&1 || [ $$? -eq 124 ]); \
+	echo "$$out"; \
+	echo "$$out" | grep -q 'failed to attach' && exit 1 || true; \
+	echo "$$out" | grep -q 'attached ' || (echo "check-load: no probes attached" >&2; exit 1)
 
 install-user: bpf
 	@mkdir -p "$(INSTALL_DIR)/src" "$(INSTALL_DIR)/bin" "$(SYSTEMD_USER_DIR)"
