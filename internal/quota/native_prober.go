@@ -1,6 +1,7 @@
 package quota
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -83,8 +84,10 @@ type NativeProber struct {
 	OpenRouterBaseURL   string
 	DeepSeekBaseURL     string
 	MetamuseUsageURL    string
-	OpenAICodexUsageURL string
-	AgyQuotaPath        string
+	OpenAICodexUsageURL  string
+	AgyQuotaPath         string
+	AgyLoadCodeAssistURL string
+	agyTokenLookup       func(context.Context) string
 
 	DisableBackoff bool
 	// AnthropicMinPollInterval overrides the adaptive spacing between live
@@ -104,6 +107,8 @@ type NativeProber struct {
 	anthropicNextPollAt time.Time
 	anthropicLastPct    float64
 	anthropicHasLastPct bool
+	agyPlan             string
+	agyPlanAt           time.Time
 }
 
 // NewNativeProber constructs a NativeProber with bounded HTTP hygiene (no
@@ -499,7 +504,7 @@ func (n *NativeProber) Probe(ctx context.Context, plan *Plan) (*QuotaSnapshot, e
 	case "metamuse-coder":
 		snap, err = n.probeMetamuse(ctx, planID, now)
 	case "antigravity":
-		snap, err = n.probeAntigravity(planID, now)
+		snap, err = n.probeAntigravity(ctx, planID, now)
 	case "openai-codex":
 		snap, err = n.probeOpenAICodex(ctx, planID, now)
 	default:
@@ -1117,16 +1122,20 @@ func (n *NativeProber) resolveAgyQuotaPath() string {
 	if p := strings.TrimSpace(n.getenv("AGY_QUOTA_PATH")); p != "" {
 		return p
 	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		candidate := filepath.Join(home, ".local", "share", "tokenbadger", "agy-statusline.jsonl")
-		if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() {
-			return candidate
+	if home := strings.TrimSpace(n.getenv("HOME")); home != "" {
+		for _, candidate := range []string{
+			filepath.Join(home, ".local", "share", "tokenbadger", "agy-statusline.jsonl"),
+			filepath.Join(home, "agy-capture", "statusline.jsonl"),
+		} {
+			if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() {
+				return candidate
+			}
 		}
 	}
 	return ""
 }
 
-func (n *NativeProber) probeAntigravity(planID string, now time.Time) (*QuotaSnapshot, error) {
+func (n *NativeProber) probeAntigravity(ctx context.Context, planID string, now time.Time) (*QuotaSnapshot, error) {
 	path := n.resolveAgyQuotaPath()
 	if path == "" {
 		reason := "missing AGY_QUOTA_PATH / local antigravity statusline telemetry"
@@ -1146,11 +1155,30 @@ func (n *NativeProber) probeAntigravity(planID string, now time.Time) (*QuotaSna
 	}
 	defer f.Close()
 
-	res := agy.Ingest(io.LimitReader(f, 8<<20))
+	const agyTailBytes = 8 << 20
+	var reader io.Reader = io.LimitReader(f, agyTailBytes)
+	if fi, err := f.Stat(); err == nil && fi.Size() > agyTailBytes {
+		if _, err := f.Seek(fi.Size()-agyTailBytes, io.SeekStart); err == nil {
+			tail, readErr := io.ReadAll(io.LimitReader(f, agyTailBytes))
+			if readErr == nil {
+				if idx := bytes.IndexByte(tail, '\n'); idx >= 0 && idx+1 < len(tail) {
+					tail = tail[idx+1:]
+				}
+				reader = bytes.NewReader(tail)
+			}
+		}
+	}
+
+	res := agy.Ingest(reader)
 	snap, err := parseAntigravityResult(planID, now, res)
 	if err != nil {
 		n.recordMissingCredentials("antigravity", now, err.Error())
 		return nil, &UnavailableError{PlanID: planID, Vendor: "antigravity", Reason: err.Error()}
+	}
+	if snap.PlanType == "" || strings.Contains(strings.ToLower(snap.PlanType), "ultra") {
+		if tier := n.resolveAntigravityPlan(ctx, now); tier != "" {
+			snap.PlanType = tier
+		}
 	}
 	n.recordSuccess("antigravity")
 	return snap, nil
