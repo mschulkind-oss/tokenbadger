@@ -19,4 +19,9 @@ export default defineConfig({
     outDir: "../web/dist",
     emptyOutDir: true,
   },
+  test: {
+    // Cap worker concurrency so Vitest does not spawn 30+ workers on high-core
+    // hosts and thrash under CPU contention.
+    maxWorkers: 4,
+  },
 });

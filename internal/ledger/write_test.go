@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,17 +19,24 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/price"
 )
 
-var t0 = time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
+var (
+	t0              = time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
+	embeddedOnce    sync.Once
+	embeddedCatalog *price.Catalog
+	embeddedErr     error
+)
 
 func ip(n int64) *int64 { return &n }
 
 func embedded(t testing.TB) *price.Catalog {
 	t.Helper()
-	c, err := price.Load(nil)
-	if err != nil {
-		t.Fatal(err)
+	embeddedOnce.Do(func() {
+		embeddedCatalog, embeddedErr = price.Load(nil)
+	})
+	if embeddedErr != nil {
+		t.Fatal(embeddedErr)
 	}
-	return c
+	return embeddedCatalog
 }
 
 func stateDir(t testing.TB) string {
