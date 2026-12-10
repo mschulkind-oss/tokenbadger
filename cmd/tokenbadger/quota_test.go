@@ -125,8 +125,8 @@ func TestRunQuotaStatusBindingWindow(t *testing.T) {
 		t.Fatalf("text exit = %d, want 0 (%s)", code, diag.String())
 	}
 	text := out.String()
-	if !strings.Contains(text, "100.0%") {
-		t.Errorf("text output = %q, want 100.0%% from Weekly binding window", text)
+	if !strings.Contains(text, "used 100.0%") {
+		t.Errorf("text output = %q, want \"used 100.0%%\" from Weekly binding window", text)
 	}
 	if !strings.Contains(text, "10080m (168h)") {
 		t.Errorf("text output = %q, want 10080m (168h) from Weekly binding window", text)
@@ -249,5 +249,26 @@ func TestQuotaCorrelate_PartitionsByResetsAtWindow(t *testing.T) {
 	if !strings.Contains(text, "Total Quota Consumed:  10.0%") ||
 		!strings.Contains(text, "Total Quota Consumed:  40.0%") {
 		t.Errorf("expected unpooled per-window deltas, got:\n%s", text)
+	}
+}
+
+func TestRunQuotaStatusLabelsConsumedPercent(t *testing.T) {
+	reg := planRegistryWithEnabled(t, "anthropic-claude", "openai-codex", "deepseek")
+	bal := 12.34
+	prober := &fixedProber{snaps: map[string]*quota.QuotaSnapshot{
+		"anthropic-claude": {Plan: "anthropic-claude", Timestamp: time.Now().UTC(), UsedPercent: 0, WindowMinutes: 300, Source: "fixture"},
+		"openai-codex":     {Plan: "openai-codex", Timestamp: time.Now().UTC(), UsedPercent: 42.5, WindowMinutes: 10080, Source: "fixture"},
+		"deepseek":         {Plan: "deepseek", Timestamp: time.Now().UTC(), BalanceUSD: &bal, WindowMinutes: 300, Source: "fixture"},
+	}}
+
+	var out, diag strings.Builder
+	if code := runQuotaStatus(nil, &out, &diag, reg, prober); code != 0 {
+		t.Fatalf("exit = %d, want 0 (%s)", code, diag.String())
+	}
+	text := out.String()
+	for _, want := range []string{"used 0.0%", "used 42.5%", "$12.34"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("status output missing %q:\n%s", want, text)
+		}
 	}
 }

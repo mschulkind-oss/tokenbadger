@@ -294,11 +294,11 @@ func runQuotaStatus(args []string, out, diag io.Writer, reg *quota.Registry, pro
 		return 0
 	}
 
-	fmt.Fprintf(out, "%-18s | %-10s | %-12s | %-25s | %s\n", "PLAN", "QUOTA/BAL", "WINDOW", "RESET / DETAIL", "SOURCE")
-	fmt.Fprintln(out, "-------------------+------------+--------------+---------------------------+-------------------")
+	fmt.Fprintf(out, "%-18s | %-11s | %-12s | %-25s | %s\n", "PLAN", "QUOTA/BAL", "WINDOW", "RESET / DETAIL", "SOURCE")
+	fmt.Fprintln(out, "-------------------+-------------+--------------+---------------------------+-------------------")
 	for _, r := range results {
 		if r.Error != "" {
-			fmt.Fprintf(out, "%-18s | ERROR      | %-12s | %-25s | %s\n", r.Plan, "-", r.Error, "-")
+			fmt.Fprintf(out, "%-18s | %-11s | %-12s | %-25s | %s\n", r.Plan, "ERROR", "-", r.Error, "-")
 			continue
 		}
 		s := r.Snapshot
@@ -328,13 +328,13 @@ func runQuotaStatus(args []string, out, diag io.Writer, reg *quota.Registry, pro
 		// used_percent is then a zero value, not a measurement. Say so instead
 		// of printing a measured 0.0%; a genuine 0% is a reading and keeps its
 		// number.
-		quotaVal := fmt.Sprintf("%6.1f%%", usedPct)
+		quotaVal := fmt.Sprintf("used %.1f%%", usedPct)
 		if !quota.IsQuotaReading(s) {
 			quotaVal = "unknown"
 		} else if s.BalanceUSD != nil {
 			quotaVal = fmt.Sprintf("$%.2f", *s.BalanceUSD)
 		}
-		fmt.Fprintf(out, "%-18s | %-10s | %-12s | %-25s | %s\n", r.Plan, quotaVal, win, resetStr, s.Source)
+		fmt.Fprintf(out, "%-18s | %-11s | %-12s | %-25s | %s\n", r.Plan, quotaVal, win, resetStr, s.Source)
 	}
 	return 0
 }

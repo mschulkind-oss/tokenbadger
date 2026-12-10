@@ -102,8 +102,8 @@ func TestRunQuotaStatusRendersReportedZeroPercent(t *testing.T) {
 	if code := runQuotaStatus([]string{"--plan", "antigravity"}, &out, &diag, reg, prober); code != 0 {
 		t.Fatalf("exit = %d, want 0 (%s)", code, diag.String())
 	}
-	if !strings.Contains(out.String(), "0.0%") {
-		t.Errorf("stdout = %q, a reported 0%% must render as 0.0%%", out.String())
+	if !strings.Contains(out.String(), "used 0.0%") {
+		t.Errorf("stdout = %q, a reported 0%% must render as \"used 0.0%%\"", out.String())
 	}
 	if strings.Contains(out.String(), "unknown") {
 		t.Errorf("stdout = %q, a reported 0%% is a reading", out.String())
