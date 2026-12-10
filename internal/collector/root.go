@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"unicode/utf8"
 
@@ -127,7 +128,7 @@ func openRoot(path string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, part := range strings.Split(filepath.Clean(path), string(filepath.Separator)) {
+	for _, part := range strings.Split(canonicalDarwinSystemRoot(filepath.Clean(path)), string(filepath.Separator)) {
 		if part == "" {
 			continue
 		}
@@ -148,6 +149,21 @@ func openRoot(path string) (*os.File, error) {
 		return nil, errors.New("unsafe root permissions or ownership")
 	}
 	return os.NewFile(uintptr(fd), path), nil
+}
+
+// canonicalDarwinSystemRoot rewrites Apple's root-owned /var, /tmp, and /etc
+// OS symlinks to their /private/* targets on macOS so paths under t.TempDir()
+// (/var/folders/...) do not fail O_DIRECTORY|O_NOFOLLOW with ENOTDIR.
+func canonicalDarwinSystemRoot(clean string) string {
+	if runtime.GOOS != "darwin" {
+		return clean
+	}
+	for _, prefix := range []string{"/var", "/tmp", "/etc"} {
+		if clean == prefix || strings.HasPrefix(clean, prefix+"/") {
+			return "/private" + clean
+		}
+	}
+	return clean
 }
 
 func readSource(root *os.File, name string) ([]byte, error) {

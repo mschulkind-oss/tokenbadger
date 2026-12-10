@@ -115,7 +115,7 @@ func openDiscoveryDirectory(path string) (*os.File, error) {
 	if e != nil {
 		return nil, e
 	}
-	for _, part := range strings.Split(filepath.Clean(path), "/") {
+	for _, part := range strings.Split(canonicalDarwinSystemRoot(filepath.Clean(path)), "/") {
 		if part == "" {
 			continue
 		}
