@@ -259,3 +259,65 @@ func TestAttributeAntigravityMixedAndPartialWindowEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestAttributeAntigravityByWindow_PartitionsAcrossResets(t *testing.T) {
+	p64 := func(v int64) *int64 { return &v }
+	base := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	reset1 := time.Date(2026, 12, 1, 17, 0, 0, 0, time.UTC)
+	reset2 := time.Date(2026, 12, 1, 22, 0, 0, 0, time.UTC)
+
+	edges := []*quota.EdgeRecord{
+		{Plan: "antigravity", EdgeID: "w1-e1", StartTime: base, EndTime: base.Add(10 * time.Minute), DeltaPercent: 25, HeadlineWindowLabel: "Gemini", WindowMinutes: 300, ResetsAt: &reset1},
+		{Plan: "antigravity", EdgeID: "w2-reset", StartTime: base.Add(5 * time.Hour), EndTime: base.Add(5*time.Hour + time.Minute), DeltaPercent: -25, IsReset: true, HeadlineWindowLabel: "Gemini", WindowMinutes: 300, ResetsAt: &reset2},
+		{Plan: "antigravity", EdgeID: "w2-e1", StartTime: base.Add(5*time.Hour + 5*time.Minute), EndTime: base.Add(5*time.Hour + 15*time.Minute), DeltaPercent: 50, HeadlineWindowLabel: "Gemini", WindowMinutes: 300, ResetsAt: &reset2},
+	}
+	segments := []local.AntigravitySegment{
+		{Session: "s1", Repo: "code/alpha", Model: "Gemini 4 Hydrogen", ReasoningLevel: "Medium", First: base.Add(time.Minute), Last: base.Add(5 * time.Minute), Input: p64(2_000_000), CacheRead: p64(400_000), Output: p64(100_000)},
+		{Session: "s2", Repo: "code/beta", Model: "Gemini 4 Hydrogen", ReasoningLevel: "Medium", First: base.Add(5*time.Hour + 6*time.Minute), Last: base.Add(5*time.Hour + 10*time.Minute), Input: p64(8_000_000), CacheRead: p64(1_500_000), Output: p64(500_000)},
+		{Session: "s-unattr", Repo: "code/gamma", Model: "Gemini 4 Hydrogen", ReasoningLevel: "Medium", First: base.Add(2 * time.Hour), Last: base.Add(2*time.Hour + time.Minute), Input: p64(500_000)},
+	}
+
+	rep := AttributeAntigravityByWindow(edges, segments)
+	if len(rep.Windows) != 2 {
+		t.Fatalf("expected 2 antigravity windows, got %d", len(rep.Windows))
+	}
+	if rep.UnattributedTokens != 500_000 || rep.UnattributedSegments != 1 {
+		t.Fatalf("unattributed = %d/%d, want 500000/1", rep.UnattributedTokens, rep.UnattributedSegments)
+	}
+
+	w1 := rep.Windows[0]
+	if w1.ResetsAt == nil || !w1.ResetsAt.Equal(reset1) {
+		t.Errorf("window 1 ResetsAt = %v, want %v", w1.ResetsAt, reset1)
+	}
+	if w1.TotalDeltaPercent != 25 || w1.AttributedTokens != 2_500_000 {
+		t.Errorf("window 1 delta/tokens = %.1f/%d, want 25.0/2500000", w1.TotalDeltaPercent, w1.AttributedTokens)
+	}
+	if len(w1.Models) != 1 || w1.Models[0].TokensPerPercent != 100_000 {
+		t.Errorf("window 1 models = %+v", w1.Models)
+	}
+
+	w2 := rep.Windows[1]
+	if w2.ResetsAt == nil || !w2.ResetsAt.Equal(reset2) {
+		t.Errorf("window 2 ResetsAt = %v, want %v", w2.ResetsAt, reset2)
+	}
+	if w2.TotalDeltaPercent != 50 || w2.AttributedTokens != 10_000_000 {
+		t.Errorf("window 2 delta/tokens = %.1f/%d, want 50.0/10000000", w2.TotalDeltaPercent, w2.AttributedTokens)
+	}
+	if len(w2.Models) != 1 || w2.Models[0].TokensPerPercent != 200_000 {
+		t.Errorf("window 2 models = %+v", w2.Models)
+	}
+
+	var buf bytes.Buffer
+	RenderAntigravityWindowedAttribution(&buf, rep)
+	out := buf.String()
+	if strings.Count(out, "=== ANTIGRAVITY QUOTA / AGY TOKEN ATTRIBUTION ===") != 2 {
+		t.Errorf("expected 2 rendered antigravity blocks, got:\n%s", out)
+	}
+	if !strings.Contains(out, "Window Resets At:      2026-12-01T17:00:00Z") ||
+		!strings.Contains(out, "Window Resets At:      2026-12-01T22:00:00Z") {
+		t.Errorf("expected both ResetsAt timestamps in output, got:\n%s", out)
+	}
+	if strings.Count(out, "Unattributed Tokens:") != 1 {
+		t.Errorf("expected Unattributed Tokens printed once globally, got:\n%s", out)
+	}
+}

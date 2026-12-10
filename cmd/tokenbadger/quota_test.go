@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -173,5 +175,79 @@ func TestQuotaServiceDefaultsYoloHostTrue(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "yolo host --credentials-only --with-credentials all") {
 		t.Errorf("quota service cat must default --yolo-host to true, got:\n%s", out.String())
+	}
+}
+
+func TestQuotaCorrelate_PartitionsByResetsAtWindow(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+
+	reg, err := quota.NewRegistry(filepath.Join(dir, "quota_config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker, err := quota.NewTracker(reg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tracker.SetDurableDir(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	reset1 := time.Date(2026, 12, 1, 17, 0, 0, 0, time.UTC)
+	reset2 := time.Date(2026, 12, 1, 22, 0, 0, 0, time.UTC)
+	t0 := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+	edges := []*quota.EdgeRecord{
+		{
+			Plan:         "openai-codex",
+			EdgeID:       "e1",
+			StartTime:    t0,
+			EndTime:      t0.Add(5 * time.Minute),
+			DeltaPercent: 10.0,
+			ResetsAt:     &reset1,
+			Source:       "test",
+			Tokens:       &quota.TokenBreakdown{Total: 1_000_000, UncachedInput: 800_000, Output: 200_000, ListCost: 2.00},
+		},
+		{
+			Plan:         "openai-codex",
+			EdgeID:       "e2",
+			StartTime:    t0.Add(5*time.Hour + 5*time.Minute),
+			EndTime:      t0.Add(5*time.Hour + 10*time.Minute),
+			DeltaPercent: 40.0,
+			ResetsAt:     &reset2,
+			Source:       "test",
+			Tokens:       &quota.TokenBreakdown{Total: 8_000_000, UncachedInput: 6_000_000, Output: 2_000_000, ListCost: 16.00},
+		},
+	}
+	var lines strings.Builder
+	for _, e := range edges {
+		b, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines.Write(b)
+		lines.WriteByte('\n')
+	}
+	if err := os.WriteFile(filepath.Join(dir, "quota_edges.jsonl"), []byte(lines.String()), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, diag bytes.Buffer
+	code := runQuotaCorrelate([]string{"--plan", "openai-codex", "--all-eras"}, &out, &diag, tracker)
+	if code != 0 {
+		t.Fatalf("runQuotaCorrelate failed (%d): %s", code, diag.String())
+	}
+	text := out.String()
+	if strings.Count(text, "=== EMPIRICAL QUOTA CALIBRATION REPORT ===") != 2 {
+		t.Fatalf("expected 2 window blocks, got:\n%s", text)
+	}
+	if !strings.Contains(text, "Window Resets At:      2026-12-01T17:00:00Z") ||
+		!strings.Contains(text, "Window Resets At:      2026-12-01T22:00:00Z") {
+		t.Errorf("expected both ResetsAt headers, got:\n%s", text)
+	}
+	if !strings.Contains(text, "Total Quota Consumed:  10.0%") ||
+		!strings.Contains(text, "Total Quota Consumed:  40.0%") {
+		t.Errorf("expected unpooled per-window deltas, got:\n%s", text)
 	}
 }

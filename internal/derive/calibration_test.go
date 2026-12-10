@@ -1,7 +1,9 @@
 package derive
 
 import (
+	"bytes"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -117,5 +119,120 @@ func TestAnalyzeCacheLifetimesFromObservations(t *testing.T) {
 	}
 	if summary.TotalHits != 1 || summary.TotalMisses != 1 {
 		t.Errorf("expected 1 hit / 1 miss, got %d / %d", summary.TotalHits, summary.TotalMisses)
+	}
+}
+
+func TestCorrelateEdgesByWindow_PartitionsAcrossResets(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	reset1 := time.Date(2026, 12, 1, 17, 0, 0, 0, time.UTC)
+	reset1Jitter := reset1.Add(45 * time.Second)
+	reset2 := time.Date(2026, 12, 1, 22, 0, 0, 0, time.UTC)
+	resetWeekly := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+
+	edges := []*quota.EdgeRecord{
+		{
+			EdgeID:       "w1-e1",
+			Plan:         "openai-codex",
+			StartTime:    t0,
+			EndTime:      t0.Add(10 * time.Minute),
+			DeltaPercent: 20.0,
+			ResetsAt:     &reset1,
+			Tokens:       &quota.TokenBreakdown{Total: 2_000_000, UncachedInput: 1_500_000, CachedInput: 300_000, Output: 200_000, ListCost: 4.00},
+		},
+		{
+			EdgeID:       "w1-e2",
+			Plan:         "openai-codex",
+			StartTime:    t0.Add(15 * time.Minute),
+			EndTime:      t0.Add(25 * time.Minute),
+			DeltaPercent: 10.0,
+			ResetsAt:     &reset1Jitter,
+			Tokens:       &quota.TokenBreakdown{Total: 1_000_000, UncachedInput: 800_000, CachedInput: 100_000, Output: 100_000, ListCost: 2.00},
+		},
+		{
+			EdgeID:       "w2-reset",
+			Plan:         "openai-codex",
+			StartTime:    t0.Add(5 * time.Hour),
+			EndTime:      t0.Add(5*time.Hour + time.Minute),
+			DeltaPercent: -30.0,
+			IsReset:      true,
+			ResetsAt:     &reset2,
+		},
+		{
+			EdgeID:       "w2-e1",
+			Plan:         "openai-codex",
+			StartTime:    t0.Add(5*time.Hour + 5*time.Minute),
+			EndTime:      t0.Add(5*time.Hour + 15*time.Minute),
+			DeltaPercent: 80.0,
+			ResetsAt:     &reset2,
+			Tokens:       &quota.TokenBreakdown{Total: 16_000_000, UncachedInput: 12_000_000, CachedInput: 3_000_000, Output: 1_000_000, ListCost: 32.00},
+		},
+		{
+			EdgeID:       "weekly-series-only",
+			Plan:         "openai-codex",
+			StartTime:    t0,
+			EndTime:      t0.Add(30 * time.Minute),
+			DeltaPercent: 5.0,
+			WindowSeries: true,
+			ResetsAt:     &resetWeekly,
+			Tokens:       &quota.TokenBreakdown{Total: 500_000, ListCost: 1.00},
+		},
+	}
+
+	reports := CorrelateEdgesByWindow(edges, "openai-codex")
+	if len(reports) != 2 {
+		t.Fatalf("expected 2 window reports (never pooled across resets), got %d", len(reports))
+	}
+
+	r1 := reports[0]
+	if r1.ResetsAt == nil || !r1.ResetsAt.Equal(reset1) {
+		t.Errorf("window 1 ResetsAt = %v, want %v", r1.ResetsAt, reset1)
+	}
+	if r1.ActiveEdges != 2 || r1.TotalDeltaPercent != 30.0 || r1.TotalTokens != 3_000_000 {
+		t.Errorf("window 1 pooled wrong values: %+v", r1)
+	}
+	if math.Abs(r1.TokensPerPercent-100_000) > 1e-6 {
+		t.Errorf("window 1 TokensPerPercent = %v, want 100000", r1.TokensPerPercent)
+	}
+
+	r2 := reports[1]
+	if r2.ResetsAt == nil || !r2.ResetsAt.Equal(reset2) {
+		t.Errorf("window 2 ResetsAt = %v, want %v", r2.ResetsAt, reset2)
+	}
+	if r2.TotalEdges != 2 || r2.ActiveEdges != 1 || r2.TotalDeltaPercent != 80.0 || r2.TotalTokens != 16_000_000 {
+		t.Errorf("window 2 pooled wrong values: %+v", r2)
+	}
+	if math.Abs(r2.TokensPerPercent-200_000) > 1e-6 {
+		t.Errorf("window 2 TokensPerPercent = %v, want 200000", r2.TokensPerPercent)
+	}
+
+	var buf bytes.Buffer
+	RenderCalibrationWindows(&buf, reports)
+	out := buf.String()
+	if strings.Count(out, "=== EMPIRICAL QUOTA CALIBRATION REPORT ===") != 2 {
+		t.Errorf("expected 2 rendered calibration blocks, got:\n%s", out)
+	}
+	if !strings.Contains(out, "Window Resets At:      2026-12-01T17:00:00Z") ||
+		!strings.Contains(out, "Window Resets At:      2026-12-01T22:00:00Z") {
+		t.Errorf("expected both ResetsAt timestamps in output, got:\n%s", out)
+	}
+	if !strings.Contains(out, "Total Quota Consumed:  30.0%") ||
+		!strings.Contains(out, "Total Quota Consumed:  80.0%") {
+		t.Errorf("expected per-window deltas (30.0%% and 80.0%%), got:\n%s", out)
+	}
+}
+
+func TestPartitionEdgesByWindow_NilResetsAtSplitsOnReset(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	edges := []*quota.EdgeRecord{
+		{EdgeID: "e1", Plan: "openai-codex", StartTime: t0, EndTime: t0.Add(time.Minute), DeltaPercent: 10},
+		{EdgeID: "e2", Plan: "openai-codex", StartTime: t0.Add(2 * time.Minute), EndTime: t0.Add(3 * time.Minute), DeltaPercent: -10, IsReset: true},
+		{EdgeID: "e3", Plan: "openai-codex", StartTime: t0.Add(4 * time.Minute), EndTime: t0.Add(5 * time.Minute), DeltaPercent: 15},
+	}
+	wins := PartitionEdgesByWindow(edges, "openai-codex")
+	if len(wins) != 2 {
+		t.Fatalf("expected 2 windows split at nil-ResetsAt reset edge, got %d", len(wins))
+	}
+	if len(wins[0].Edges) != 2 || len(wins[1].Edges) != 1 {
+		t.Fatalf("unexpected edge counts per window: %d, %d", len(wins[0].Edges), len(wins[1].Edges))
 	}
 }

@@ -633,12 +633,12 @@ func runQuotaCorrelate(args []string, out, diag io.Writer, tracker *quota.Tracke
 	// unattributed bucket) rather than zero.
 	if quota.NormalizePlanID(*plan) == "antigravity" {
 		segs := scanAntigravitySegments(diag)
-		derive.RenderAntigravityAttribution(out, derive.AttributeAntigravity(edges, segs))
+		derive.RenderAntigravityWindowedAttribution(out, derive.AttributeAntigravityByWindow(edges, segs))
 		return 0
 	}
 
-	report := derive.CorrelateEdges(edges, *plan)
-	derive.RenderCalibration(out, report)
+	reports := derive.CorrelateEdgesByWindow(edges, *plan)
+	derive.RenderCalibrationWindows(out, reports)
 	return 0
 }
 

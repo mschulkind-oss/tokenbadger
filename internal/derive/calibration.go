@@ -50,22 +50,40 @@ func Calibrate(edges []*quota.EdgeRecord, planFilter string) *CalibrationResult 
 
 // CalibrationReport summarizes empirical quota edge calculations.
 type CalibrationReport struct {
-	Plan              string  `json:"plan"`
-	TotalEdges        int     `json:"total_edges"`
-	ActiveEdges       int     `json:"active_edges"` // excluding resets, switches, and gap-recovery
-	TotalDeltaPercent float64 `json:"total_delta_percent"`
-	TotalTokens       int64   `json:"total_tokens"`
-	UncachedInput     int64   `json:"uncached_input"`
-	CachedInput       int64   `json:"cached_input"`
-	OutputTokens      int64   `json:"output_tokens"`
-	TotalListCost     float64 `json:"total_list_cost"`
-	TokensPerPercent  float64 `json:"tokens_per_percent"`
-	DollarsPerPercent float64 `json:"dollars_per_percent"`
+	Plan              string     `json:"plan"`
+	ResetsAt          *time.Time `json:"resets_at,omitempty"`
+	TotalEdges        int        `json:"total_edges"`
+	ActiveEdges       int        `json:"active_edges"` // excluding resets, switches, and gap-recovery
+	TotalDeltaPercent float64    `json:"total_delta_percent"`
+	TotalTokens       int64      `json:"total_tokens"`
+	UncachedInput     int64      `json:"uncached_input"`
+	CachedInput       int64      `json:"cached_input"`
+	OutputTokens      int64      `json:"output_tokens"`
+	TotalListCost     float64    `json:"total_list_cost"`
+	TokensPerPercent  float64    `json:"tokens_per_percent"`
+	DollarsPerPercent float64    `json:"dollars_per_percent"`
 }
 
 // CorrelateEdges projects the summary calibration report from Calibrate.
 func CorrelateEdges(edges []*quota.EdgeRecord, planFilter string) *CalibrationReport {
 	return Calibrate(edges, planFilter).Report()
+}
+
+// CorrelateEdgesByWindow partitions recorded edges by quota window (resets_at)
+// and computes a separate CalibrationReport for each window so edges are never
+// pooled across resets.
+func CorrelateEdgesByWindow(edges []*quota.EdgeRecord, planFilter string) []*CalibrationReport {
+	windows := PartitionEdgesByWindow(edges, planFilter)
+	var reports []*CalibrationReport
+	for _, w := range windows {
+		rep := deriveCalibrationReport(w.Edges, w.Plan)
+		if rep.TotalEdges == 0 {
+			continue
+		}
+		rep.ResetsAt = w.ResetsAt
+		reports = append(reports, rep)
+	}
+	return reports
 }
 
 func deriveCalibrationReport(edges []*quota.EdgeRecord, planFilter string) *CalibrationReport {
@@ -112,6 +130,9 @@ func deriveCalibrationReport(edges []*quota.EdgeRecord, planFilter string) *Cali
 func RenderCalibration(w io.Writer, rep *CalibrationReport) {
 	fmt.Fprintf(w, "=== EMPIRICAL QUOTA CALIBRATION REPORT ===\n")
 	fmt.Fprintf(w, "Plan:                  %s\n", rep.Plan)
+	if rep.ResetsAt != nil {
+		fmt.Fprintf(w, "Window Resets At:      %s\n", rep.ResetsAt.UTC().Format(time.RFC3339))
+	}
 	fmt.Fprintf(w, "Total Recorded Edges:  %d (%d active transition edges)\n", rep.TotalEdges, rep.ActiveEdges)
 	fmt.Fprintf(w, "Total Quota Consumed:  %.1f%%\n", rep.TotalDeltaPercent)
 	fmt.Fprintf(w, "Total Tokens Observed: %d\n", rep.TotalTokens)
@@ -124,6 +145,20 @@ func RenderCalibration(w io.Writer, rep *CalibrationReport) {
 	fmt.Fprintf(w, "List Value / 1%%:       $%.4f\n", rep.DollarsPerPercent)
 	if rep.TotalDeltaPercent >= 100.0 {
 		fmt.Fprintf(w, "Estimated 100%% Value:  $%.2f\n", rep.DollarsPerPercent*100.0)
+	}
+}
+
+// RenderCalibrationWindows prints one calibration report block per quota window.
+func RenderCalibrationWindows(w io.Writer, reports []*CalibrationReport) {
+	if len(reports) == 0 {
+		fmt.Fprintln(w, "No recorded edges available to correlate.")
+		return
+	}
+	for i, rep := range reports {
+		if i > 0 {
+			fmt.Fprintln(w)
+		}
+		RenderCalibration(w, rep)
 	}
 }
 

@@ -83,6 +83,7 @@ type AntigravityProjectModelAttribution struct {
 // edges joined to AGY brain-transcript model segments by time window.
 type AntigravityAttribution struct {
 	Plan                 string                               `json:"plan"`
+	ResetsAt             *time.Time                           `json:"resets_at,omitempty"`
 	Edges                int                                  `json:"edges"`
 	ConsumptionEdges     int                                  `json:"consumption_edges"`
 	UnattributedEdges    int                                  `json:"unattributed_edges,omitempty"`
@@ -98,6 +99,25 @@ type AntigravityAttribution struct {
 	Notes                []string                             `json:"notes"`
 }
 
+// AntigravityWindowedAttribution holds per-window Antigravity attribution
+// reports partitioned by resets_at so edges are never pooled across resets.
+type AntigravityWindowedAttribution struct {
+	Plan                 string                    `json:"plan"`
+	Windows              []*AntigravityAttribution `json:"windows"`
+	UnattributedTokens   int64                     `json:"unattributed_tokens"`
+	UnattributedSegments int                       `json:"unattributed_segments"`
+	Notes                []string                  `json:"notes,omitempty"`
+}
+
+type antigravityWindowContribution struct {
+	seg     local.AntigravitySegment
+	in      int64
+	cr      int64
+	out     int64
+	total   int64
+	matched []*quota.EdgeRecord
+}
+
 // AttributeAntigravity joins antigravity quota edges to AGY session segments.
 //
 // A segment is attributed to the consumption edge whose [StartTime, EndTime]
@@ -109,21 +129,189 @@ type AntigravityAttribution struct {
 // in the explicit unattributed bucket instead of being reported as zero.
 func AttributeAntigravity(edges []*quota.EdgeRecord, segments []local.AntigravitySegment) *AntigravityAttribution {
 	segments = dedupeAntigravitySegments(segments)
-	rep := &AntigravityAttribution{Plan: "antigravity", Segments: len(segments)}
-	var burn []*quota.EdgeRecord
+	var agyEdges, burn []*quota.EdgeRecord
 	for _, e := range edges {
 		if e == nil || quota.NormalizePlanID(e.Plan) != "antigravity" {
 			continue
 		}
-		rep.Edges++
-		if !quota.EdgeCountsAsConsumption(e) {
-			continue
+		agyEdges = append(agyEdges, e)
+		if quota.EdgeCountsAsConsumption(e) {
+			burn = append(burn, e)
 		}
-		burn = append(burn, e)
-		rep.ConsumptionEdges++
-		rep.TotalDeltaPercent += e.DeltaPercent
 	}
 
+	edgesOf := matchAntigravitySegments(agyEdges, burn, segments)
+	var contribs []antigravityWindowContribution
+	var unattrTok int64
+	var unattrSegs int
+	for i, seg := range segments {
+		inVal, crVal, outVal, total := segmentTokenTotals(seg)
+		matched := edgesOf[i]
+		if len(matched) == 0 {
+			unattrTok += total
+			unattrSegs++
+			continue
+		}
+		contribs = append(contribs, antigravityWindowContribution{
+			seg:     seg,
+			in:      inVal,
+			cr:      crVal,
+			out:     outVal,
+			total:   total,
+			matched: matched,
+		})
+	}
+
+	rep := aggregateAntigravityWindow(agyEdges, nil, contribs)
+	rep.Segments = len(segments)
+	rep.UnattributedTokens = unattrTok
+	rep.UnattributedSegments = unattrSegs
+	notes := antigravityAttributionNotes(unattrSegs)
+	if len(rep.Notes) > 0 {
+		notes = append(notes, rep.Notes...)
+	}
+	rep.Notes = notes
+	return rep
+}
+
+// AttributeAntigravityByWindow partitions antigravity quota edges by resets_at
+// window and attributes AGY session segments within each window so edges are
+// never pooled across resets.
+func AttributeAntigravityByWindow(edges []*quota.EdgeRecord, segments []local.AntigravitySegment) *AntigravityWindowedAttribution {
+	segments = dedupeAntigravitySegments(segments)
+	windows := PartitionEdgesByWindow(edges, "antigravity")
+
+	var allAgyEdges, allBurn []*quota.EdgeRecord
+	edgeToWin := make(map[*quota.EdgeRecord]int)
+	for wi, w := range windows {
+		for _, e := range w.Edges {
+			edgeToWin[e] = wi
+			allAgyEdges = append(allAgyEdges, e)
+			if quota.EdgeCountsAsConsumption(e) {
+				allBurn = append(allBurn, e)
+			}
+		}
+	}
+
+	edgesOf := matchAntigravitySegments(allAgyEdges, allBurn, segments)
+	winContribs := make([][]antigravityWindowContribution, len(windows))
+	var unattrTok int64
+	var unattrSegs int
+
+	for i, seg := range segments {
+		inVal, crVal, outVal, total := segmentTokenTotals(seg)
+		matched := edgesOf[i]
+		if len(matched) == 0 {
+			unattrTok += total
+			unattrSegs++
+			continue
+		}
+
+		// Group matched edges by window index while preserving first-seen window order.
+		var winOrder []int
+		winEdges := map[int][]*quota.EdgeRecord{}
+		for _, e := range matched {
+			wi := edgeToWin[e]
+			if _, ok := winEdges[wi]; !ok {
+				winOrder = append(winOrder, wi)
+			}
+			winEdges[wi] = append(winEdges[wi], e)
+		}
+
+		if len(winOrder) == 1 {
+			wi := winOrder[0]
+			winContribs[wi] = append(winContribs[wi], antigravityWindowContribution{
+				seg:     seg,
+				in:      inVal,
+				cr:      crVal,
+				out:     outVal,
+				total:   total,
+				matched: matched,
+			})
+			continue
+		}
+
+		sumDelta := 0.0
+		for _, e := range matched {
+			sumDelta += e.DeltaPercent
+		}
+		var priorIn, priorCr, priorOut, priorTotal int64
+		for idx, wi := range winOrder {
+			subEdges := winEdges[wi]
+			var partIn, partCr, partOut, partTotal int64
+			if idx == len(winOrder)-1 {
+				partIn = inVal - priorIn
+				partCr = crVal - priorCr
+				partOut = outVal - priorOut
+				partTotal = total - priorTotal
+			} else {
+				share := float64(len(subEdges)) / float64(len(matched))
+				if sumDelta > 0 {
+					subDelta := 0.0
+					for _, e := range subEdges {
+						subDelta += e.DeltaPercent
+					}
+					share = subDelta / sumDelta
+				}
+				partIn = int64(float64(inVal) * share)
+				partCr = int64(float64(crVal) * share)
+				partOut = int64(float64(outVal) * share)
+				partTotal = partIn + partCr + partOut
+				priorIn += partIn
+				priorCr += partCr
+				priorOut += partOut
+				priorTotal += partTotal
+			}
+			winContribs[wi] = append(winContribs[wi], antigravityWindowContribution{
+				seg:     seg,
+				in:      partIn,
+				cr:      partCr,
+				out:     partOut,
+				total:   partTotal,
+				matched: subEdges,
+			})
+		}
+	}
+
+	out := &AntigravityWindowedAttribution{
+		Plan:                 "antigravity",
+		Windows:              make([]*AntigravityAttribution, 0, len(windows)),
+		UnattributedTokens:   unattrTok,
+		UnattributedSegments: unattrSegs,
+		Notes:                antigravityAttributionNotes(unattrSegs),
+	}
+	for wi, w := range windows {
+		winRep := aggregateAntigravityWindow(w.Edges, w.ResetsAt, winContribs[wi])
+		out.Windows = append(out.Windows, winRep)
+	}
+	return out
+}
+
+func segmentTokenTotals(seg local.AntigravitySegment) (inVal, crVal, outVal, total int64) {
+	if seg.Input != nil {
+		inVal = *seg.Input
+	}
+	if seg.CacheRead != nil {
+		crVal = *seg.CacheRead
+	}
+	if seg.Output != nil {
+		outVal = *seg.Output
+	}
+	total = inVal + crVal + outVal
+	return inVal, crVal, outVal, total
+}
+
+func antigravityAttributionNotes(unattributedSegments int) []string {
+	notes := []string{
+		"label->model mapping is operator-supplied, not measured: Gemini = unified Gemini pool (Flash + Hydrogen + Argon; historical pre-unification edges may still carry a separate Argon/Weekly label), Claude & GPT OSS = unused models",
+	}
+	if unattributedSegments > 0 {
+		notes = append(notes, fmt.Sprintf("%d segment(s) fall outside every recorded consumption edge and are reported as unattributed, not zero", unattributedSegments))
+	}
+	return notes
+}
+
+func matchAntigravitySegments(edges, burn []*quota.EdgeRecord, segments []local.AntigravitySegment) [][]*quota.EdgeRecord {
 	// edgesOf maps a segment index to the consumption edge(s) it is attributed to.
 	edgesOf := make([][]*quota.EdgeRecord, len(segments))
 	for i, seg := range segments {
@@ -220,6 +408,24 @@ func AttributeAntigravity(edges []*quota.EdgeRecord, segments []local.Antigravit
 			edgesOf[i] = []*quota.EdgeRecord{bestTick}
 		}
 	}
+	return edgesOf
+}
+
+func aggregateAntigravityWindow(windowEdges []*quota.EdgeRecord, resetsAt *time.Time, contribs []antigravityWindowContribution) *AntigravityAttribution {
+	rep := &AntigravityAttribution{
+		Plan:     "antigravity",
+		ResetsAt: resetsAt,
+		Edges:    len(windowEdges),
+		Segments: len(contribs),
+	}
+	var burn []*quota.EdgeRecord
+	for _, e := range windowEdges {
+		if quota.EdgeCountsAsConsumption(e) {
+			burn = append(burn, e)
+			rep.ConsumptionEdges++
+			rep.TotalDeltaPercent += e.DeltaPercent
+		}
+	}
 
 	type modelKey struct{ model, level string }
 	type projectModelKey struct{ repo, model, level string }
@@ -253,28 +459,12 @@ func AttributeAntigravity(edges []*quota.EdgeRecord, segments []local.Antigravit
 	}
 	matchedEdge := map[*quota.EdgeRecord]bool{}
 	matchedEdgeID := map[string]bool{}
-	edgeModels := map[string]map[modelKey]bool{}
-	edgeProjectModels := map[string]map[projectModelKey]bool{}
+	edgeModels := map[*quota.EdgeRecord]map[modelKey]bool{}
+	edgeProjectModels := map[*quota.EdgeRecord]map[projectModelKey]bool{}
 
-	for i, seg := range segments {
-		inVal, crVal, outVal := int64(0), int64(0), int64(0)
-		if seg.Input != nil {
-			inVal = *seg.Input
-		}
-		if seg.CacheRead != nil {
-			crVal = *seg.CacheRead
-		}
-		if seg.Output != nil {
-			outVal = *seg.Output
-		}
-		total := inVal + crVal + outVal
-		matched := edgesOf[i]
-		if len(matched) == 0 {
-			rep.UnattributedTokens += total
-			rep.UnattributedSegments++
-			continue
-		}
-		rep.AttributedTokens += total
+	for _, c := range contribs {
+		seg := c.seg
+		rep.AttributedTokens += c.total
 		k := modelKey{seg.Model, seg.ReasoningLevel}
 		m := models[k]
 		if m == nil {
@@ -284,10 +474,10 @@ func AttributeAntigravity(edges []*quota.EdgeRecord, segments []local.Antigravit
 		}
 		m.Segments++
 		modelSessions[k][seg.Session] = true
-		m.Input += inVal
-		m.CacheRead += crVal
-		m.Output += outVal
-		m.Total += total
+		m.Input += c.in
+		m.CacheRead += c.cr
+		m.Output += c.out
+		m.Total += c.total
 
 		repo := seg.Repo
 		if repo == "" {
@@ -302,11 +492,12 @@ func AttributeAntigravity(edges []*quota.EdgeRecord, segments []local.Antigravit
 		}
 		pm.Segments++
 		pmSessions[pk][seg.Session] = true
-		pm.Input += inVal
-		pm.CacheRead += crVal
-		pm.Output += outVal
-		pm.Total += total
+		pm.Input += c.in
+		pm.CacheRead += c.cr
+		pm.Output += c.out
+		pm.Total += c.total
 
+		matched := c.matched
 		sumDelta := 0.0
 		for _, e := range matched {
 			sumDelta += e.DeltaPercent
@@ -316,7 +507,7 @@ func AttributeAntigravity(edges []*quota.EdgeRecord, segments []local.Antigravit
 			if sumDelta > 0 {
 				share = e.DeltaPercent / sumDelta
 			}
-			partTok := int64(float64(total) * share)
+			partTok := int64(float64(c.total) * share)
 			if idx == len(matched)-1 {
 				// Avoid rounding drift on single-edge or final slice.
 				var prior int64
@@ -325,9 +516,9 @@ func AttributeAntigravity(edges []*quota.EdgeRecord, segments []local.Antigravit
 					if sumDelta > 0 {
 						s2 = matched[j].DeltaPercent / sumDelta
 					}
-					prior += int64(float64(total) * s2)
+					prior += int64(float64(c.total) * s2)
 				}
-				partTok = total - prior
+				partTok = c.total - prior
 			}
 			matchedEdge[e] = true
 			if e.EdgeID != "" {
@@ -335,21 +526,21 @@ func AttributeAntigravity(edges []*quota.EdgeRecord, segments []local.Antigravit
 			}
 			lk := labelKey(e)
 			labels[lk].AttributedTokens += partTok
-			if edgeModels[e.EdgeID] == nil {
-				edgeModels[e.EdgeID] = map[modelKey]bool{}
+			if edgeModels[e] == nil {
+				edgeModels[e] = map[modelKey]bool{}
 			}
-			edgeModels[e.EdgeID][k] = true
-			if edgeProjectModels[e.EdgeID] == nil {
-				edgeProjectModels[e.EdgeID] = map[projectModelKey]bool{}
+			edgeModels[e][k] = true
+			if edgeProjectModels[e] == nil {
+				edgeProjectModels[e] = map[projectModelKey]bool{}
 			}
-			edgeProjectModels[e.EdgeID][pk] = true
+			edgeProjectModels[e][pk] = true
 		}
 	}
 
 	for k, m := range models {
 		m.Sessions = len(modelSessions[k])
 		for _, e := range burn {
-			if edgeModels[e.EdgeID][k] {
+			if edgeModels[e][k] {
 				m.Edges++
 				m.DeltaPercent += e.DeltaPercent
 			}
@@ -367,7 +558,7 @@ func AttributeAntigravity(edges []*quota.EdgeRecord, segments []local.Antigravit
 	for pk, pm := range projectModels {
 		pm.Sessions = len(pmSessions[pk])
 		for _, e := range burn {
-			if edgeProjectModels[e.EdgeID][pk] {
+			if edgeProjectModels[e][pk] {
 				pm.Edges++
 				pm.DeltaPercent += e.DeltaPercent
 			}
@@ -409,15 +600,10 @@ func AttributeAntigravity(edges []*quota.EdgeRecord, segments []local.Antigravit
 		return rep.Labels[i].Label < rep.Labels[j].Label
 	})
 
-	rep.Notes = append(rep.Notes,
-		"label->model mapping is operator-supplied, not measured: Gemini = unified Gemini pool (Flash + Hydrogen + Argon; historical pre-unification edges may still carry a separate Argon/Weekly label), Claude & GPT OSS = unused models")
 	if rep.NoSessionEvidence {
 		rep.Notes = append(rep.Notes, fmt.Sprintf("%d consumption edge(s) recorded across %d quota window(s) have no matching session evidence", rep.ConsumptionEdges, len(rep.Labels)))
 	} else if rep.UnattributedEdges > 0 {
 		rep.Notes = append(rep.Notes, fmt.Sprintf("%d of %d consumption edge(s) have no matching session evidence", rep.UnattributedEdges, rep.ConsumptionEdges))
-	}
-	if rep.UnattributedSegments > 0 {
-		rep.Notes = append(rep.Notes, fmt.Sprintf("%d segment(s) fall outside every recorded consumption edge and are reported as unattributed, not zero", rep.UnattributedSegments))
 	}
 	return rep
 }
@@ -430,12 +616,47 @@ func labelKey(e *quota.EdgeRecord) string {
 
 // RenderAntigravityAttribution prints the antigravity correlate report.
 func RenderAntigravityAttribution(w io.Writer, rep *AntigravityAttribution) {
+	renderAntigravityBlock(w, rep, true)
+}
+
+// RenderAntigravityWindowedAttribution prints one antigravity attribution
+// block per quota window (resets_at), plus global unattributed tokens and notes.
+func RenderAntigravityWindowedAttribution(w io.Writer, rep *AntigravityWindowedAttribution) {
+	if len(rep.Windows) == 0 {
+		fmt.Fprintf(w, "=== ANTIGRAVITY QUOTA / AGY TOKEN ATTRIBUTION ===\n")
+		fmt.Fprintf(w, "Plan:                  %s\n", rep.Plan)
+		fmt.Fprintf(w, "Recorded Edges:        0 (0 consumption edges)\n")
+		fmt.Fprintf(w, "Unattributed Tokens:   %d (%s, %d segment(s))\n", rep.UnattributedTokens, FormatBigNumber(rep.UnattributedTokens), rep.UnattributedSegments)
+		for _, n := range rep.Notes {
+			fmt.Fprintf(w, "note: %s\n", n)
+		}
+		return
+	}
+	for i, win := range rep.Windows {
+		if i > 0 {
+			fmt.Fprintln(w)
+		}
+		renderAntigravityBlock(w, win, false)
+	}
+	fmt.Fprintf(w, "------------------------------------------\n")
+	fmt.Fprintf(w, "Unattributed Tokens:   %d (%s, %d segment(s))\n", rep.UnattributedTokens, FormatBigNumber(rep.UnattributedTokens), rep.UnattributedSegments)
+	for _, n := range rep.Notes {
+		fmt.Fprintf(w, "note: %s\n", n)
+	}
+}
+
+func renderAntigravityBlock(w io.Writer, rep *AntigravityAttribution, includeFooter bool) {
 	fmt.Fprintf(w, "=== ANTIGRAVITY QUOTA / AGY TOKEN ATTRIBUTION ===\n")
 	fmt.Fprintf(w, "Plan:                  %s\n", rep.Plan)
+	if rep.ResetsAt != nil {
+		fmt.Fprintf(w, "Window Resets At:      %s\n", rep.ResetsAt.UTC().Format(time.RFC3339))
+	}
 	fmt.Fprintf(w, "Recorded Edges:        %d (%d consumption edges)\n", rep.Edges, rep.ConsumptionEdges)
 	fmt.Fprintf(w, "Total Quota Consumed:  %.1f%%\n", rep.TotalDeltaPercent)
 	fmt.Fprintf(w, "Attributed Tokens:     %d (%s)\n", rep.AttributedTokens, FormatBigNumber(rep.AttributedTokens))
-	fmt.Fprintf(w, "Unattributed Tokens:   %d (%s, %d segment(s))\n", rep.UnattributedTokens, FormatBigNumber(rep.UnattributedTokens), rep.UnattributedSegments)
+	if includeFooter {
+		fmt.Fprintf(w, "Unattributed Tokens:   %d (%s, %d segment(s))\n", rep.UnattributedTokens, FormatBigNumber(rep.UnattributedTokens), rep.UnattributedSegments)
+	}
 	if rep.NoSessionEvidence {
 		fmt.Fprintf(w, "Session Evidence:      none (%d consumption edge(s) with no matching session segments)\n", rep.UnattributedEdges)
 	} else if rep.UnattributedEdges > 0 {
@@ -472,8 +693,10 @@ func RenderAntigravityAttribution(w io.Writer, rep *AntigravityAttribution) {
 			fmt.Fprintf(w, "%-20s %8d %8d %10.1f %10d %10.4f  %s\n", l.Label, l.WindowMinutes, l.Edges, l.DeltaPercent, l.AttributedTokens, l.PercentPerMtok, evidence)
 		}
 	}
-	for _, n := range rep.Notes {
-		fmt.Fprintf(w, "note: %s\n", n)
+	if includeFooter {
+		for _, n := range rep.Notes {
+			fmt.Fprintf(w, "note: %s\n", n)
+		}
 	}
 }
 
