@@ -66,8 +66,8 @@ Obsolete and superseded design docs (`quota-web-frontend.md`, `quota-web-fronten
 
 ### P3 — Open Design Rulings & Extensions
 
-These operator-gated questions remain open in their source docs; nothing in P0–P2 is blocked from starting, and each ruling unlocks its specific follow-up:
+No P3 rulings remain open ([`OQ-SR1`](docs/design/subscription-and-routing-strategy.md#OQ-SR1) and [`OQ-R1`](docs/research/provider-billing-apis.md#OQ-R1) were settled on 2026-12-10):
 
-| Doc | Open questions | What ruling releases |
+| Doc | Ruling | Outcome |
 | :--- | :--- | :--- |
-| [`docs/research/provider-billing-apis.md`](docs/research/provider-billing-apis.md) | [`OQ-R1`](docs/research/provider-billing-apis.md#OQ-R1) | Credential provisioning for provider billing API reconciliation (Copilot/OpenRouter) |
+| [`docs/research/provider-billing-apis.md`](docs/research/provider-billing-apis.md) | [`OQ-R1`](docs/research/provider-billing-apis.md#OQ-R1) | ✅ Settled (2026-12-10) — Local-only shadow cost estimates for v1; add per-credential reconciliation later |

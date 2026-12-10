@@ -2,7 +2,7 @@
 title: "Provider billing APIs: what can be reconciled against, and what cannot"
 author: "pi (write-providerapis)"
 date: 2026-09-21
-status: in-review
+status: accepted
 tags: [research, billing, providers, reconciliation, llm-usage]
 summary: "Per-provider survey of programmatic usage and cost surfaces for OpenRouter, Anthropic, OpenAI, Google Gemini, GitHub Copilot, Cerebras, Kilo and z.ai, checked 2026-09-21, and what each one means for a single operator on subscription plans."
 ---
@@ -197,4 +197,4 @@ Whether to provision any new credential in order to move a provider from Tier 2/
    _Leaning:_ Local-only for v1, with reconciliation as a per-credential enricher added later.
 
    **Answer:**
-   > _(empty — fill in when decided)_
+   > **Settled (2026-12-10):** Local-only for v1 — accept local shadow-cost estimates and do not provision new provider billing credentials now; add per-credential reconciliation later as an enricher.
