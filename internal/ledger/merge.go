@@ -724,6 +724,11 @@ func (a *applier) mergeObs(o *obs) error {
 		if err := a.twin(q, &nf, q.byTokens && o.requestID == ""); err != nil {
 			return err
 		}
+	} else if o.harness == event.Pi && o.requestID != "" {
+		if _, err := a.exec(`INSERT INTO requests (harness, request_id, fact_id, twin, recorded) VALUES ('pi', ?, ?, 1, 0)
+		  ON CONFLICT (harness, request_id) DO NOTHING`, o.requestID, nf.id); err != nil {
+			return err
+		}
 	}
 	return a.writeClaims(nf.id, changedClaims, claims)
 }

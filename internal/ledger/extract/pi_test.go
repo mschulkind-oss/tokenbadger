@@ -242,3 +242,21 @@ func TestPiCarriedModelSplitsCacheWrites(t *testing.T) {
 		t.Errorf("tokens %+v", tk)
 	}
 }
+
+func TestPiProviderResponseRequestID(t *testing.T) {
+	line := []byte(`{"type":"message","id":"m1","timestamp":"2026-12-10T12:00:00Z","message":{"role":"assistant","provider":"github-copilot","model":"gemini-4-neon","stopReason":"stop","usage":{"input":100,"output":20,"cacheRead":900},"providerResponse":{"captured":true,"status":200,"headers":{"x-request-id":"00000-b22b9ae0-8824-4920-87f5-c661df276764"}}}}`)
+	l := PiLine(piCtx, line)
+	if len(l.Responses) != 1 {
+		t.Fatalf("responses = %d, want 1", len(l.Responses))
+	}
+	if got := l.Responses[0].RequestID; got != "00000-b22b9ae0-8824-4920-87f5-c661df276764" {
+		t.Fatalf("RequestID = %q, want 00000-b22b9ae0-8824-4920-87f5-c661df276764", got)
+	}
+
+	// Case-insensitive header name fallback.
+	line2 := []byte(`{"type":"message","id":"m2","timestamp":"2026-12-10T12:00:01Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","stopReason":"stop","usage":{"input":10,"output":5},"providerResponse":{"headers":{"Request-Id":"req_abc123"}}}}`)
+	l2 := PiLine(piCtx, line2)
+	if len(l2.Responses) != 1 || l2.Responses[0].RequestID != "req_abc123" {
+		t.Fatalf("case-insensitive RequestID = %+v, want req_abc123", l2.Responses)
+	}
+}

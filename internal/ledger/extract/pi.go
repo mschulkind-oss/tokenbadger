@@ -18,6 +18,45 @@ type piUsage struct {
 	CacheWrite1h *int64 `json:"cacheWrite1h"`
 }
 
+type piProviderResponse struct {
+	Headers map[string]string `json:"headers"`
+}
+
+var piRequestIDHeaders = []string{
+	"request-id",
+	"x-request-id",
+	"x-amzn-requestid",
+	"x-goog-request-id",
+	"x-openrouter-request-id",
+}
+
+func piRequestID(pr *piProviderResponse) string {
+	if pr == nil || len(pr.Headers) == 0 {
+		return ""
+	}
+	for _, want := range piRequestIDHeaders {
+		if v := strings.TrimSpace(pr.Headers[want]); v != "" {
+			if len(v) > 128 {
+				return v[:128]
+			}
+			return v
+		}
+	}
+	for _, want := range piRequestIDHeaders {
+		for k, v := range pr.Headers {
+			if strings.EqualFold(k, want) {
+				if trimmed := strings.TrimSpace(v); trimmed != "" {
+					if len(trimmed) > 128 {
+						return trimmed[:128]
+					}
+					return trimmed
+				}
+			}
+		}
+	}
+	return ""
+}
+
 type piRow struct {
 	Type          string   `json:"type"`
 	ID            string   `json:"id"`
@@ -29,12 +68,13 @@ type piRow struct {
 	ModelID       string   `json:"modelId"` // model_change rows
 	Usage         *piUsage `json:"usage"`
 	Message       *struct {
-		Role       string   `json:"role"`
-		Model      string   `json:"model"`
-		Provider   string   `json:"provider"`
-		StopReason string   `json:"stopReason"`
-		Timestamp  *int64   `json:"timestamp"`
-		Usage      *piUsage `json:"usage"`
+		Role             string              `json:"role"`
+		Model            string              `json:"model"`
+		Provider         string              `json:"provider"`
+		StopReason       string              `json:"stopReason"`
+		Timestamp        *int64              `json:"timestamp"`
+		Usage            *piUsage            `json:"usage"`
+		ProviderResponse *piProviderResponse `json:"providerResponse"`
 	} `json:"message"`
 }
 
@@ -64,12 +104,13 @@ func PiLine(ctx event.FileContext, line []byte) event.Line {
 	}
 
 	var (
-		u        *piUsage
-		model    string
-		provider = row.Provider
-		terminal bool
-		at       time.Time
-		hasTime  bool
+		u         *piUsage
+		model     string
+		provider  = row.Provider
+		requestID string
+		terminal  bool
+		at        time.Time
+		hasTime   bool
 	)
 	switch row.Type {
 	case piTypeMessage:
@@ -78,6 +119,7 @@ func PiLine(ctx event.FileContext, line []byte) event.Line {
 			return event.Line{}
 		}
 		u, model, terminal = m.Usage, m.Model, m.StopReason != ""
+		requestID = piRequestID(m.ProviderResponse)
 		if strings.TrimSpace(provider) == "" {
 			provider = m.Provider
 		}
@@ -132,6 +174,7 @@ func PiLine(ctx event.FileContext, line []byte) event.Line {
 		Terminal:      terminal,
 		Tokens:        piTokens(u, model),
 		ModelInferred: inferred,
+		RequestID:     requestID,
 	}}}
 }
 

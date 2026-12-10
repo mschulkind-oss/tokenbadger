@@ -878,3 +878,59 @@ func TestPriceWireEvent_ProviderRouteAndBackfill(t *testing.T) {
 		t.Fatalf("backfilled cost_pico = %d (unpriced=%d), want %d (unpriced=0)", cov2.UnloggedCostPico, cov2.UnpricedUnlogged, cov.UnloggedCostPico)
 	}
 }
+
+func TestReconcileWireEvents_PiRequestIDExactMatch(t *testing.T) {
+	ctx := context.Background()
+	dir := stateDir(t)
+	cat := embedded(t)
+	s := openAt(t, dir, cat)
+	defer s.Close()
+
+	// Apply a pi github-copilot response carrying RequestID from providerResponse.headers['x-request-id'].
+	c := fileCursor(t, s, event.Pi, "/p/pi-reqid.jsonl", "ws", "pi-s1", "", false)
+	ev := rsp{
+		run:      event.RunKey{Harness: event.Pi, Session: "pi-s1"},
+		id:       "pi-s1:m1",
+		model:    "gpt-6.1-sol",
+		at:       t0,
+		in:       ip(2000),
+		cr:       ip(8000),
+		out:      ip(500),
+		terminal: true,
+	}.ev()
+	ev.OtherProvider = "github-copilot"
+	ev.RequestID = "00000-b22b9ae0-8824-4920-87f5-c661df276764"
+	apply(t, s, c, rl(ev))
+
+	// Ingest a wire event with the exact same x-request-id and intentionally different timestamp
+	// (>5m away) so ONLY exact request_id matching (not heuristic) can link them.
+	wirePath := filepath.Join(dir, "wire-usage.jsonl")
+	line := fmt.Sprintf(`{"schema_version":1,"event_id":"w-pi-exact","at_ms":%d,"provider":"github-copilot","model":"gpt-6.1-sol","request_id":"00000-b22b9ae0-8824-4920-87f5-c661df276764","input_tokens":10000,"output_tokens":500,"cache_read_tokens":8000,"timing_grain":"ebpf_wire","agent":"pi"}`+"\n", t0.Add(10*time.Minute).UnixMilli())
+	if err := os.WriteFile(wirePath, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestWireJSONL(ctx, wirePath); err != nil {
+		t.Fatalf("IngestWireJSONL: %v", err)
+	}
+	rec, err := s.ReconcileWireEvents(ctx)
+	if err != nil {
+		t.Fatalf("ReconcileWireEvents: %v", err)
+	}
+	if rec.MatchedRequestID != 1 || rec.MatchedHeuristic != 0 || rec.UnloggedTotal != 0 {
+		t.Fatalf("ReconcileWireEvents = %+v, want MatchedRequestID=1 MatchedHeuristic=0 UnloggedTotal=0", rec)
+	}
+
+	// Verify ledger integrity rules remain clean with pi rows in requests.
+	r, err := OpenReadOnly(ctx, dir, cat)
+	if err != nil {
+		t.Fatalf("OpenReadOnly: %v", err)
+	}
+	defer r.Close()
+	v, err := r.Verify(ctx)
+	if err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	if !v.OK {
+		t.Fatalf("Verify not OK: %+v", v.Differences)
+	}
+}
