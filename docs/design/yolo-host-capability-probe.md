@@ -26,7 +26,7 @@ vantage:
 
 **Needs your ruling:** None.
 
-**Reads with:** [Activity Architecture](activity-architecture.md) (deployment and systemd user unit context).
+**Reads with:** [`yolo-host-capability-probe-plan.md`](yolo-host-capability-probe-plan.md) (companion implementation plan), [Activity Architecture](activity-architecture.md) (deployment and systemd user unit context).
 
 ---
 
