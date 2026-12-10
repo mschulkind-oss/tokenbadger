@@ -1,0 +1,107 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-10T12:00:00Z",
+  "web_url": "http://127.0.0.1:8099/#quota",
+  "plans": [
+    {
+      "id": "anthropic-claude",
+      "vendor": "anthropic",
+      "display_name": "Anthropic Claude Subscription",
+      "plan": "pro",
+      "enabled": true,
+      "status": "ok",
+      "stale": false,
+      "fetched_at": "2026-12-10T11:58:00Z",
+      "binding": {
+        "label": "Session (5h)",
+        "percent": 31,
+        "reset_at": "2026-12-10T15:00:00Z",
+        "window_secs": 18000
+      },
+      "metrics": [
+        {
+          "label": "Session (5h)",
+          "percent": 31,
+          "value": "31.0%",
+          "reset_at": "2026-12-10T15:00:00Z",
+          "window_secs": 18000
+        }
+      ],
+      "balances": []
+    },
+    {
+      "id": "antigravity",
+      "vendor": "antigravity",
+      "display_name": "Google Antigravity Quota",
+      "plan": "agy",
+      "enabled": false,
+      "status": "unavailable",
+      "error": "plan disabled",
+      "stale": true,
+      "metrics": [],
+      "balances": []
+    },
+    {
+      "id": "deepseek",
+      "vendor": "deepseek",
+      "display_name": "DeepSeek Prepaid Balance",
+      "plan": "prepaid",
+      "enabled": true,
+      "status": "unavailable",
+      "error": "no cached reading",
+      "stale": true,
+      "metrics": [],
+      "balances": []
+    },
+    {
+      "id": "metamuse-coder",
+      "vendor": "metamuse",
+      "display_name": "Meta Muse Coder Subscription",
+      "plan": "mimo-coder",
+      "enabled": true,
+      "status": "unavailable",
+      "error": "no cached reading",
+      "stale": true,
+      "metrics": [],
+      "balances": []
+    },
+    {
+      "id": "openai-codex",
+      "vendor": "openai",
+      "display_name": "OpenAI Codex Subscription",
+      "plan": "pro",
+      "enabled": true,
+      "status": "ok",
+      "stale": true,
+      "fetched_at": "2026-12-10T11:35:00Z",
+      "binding": {
+        "label": "Session (5h)",
+        "percent": 80,
+        "reset_at": "2026-12-10T15:00:00Z",
+        "window_secs": 18000
+      },
+      "metrics": [
+        {
+          "label": "Session (5h)",
+          "percent": 80,
+          "value": "80.0%",
+          "reset_at": "2026-12-10T15:00:00Z",
+          "window_secs": 18000
+        }
+      ],
+      "balances": []
+    },
+    {
+      "id": "openrouter",
+      "vendor": "openrouter",
+      "display_name": "OpenRouter Pay-as-you-go Credit Floor",
+      "plan": "credits",
+      "enabled": true,
+      "status": "unavailable",
+      "error": "no cached reading",
+      "stale": true,
+      "metrics": [],
+      "balances": []
+    }
+  ]
+}

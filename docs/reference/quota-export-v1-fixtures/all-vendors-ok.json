@@ -1,0 +1,173 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-10T12:00:00Z",
+  "web_url": "http://127.0.0.1:8099/#quota",
+  "plans": [
+    {
+      "id": "anthropic-claude",
+      "vendor": "anthropic",
+      "display_name": "Anthropic Claude Subscription",
+      "plan": "max_5x",
+      "enabled": true,
+      "status": "ok",
+      "stale": false,
+      "fetched_at": "2026-12-10T11:58:00Z",
+      "binding": {
+        "label": "Weekly (7d)",
+        "percent": 68,
+        "reset_at": "2026-12-15T12:00:00Z",
+        "window_secs": 604800
+      },
+      "metrics": [
+        {
+          "label": "Session (5h)",
+          "percent": 42.5,
+          "value": "42.5%",
+          "reset_at": "2026-12-10T15:00:00Z",
+          "window_secs": 18000
+        },
+        {
+          "label": "Weekly (7d)",
+          "percent": 68,
+          "value": "68.0%",
+          "reset_at": "2026-12-15T12:00:00Z",
+          "window_secs": 604800
+        }
+      ],
+      "balances": []
+    },
+    {
+      "id": "antigravity",
+      "vendor": "antigravity",
+      "display_name": "Google Antigravity Quota",
+      "plan": "agy",
+      "enabled": true,
+      "status": "ok",
+      "stale": false,
+      "fetched_at": "2026-12-10T11:58:00Z",
+      "binding": {
+        "label": "Quota (5h)",
+        "percent": 15,
+        "window_secs": 18000
+      },
+      "metrics": [
+        {
+          "label": "Quota (5h)",
+          "percent": 15,
+          "value": "15.0%",
+          "window_secs": 18000
+        }
+      ],
+      "balances": []
+    },
+    {
+      "id": "deepseek",
+      "vendor": "deepseek",
+      "display_name": "DeepSeek Prepaid Balance",
+      "plan": "prepaid",
+      "enabled": true,
+      "status": "ok",
+      "stale": false,
+      "fetched_at": "2026-12-10T11:58:00Z",
+      "metrics": [],
+      "balances": [
+        {
+          "label": "Balance",
+          "amount": 18.42,
+          "currency": "USD",
+          "formatted": "$18.42"
+        }
+      ]
+    },
+    {
+      "id": "metamuse-coder",
+      "vendor": "metamuse",
+      "display_name": "Meta Muse Coder Subscription",
+      "plan": "mimo-coder",
+      "enabled": true,
+      "status": "ok",
+      "stale": false,
+      "fetched_at": "2026-12-10T11:58:00Z",
+      "binding": {
+        "label": "Daily (1d)",
+        "percent": 25.5,
+        "reset_at": "2026-12-11T02:00:00Z",
+        "window_secs": 86400
+      },
+      "metrics": [
+        {
+          "label": "Daily (1d)",
+          "percent": 25.5,
+          "value": "25.5%",
+          "reset_at": "2026-12-11T02:00:00Z",
+          "window_secs": 86400
+        }
+      ],
+      "balances": []
+    },
+    {
+      "id": "openai-codex",
+      "vendor": "openai",
+      "display_name": "OpenAI Codex Subscription",
+      "plan": "pro",
+      "enabled": true,
+      "status": "ok",
+      "stale": false,
+      "fetched_at": "2026-12-10T11:58:00Z",
+      "binding": {
+        "label": "Weekly (7d)",
+        "percent": 54.2,
+        "reset_at": "2026-12-15T12:00:00Z",
+        "window_secs": 604800
+      },
+      "metrics": [
+        {
+          "label": "Session (5h)",
+          "percent": 12,
+          "value": "12.0%",
+          "reset_at": "2026-12-10T15:00:00Z",
+          "window_secs": 18000
+        },
+        {
+          "label": "Weekly (7d)",
+          "percent": 54.2,
+          "value": "54.2%",
+          "reset_at": "2026-12-15T12:00:00Z",
+          "window_secs": 604800
+        }
+      ],
+      "balances": []
+    },
+    {
+      "id": "openrouter",
+      "vendor": "openrouter",
+      "display_name": "OpenRouter Pay-as-you-go Credit Floor",
+      "plan": "credits",
+      "enabled": true,
+      "status": "ok",
+      "stale": false,
+      "fetched_at": "2026-12-10T11:58:00Z",
+      "metrics": [],
+      "balances": [
+        {
+          "label": "Balance",
+          "amount": 34.5,
+          "currency": "USD",
+          "formatted": "$34.50"
+        },
+        {
+          "label": "Used",
+          "amount": 15.5,
+          "currency": "USD",
+          "formatted": "$15.50"
+        },
+        {
+          "label": "Limit",
+          "amount": 50,
+          "currency": "USD",
+          "formatted": "$50.00"
+        }
+      ]
+    }
+  ]
+}
