@@ -1,6 +1,7 @@
 package derive
 
 import (
+	"fmt"
 	"sort"
 	"time"
 
@@ -10,6 +11,29 @@ import (
 // resetsAtWindowTolerance absorbs minor second-scale jitter in reported
 // resets_at timestamps for the same quota window (matching quota.resetsAtDriftTolerance).
 const resetsAtWindowTolerance = 2 * time.Minute
+
+const (
+	maxWindowDeltaPercent = 100.0
+	windowDeltaEpsilon    = 1e-9
+)
+
+func validateWindowDeltaPercent(plan string, resetsAt *time.Time, totalDelta float64) error {
+	if totalDelta <= maxWindowDeltaPercent+windowDeltaEpsilon {
+		return nil
+	}
+	winLabel := "unknown resets_at"
+	if resetsAt != nil {
+		winLabel = resetsAt.UTC().Format(time.RFC3339)
+	}
+	deltaStr := fmt.Sprintf("%.1f%%", totalDelta)
+	if totalDelta < 100.05 {
+		deltaStr = fmt.Sprintf("%.4f%%", totalDelta)
+	}
+	if plan != "" {
+		return fmt.Errorf("quota window for plan %q (resets_at=%s) has pooled delta %s exceeding 100%%", plan, winLabel, deltaStr)
+	}
+	return fmt.Errorf("quota window (resets_at=%s) has pooled delta %s exceeding 100%%", winLabel, deltaStr)
+}
 
 // EdgeWindow is a group of recorded edges belonging to a single quota reset window.
 type EdgeWindow struct {

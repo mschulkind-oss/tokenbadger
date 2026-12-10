@@ -277,7 +277,10 @@ func TestAttributeAntigravityByWindow_PartitionsAcrossResets(t *testing.T) {
 		{Session: "s-unattr", Repo: "code/gamma", Model: "Gemini 4 Hydrogen", ReasoningLevel: "Medium", First: base.Add(2 * time.Hour), Last: base.Add(2*time.Hour + time.Minute), Input: p64(500_000)},
 	}
 
-	rep := AttributeAntigravityByWindow(edges, segments)
+	rep, err := AttributeAntigravityByWindow(edges, segments)
+	if err != nil {
+		t.Fatalf("AttributeAntigravityByWindow failed: %v", err)
+	}
 	if len(rep.Windows) != 2 {
 		t.Fatalf("expected 2 antigravity windows, got %d", len(rep.Windows))
 	}
@@ -320,4 +323,37 @@ func TestAttributeAntigravityByWindow_PartitionsAcrossResets(t *testing.T) {
 	if strings.Count(out, "Unattributed Tokens:") != 1 {
 		t.Errorf("expected Unattributed Tokens printed once globally, got:\n%s", out)
 	}
+}
+
+func TestAttributeAntigravityByWindow_ErrorsWhenWindowExceeds100Percent(t *testing.T) {
+	base := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	reset1 := time.Date(2026, 12, 1, 17, 0, 0, 0, time.UTC)
+
+	t.Run("exactly 100 percent succeeds", func(t *testing.T) {
+		edges := []*quota.EdgeRecord{
+			{Plan: "antigravity", EdgeID: "w1-e1", StartTime: base, EndTime: base.Add(10 * time.Minute), DeltaPercent: 60, HeadlineWindowLabel: "Gemini", WindowMinutes: 300, ResetsAt: &reset1},
+			{Plan: "antigravity", EdgeID: "w1-e2", StartTime: base.Add(10 * time.Minute), EndTime: base.Add(20 * time.Minute), DeltaPercent: 40, HeadlineWindowLabel: "Gemini", WindowMinutes: 300, ResetsAt: &reset1},
+		}
+		rep, err := AttributeAntigravityByWindow(edges, nil)
+		if err != nil {
+			t.Fatalf("expected 100.0%% window to succeed, got %v", err)
+		}
+		if len(rep.Windows) != 1 || rep.Windows[0].TotalDeltaPercent != 100 {
+			t.Fatalf("unexpected report: %+v", rep)
+		}
+	})
+
+	t.Run("over 100 percent fails", func(t *testing.T) {
+		edges := []*quota.EdgeRecord{
+			{Plan: "antigravity", EdgeID: "w1-e1", StartTime: base, EndTime: base.Add(10 * time.Minute), DeltaPercent: 70, HeadlineWindowLabel: "Gemini", WindowMinutes: 300, ResetsAt: &reset1},
+			{Plan: "antigravity", EdgeID: "w1-e2", StartTime: base.Add(10 * time.Minute), EndTime: base.Add(20 * time.Minute), DeltaPercent: 40, HeadlineWindowLabel: "Gemini", WindowMinutes: 300, ResetsAt: &reset1},
+		}
+		rep, err := AttributeAntigravityByWindow(edges, nil)
+		if err == nil {
+			t.Fatalf("expected error for 110.0%% pooled delta, got %+v", rep)
+		}
+		if !strings.Contains(err.Error(), "110.0%") || !strings.Contains(err.Error(), "100%") {
+			t.Errorf("unexpected error message: %v", err)
+		}
+	})
 }

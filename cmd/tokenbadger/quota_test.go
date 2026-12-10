@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/quota"
 )
 
@@ -270,5 +271,90 @@ func TestRunQuotaStatusLabelsConsumedPercent(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Errorf("status output missing %q:\n%s", want, text)
 		}
+	}
+}
+
+func TestQuotaCorrelate_FailsLoudlyWhenWindowExceeds100Percent(t *testing.T) {
+	oldScan := quotaScan
+	quotaScan = func(local.Options) local.Result { return local.Result{} }
+	t.Cleanup(func() { quotaScan = oldScan })
+
+	reset1 := time.Date(2026, 12, 1, 17, 0, 0, 0, time.UTC)
+	t0 := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+	cases := []struct {
+		name string
+		plan string
+		e1   *quota.EdgeRecord
+		e2   *quota.EdgeRecord
+	}{
+		{
+			name: "generic calibration",
+			plan: "openai-codex",
+			e1: &quota.EdgeRecord{
+				Plan: "openai-codex", EdgeID: "e1", StartTime: t0, EndTime: t0.Add(5 * time.Minute),
+				DeltaPercent: 60.0, ResetsAt: &reset1, Source: "test",
+			},
+			e2: &quota.EdgeRecord{
+				Plan: "openai-codex", EdgeID: "e2", StartTime: t0.Add(5 * time.Minute), EndTime: t0.Add(10 * time.Minute),
+				DeltaPercent: 50.0, ResetsAt: &reset1, Source: "test",
+			},
+		},
+		{
+			name: "antigravity attribution",
+			plan: "antigravity",
+			e1: &quota.EdgeRecord{
+				Plan: "antigravity", EdgeID: "a1", StartTime: t0, EndTime: t0.Add(5 * time.Minute),
+				DeltaPercent: 75.0, HeadlineWindowLabel: "Gemini", WindowMinutes: 300, ResetsAt: &reset1, Source: "test",
+			},
+			e2: &quota.EdgeRecord{
+				Plan: "antigravity", EdgeID: "a2", StartTime: t0.Add(5 * time.Minute), EndTime: t0.Add(10 * time.Minute),
+				DeltaPercent: 35.0, HeadlineWindowLabel: "Gemini", WindowMinutes: 300, ResetsAt: &reset1, Source: "test",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("HOME", dir)
+
+			reg, err := quota.NewRegistry(filepath.Join(dir, "quota_config.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			tracker, err := quota.NewTracker(reg, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tracker.SetDurableDir(dir); err != nil {
+				t.Fatal(err)
+			}
+
+			var lines strings.Builder
+			for _, e := range []*quota.EdgeRecord{tc.e1, tc.e2} {
+				b, err := json.Marshal(e)
+				if err != nil {
+					t.Fatal(err)
+				}
+				lines.Write(b)
+				lines.WriteByte('\n')
+			}
+			if err := os.WriteFile(filepath.Join(dir, "quota_edges.jsonl"), []byte(lines.String()), 0644); err != nil {
+				t.Fatal(err)
+			}
+
+			var out, diag bytes.Buffer
+			code := runQuotaCorrelate([]string{"--plan", tc.plan, "--all-eras"}, &out, &diag, tracker)
+			if code == 0 {
+				t.Fatalf("expected non-zero exit code when window exceeds 100%%, got 0; out:\n%s", out.String())
+			}
+			if out.Len() != 0 {
+				t.Errorf("expected no report printed on failure, got:\n%s", out.String())
+			}
+			if !strings.Contains(diag.String(), "exceeding 100%") {
+				t.Errorf("expected error naming >100%% violation on diag, got:\n%s", diag.String())
+			}
+		})
 	}
 }

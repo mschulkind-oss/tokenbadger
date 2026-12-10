@@ -633,21 +633,32 @@ func runQuotaCorrelate(args []string, out, diag io.Writer, tracker *quota.Tracke
 	// unattributed bucket) rather than zero.
 	if quota.NormalizePlanID(*plan) == "antigravity" {
 		segs := scanAntigravitySegments(diag)
-		derive.RenderAntigravityWindowedAttribution(out, derive.AttributeAntigravityByWindow(edges, segs))
+		rep, err := derive.AttributeAntigravityByWindow(edges, segs)
+		if err != nil {
+			fmt.Fprintf(diag, "%v\n", err)
+			return 1
+		}
+		derive.RenderAntigravityWindowedAttribution(out, rep)
 		return 0
 	}
 
-	reports := derive.CorrelateEdgesByWindow(edges, *plan)
+	reports, err := derive.CorrelateEdgesByWindow(edges, *plan)
+	if err != nil {
+		fmt.Fprintf(diag, "%v\n", err)
+		return 1
+	}
 	derive.RenderCalibrationWindows(out, reports)
 	return 0
 }
+
+var quotaScan = local.Scan
 
 // scanAntigravitySegments reads the AGY brain transcripts under the configured
 // collector roots and returns their per-model segments. A scan failure is
 // reported on diag and yields no segments, so the caller still renders the
 // edge side of the report instead of failing.
 func scanAntigravitySegments(diag io.Writer) []local.AntigravitySegment {
-	r := local.Scan(local.Options{Homes: local.DefaultHomes(), NoDefaults: true, Agent: "gemini"})
+	r := quotaScan(local.Options{Homes: local.DefaultHomes(), NoDefaults: true, Agent: "gemini"})
 	for _, w := range r.Warnings {
 		if w.Code == "source_failure" {
 			fmt.Fprintf(diag, "agy scan warning: %s (%d)\n", w.Source, w.Count)

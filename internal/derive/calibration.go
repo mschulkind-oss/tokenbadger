@@ -71,8 +71,9 @@ func CorrelateEdges(edges []*quota.EdgeRecord, planFilter string) *CalibrationRe
 
 // CorrelateEdgesByWindow partitions recorded edges by quota window (resets_at)
 // and computes a separate CalibrationReport for each window so edges are never
-// pooled across resets.
-func CorrelateEdgesByWindow(edges []*quota.EdgeRecord, planFilter string) []*CalibrationReport {
+// pooled across resets. Returns an error if any single window's pooled delta
+// exceeds 100%.
+func CorrelateEdgesByWindow(edges []*quota.EdgeRecord, planFilter string) ([]*CalibrationReport, error) {
 	windows := PartitionEdgesByWindow(edges, planFilter)
 	var reports []*CalibrationReport
 	for _, w := range windows {
@@ -81,9 +82,12 @@ func CorrelateEdgesByWindow(edges []*quota.EdgeRecord, planFilter string) []*Cal
 			continue
 		}
 		rep.ResetsAt = w.ResetsAt
+		if err := validateWindowDeltaPercent(rep.Plan, rep.ResetsAt, rep.TotalDeltaPercent); err != nil {
+			return nil, err
+		}
 		reports = append(reports, rep)
 	}
-	return reports
+	return reports, nil
 }
 
 func deriveCalibrationReport(edges []*quota.EdgeRecord, planFilter string) *CalibrationReport {

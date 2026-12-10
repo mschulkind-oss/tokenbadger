@@ -176,8 +176,9 @@ func AttributeAntigravity(edges []*quota.EdgeRecord, segments []local.Antigravit
 
 // AttributeAntigravityByWindow partitions antigravity quota edges by resets_at
 // window and attributes AGY session segments within each window so edges are
-// never pooled across resets.
-func AttributeAntigravityByWindow(edges []*quota.EdgeRecord, segments []local.AntigravitySegment) *AntigravityWindowedAttribution {
+// never pooled across resets. Returns an error if any single window's pooled
+// delta exceeds 100%.
+func AttributeAntigravityByWindow(edges []*quota.EdgeRecord, segments []local.AntigravitySegment) (*AntigravityWindowedAttribution, error) {
 	segments = dedupeAntigravitySegments(segments)
 	windows := PartitionEdgesByWindow(edges, "antigravity")
 
@@ -282,9 +283,12 @@ func AttributeAntigravityByWindow(edges []*quota.EdgeRecord, segments []local.An
 	}
 	for wi, w := range windows {
 		winRep := aggregateAntigravityWindow(w.Edges, w.ResetsAt, winContribs[wi])
+		if err := validateWindowDeltaPercent(winRep.Plan, winRep.ResetsAt, winRep.TotalDeltaPercent); err != nil {
+			return nil, err
+		}
 		out.Windows = append(out.Windows, winRep)
 	}
-	return out
+	return out, nil
 }
 
 func segmentTokenTotals(seg local.AntigravitySegment) (inVal, crVal, outVal, total int64) {

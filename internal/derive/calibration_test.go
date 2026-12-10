@@ -178,7 +178,10 @@ func TestCorrelateEdgesByWindow_PartitionsAcrossResets(t *testing.T) {
 		},
 	}
 
-	reports := CorrelateEdgesByWindow(edges, "openai-codex")
+	reports, err := CorrelateEdgesByWindow(edges, "openai-codex")
+	if err != nil {
+		t.Fatalf("CorrelateEdgesByWindow failed: %v", err)
+	}
 	if len(reports) != 2 {
 		t.Fatalf("expected 2 window reports (never pooled across resets), got %d", len(reports))
 	}
@@ -235,4 +238,37 @@ func TestPartitionEdgesByWindow_NilResetsAtSplitsOnReset(t *testing.T) {
 	if len(wins[0].Edges) != 2 || len(wins[1].Edges) != 1 {
 		t.Fatalf("unexpected edge counts per window: %d, %d", len(wins[0].Edges), len(wins[1].Edges))
 	}
+}
+
+func TestCorrelateEdgesByWindow_ErrorsWhenWindowExceeds100Percent(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	reset1 := time.Date(2026, 12, 1, 17, 0, 0, 0, time.UTC)
+
+	t.Run("exactly 100 percent succeeds", func(t *testing.T) {
+		edges := []*quota.EdgeRecord{
+			{EdgeID: "e1", Plan: "openai-codex", StartTime: t0, EndTime: t0.Add(5 * time.Minute), DeltaPercent: 60.0, ResetsAt: &reset1},
+			{EdgeID: "e2", Plan: "openai-codex", StartTime: t0.Add(5 * time.Minute), EndTime: t0.Add(10 * time.Minute), DeltaPercent: 40.0, ResetsAt: &reset1},
+		}
+		reports, err := CorrelateEdgesByWindow(edges, "openai-codex")
+		if err != nil {
+			t.Fatalf("expected 100.0%% window to succeed, got %v", err)
+		}
+		if len(reports) != 1 || reports[0].TotalDeltaPercent != 100.0 {
+			t.Fatalf("unexpected reports: %+v", reports)
+		}
+	})
+
+	t.Run("over 100 percent fails", func(t *testing.T) {
+		edges := []*quota.EdgeRecord{
+			{EdgeID: "e1", Plan: "openai-codex", StartTime: t0, EndTime: t0.Add(5 * time.Minute), DeltaPercent: 60.0, ResetsAt: &reset1},
+			{EdgeID: "e2", Plan: "openai-codex", StartTime: t0.Add(5 * time.Minute), EndTime: t0.Add(10 * time.Minute), DeltaPercent: 45.0, ResetsAt: &reset1},
+		}
+		reports, err := CorrelateEdgesByWindow(edges, "openai-codex")
+		if err == nil {
+			t.Fatalf("expected error for 105.0%% pooled delta, got reports %+v", reports)
+		}
+		if !strings.Contains(err.Error(), "105.0%") || !strings.Contains(err.Error(), "100%") {
+			t.Errorf("unexpected error message: %v", err)
+		}
+	})
 }
