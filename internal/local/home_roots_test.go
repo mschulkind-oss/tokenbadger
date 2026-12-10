@@ -294,3 +294,146 @@ func TestHomesFromRootsExpandsUnifiedHomes(t *testing.T) {
 		}
 	}
 }
+
+// TestHomesFromRootsExpandsYoloJailAgentHomes pins that host yolo-jail agent
+// homes under <root>/.local/share/yolo-jail/agents/*/home/* are discovered.
+func TestHomesFromRootsExpandsYoloJailAgentHomes(t *testing.T) {
+	root := t.TempDir()
+	dirs := []string{
+		".local/share/yolo-jail/agents/agy/home/default/.gemini",
+		".local/share/yolo-jail/agents/claude/home/work/.claude",
+	}
+	for _, d := range dirs {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+
+	got := map[string]Home{}
+	for _, h := range HomesFromRoots([]string{root}) {
+		got[h.Path] = h
+	}
+	want := []string{
+		filepath.Join(root, ".local/share/yolo-jail/agents/agy/home/default"),
+		filepath.Join(root, ".local/share/yolo-jail/agents/claude/home/work"),
+	}
+	for _, path := range want {
+		h, ok := got[path]
+		if !ok {
+			t.Errorf("yolo-jail agent home missing %s: got %+v", path, got)
+			continue
+		}
+		if h.Repo != "LOCAL" {
+			t.Errorf("yolo-jail agent home %s repo = %q, want LOCAL", path, h.Repo)
+		}
+	}
+}
+
+// TestHomesFromRootsRejectsSymlinkedYoloJailHomes pins that symlinked
+// directories anywhere along <root>/.local/share/yolo-jail/agents/*/home/*
+// are rejected consistent with store symlink rules.
+func TestHomesFromRootsRejectsSymlinkedYoloJailHomes(t *testing.T) {
+	elsewhere := filepath.Join(t.TempDir(), "elsewhere")
+	if err := os.MkdirAll(filepath.Join(elsewhere, ".gemini"), 0o755); err != nil {
+		t.Fatalf("mkdir elsewhere: %v", err)
+	}
+
+	t.Run("symlinked_instance", func(t *testing.T) {
+		root := t.TempDir()
+		homeDir := filepath.Join(root, ".local/share/yolo-jail/agents/agy/home")
+		if err := os.MkdirAll(homeDir, 0o755); err != nil {
+			t.Fatalf("mkdir homeDir: %v", err)
+		}
+		link := filepath.Join(homeDir, "linked-inst")
+		if err := os.Symlink(elsewhere, link); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		for _, h := range HomesFromRoots([]string{root}) {
+			if h.Path == link {
+				t.Fatalf("symlinked instance home must not be discovered: %+v", h)
+			}
+		}
+	})
+
+	t.Run("symlinked_home_dir", func(t *testing.T) {
+		root := t.TempDir()
+		agentDir := filepath.Join(root, ".local/share/yolo-jail/agents/agy")
+		if err := os.MkdirAll(agentDir, 0o755); err != nil {
+			t.Fatalf("mkdir agentDir: %v", err)
+		}
+		target := filepath.Join(t.TempDir(), "homes")
+		if err := os.MkdirAll(filepath.Join(target, "inst"), 0o755); err != nil {
+			t.Fatalf("mkdir target: %v", err)
+		}
+		if err := os.Symlink(target, filepath.Join(agentDir, "home")); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		if got := HomesFromRoots([]string{root}); len(got) != 0 {
+			t.Fatalf("symlinked home dir must not be discovered: %+v", got)
+		}
+	})
+
+	t.Run("symlinked_agent_dir", func(t *testing.T) {
+		root := t.TempDir()
+		agentsDir := filepath.Join(root, ".local/share/yolo-jail/agents")
+		if err := os.MkdirAll(agentsDir, 0o755); err != nil {
+			t.Fatalf("mkdir agentsDir: %v", err)
+		}
+		target := filepath.Join(t.TempDir(), "agent")
+		if err := os.MkdirAll(filepath.Join(target, "home/inst"), 0o755); err != nil {
+			t.Fatalf("mkdir target: %v", err)
+		}
+		if err := os.Symlink(target, filepath.Join(agentsDir, "agy")); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		if got := HomesFromRoots([]string{root}); len(got) != 0 {
+			t.Fatalf("symlinked agent dir must not be discovered: %+v", got)
+		}
+	})
+
+	t.Run("symlinked_yolo_jail_dir", func(t *testing.T) {
+		root := t.TempDir()
+		shareDir := filepath.Join(root, ".local/share")
+		if err := os.MkdirAll(shareDir, 0o755); err != nil {
+			t.Fatalf("mkdir shareDir: %v", err)
+		}
+		target := filepath.Join(t.TempDir(), "yolo-jail")
+		if err := os.MkdirAll(filepath.Join(target, "agents/agy/home/inst"), 0o755); err != nil {
+			t.Fatalf("mkdir target: %v", err)
+		}
+		if err := os.Symlink(target, filepath.Join(shareDir, "yolo-jail")); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		if got := HomesFromRoots([]string{root}); len(got) != 0 {
+			t.Fatalf("symlinked yolo-jail dir must not be discovered: %+v", got)
+		}
+	})
+}
+
+// TestScanAttributesYoloJailAgentAGYSessions verifies end-to-end that
+// local.Scan reads and attributes AGY sessions stored under
+// <root>/.local/share/yolo-jail/agents/<agent>/home/<instance>/.gemini/.
+func TestScanAttributesYoloJailAgentAGYSessions(t *testing.T) {
+	root := t.TempDir()
+	instRel := ".local/share/yolo-jail/agents/agy/home/inst-1"
+	put(t, root, filepath.Join(instRel, ".gemini/antigravity-cli/history.jsonl"),
+		`{"conversationId":"conv-jail-1","workspace":"file:///home/user/code/tokenbadger"}`+"\n")
+	put(t, root, filepath.Join(instRel, ".gemini/antigravity-cli/brain/conv-jail-1/.system_generated/logs/transcript.jsonl"), brainMetered)
+	put(t, root, filepath.Join(instRel, ".gemini/antigravity/brain/conv-jail-2/.system_generated/logs/transcript.jsonl"), brainMetered)
+
+	r := Scan(Options{Homes: HomesFromRoots([]string{root}), NoDefaults: true})
+	if len(r.Observations) != 2 {
+		t.Fatalf("want 2 observations from yolo-jail AGY home, got %+v", r.Observations)
+	}
+	byID := map[string]Observation{}
+	for _, obs := range r.Observations {
+		byID[obs.ID] = obs
+	}
+	wantHome := filepath.Base(root) + "/yolo-jail/agy/inst-1"
+	if obs, ok := byID["conv-jail-1"]; !ok || obs.Agent != "gemini" || obs.Repo != "code/tokenbadger" || obs.Home != wantHome {
+		t.Fatalf("conv-jail-1 observation = %+v, want agent=gemini repo=code/tokenbadger home=%q", obs, wantHome)
+	}
+	if obs, ok := byID["conv-jail-2"]; !ok || obs.Agent != "gemini" || obs.Repo != "LOCAL" || obs.Home != wantHome {
+		t.Fatalf("conv-jail-2 observation = %+v, want agent=gemini repo=LOCAL home=%q", obs, wantHome)
+	}
+}

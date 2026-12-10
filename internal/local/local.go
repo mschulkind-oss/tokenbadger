@@ -262,11 +262,12 @@ func collectorConfig() *config.UserConfig {
 // HomesFromRoots expands each existing collector root into concrete agent
 // homes. A root may hold agent-configuration homes ($HOME/.claude), workspace
 // homes (.yolo/home, .yolo/unified-home, and .pi), yolo setup homes
-// (.yolo/setups/<name>/home), a dotfiles repo (.dotfiles), and
-// code/projects/workspaces repo trees whose .yolo/home, .yolo/unified-home,
-// .pi, setup homes, and declared worktrees are scanned. Derived homes that are
-// absent are skipped; only the roots themselves are reported as missing (by
-// DefaultHomes) when they do not exist.
+// (.yolo/setups/<name>/home), host yolo-jail agent homes
+// (.local/share/yolo-jail/agents/<agent>/home/<instance>), a dotfiles repo
+// (.dotfiles), and code/projects/workspaces repo trees whose .yolo/home,
+// .yolo/unified-home, .pi, setup homes, and declared worktrees are scanned.
+// Derived homes that are absent are skipped; only the roots themselves are
+// reported as missing (by DefaultHomes) when they do not exist.
 func HomesFromRoots(roots []string) []Home {
 	userHome, _ := os.UserHomeDir()
 	homes := []Home{}
@@ -312,6 +313,7 @@ func rootHomes(root, userHome string) []Home {
 	// so they are scanned like any other home.
 	homes = append(homes, setupHomes(filepath.Join(root, ".yolo", "setups"), "LOCAL", label)...)
 	homes = append(homes, setupHomes(filepath.Join(root, ".dotfiles", ".yolo", "setups"), "DOTFILES", label)...)
+	homes = append(homes, yoloJailHomes(root, "LOCAL", label)...)
 	// workspaces holds yolo workspaces, which carry a `.yolo/home` like any
 	// repo checkout and keep their agent stores there.
 	for _, group := range []string{"code", "projects", "workspaces"} {
@@ -394,6 +396,51 @@ func setupHomes(baseDir, repo, label string) []Home {
 		p := filepath.Join(baseDir, e.Name(), "home")
 		if isDir(p) {
 			homes = append(homes, Home{Path: p, Repo: repo, Label: label + "-setup-" + e.Name()})
+		}
+	}
+	return homes
+}
+
+// yoloJailHomes expands `<root>/.local/share/yolo-jail/agents/<agent>/home/<instance>`
+// into concrete agent homes without walking `<root>`. Every directory along the
+// path must be a real directory (not a symlink).
+func yoloJailHomes(root, repo, label string) []Home {
+	cur := root
+	for _, seg := range []string{".local", "share", "yolo-jail", "agents"} {
+		cur = filepath.Join(cur, seg)
+		if !isDir(cur) {
+			return nil
+		}
+	}
+	agents, err := os.ReadDir(cur)
+	if err != nil {
+		return nil
+	}
+	var homes []Home
+	for _, agent := range agents {
+		if !agent.IsDir() || agent.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		homeDir := filepath.Join(cur, agent.Name(), "home")
+		if !isDir(homeDir) {
+			continue
+		}
+		instances, err := os.ReadDir(homeDir)
+		if err != nil {
+			continue
+		}
+		for _, inst := range instances {
+			if !inst.IsDir() || inst.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			p := filepath.Join(homeDir, inst.Name())
+			if isDir(p) {
+				homes = append(homes, Home{
+					Path:  p,
+					Repo:  repo,
+					Label: label + "/yolo-jail/" + agent.Name() + "/" + inst.Name(),
+				})
+			}
 		}
 	}
 	return homes
