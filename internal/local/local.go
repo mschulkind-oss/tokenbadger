@@ -526,9 +526,10 @@ func Scan(o Options) Result {
 				// no parseable brain transcript keep the unsupported
 				// labelling below.
 				brain := filepath.Join(base.path, "antigravity-cli", "brain")
-				// The home's settings name the model a session starts under;
-				// a transcript model-selection line switches it mid-session.
-				initialModel, initialLevel := antigravitySettingsModel(base.path)
+				// Without positive per-session evidence, the initial model
+				// starts as unknownModel; a transcript model-selection line
+				// switches it mid-session.
+				initialModel, initialLevel := unknownModel, ""
 				convRepos := antigravityHistoryWorkspaces(base.path)
 				entries, err := os.ReadDir(brain)
 				if err != nil && !os.IsNotExist(err) {
@@ -606,9 +607,6 @@ func Scan(o Options) Result {
 							segRepo = h.Repo
 						}
 						x := Observation{Agent: "gemini", ID: id, Session: sess.ID, Time: at, Model: seg.Model, Provider: "unknown", Grain: "session", SourceKind: "gemini_antigravity_brain", Disposition: "included", Repo: segRepo, Home: h.Label, Source: h.Label + "/gemini/antigravity-cli/brain/" + sess.ID, IdentityKey: hashKey("gemini/" + seg.Model + "/" + id)}
-						// No Total: whether input_tokens includes
-						// cache_read_tokens is unverified, so summing them
-						// could double-count; the fields stay separate.
 						x.Tokens = Tokens{Input: observed(seg.Input), Output: observed(seg.Output), CacheRead: observed(seg.CacheRead), CacheWrite: observed(nil), Reasoning: observed(nil)}
 						// input_tokens is the UNCACHED prompt: across 3357 of
 						// 3359 metered steps in the live corpus it is smaller

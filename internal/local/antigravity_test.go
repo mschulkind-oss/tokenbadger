@@ -289,12 +289,11 @@ func TestParseBrainTranscriptFullOnly(t *testing.T) {
 }
 
 // A session that switches models mid-conversation must attribute each metered
-// step to the model that was active when it ran: the initial model comes from
-// the home's antigravity-cli/settings.json, and a USER_INPUT "Model Selection
-// ... to <label>." line switches it for the steps that follow.
+// step to the model that was active when it ran: the initial model is
+// unknownModel without positive per-session evidence, and a USER_INPUT "Model
+// Selection ... to <label>." line switches it for the steps that follow.
 func TestGeminiBrainModelSwitchAttributesPerModel(t *testing.T) {
 	d := t.TempDir()
-	put(t, d, filepath.Join("gemini", "antigravity-cli", "settings.json"), `{"model":"Gemini 3.8 Flash (Medium)"}`)
 	data := `{"step_index":0,"type":"USER_INPUT","status":"DONE","created_at":"2026-09-20T00:00:00Z","content":"SECRET"}` + "\n" +
 		`{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-09-20T00:01:00Z","input_tokens":100,"cache_read_tokens":40,"output_tokens":10}` + "\n" +
 		`{"step_index":2,"type":"USER_INPUT","status":"DONE","created_at":"2026-09-20T00:02:00Z","content":"` + "`Model Selection`" + ` from Gemini 3.8 Flash (Medium) to Gemini 4 Argon (Medium). No need to comment"}` + "\n" +
@@ -311,12 +310,12 @@ func TestGeminiBrainModelSwitchAttributesPerModel(t *testing.T) {
 			t.Fatalf("session identity: %+v", x)
 		}
 	}
-	flash, ok := byModel["Gemini 3.8 Flash"]
+	initial, ok := byModel[unknownModel]
 	if !ok {
-		t.Fatalf("no flash segment: %+v", r.Observations)
+		t.Fatalf("no unknown initial segment: %+v", r.Observations)
 	}
-	if *flash.Tokens.Input.Value != 100 || *flash.Tokens.CacheRead.Value != 40 || *flash.Tokens.Output.Value != 10 || *flash.Steps != 2 || *flash.MeteredResponses != 1 {
-		t.Fatalf("flash segment: %+v", flash)
+	if *initial.Tokens.Input.Value != 100 || *initial.Tokens.CacheRead.Value != 40 || *initial.Tokens.Output.Value != 10 || *initial.Steps != 2 || *initial.MeteredResponses != 1 {
+		t.Fatalf("initial segment: %+v", initial)
 	}
 	argon, ok := byModel["Gemini 4 Argon"]
 	if !ok {
@@ -325,11 +324,11 @@ func TestGeminiBrainModelSwitchAttributesPerModel(t *testing.T) {
 	if *argon.Tokens.Input.Value != 50 || *argon.Tokens.CacheRead.Value != 20 || *argon.Tokens.Output.Value != 5 || *argon.Steps != 2 || *argon.MeteredResponses != 1 {
 		t.Fatalf("argon segment: %+v", argon)
 	}
-	if flash.ID == argon.ID {
-		t.Fatalf("segments must have distinct request keys: %q", flash.ID)
+	if initial.ID == argon.ID {
+		t.Fatalf("segments must have distinct request keys: %q", initial.ID)
 	}
 	// The reasoning level is split off the label, not folded into it.
-	if len(r.AntigravitySegments) != 2 || r.AntigravitySegments[0].ReasoningLevel != "Medium" || r.AntigravitySegments[1].ReasoningLevel != "Medium" {
+	if len(r.AntigravitySegments) != 2 || r.AntigravitySegments[0].ReasoningLevel != "" || r.AntigravitySegments[1].ReasoningLevel != "Medium" {
 		t.Fatalf("segments: %+v", r.AntigravitySegments)
 	}
 }
@@ -339,7 +338,6 @@ func TestGeminiBrainModelSwitchAttributesPerModel(t *testing.T) {
 // label, not the first '.' in it.
 func TestModelSelectionKeepsVersionDot(t *testing.T) {
 	d := t.TempDir()
-	put(t, d, filepath.Join("gemini", "antigravity-cli", "settings.json"), `{"model":"Gemini 4 Argon (Medium)"}`)
 	data := `{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-09-20T00:01:00Z","input_tokens":100,"output_tokens":10}` + "\n" +
 		`{"step_index":2,"type":"USER_INPUT","status":"DONE","created_at":"2026-09-20T00:02:00Z","content":"Model Selection from Gemini 4 Argon (Medium) to Gemini 3.8 Flash (High). No need to comment"}` + "\n" +
 		`{"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-09-20T00:03:00Z","input_tokens":50,"output_tokens":5}` + "\n"
@@ -348,6 +346,9 @@ func TestModelSelectionKeepsVersionDot(t *testing.T) {
 	byModel := map[string]Observation{}
 	for _, x := range r.Observations {
 		byModel[x.Model] = x
+	}
+	if _, ok := byModel[unknownModel]; !ok {
+		t.Fatalf("expected unknown initial segment before Model Selection: %+v", r.Observations)
 	}
 	if _, ok := byModel["Gemini 3.8 Flash"]; !ok {
 		t.Fatalf("version dot truncated: %+v", r.Observations)
@@ -408,5 +409,19 @@ func TestGeminiBrainHistoryContainerWorkspaceFallsBackToHomeRepo(t *testing.T) {
 	r := run(d)
 	if len(r.Observations) != 1 || r.Observations[0].Repo != "projects/sample" {
 		t.Fatalf("expected fallback repo projects/sample, got %+v", r.Observations)
+	}
+}
+
+func TestGeminiBrainIgnoresSettingsJSON(t *testing.T) {
+	d := t.TempDir()
+	put(t, d, filepath.Join("gemini", "antigravity-cli", "settings.json"), `{"model":"Gemini 4 Hydrogen (Medium)"}`)
+	put(t, d, brainPath("conv-no-sel"),
+		`{"step_index":0,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-09-20T00:01:00Z","input_tokens":10,"output_tokens":2}`+"\n")
+	r := run(d)
+	if len(r.Observations) != 1 || r.Observations[0].Model != unknownModel {
+		t.Fatalf("expected unknown model when settings.json is present, got %+v", r.Observations)
+	}
+	if len(r.AntigravitySegments) != 1 || r.AntigravitySegments[0].Model != unknownModel || r.AntigravitySegments[0].ReasoningLevel != "" {
+		t.Fatalf("expected unknown segment without level, got %+v", r.AntigravitySegments)
 	}
 }

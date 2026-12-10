@@ -9,9 +9,9 @@ import (
 	"time"
 )
 
-// unknownModel is the model label used when neither the home's
-// antigravity-cli/settings.json nor a transcript model-selection line names
-// one. It is a literal, never a guess: an unattributed model stays unknown.
+// unknownModel is the model label used when no positive per-session evidence
+// (such as a transcript model-selection line) names one. It is a literal,
+// never a guess: an unattributed model stays unknown.
 const unknownModel = "unknown"
 
 // brainModelSegment is one contiguous run of steps that ran under one model
@@ -60,8 +60,8 @@ type AntigravitySegment struct {
 //
 // Token sums are nil unless every metered line carried that field, so a
 // session without metered lines reports tokens as UNKNOWN (nil), never
-// zero. Whether input_tokens already includes cache_read_tokens is
-// unverified upstream, so no combined Total is derived from these sums.
+// zero. input_tokens is net uncached input, so Total = Input + CacheRead +
+// Output.
 type brainSession struct {
 	ID        string
 	First     time.Time
@@ -79,12 +79,12 @@ type brainSession struct {
 
 // parseBrainTranscript streams one transcript.jsonl (or its
 // transcript_full.jsonl mirror) and sums token fields from lines that
-// carry them. initialModel is the model the home's settings.json names (or
-// unknownModel); a USER_INPUT line carrying a "Model Selection ... to <label>"
-// change switches the active model for the steps that follow it. Malformed
-// lines are counted and skipped without failing the file. It reports false
-// when no line parses as a JSON object, i.e. the transcript is genuinely
-// unparseable.
+// carry them. initialModel defaults to unknownModel unless positive
+// per-session evidence supplies one; a USER_INPUT line carrying a
+// "Model Selection ... to <label>" change switches the active model for the
+// steps that follow it. Malformed lines are counted and skipped without
+// failing the file. It reports false when no line parses as a JSON object,
+// i.e. the transcript is genuinely unparseable.
 func parseBrainTranscript(path, id, initialModel, initialLevel string) (brainSession, bool) {
 	s := brainSession{ID: id}
 	f, err := os.Open(path)
@@ -257,26 +257,6 @@ func splitReasoningLevel(label string) (model, level string) {
 		}
 	}
 	return label, ""
-}
-
-// antigravitySettingsModel reads the model a home's antigravity-cli settings
-// name as the session default. A missing or unreadable file, or one without a
-// model field, yields unknownModel: the initial model is never guessed.
-func antigravitySettingsModel(geminiBase string) (model, level string) {
-	data, err := os.ReadFile(filepath.Join(geminiBase, "antigravity-cli", "settings.json"))
-	if err != nil {
-		return unknownModel, ""
-	}
-	var doc map[string]json.RawMessage
-	if json.Unmarshal(data, &doc) != nil {
-		return unknownModel, ""
-	}
-	label := strings.TrimSpace(str(doc, "model"))
-	if label == "" {
-		return unknownModel, ""
-	}
-	model, level = splitReasoningLevel(label)
-	return model, level
 }
 
 // antigravityHistoryWorkspaces reads <geminiBase>/antigravity-cli/history.jsonl
