@@ -436,3 +436,62 @@ test("bridge decodes BTF BigInt/Uint8Array records, tracks proc tree, and emits 
   assert.equal(cleanCString("abc\0def"), "abc");
   assert.equal(sliceEventData(new Uint8Array([1, 2, 3, 4]), 2).length, 2);
 });
+
+test("resolveTapArgs deduplicates --binary entries preserving order", () => {
+  const res = resolveTapArgs({
+    binary: "libssl.so.4,libssl.so.3,/nix/store/abc/lib/libssl.so.3,libssl.so.4,/nix/store/abc/lib/libssl.so.3",
+  });
+  assert.deepEqual(res.binaries, ["libssl.so.4", "libssl.so.3", "/nix/store/abc/lib/libssl.so.3"]);
+});
+
+test("discover-ssl-targets.sh discovers Nix libssl and node binaries and deduplicates inodes", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yeet-tap-discover-"));
+  try {
+    const nixLibDir = path.join(tmp, "nix-openssl", "lib");
+    const nodeBinDir = path.join(tmp, "host-node", "bin");
+    const procRoot = path.join(tmp, "proc");
+    fs.mkdirSync(nixLibDir, { recursive: true });
+    fs.mkdirSync(nodeBinDir, { recursive: true });
+    fs.mkdirSync(path.join(procRoot, "101"), { recursive: true });
+    fs.mkdirSync(path.join(procRoot, "102"), { recursive: true });
+
+    const nixLib = path.join(nixLibDir, "libssl.so.3");
+    const nixLibLink = path.join(nixLibDir, "libssl.so.3.alias");
+    const nodeBin = path.join(nodeBinDir, "node");
+    fs.writeFileSync(nixLib, "");
+    fs.symlinkSync(nixLib, nixLibLink);
+    fs.writeFileSync(nodeBin, "");
+
+    fs.writeFileSync(
+      path.join(procRoot, "101", "maps"),
+      [
+        `7f000000-7f001000 r-xp 00000000 00:01 100 ${nixLib}`,
+        `7f002000-7f003000 r-xp 00000000 00:01 100 ${nixLibLink}`,
+        `7f004000-7f005000 r-xp 00000000 00:01 101 /nix/store/old/lib/libssl.so.3 (deleted)`,
+        `7f006000-7f007000 r-xp 00000000 00:01 102 /usr/lib/libssl.so.3`,
+      ].join("\n") + "\n",
+    );
+    fs.symlinkSync(nodeBin, path.join(procRoot, "102", "exe"));
+
+    const script = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../scripts/discover-ssl-targets.sh");
+    const out = execFileSync("sh", [script], {
+      env: { ...process.env, PROC_ROOT: procRoot },
+      encoding: "utf8",
+    }).trim();
+
+    const parts = out.split(",");
+    assert.deepEqual(parts.slice(0, 3), ["libssl.so.4", "libssl.so.3", "libssl.so.1.1"]);
+    assert.ok(parts.includes(nixLib), `expected ${nixLib} in ${out}`);
+    assert.ok(!parts.includes(nixLibLink), `expected duplicate inode symlink ${nixLibLink} skipped in ${out}`);
+    assert.ok(parts.includes(nodeBin), `expected ${nodeBin} in ${out}`);
+    assert.ok(!parts.some((p) => p.includes("deleted")), `expected deleted mapping skipped in ${out}`);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

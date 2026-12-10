@@ -72,9 +72,10 @@ check-load: bpf
 	echo "$$out" | grep -q 'attached ' || (echo "check-load: no probes attached" >&2; exit 1)
 
 install-user: bpf
-	@mkdir -p "$(INSTALL_DIR)/src" "$(INSTALL_DIR)/bin" "$(SYSTEMD_USER_DIR)"
+	@mkdir -p "$(INSTALL_DIR)/src" "$(INSTALL_DIR)/bin" "$(INSTALL_DIR)/scripts" "$(SYSTEMD_USER_DIR)"
 	cp -f src/*.js "$(INSTALL_DIR)/src/"
 	cp -f $(BPF_OBJS) "$(INSTALL_DIR)/bin/"
+	install -m 0755 scripts/discover-ssl-targets.sh "$(INSTALL_DIR)/scripts/discover-ssl-targets.sh"
 	sed -e 's|@YEET_BIN@|$(YEET_BIN)|g' -e 's|@INSTALL_DIR@|$(INSTALL_DIR)|g' \
 		tokenbadger-yeet-tap.service.in > "$(SYSTEMD_USER_DIR)/$(UNIT_NAME)"
 	@echo "Installed frozen tap to $(INSTALL_DIR) and unit to $(SYSTEMD_USER_DIR)/$(UNIT_NAME)"
