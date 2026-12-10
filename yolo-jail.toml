@@ -3,3 +3,6 @@
 # in `yolo-jail.local.toml` (gitignored).
 #
 # See `yolo config-ref` for available keys and `yolo check` to validate.
+
+[requests.git]
+push = ["main"]
