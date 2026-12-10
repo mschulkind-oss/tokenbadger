@@ -454,9 +454,9 @@ func RenderAntigravityAttribution(w io.Writer, rep *AntigravityAttribution) {
 	}
 	if len(rep.ProjectModels) > 0 {
 		fmt.Fprintf(w, "------------------------------------------\n")
-		fmt.Fprintf(w, "%-26s %-24s %-8s %10s %7s %8s %8s %10s\n", "PROJECT", "MODEL", "LEVEL", "TOTAL", "SHARE%", "EDGES", "DELTA%", "TOK/1%")
+		fmt.Fprintf(w, "%-26s %-24s %-8s %10s %7s %8s %10s\n", "PROJECT", "MODEL", "LEVEL", "TOTAL", "SHARE%", "EDGES", "TOK/1%")
 		for _, pm := range rep.ProjectModels {
-			fmt.Fprintf(w, "%-26s %-24s %-8s %10s %6.1f%% %8d %8.1f %10s\n", pm.Repo, pm.Model, pm.ReasoningLevel, FormatBigNumber(pm.Total), pm.SharePercent, pm.Edges, pm.DeltaPercent, FormatBigNumber(int64(pm.TokensPerPercent)))
+			fmt.Fprintf(w, "%-26s %-24s %-8s %10s %6.1f%% %8d %10s\n", pm.Repo, pm.Model, pm.ReasoningLevel, FormatBigNumber(pm.Total), pm.SharePercent, pm.Edges, FormatBigNumber(int64(pm.TokensPerPercent)))
 		}
 	}
 	if len(rep.Labels) > 0 {

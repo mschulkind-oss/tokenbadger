@@ -104,6 +104,47 @@ func TestAttributeAntigravityProjectModelsBreakdown(t *testing.T) {
 	}
 }
 
+func TestRenderAntigravityAttributionProjectTableOmitsNonadditiveDelta(t *testing.T) {
+	p64 := func(v int64) *int64 { return &v }
+	base := time.Date(2026, 10, 14, 10, 0, 0, 0, time.UTC)
+	edges := []*quota.EdgeRecord{
+		{EdgeID: "e1", Plan: "antigravity", WindowMinutes: 300, HeadlineWindowLabel: "Gemini", StartTime: base, EndTime: base.Add(10 * time.Minute), DeltaPercent: 4.0},
+	}
+	segments := []local.AntigravitySegment{
+		{Session: "s1", Repo: "code/alpha", Model: "Gemini 3.8 Flash", ReasoningLevel: "High", First: base.Add(1 * time.Minute), Last: base.Add(3 * time.Minute), Input: p64(3000), CacheRead: p64(0), Output: p64(0)},
+		{Session: "s2", Repo: "code/beta", Model: "Gemini 3.8 Flash", ReasoningLevel: "High", First: base.Add(4 * time.Minute), Last: base.Add(6 * time.Minute), Input: p64(1000), CacheRead: p64(0), Output: p64(0)},
+	}
+	rep := AttributeAntigravity(edges, segments)
+
+	var buf bytes.Buffer
+	RenderAntigravityAttribution(&buf, rep)
+	rendered := buf.String()
+
+	projIdx := strings.Index(rendered, "PROJECT")
+	if projIdx < 0 {
+		t.Fatalf("rendered output missing PROJECT table:\n%s", rendered)
+	}
+	rest := rendered[projIdx:]
+	winIdx := strings.Index(rest, "WINDOW LABEL")
+	if winIdx < 0 {
+		t.Fatalf("rendered output missing WINDOW LABEL table:\n%s", rendered)
+	}
+	projSection := rest[:winIdx]
+	winSection := rest[winIdx:]
+
+	if strings.Contains(projSection, "DELTA%") {
+		t.Fatalf("per-project table must not contain nonadditive DELTA%% column:\n%s", projSection)
+	}
+	for _, want := range []string{"PROJECT", "MODEL", "LEVEL", "TOTAL", "SHARE%", "EDGES", "TOK/1%", "code/alpha", "75.0%", "code/beta", "25.0%"} {
+		if !strings.Contains(projSection, want) {
+			t.Fatalf("per-project table missing %q:\n%s", want, projSection)
+		}
+	}
+	if !strings.Contains(winSection, "DELTA%") {
+		t.Fatalf("window label table should still contain DELTA%%:\n%s", winSection)
+	}
+}
+
 func TestAttributeAntigravityDedupesSharedSegments(t *testing.T) {
 	p64 := func(v int64) *int64 { return &v }
 	base := time.Date(2026, 12, 6, 17, 50, 0, 0, time.UTC)
