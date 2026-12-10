@@ -20,7 +20,7 @@ vantage:
 
 **The shape.** `internal/local` carries raw cleaned workspace paths alongside normalized repo labels on `AntigravitySegment`; `internal/derive` implements additive per-edge share partitioning for a selected window; `cmd/tokenbadger` exposes `tokenbadger quota usage` with `--format json` (`schema_version: 1`) and a human-readable text table.
 
-**Cost.** Adds one subcommand under `tokenbadger quota` and one optional field (`Workspace`) on `AntigravitySegment`. Existing `tokenbadger quota correlate` output and `AttributeAntigravity` behavior remain unchanged.
+**Cost.** Adds one subcommand under `tokenbadger quota` and one optional field (`Workspace`) on `AntigravitySegment`. This `quota usage` slice does not alter `tokenbadger quota correlate` output or `AttributeAntigravity` behavior (independent `quota correlate` fixes are scoped separately).
 
 **Start at [§3](#3-additive-share-attribution-model)** — the additive edge-partitioning rule and conservation invariant. The CLI flags, window selection, and JSON schema fall out of it.
 
@@ -42,7 +42,7 @@ vantage:
 ### Non-Goals
 
 - **Other plans in v1.** Plans other than `antigravity` are out of scope for this slice; passing another `--plan` fails fast with an explicit error rather than emitting zeros.
-- **Changing `quota correlate`.** `AttributeAntigravity` and `RenderAntigravityAttribution` in `internal/derive/antigravity.go` keep their existing report format for backwards compatibility.
+- **Changing `quota correlate` in this slice.** The `quota usage` implementation does not modify `AttributeAntigravity` or `RenderAntigravityAttribution` in `internal/derive/antigravity.go`; independent `quota correlate` fixes (such as dropping the nonadditive `DELTA%` column from the per-project table of `RenderAntigravityAttribution` per operator request `TOKENBADGER-3`, a designer decision that the owner may overturn) are scoped and landed separately.
 - **Retroactive edge log mutation.** `quota_edges.jsonl` remains append-only; attribution is computed on read.
 - **API-dollar weighting per model.** Edge partitioning weights segments within an edge by observed tokens (not posted API list prices), keeping attribution free of pricing-catalog coupling.
 

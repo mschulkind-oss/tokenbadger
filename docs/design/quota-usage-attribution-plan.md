@@ -48,7 +48,7 @@ Precedence: the design wins on behavior, the tree wins on fact (cosmetic drift o
 
 - **No `omitempty` on nullable v1 JSON fields:** Every nullable field in `AntigravityUsageReport`, `AntigravityUsageRow`, and `AntigravityUsageTokens` must be a pointer without `omitempty` so JSON emits explicit `null` rather than omitting keys or defaulting to `0` / `""` ([§5](quota-usage-attribution.md#5-cli-surface-and-stable-json-schema)).
 - **Do not fabricate `Workspace` from `h.Repo`:** When `history.jsonl` has no entry or a placeholder (`/workspace`, `.`, `/`), `AntigravitySegment.Repo` still falls back to `h.Repo` for existing callers, while `AntigravitySegment.Workspace` must remain `""` (serialized as `null` in `quota usage`).
-- **Existing `AttributeAntigravity` stays unchanged:** `quota correlate` and `RenderAntigravityAttribution` must keep their existing behavior and tests green ([§1](quota-usage-attribution.md#1-principles-and-non-goals)).
+- **Do not modify `AttributeAntigravity` or `RenderAntigravityAttribution` in this slice:** the `quota usage` tasks leave `quota correlate` behavior untouched; independent `quota correlate` fixes are scoped and landed separately ([§1](quota-usage-attribution.md#1-principles-and-non-goals)).
 - **Always serialize `rows` and `notes` as `[]`, never `null`:** Initialize both slices to non-nil empty slices (`make([]..., 0)`) in `ComputeAntigravityUsage`.
 - **Window-boundary exclusion of `GapRecovery`:** Automatic active-window selection (`--since` omitted) stops at the latest `IsReset || WindowRoll || WindowSwitch` edge in the selected series and explicitly excludes `GapRecovery` ([§3.1](quota-usage-attribution.md#31-input-filtering-and-window-selection)).
 
@@ -315,7 +315,7 @@ Red command: `go test -timeout 60s ./cmd/tokenbadger -run TestQuotaUsage` (fails
 
 ## Don't
 
-- Don't modify `AttributeAntigravity` or `RenderAntigravityAttribution` behavior in `internal/derive/antigravity.go` (`quota correlate` stays backwards compatible).
+- Don't modify `AttributeAntigravity` or `RenderAntigravityAttribution` behavior in `internal/derive/antigravity.go` as part of the `quota usage` tasks (independent `quota correlate` fixes are scoped separately).
 - Don't add `omitempty` to nullable JSON fields in `AntigravityUsageReport`, `AntigravityUsageRow`, or `AntigravityUsageTokens`.
 - Don't couple `ComputeAntigravityUsage` to `internal/pricing/` or API list prices.
 - Don't read `antigravity-cli/settings.json` or prompt/response content bodies anywhere in this slice.
