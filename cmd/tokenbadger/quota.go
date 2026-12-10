@@ -206,7 +206,7 @@ func printMetamuseHelp(w io.Writer) {
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "USEFUL COMMANDS:")
 	fmt.Fprintln(w, "  tokenbadger quota status --plan metamuse-coder   Check live quota status")
-	fmt.Fprintln(w, "  tokenbadger quota watch --interval 30           Watch quota and log transitions")
+	fmt.Fprintln(w, "  tokenbadger quota watch --interval 120          Watch quota and log transitions")
 	fmt.Fprintln(w, "  tokenbadger quota edges --plan metamuse-coder   Inspect recorded edge transitions")
 	fmt.Fprintln(w, "  tokenbadger doctor                              Verify prober and auth discovery")
 }
@@ -354,7 +354,7 @@ func runQuotaWatch(args []string, out, diag io.Writer, tracker *quota.Tracker) i
 	}
 
 	fs := flag.NewFlagSet("quota watch", flag.ContinueOnError)
-	interval := fs.Int("interval", 30, "polling interval in seconds")
+	interval := fs.Int("interval", 120, "polling interval in seconds")
 	web := fs.Bool("web", webEnabled, "serve embedded web dashboard in background")
 	port := fs.Int("web-port", defaultWebPort, "port for embedded web dashboard (0 to disable)")
 	host := fs.String("web-host", defaultWebHost, "host interface for embedded web dashboard")
@@ -417,8 +417,12 @@ func runQuotaWatch(args []string, out, diag io.Writer, tracker *quota.Tracker) i
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 
-	ticker := time.NewTicker(time.Duration(*interval) * time.Second)
-	defer ticker.Stop()
+	baseInterval := time.Duration(*interval) * time.Second
+	if baseInterval <= 0 {
+		baseInterval = quota.DefaultPollInterval
+	}
+	timer := time.NewTimer(jitterWatchInterval(baseInterval))
+	defer timer.Stop()
 
 	// Initial tick
 	if edges, err := tracker.Tick(context.Background()); err == nil {
@@ -442,7 +446,8 @@ func runQuotaWatch(args []string, out, diag io.Writer, tracker *quota.Tracker) i
 				_ = webServer.Shutdown(shutdownCtx)
 			}
 			return 0
-		case <-ticker.C:
+		case <-timer.C:
+			timer.Reset(jitterWatchInterval(baseInterval))
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			edges, err := tracker.Tick(ctx)
 			cancel()
@@ -459,6 +464,24 @@ func runQuotaWatch(args []string, out, diag io.Writer, tracker *quota.Tracker) i
 			}
 		}
 	}
+}
+
+// jitterWatchInterval applies ±10% jitter to the daemon watch interval so
+// multiple hosts or services do not synchronize upstream quota polls.
+func jitterWatchInterval(base time.Duration) time.Duration {
+	if base < time.Second {
+		return base
+	}
+	// Pseudo-random deterministic-free spread in [-10%, +10%] using clock nanos.
+	spread := base / 5 // 20% total width
+	if spread <= 0 {
+		return base
+	}
+	offset := time.Duration(time.Now().UnixNano() % int64(spread))
+	if offset < 0 {
+		offset = -offset
+	}
+	return base - spread/2 + offset
 }
 
 // reportProbeFailures makes a broken probe loud at watcher start-up. Tick
@@ -1024,7 +1047,7 @@ func runQuotaService(args []string, out, diag io.Writer) int {
 		execPath := fs.String("exec-path", "", "explicit executable path for ExecStart")
 		workingDir := fs.String("working-dir", "", "working directory for service (defaults to git repo root)")
 		dbDir := fs.String("db-dir", "", "database/telemetry directory for service (defaults to project db directory)")
-		interval := fs.Int("interval", 30, "polling interval seconds")
+		interval := fs.Int("interval", 120, "polling interval seconds")
 		restart := fs.Bool("restart", true, "restart service after installing")
 		start := fs.Bool("start", false, "start service after installing")
 		useYoloHost := fs.Bool("yolo-host", true, "wrap ExecStart with yolo host --credentials-only --with-credentials all")
@@ -1095,7 +1118,7 @@ func runQuotaService(args []string, out, diag io.Writer) int {
 		_ = fs.Parse(args[1:])
 		unit := quota.GenerateUnitWithOptions(quota.UnitOptions{
 			ExecPath:    "%h/.local/bin/tokenbadger",
-			IntervalSec: 30,
+			IntervalSec: 120,
 			UseYoloHost: *useYoloHost,
 		})
 		fmt.Fprintln(out, unit)

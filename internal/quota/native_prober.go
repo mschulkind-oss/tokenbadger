@@ -22,13 +22,14 @@ import (
 )
 
 const (
-	nativePerVendorTimeout   = 10 * time.Second
-	nativeProbeAllTimeout    = 15 * time.Second
-	nativeMaxBodyBytes       = 64 << 10
-	nativeMaxConcurrency     = 6
-	nativeBaseBackoff        = 60 * time.Second
-	nativeMaxBackoff         = 900 * time.Second
-	anthropicMinPollInterval = 3 * time.Minute
+	nativePerVendorTimeout      = 10 * time.Second
+	nativeProbeAllTimeout       = 15 * time.Second
+	nativeMaxBodyBytes          = 64 << 10
+	nativeMaxConcurrency        = 6
+	nativeBaseBackoff           = 60 * time.Second
+	nativeMaxBackoff            = 900 * time.Second
+	anthropicActivePollInterval = 2 * time.Minute
+	anthropicIdlePollInterval   = 5 * time.Minute
 )
 
 // ErrUnavailable indicates a native vendor collector cannot probe because
@@ -49,6 +50,12 @@ func (e *UnavailableError) Error() string {
 
 func (e *UnavailableError) Is(target error) bool {
 	return target == ErrUnavailable
+}
+
+type inflightProbe struct {
+	done chan struct{}
+	snap *QuotaSnapshot
+	err  error
 }
 
 type vendorBackoff struct {
@@ -80,14 +87,23 @@ type NativeProber struct {
 	AgyQuotaPath        string
 
 	DisableBackoff bool
-	// AnthropicMinPollInterval overrides the minimum spacing between live
-	// Anthropic /api/oauth/usage requests (default 3m when DisableBackoff is false).
+	// AnthropicMinPollInterval overrides the adaptive spacing between live
+	// Anthropic /api/oauth/usage requests (default 2m active / 5m steady or
+	// at 0%/100% with ±15% jitter when DisableBackoff is false).
 	AnthropicMinPollInterval time.Duration
 
-	mu               sync.Mutex
-	backoff          map[string]*vendorBackoff
-	anthropicCache   *QuotaSnapshot
-	anthropicCacheAt time.Time
+	// jitterFn returns a value in [-1, 1] for ±15% jitter (defaults to
+	// pseudo-random clock-based jitter; nil in tests uses default).
+	jitterFn func() float64
+
+	mu                  sync.Mutex
+	backoff             map[string]*vendorBackoff
+	inflight            map[string]*inflightProbe
+	anthropicCache      *QuotaSnapshot
+	anthropicCacheAt    time.Time
+	anthropicNextPollAt time.Time
+	anthropicLastPct    float64
+	anthropicHasLastPct bool
 }
 
 // NewNativeProber constructs a NativeProber with bounded HTTP hygiene (no
@@ -185,6 +201,30 @@ func (n *NativeProber) checkBackoff(vendor string, now time.Time) (time.Time, st
 	return b.nextAttemptAt, b.lastReason, true
 }
 
+func (n *NativeProber) jitterDuration(d time.Duration, pct float64) time.Duration {
+	if d <= 0 || pct <= 0 {
+		return d
+	}
+	var unit float64
+	if n.jitterFn != nil {
+		unit = n.jitterFn()
+	} else {
+		// Deterministic-free spread in [-1, 1] without importing math/rand.
+		ns := time.Now().UnixNano()
+		if ns < 0 {
+			ns = -ns
+		}
+		unit = (float64(ns%2001) / 1000.0) - 1.0
+	}
+	if unit < -1 {
+		unit = -1
+	} else if unit > 1 {
+		unit = 1
+	}
+	factor := 1.0 + unit*pct
+	return time.Duration(float64(d) * factor)
+}
+
 func (n *NativeProber) recordSuccess(vendor string) {
 	if n.DisableBackoff {
 		return
@@ -196,14 +236,11 @@ func (n *NativeProber) recordSuccess(vendor string) {
 		return
 	}
 	if b.lastWas429 {
-		b.consecutive2xx++
-		if b.consecutive2xx >= 3 {
-			b.currentBackoff /= 2
-			b.consecutive2xx = 0
-			if b.currentBackoff < nativeBaseBackoff {
-				delete(n.backoff, vendor)
-				return
-			}
+		b.currentBackoff /= 2
+		b.consecutive2xx = 0
+		if b.currentBackoff < nativeBaseBackoff {
+			delete(n.backoff, vendor)
+			return
 		}
 		return
 	}
@@ -234,24 +271,37 @@ func (n *NativeProber) recordFailure(vendor string, now time.Time, status int, r
 		b = &vendorBackoff{}
 		n.backoff[vendor] = b
 	}
-	next := b.currentBackoff * 2
+	// Gentler 1.5x exponential backoff (60s -> 90s -> 135s -> ... -> 900s)
+	// with ±15% jitter so multiple services/hosts do not synchronize retries.
+	next := b.currentBackoff * 3 / 2
 	if next < nativeBaseBackoff {
 		next = nativeBaseBackoff
 	}
 	if next > nativeMaxBackoff {
 		next = nativeMaxBackoff
 	}
+	jittered := n.jitterDuration(next, 0.15)
+	if jittered < nativeBaseBackoff {
+		jittered = nativeBaseBackoff
+	}
+	if jittered > nativeMaxBackoff {
+		jittered = nativeMaxBackoff
+	}
+	// Always honor Retry-After as a strict minimum floor (never retry earlier).
 	if retryAfter != nil && *retryAfter > 0 {
 		ra := time.Duration(*retryAfter * float64(time.Second))
+		if ra > nativeMaxBackoff {
+			ra = nativeMaxBackoff
+		}
+		if ra > jittered {
+			jittered = ra
+		}
 		if ra > next {
 			next = ra
 		}
-		if next > nativeMaxBackoff {
-			next = nativeMaxBackoff
-		}
 	}
 	b.currentBackoff = next
-	b.nextAttemptAt = now.Add(next)
+	b.nextAttemptAt = now.Add(jittered)
 	b.lastReason = reason
 	b.lastWas429 = status == http.StatusTooManyRequests
 	b.consecutive2xx = 0
@@ -405,6 +455,35 @@ func (n *NativeProber) Probe(ctx context.Context, plan *Plan) (*QuotaSnapshot, e
 		defer cancel()
 	}
 
+	// Deduplicate concurrent probes for the same vendor so overlapping ticks
+	// or manual CLI calls do not pile up duplicate upstream HTTP requests.
+	n.mu.Lock()
+	if n.inflight == nil {
+		n.inflight = make(map[string]*inflightProbe)
+	}
+	if call, ok := n.inflight[vendor]; ok {
+		n.mu.Unlock()
+		select {
+		case <-call.done:
+			if call.err != nil {
+				return nil, call.err
+			}
+			return cloneQuotaSnapshot(call.snap), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	call := &inflightProbe{done: make(chan struct{})}
+	n.inflight[vendor] = call
+	n.mu.Unlock()
+
+	defer func() {
+		n.mu.Lock()
+		delete(n.inflight, vendor)
+		n.mu.Unlock()
+		close(call.done)
+	}()
+
 	start := time.Now()
 	var (
 		snap *QuotaSnapshot
@@ -424,10 +503,12 @@ func (n *NativeProber) Probe(ctx context.Context, plan *Plan) (*QuotaSnapshot, e
 	case "openai-codex":
 		snap, err = n.probeOpenAICodex(ctx, planID, now)
 	default:
+		call.err = ErrUnsupportedPlan
 		return nil, ErrUnsupportedPlan
 	}
 
 	if err != nil {
+		call.err = err
 		return nil, err
 	}
 	snap.DurationSecs = time.Since(start).Seconds()
@@ -436,7 +517,23 @@ func (n *NativeProber) Probe(ctx context.Context, plan *Plan) (*QuotaSnapshot, e
 		applyHeadlineWindow(snap, planID, n.resolveWindow)
 		snap.BindingWindow, _ = SelectBindingWindow(snap.Windows)
 	}
+	call.snap = cloneQuotaSnapshot(snap)
 	return snap, nil
+}
+
+func cloneQuotaSnapshot(s *QuotaSnapshot) *QuotaSnapshot {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	if len(s.Windows) > 0 {
+		cp.Windows = append([]QuotaWindow(nil), s.Windows...)
+	}
+	if s.BindingWindow != nil {
+		bw := *s.BindingWindow
+		cp.BindingWindow = &bw
+	}
+	return &cp
 }
 
 func canonicalVendorForPlan(planID, vendor string) string {
@@ -513,13 +610,9 @@ func (n *NativeProber) cachedAnthropicSnapshot(now time.Time) *QuotaSnapshot {
 	if n.DisableBackoff {
 		return nil
 	}
-	minInterval := n.AnthropicMinPollInterval
-	if minInterval <= 0 {
-		minInterval = anthropicMinPollInterval
-	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if n.anthropicCache == nil || now.Sub(n.anthropicCacheAt) >= minInterval {
+	if n.anthropicCache == nil || !now.Before(n.anthropicNextPollAt) {
 		return nil
 	}
 	// Bypass cache immediately once any window has crossed its resets_at so
@@ -532,24 +625,37 @@ func (n *NativeProber) cachedAnthropicSnapshot(now time.Time) *QuotaSnapshot {
 	if n.anthropicCache.ResetsAt != nil && !n.anthropicCache.ResetsAt.IsZero() && now.After(*n.anthropicCache.ResetsAt) {
 		return nil
 	}
-	cp := *n.anthropicCache
-	if len(n.anthropicCache.Windows) > 0 {
-		cp.Windows = append([]QuotaWindow(nil), n.anthropicCache.Windows...)
-	}
-	return &cp
+	return cloneQuotaSnapshot(n.anthropicCache)
 }
 
 func (n *NativeProber) storeAnthropicCache(snap *QuotaSnapshot, now time.Time) {
 	if snap == nil {
 		return
 	}
-	cp := *snap
-	if len(snap.Windows) > 0 {
-		cp.Windows = append([]QuotaWindow(nil), snap.Windows...)
+	cp := cloneQuotaSnapshot(snap)
+	curPct := snap.UsedPercent
+	if bw, ok := SelectBindingWindow(snap.Windows); ok {
+		curPct = bw.UsedPercent
 	}
+
 	n.mu.Lock()
-	n.anthropicCache = &cp
+	changed := n.anthropicHasLastPct && curPct != n.anthropicLastPct
+	n.anthropicLastPct = curPct
+	n.anthropicHasLastPct = true
+
+	var interval time.Duration
+	if n.AnthropicMinPollInterval > 0 {
+		interval = n.AnthropicMinPollInterval
+	} else if changed && curPct > 0 && curPct < 100 {
+		interval = n.jitterDuration(anthropicActivePollInterval, 0.15)
+	} else {
+		// Steady/unchanged or pinned at 0%/100%: poll slower to stay well
+		// below Anthropic's rate limits.
+		interval = n.jitterDuration(anthropicIdlePollInterval, 0.15)
+	}
+	n.anthropicCache = cp
 	n.anthropicCacheAt = now
+	n.anthropicNextPollAt = now.Add(interval)
 	n.mu.Unlock()
 }
 

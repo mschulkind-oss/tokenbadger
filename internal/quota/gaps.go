@@ -32,7 +32,7 @@ const (
 	StaleSnapshotMultiple = 3
 	// DefaultPollInterval applies when the watcher never reported its
 	// --interval (e.g. direct Tick callers and older tests).
-	DefaultPollInterval = 30 * time.Second
+	DefaultPollInterval = 120 * time.Second
 	// DefaultTelemetryGapThreshold is the outage span worth surfacing:
 	// routine poll jitter stays silent, multi-minute holes do not.
 	DefaultTelemetryGapThreshold = 5 * time.Minute

@@ -46,7 +46,7 @@ func GenerateUnitWithOptions(opts UnitOptions) string {
 	}
 	intervalSec := opts.IntervalSec
 	if intervalSec <= 0 {
-		intervalSec = 30
+		intervalSec = 120
 	}
 
 	workingDir := opts.WorkingDir
@@ -162,7 +162,7 @@ func InstallWithOptions(opts InstallOptions) (*ServiceInstallResult, error) {
 
 	intervalSec := opts.IntervalSec
 	if intervalSec <= 0 {
-		intervalSec = 30
+		intervalSec = 120
 	}
 
 	unitContent := GenerateUnitWithOptions(UnitOptions{

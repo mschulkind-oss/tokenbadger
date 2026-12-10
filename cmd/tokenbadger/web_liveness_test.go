@@ -95,8 +95,8 @@ func TestQuotaLivenessFresh(t *testing.T) {
 	if lv.LastSeenAgeSeconds == nil || *lv.LastSeenAgeSeconds != 30 {
 		t.Fatalf("age = %v, want 30", lv.LastSeenAgeSeconds)
 	}
-	if lv.StaleAfterSeconds != 90 {
-		t.Fatalf("stale_after_seconds = %v, want default 90 (3x30s)", lv.StaleAfterSeconds)
+	if lv.StaleAfterSeconds != 360 {
+		t.Fatalf("stale_after_seconds = %v, want default 360 (3x120s)", lv.StaleAfterSeconds)
 	}
 }
 
@@ -533,7 +533,7 @@ func TestPlanLivenessSentinelIsNotAReading(t *testing.T) {
 // fallback is not a reading too.
 func TestCurrentQuotaPayloadNoReadingTickNeverReportsFresh(t *testing.T) {
 	tickAt := livenessFixedNow.Add(-5 * time.Second)
-	recordedAt := livenessFixedNow.Add(-4 * time.Minute)
+	recordedAt := livenessFixedNow.Add(-10 * time.Minute)
 	cases := []struct {
 		name         string
 		snap         *quota.QuotaSnapshot

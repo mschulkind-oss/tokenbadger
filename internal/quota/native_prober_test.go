@@ -530,6 +530,7 @@ func TestNativeProber_HTTPHygiene_NoRedirectsAndBackoff(t *testing.T) {
 	now := time.Date(2026, 12, 7, 20, 0, 0, 0, time.UTC)
 	p := NewNativeProber(nil)
 	p.DeepSeekBaseURL = srv.URL
+	p.jitterFn = func() float64 { return 0 }
 	p.now = func() time.Time { return now }
 	p.envLookup = func(k string) string {
 		if k == "DEEPSEEK_API_KEY" {
@@ -689,5 +690,90 @@ func TestNativeProberAnthropicMinPollSpacingAndResetBypass(t *testing.T) {
 	}
 	if hits.Load() != 2 {
 		t.Fatalf("hits after probe 3 = %d, want 2 (post-reset bypass)", hits.Load())
+	}
+}
+
+func TestNativeProberAdaptiveAnthropicCadenceAndSingleFlight(t *testing.T) {
+	baseNow := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	resetAt := baseNow.Add(4 * time.Hour)
+
+	var hits atomic.Int32
+	gate := make(chan struct{})
+	var blockOnce atomic.Bool
+	blockOnce.Store(true)
+	pcts := []float64{20, 35, 35}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := int(hits.Add(1))
+		if n == 1 && blockOnce.Swap(false) {
+			<-gate
+		}
+		pct := pcts[len(pcts)-1]
+		if n-1 < len(pcts) {
+			pct = pcts[n-1]
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"five_hour":{"utilization":%.1f,"resets_at":%q}}`, pct, resetAt.Format(time.RFC3339))
+	}))
+	defer srv.Close()
+
+	curNow := baseNow
+	np := NewNativeProber(nil)
+	np.AnthropicUsageURL = srv.URL
+	np.jitterFn = func() float64 { return 0 } // deterministic exact intervals
+	np.now = func() time.Time { return curNow }
+	np.envLookup = func(k string) string {
+		if k == "ANTHROPIC_OAUTH_TOKEN" {
+			return "oauth-tok"
+		}
+		return ""
+	}
+	plan := DefaultPlans()["anthropic-claude"]
+
+	// 1. Two concurrent probes deduplicate via single-flight (only 1 upstream HTTP hit).
+	errCh := make(chan error, 2)
+	go func() {
+		_, err := np.Probe(context.Background(), plan)
+		errCh <- err
+	}()
+	go func() {
+		_, err := np.Probe(context.Background(), plan)
+		errCh <- err
+	}()
+	time.Sleep(25 * time.Millisecond)
+	close(gate)
+	for i := 0; i < 2; i++ {
+		if err := <-errCh; err != nil {
+			t.Fatalf("concurrent probe %d error: %v", i, err)
+		}
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("hits after 2 concurrent probes = %d, want 1 (single-flight)", hits.Load())
+	}
+
+	// 2. First reading (no prior delta) uses idle 5m interval -> cached at +4m, live at +5m.
+	curNow = baseNow.Add(4 * time.Minute)
+	if _, err := np.Probe(context.Background(), plan); err != nil {
+		t.Fatalf("probe at +4m: %v", err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("hits at +4m = %d, want 1 (idle 5m cache)", hits.Load())
+	}
+
+	// +5m -> live probe sees utilization move 20% -> 35% (active!), switches to 2m interval.
+	curNow = baseNow.Add(5 * time.Minute)
+	if _, err := np.Probe(context.Background(), plan); err != nil {
+		t.Fatalf("probe at +5m: %v", err)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("hits at +5m = %d, want 2", hits.Load())
+	}
+
+	// +7m (+2m after active change) -> live probe fires!
+	curNow = baseNow.Add(7 * time.Minute)
+	if _, err := np.Probe(context.Background(), plan); err != nil {
+		t.Fatalf("probe at +7m: %v", err)
+	}
+	if hits.Load() != 3 {
+		t.Fatalf("hits at +7m = %d, want 3 (active 2m interval)", hits.Load())
 	}
 }
