@@ -3,6 +3,7 @@ package quota
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -630,5 +631,63 @@ func TestNewDefaultProberForRegistry_ProbesSolelyEnabledPlans(t *testing.T) {
 	}
 	if len(snaps) != 1 || snaps[0].Plan != "deepseek" {
 		t.Fatalf("ProbeAll snaps = %+v, want only deepseek", snaps)
+	}
+}
+
+func TestNativeProberAnthropicMinPollSpacingAndResetBypass(t *testing.T) {
+	baseNow := time.Date(2026, 12, 10, 19, 59, 0, 0, time.UTC)
+	resetAt := baseNow.Add(1 * time.Minute) // 20:00:00Z
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := hits.Add(1)
+		pct := 100.0
+		if n >= 2 {
+			pct = 0.0
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"five_hour":{"utilization":%.1f,"resets_at":%q}}`, pct, resetAt.Format(time.RFC3339))
+	}))
+	defer srv.Close()
+
+	curNow := baseNow
+	np := NewNativeProber(nil)
+	np.AnthropicUsageURL = srv.URL
+	np.AnthropicMinPollInterval = 3 * time.Minute
+	np.now = func() time.Time { return curNow }
+	np.envLookup = func(k string) string {
+		if k == "ANTHROPIC_OAUTH_TOKEN" {
+			return "oauth-tok"
+		}
+		return ""
+	}
+	plan := DefaultPlans()["anthropic-claude"]
+
+	// 1. Initial probe hits upstream (hits = 1).
+	s1, err := np.Probe(context.Background(), plan)
+	if err != nil || s1 == nil || s1.UsedPercent != 100 {
+		t.Fatalf("probe 1 = (%+v, %v), want 100%%", s1, err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("hits after probe 1 = %d, want 1", hits.Load())
+	}
+
+	// 2. Second probe 30s later (< 3m spacing, before resetAt) reuses cache (hits stays 1).
+	curNow = baseNow.Add(30 * time.Second)
+	s2, err := np.Probe(context.Background(), plan)
+	if err != nil || s2 == nil || s2.UsedPercent != 100 {
+		t.Fatalf("probe 2 = (%+v, %v), want cached 100%%", s2, err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("hits after probe 2 = %d, want 1 (cached)", hits.Load())
+	}
+
+	// 3. Third probe 15s after resetAt (still < 3m since probe 1!) bypasses cache immediately (hits = 2).
+	curNow = resetAt.Add(15 * time.Second)
+	s3, err := np.Probe(context.Background(), plan)
+	if err != nil || s3 == nil || s3.UsedPercent != 0 {
+		t.Fatalf("probe 3 = (%+v, %v), want fresh post-reset 0%%", s3, err)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("hits after probe 3 = %d, want 2 (post-reset bypass)", hits.Load())
 	}
 }

@@ -70,7 +70,7 @@ func runQuotaWaybarWithNow(args []string, out, diag io.Writer, reg *quota.Regist
 		return emitEmptyWaybar(out, *execIfFlag)
 	}
 
-	windows := exportWindowsForSnapshot(snap)
+	windows, anyExpired := normalizeExpiredWindows(exportWindowsForSnapshot(snap), snap.Timestamp, now)
 	bw, hasBinding := quota.SelectBindingWindow(windows)
 	hasBalance := snap.BalanceUSD != nil || snap.UsedUSD != nil || snap.LimitUSD != nil
 	if !hasBinding && !hasBalance {
@@ -96,7 +96,7 @@ func runQuotaWaybarWithNow(args []string, out, diag io.Writer, reg *quota.Regist
 		}
 	}
 
-	stale := snap.Timestamp.IsZero() || (*maxAgeFlag > 0 && now.Sub(snap.Timestamp) > *maxAgeFlag)
+	stale := anyExpired || snap.Timestamp.IsZero() || (*maxAgeFlag > 0 && now.Sub(snap.Timestamp) > *maxAgeFlag)
 	class := severity
 	if stale {
 		class += " stale"

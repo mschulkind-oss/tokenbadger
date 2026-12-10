@@ -137,7 +137,7 @@ func TestQuotaWaybarThresholdsAndStaleClass(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			reg := planRegistryWithEnabled(t, "anthropic-claude")
 			ts := now.Add(-tc.age)
-			reset := now.Add(-5 * time.Minute) // past reset must not produce negative countdown
+			reset := now.Add(30 * time.Minute)
 			writeExportStateFile(t, reg.DurableDir(), quota.TrackerState{
 				Updated: ts,
 				LastSnapshots: map[string]*quota.QuotaSnapshot{
@@ -321,4 +321,85 @@ func TestQuotaWaybarRunQuotaFastPath(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(durable, "quota_recorder.lock")); !os.IsNotExist(err) {
 		t.Errorf("fast-path should not create quota_recorder.lock")
 	}
+}
+
+func TestQuotaWaybarExpiredWindowPastResetsAt(t *testing.T) {
+	now := time.Date(2026, 12, 10, 20, 6, 0, 0, time.UTC)
+	fetchedAt := time.Date(2026, 12, 10, 19, 59, 45, 0, time.UTC) // 14s before reset, < 10m max-age
+	expired5h := time.Date(2026, 12, 10, 19, 59, 59, 0, time.UTC)
+	active7d := now.Add(72 * time.Hour)
+
+	t.Run("single expired 100pct window resets to 0pct stale", func(t *testing.T) {
+		reg := planRegistryWithEnabled(t, "anthropic-claude")
+		writeExportStateFile(t, reg.DurableDir(), quota.TrackerState{
+			Updated: fetchedAt,
+			LastSnapshots: map[string]*quota.QuotaSnapshot{
+				"anthropic-claude": {
+					Plan:      "anthropic-claude",
+					Timestamp: fetchedAt,
+					Windows: []quota.QuotaWindow{
+						{Label: "Session", UsedPercent: 100, WindowMinutes: 300, ResetsAt: &expired5h},
+					},
+				},
+			},
+		})
+		var out, diag bytes.Buffer
+		if code := runQuotaWaybarWithNow([]string{"--plan", "anthropic-claude"}, &out, &diag, reg, func() time.Time { return now }); code != 0 {
+			t.Fatalf("exit = %d, want 0 (diag: %s)", code, diag.String())
+		}
+		var got waybarOutput
+		if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if got.Class != "low stale" {
+			t.Errorf("class = %q, want %q", got.Class, "low stale")
+		}
+		if strings.Contains(got.Text, "100%") || !strings.Contains(got.Text, "0%") {
+			t.Errorf("text = %q, want 0%% and not stale 100%%", got.Text)
+		}
+	})
+
+	t.Run("expired 100pct 5h window yields to active 42pct 7d window with stale flag", func(t *testing.T) {
+		reg := planRegistryWithEnabled(t, "anthropic-claude")
+		writeExportStateFile(t, reg.DurableDir(), quota.TrackerState{
+			Updated: fetchedAt,
+			LastSnapshots: map[string]*quota.QuotaSnapshot{
+				"anthropic-claude": {
+					Plan:      "anthropic-claude",
+					Timestamp: fetchedAt,
+					Windows: []quota.QuotaWindow{
+						{Label: "Session", UsedPercent: 100, WindowMinutes: 300, ResetsAt: &expired5h},
+						{Label: "Weekly", UsedPercent: 42, WindowMinutes: 10080, ResetsAt: &active7d},
+					},
+				},
+			},
+		})
+		var out, diag bytes.Buffer
+		if code := runQuotaWaybarWithNow([]string{"--plan", "anthropic-claude"}, &out, &diag, reg, func() time.Time { return now }); code != 0 {
+			t.Fatalf("exit = %d, want 0", code)
+		}
+		var got waybarOutput
+		if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if got.Class != "low stale" {
+			t.Errorf("class = %q, want %q", got.Class, "low stale")
+		}
+		if strings.Contains(got.Text, "100%") || !strings.Contains(got.Text, "42%") {
+			t.Errorf("text = %q, want active 42%% and not expired 100%%", got.Text)
+		}
+
+		// Also verify quota export --json promotes the active 42% window and sets stale=true.
+		var expOut, expDiag bytes.Buffer
+		if code := runQuotaExportWithNow([]string{"--json"}, &expOut, &expDiag, reg, nil, func() time.Time { return now }); code != 0 {
+			t.Fatalf("quota export exit = %d, want 0", code)
+		}
+		var env QuotaExportEnvelope
+		if err := json.Unmarshal(expOut.Bytes(), &env); err != nil {
+			t.Fatalf("unmarshal export: %v", err)
+		}
+		if len(env.Plans) != 1 || !env.Plans[0].Stale || env.Plans[0].Binding == nil || env.Plans[0].Binding.Percent != 42 {
+			t.Fatalf("unexpected export plan: %+v", env.Plans)
+		}
+	})
 }

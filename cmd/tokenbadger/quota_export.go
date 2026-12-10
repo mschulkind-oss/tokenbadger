@@ -270,8 +270,31 @@ func buildExportPlanFromState(p *quota.Plan, id string, snap *quota.QuotaSnapsho
 	if !quota.IsQuotaReading(snap) {
 		return newUnavailableExportPlan(p, id, "no quota reading")
 	}
-	stale := snap.Timestamp.IsZero() || (maxAge > 0 && now.Sub(snap.Timestamp) > maxAge)
-	return buildOKExportPlan(p, id, snap, stale, snap.Timestamp)
+	windows, anyExpired := normalizeExpiredWindows(exportWindowsForSnapshot(snap), snap.Timestamp, now)
+	stale := anyExpired || snap.Timestamp.IsZero() || (maxAge > 0 && now.Sub(snap.Timestamp) > maxAge)
+	return buildOKExportPlanWithWindows(p, id, snap, windows, stale, snap.Timestamp)
+}
+
+// normalizeExpiredWindows zeroes any cached window that was sampled before its
+// ResetsAt and is now past ResetsAt, so stale pre-reset utilization (e.g. 100%)
+// is never displayed as current after the quota window has reset. It returns
+// the normalized slice and true if at least one window expired.
+func normalizeExpiredWindows(windows []quota.QuotaWindow, fetchedAt, now time.Time) ([]quota.QuotaWindow, bool) {
+	if len(windows) == 0 {
+		return nil, false
+	}
+	out := make([]quota.QuotaWindow, len(windows))
+	anyExpired := false
+	for i, w := range windows {
+		if w.ResetsAt != nil && !w.ResetsAt.IsZero() && now.After(*w.ResetsAt) && (fetchedAt.IsZero() || !fetchedAt.After(*w.ResetsAt)) {
+			w.UsedPercent = 0
+			w.ResetsAt = nil
+			w.ResetsIn = ""
+			anyExpired = true
+		}
+		out[i] = w
+	}
+	return out, anyExpired
 }
 
 func newUnavailableExportPlan(p *quota.Plan, id, reason string) QuotaExportPlan {
@@ -290,6 +313,10 @@ func newUnavailableExportPlan(p *quota.Plan, id, reason string) QuotaExportPlan 
 }
 
 func buildOKExportPlan(p *quota.Plan, id string, snap *quota.QuotaSnapshot, stale bool, fetchedAt time.Time) QuotaExportPlan {
+	return buildOKExportPlanWithWindows(p, id, snap, exportWindowsForSnapshot(snap), stale, fetchedAt)
+}
+
+func buildOKExportPlanWithWindows(p *quota.Plan, id string, snap *quota.QuotaSnapshot, windows []quota.QuotaWindow, stale bool, fetchedAt time.Time) QuotaExportPlan {
 	planTier := p.PlanType
 	if snap.PlanType != "" {
 		planTier = snap.PlanType
@@ -299,7 +326,6 @@ func buildOKExportPlan(p *quota.Plan, id string, snap *quota.QuotaSnapshot, stal
 		fetchedStr = fetchedAt.UTC().Format(time.RFC3339)
 	}
 
-	windows := exportWindowsForSnapshot(snap)
 	var binding *QuotaExportBinding
 	if bw, ok := quota.SelectBindingWindow(windows); ok && bw != nil {
 		b := &QuotaExportBinding{

@@ -22,12 +22,13 @@ import (
 )
 
 const (
-	nativePerVendorTimeout = 10 * time.Second
-	nativeProbeAllTimeout  = 15 * time.Second
-	nativeMaxBodyBytes     = 64 << 10
-	nativeMaxConcurrency   = 6
-	nativeBaseBackoff      = 60 * time.Second
-	nativeMaxBackoff       = 900 * time.Second
+	nativePerVendorTimeout   = 10 * time.Second
+	nativeProbeAllTimeout    = 15 * time.Second
+	nativeMaxBodyBytes       = 64 << 10
+	nativeMaxConcurrency     = 6
+	nativeBaseBackoff        = 60 * time.Second
+	nativeMaxBackoff         = 900 * time.Second
+	anthropicMinPollInterval = 3 * time.Minute
 )
 
 // ErrUnavailable indicates a native vendor collector cannot probe because
@@ -79,9 +80,14 @@ type NativeProber struct {
 	AgyQuotaPath        string
 
 	DisableBackoff bool
+	// AnthropicMinPollInterval overrides the minimum spacing between live
+	// Anthropic /api/oauth/usage requests (default 3m when DisableBackoff is false).
+	AnthropicMinPollInterval time.Duration
 
-	mu      sync.Mutex
-	backoff map[string]*vendorBackoff
+	mu               sync.Mutex
+	backoff          map[string]*vendorBackoff
+	anthropicCache   *QuotaSnapshot
+	anthropicCacheAt time.Time
 }
 
 // NewNativeProber constructs a NativeProber with bounded HTTP hygiene (no
@@ -503,7 +509,54 @@ func (n *NativeProber) resolveAnthropicToken(now time.Time) (string, string) {
 	return "", status
 }
 
+func (n *NativeProber) cachedAnthropicSnapshot(now time.Time) *QuotaSnapshot {
+	if n.DisableBackoff {
+		return nil
+	}
+	minInterval := n.AnthropicMinPollInterval
+	if minInterval <= 0 {
+		minInterval = anthropicMinPollInterval
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.anthropicCache == nil || now.Sub(n.anthropicCacheAt) >= minInterval {
+		return nil
+	}
+	// Bypass cache immediately once any window has crossed its resets_at so
+	// we fetch a fresh post-reset reading on the first tick after reset.
+	for _, w := range n.anthropicCache.Windows {
+		if w.ResetsAt != nil && !w.ResetsAt.IsZero() && now.After(*w.ResetsAt) {
+			return nil
+		}
+	}
+	if n.anthropicCache.ResetsAt != nil && !n.anthropicCache.ResetsAt.IsZero() && now.After(*n.anthropicCache.ResetsAt) {
+		return nil
+	}
+	cp := *n.anthropicCache
+	if len(n.anthropicCache.Windows) > 0 {
+		cp.Windows = append([]QuotaWindow(nil), n.anthropicCache.Windows...)
+	}
+	return &cp
+}
+
+func (n *NativeProber) storeAnthropicCache(snap *QuotaSnapshot, now time.Time) {
+	if snap == nil {
+		return
+	}
+	cp := *snap
+	if len(snap.Windows) > 0 {
+		cp.Windows = append([]QuotaWindow(nil), snap.Windows...)
+	}
+	n.mu.Lock()
+	n.anthropicCache = &cp
+	n.anthropicCacheAt = now
+	n.mu.Unlock()
+}
+
 func (n *NativeProber) probeAnthropic(ctx context.Context, planID string, now time.Time) (*QuotaSnapshot, error) {
+	if cached := n.cachedAnthropicSnapshot(now); cached != nil {
+		return cached, nil
+	}
 	token, credStatus := n.resolveAnthropicToken(now)
 	if token == "" {
 		n.recordMissingCredentials("anthropic", now, credStatus)
@@ -534,6 +587,7 @@ func (n *NativeProber) probeAnthropic(ctx context.Context, planID string, now ti
 		return nil, err
 	}
 	n.recordSuccess("anthropic")
+	n.storeAnthropicCache(snap, now)
 	return snap, nil
 }
 
