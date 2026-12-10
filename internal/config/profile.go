@@ -8,6 +8,7 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/collector"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"syscall"
@@ -336,8 +337,9 @@ func SafePath(path string, directory bool) error {
 	if !filepath.IsAbs(path) {
 		return errors.New("owned state path must be absolute")
 	}
+	path = canonicalDarwinSystemRoot(filepath.Clean(path))
 	current := "/"
-	for _, part := range strings.Split(filepath.Clean(path), "/") {
+	for _, part := range strings.Split(path, "/") {
 		if part == "" {
 			continue
 		}
@@ -369,6 +371,22 @@ func SafePath(path string, directory bool) error {
 	}
 	return nil
 }
+
+// canonicalDarwinSystemRoot rewrites Apple's root-owned /var, /tmp, and /etc
+// OS symlinks to their /private/* targets on macOS so paths under t.TempDir()
+// (/var/folders/...) or /tmp do not trip SafePath's user-symlink guard.
+func canonicalDarwinSystemRoot(clean string) string {
+	if runtime.GOOS != "darwin" {
+		return clean
+	}
+	for _, prefix := range []string{"/var", "/tmp", "/etc"} {
+		if clean == prefix || strings.HasPrefix(clean, prefix+"/") {
+			return "/private" + clean
+		}
+	}
+	return clean
+}
+
 func EnsureState(dir string) error {
 	if e := SafePath(dir, true); e != nil {
 		return e
