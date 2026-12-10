@@ -100,6 +100,8 @@ type Coverage struct {
 	Units         int        `json:"units"`
 	First         *time.Time `json:"first,omitempty"`
 	Last          *time.Time `json:"last,omitempty"`
+	ScannedRoots  []string   `json:"scanned_roots,omitempty"`
+	AbsentRoots   []string   `json:"absent_roots,omitempty"`
 }
 type Warning struct {
 	Code   string `json:"code"`
@@ -521,139 +523,7 @@ func Scan(o Options) Result {
 				continue
 			}
 			if base.agent == "gemini" {
-				// AGY brain transcripts carry per-step token numerics;
-				// parse them as session-grain observations. Stores with
-				// no parseable brain transcript keep the unsupported
-				// labelling below.
-				brain := filepath.Join(base.path, "antigravity-cli", "brain")
-				// Without positive per-session evidence, the initial model
-				// starts as unknownModel; a transcript model-selection line
-				// switches it mid-session.
-				initialModel, initialLevel := unknownModel, ""
-				convRepos := antigravityHistoryWorkspaces(base.path)
-				entries, err := os.ReadDir(brain)
-				if err != nil && !os.IsNotExist(err) {
-					warn("source_failure", h.Label+"/gemini")
-				}
-				// parseable counts sessions parsed before --since/--as-of
-				// filtering, so a fully window-filtered store is not
-				// mislabelled unsupported below.
-				parseable := 0
-				found := 0
-				for _, entry := range entries {
-					if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
-						continue
-					}
-					candidates := brainTranscriptCandidates(brain, entry.Name())
-					if len(candidates) == 0 {
-						continue
-					}
-					found++
-					c.Files++
-					sess, ok := parseBrainTranscript(candidates[0], entry.Name(), initialModel, initialLevel)
-					// A corrupt canonical (no parseable line, or only
-					// malformed/unmetered fragments) must not defeat the
-					// _full mirror: retry it when it exists and differs,
-					// and prefer it when it yields metered steps.
-					if len(candidates) > 1 && candidates[1] != candidates[0] && (!ok || sess.Metered == 0 && sess.Malformed > 0) {
-						if alt, altOK := parseBrainTranscript(candidates[1], entry.Name(), initialModel, initialLevel); altOK && (!ok || alt.Metered > 0) {
-							sess, ok = alt, true
-						}
-					}
-					if !ok {
-						c.Rejected++
-						warn("parse_failure", h.Label+"/gemini")
-						continue
-					}
-					// The session parsed, so the store is supported even
-					// if the session is rejected below; only genuinely
-					// unparseable stores are labelled unsupported.
-					parseable++
-					if sess.Malformed > 0 {
-						warn("parse_failure", h.Label+"/gemini")
-					}
-					// Undated sessions are rejected like add() rejects
-					// zero-time observations, regardless of metered status:
-					// a zero Time would bypass --since/--as-of bounds and
-					// sort as year 1 downstream, misattributing the session.
-					if sess.Last.IsZero() {
-						c.Rejected++
-						warn("missing_identity_or_usage", h.Label+"/gemini")
-						continue
-					}
-					// One observation per model segment: a session that
-					// switched models mid-conversation reports each model's
-					// own steps and token sums instead of one "unknown"
-					// bucket. A single-model session keeps the bare
-					// conversation id; a multi-model one appends the segment
-					// index so every segment has a unique request key while
-					// Session keeps the conversation identity.
-					segs := sess.Models
-					if len(segs) == 0 {
-						segs = []brainModelSegment{{Model: unknownModel, First: sess.First, Last: sess.Last, Steps: sess.Steps, Metered: sess.Metered, Input: sess.Input, CacheRead: sess.CacheRead, Output: sess.Output}}
-					}
-					emitted := 0
-					for i, seg := range segs {
-						id := sess.ID
-						if len(segs) > 1 {
-							id = fmt.Sprintf("%s#%d", sess.ID, i+1)
-						}
-						at := seg.Last
-						if at.IsZero() {
-							at = sess.Last
-						}
-						segRepo := convRepos[sess.ID]
-						if segRepo == "" {
-							segRepo = h.Repo
-						}
-						x := Observation{Agent: "gemini", ID: id, Session: sess.ID, Time: at, Model: seg.Model, Provider: "unknown", Grain: "session", SourceKind: "gemini_antigravity_brain", Disposition: "included", Repo: segRepo, Home: h.Label, Source: h.Label + "/gemini/antigravity-cli/brain/" + sess.ID, IdentityKey: hashKey("gemini/" + seg.Model + "/" + id)}
-						x.Tokens = Tokens{Input: observed(seg.Input), Output: observed(seg.Output), CacheRead: observed(seg.CacheRead), CacheWrite: observed(nil), Reasoning: observed(nil)}
-						// input_tokens is the UNCACHED prompt: across 3357 of
-						// 3359 metered steps in the live corpus it is smaller
-						// than cache_read_tokens, and input+cache tracks the
-						// previous step's prompt+output, so the three fields do
-						// not overlap and Total is their sum.
-						x.Tokens.Total = total(x.Tokens.Input, x.Tokens.CacheRead, x.Tokens.Output)
-						x.Steps = ptr(int64(seg.Steps))
-						x.MeteredResponses = ptr(int64(seg.Metered))
-						if !o.AsOf.IsZero() && !x.Time.IsZero() && x.Time.After(o.AsOf) {
-							continue
-						}
-						if !o.Since.IsZero() && !x.Time.IsZero() && x.Time.Before(o.Since) {
-							continue
-						}
-						emitted++
-						r.Observations = append(r.Observations, x)
-						r.AntigravitySegments = append(r.AntigravitySegments, AntigravitySegment{
-							Session: sess.ID, Repo: segRepo, Model: seg.Model, ReasoningLevel: seg.ReasoningLevel,
-							First: seg.First, Last: at, Steps: seg.Steps, Metered: seg.Metered,
-							Input: seg.Input, CacheRead: seg.CacheRead, Output: seg.Output,
-						})
-					}
-					if emitted == 0 {
-						continue
-					}
-					c.Read++
-					c.Units++
-					if !sess.First.IsZero() && (c.First == nil || sess.First.Before(*c.First)) {
-						t := sess.First
-						c.First = &t
-					}
-					if !sess.Last.IsZero() && (c.Last == nil || sess.Last.After(*c.Last)) {
-						t := sess.Last
-						c.Last = &t
-					}
-				}
-				if parseable == 0 {
-					c.Status = "unsupported"
-					c.Units = found
-					if entries, e := os.ReadDir(base.path); e == nil && len(entries) > 0 {
-						warn("unsupported_store", h.Label+"/gemini")
-					}
-					if c.Units > 0 {
-						warn("tokens_unavailable", h.Label+"/gemini")
-					}
-				}
+				scanAntigravityGemini(o, h, base.path, &c, &r, warn)
 				r.Coverage = append(r.Coverage, c)
 				continue
 			}

@@ -1,7 +1,9 @@
 package local
 
 import (
+	"encoding/json"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -423,5 +425,107 @@ func TestGeminiBrainIgnoresSettingsJSON(t *testing.T) {
 	}
 	if len(r.AntigravitySegments) != 1 || r.AntigravitySegments[0].Model != unknownModel || r.AntigravitySegments[0].ReasoningLevel != "" {
 		t.Fatalf("expected unknown segment without level, got %+v", r.AntigravitySegments)
+	}
+}
+
+func TestGeminiBrainScansAntigravityRootAndReportsRoots(t *testing.T) {
+	t.Run("antigravity_only_under_gemini", func(t *testing.T) {
+		d := t.TempDir()
+		put(t, d, filepath.Join("gemini", "antigravity", "brain", "conv-agy", ".system_generated", "logs", "transcript.jsonl"), brainMetered)
+		r := run(d)
+		if len(r.Observations) != 1 || r.Observations[0].ID != "conv-agy" {
+			t.Fatalf("observations: %+v", r.Observations)
+		}
+		cov := geminiCoverage(t, r)
+		if cov.Status != "partial" || cov.Units != 1 || cov.Files != 1 {
+			t.Fatalf("coverage counts: %+v", cov)
+		}
+		wantScanned := []string{"fixture/gemini/antigravity/brain"}
+		wantAbsent := []string{"fixture/gemini/antigravity-cli/brain"}
+		if !reflect.DeepEqual(cov.ScannedRoots, wantScanned) || !reflect.DeepEqual(cov.AbsentRoots, wantAbsent) {
+			t.Fatalf("roots: scanned=%v absent=%v, want scanned=%v absent=%v", cov.ScannedRoots, cov.AbsentRoots, wantScanned, wantAbsent)
+		}
+	})
+
+	t.Run("antigravity_only_under_dotgemini", func(t *testing.T) {
+		d := t.TempDir()
+		put(t, d, filepath.Join(".gemini", "antigravity", "brain", "conv-dot", ".system_generated", "logs", "transcript.jsonl"), brainMetered)
+		r := run(d)
+		if len(r.Observations) != 1 || r.Observations[0].ID != "conv-dot" {
+			t.Fatalf("observations: %+v", r.Observations)
+		}
+		cov := geminiCoverage(t, r)
+		wantScanned := []string{"fixture/.gemini/antigravity/brain"}
+		wantAbsent := []string{"fixture/.gemini/antigravity-cli/brain"}
+		if !reflect.DeepEqual(cov.ScannedRoots, wantScanned) || !reflect.DeepEqual(cov.AbsentRoots, wantAbsent) {
+			t.Fatalf("roots: scanned=%v absent=%v, want scanned=%v absent=%v", cov.ScannedRoots, cov.AbsentRoots, wantScanned, wantAbsent)
+		}
+	})
+
+	t.Run("both_roots_absent", func(t *testing.T) {
+		d := t.TempDir()
+		put(t, d, filepath.Join("gemini", "settings.json"), `{"model":"Gemini 4 Hydrogen (Medium)"}`)
+		r := run(d)
+		cov := geminiCoverage(t, r)
+		wantAbsent := []string{"fixture/gemini/antigravity-cli/brain", "fixture/gemini/antigravity/brain"}
+		if len(cov.ScannedRoots) != 0 || !reflect.DeepEqual(cov.AbsentRoots, wantAbsent) {
+			t.Fatalf("roots: scanned=%v absent=%v, want empty scanned and absent=%v", cov.ScannedRoots, cov.AbsentRoots, wantAbsent)
+		}
+	})
+}
+
+func TestGeminiBrainDeduplicatesAcrossBothRoots(t *testing.T) {
+	d := t.TempDir()
+	put(t, d, brainPath("conv-shared"), brainMetered)
+	put(t, d, filepath.Join("gemini", "antigravity", "brain", "conv-shared", ".system_generated", "logs", "transcript.jsonl"), brainMetered)
+	put(t, d, filepath.Join("gemini", "antigravity", "brain", "conv-only-agy", ".system_generated", "logs", "transcript.jsonl"), brainMetered)
+	r := run(d)
+	if len(r.Observations) != 2 {
+		t.Fatalf("expected 2 deduplicated observations, got %d: %+v", len(r.Observations), r.Observations)
+	}
+	if len(r.AntigravitySegments) != 2 {
+		t.Fatalf("expected 2 deduplicated segments, got %d: %+v", len(r.AntigravitySegments), r.AntigravitySegments)
+	}
+	cov := geminiCoverage(t, r)
+	if cov.Status != "partial" || cov.Units != 2 || cov.Files != 2 || cov.Read != 2 {
+		t.Fatalf("coverage counts: %+v", cov)
+	}
+	wantScanned := []string{"fixture/gemini/antigravity-cli/brain", "fixture/gemini/antigravity/brain"}
+	if !reflect.DeepEqual(cov.ScannedRoots, wantScanned) || len(cov.AbsentRoots) != 0 {
+		t.Fatalf("roots: scanned=%v absent=%v", cov.ScannedRoots, cov.AbsentRoots)
+	}
+}
+
+func TestGeminiBrainAntigravityHistoryWorkspaces(t *testing.T) {
+	d := t.TempDir()
+	put(t, d, filepath.Join("gemini", "antigravity", "history.jsonl"),
+		`{"display":"secret prompt","timestamp":1784687598978,"workspace":"/home/user/code/beta","conversationId":"conv-agy"}`+"\n")
+	put(t, d, filepath.Join("gemini", "antigravity", "brain", "conv-agy", ".system_generated", "logs", "transcript.jsonl"),
+		`{"step_index":0,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-09-20T00:01:00Z","input_tokens":10,"output_tokens":2}`+"\n")
+	r := run(d)
+	if len(r.Observations) != 1 || r.Observations[0].Repo != "code/beta" {
+		t.Fatalf("expected repo code/beta on observation, got %+v", r.Observations)
+	}
+	if len(r.AntigravitySegments) != 1 || r.AntigravitySegments[0].Repo != "code/beta" {
+		t.Fatalf("expected repo code/beta on segment, got %+v", r.AntigravitySegments)
+	}
+}
+
+func TestGeminiBrainScanLabelsDoNotLeakHostPath(t *testing.T) {
+	d := t.TempDir()
+	put(t, d, filepath.Join(".gemini", "antigravity", "brain", "sensitive-conv", ".system_generated", "logs", "transcript.jsonl"), brainMetered)
+	first, err := json.Marshal(run(d))
+	if err != nil {
+		t.Fatalf("marshal first: %v", err)
+	}
+	second, err := json.Marshal(run(d))
+	if err != nil {
+		t.Fatalf("marshal second: %v", err)
+	}
+	if string(first) != string(second) {
+		t.Fatalf("unstable JSON output")
+	}
+	if strings.Contains(string(first), d) {
+		t.Fatalf("leaked host filesystem path %q in output: %s", d, first)
 	}
 }
