@@ -80,10 +80,10 @@ type NativeProber struct {
 	now           func() time.Time
 
 	// Optional endpoint/path overrides for testing.
-	AnthropicUsageURL   string
-	OpenRouterBaseURL   string
-	DeepSeekBaseURL     string
-	MetamuseUsageURL    string
+	AnthropicUsageURL    string
+	OpenRouterBaseURL    string
+	DeepSeekBaseURL      string
+	MetamuseUsageURL     string
 	OpenAICodexUsageURL  string
 	AgyQuotaPath         string
 	AgyLoadCodeAssistURL string
