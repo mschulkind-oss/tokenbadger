@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/activitycli"
+	"github.com/mschulkind-oss/tokenbadger/internal/buildinfo"
 	"github.com/mschulkind-oss/tokenbadger/internal/config"
 	"github.com/mschulkind-oss/tokenbadger/internal/derive"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
@@ -63,6 +64,10 @@ func includeDefaultHomes(explicit homes, noDefaults bool) bool {
 }
 
 func run(args []string, out, diag io.Writer, reader provider.Reader) int {
+	if len(args) > 0 && (args[0] == "--version" || args[0] == "-V" || args[0] == "version") {
+		fmt.Fprintf(out, "tokenbadger %s\n", buildinfo.Version())
+		return 0
+	}
 	if len(args) > 0 && args[0] == "compare" {
 		return runCompare(args[1:], out, diag)
 	}
