@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -232,20 +233,15 @@ func parseTime(s string) *time.Time {
 	return nil
 }
 
-// Ingest parses capture JSONL from r. Malformed lines are skipped and
-// counted. Exact duplicate lines (replay/re-ingest of the same capture)
-// are skipped and counted, and every emitted record carries a
-// deterministic ID, so downstream re-ingestion yields no duplicate
-// deltas. Dated records are differenced/edge-detected in ObservedAt
-// order (not file order), so out-of-order payloads cannot corrupt
-// differencing silently; the reordering is counted and warned about.
-// Equal ObservedAt values keep stable file order as the tiebreak; a
-// counter decrease within such an equal-timestamp group is flagged
-// AmbiguousOrder (counted/warned), never silently labelled a reset.
-// Undated records keep file order, stay at their file position among
-// the dated records, and are flagged (Undated / undated_payloads).
-func Ingest(r io.Reader) Result {
-	res := Result{
+type parsedStatuslineRecord struct {
+	payload    statuslinePayload
+	line       string
+	dedupeKey  string
+	observedAt *time.Time
+}
+
+func newIngestResult() Result {
+	return Result{
 		SchemaVersion:   1,
 		Grain:           Grain,
 		Source:          Source,
@@ -255,18 +251,9 @@ func Ingest(r io.Reader) Result {
 		TokenDeltas:     []TokenDelta{},
 		Warnings:        []string{},
 	}
-	seen := map[string]bool{}
-	type counters struct{ input, output *int64 }
-	last := map[string]*counters{}
-	lastObservedAt := map[string]*time.Time{}
-	type parsedRecord struct {
-		payload    statuslinePayload
-		line       string
-		dedupeKey  string
-		observedAt *time.Time
-	}
-	var records []parsedRecord
+}
 
+func scanStatuslineLines(r io.Reader, res *Result, seen map[string]bool, records *[]parsedStatuslineRecord) error {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for sc.Scan() {
@@ -294,9 +281,59 @@ func Ingest(r io.Reader) Result {
 			continue
 		}
 		res.Stats.Parsed++
-		records = append(records, parsedRecord{payload: p, line: line, dedupeKey: dedupeKey, observedAt: parseTime(receivedAt)})
+		*records = append(*records, parsedStatuslineRecord{payload: p, line: line, dedupeKey: dedupeKey, observedAt: parseTime(receivedAt)})
 	}
-	readErr := sc.Err()
+	return sc.Err()
+}
+
+// Ingest parses capture JSONL from r. Malformed lines are skipped and
+// counted. Exact duplicate lines (replay/re-ingest of the same capture)
+// are skipped and counted, and every emitted record carries a
+// deterministic ID, so downstream re-ingestion yields no duplicate
+// deltas. Dated records are differenced/edge-detected in ObservedAt
+// order (not file order), so out-of-order payloads cannot corrupt
+// differencing silently; the reordering is counted and warned about.
+// Equal ObservedAt values keep stable file order as the tiebreak; a
+// counter decrease within such an equal-timestamp group is flagged
+// AmbiguousOrder (counted/warned), never silently labelled a reset.
+// Undated records keep file order, stay at their file position among
+// the dated records, and are flagged (Undated / undated_payloads).
+func Ingest(r io.Reader) Result {
+	res := newIngestResult()
+	seen := map[string]bool{}
+	var records []parsedStatuslineRecord
+	if err := scanStatuslineLines(r, &res, seen, &records); err != nil {
+		res.Warnings = append(res.Warnings, "read_error:"+err.Error())
+	}
+	processStatuslineRecords(&res, records)
+	return res
+}
+
+// IngestFiles parses and merges capture JSONL across all given file paths,
+// deduplicating identical lines and ordering dated records chronologically.
+func IngestFiles(paths ...string) (Result, error) {
+	res := newIngestResult()
+	seen := map[string]bool{}
+	var records []parsedStatuslineRecord
+	for _, p := range paths {
+		f, err := os.Open(p)
+		if err != nil {
+			return Result{}, err
+		}
+		scanErr := scanStatuslineLines(f, &res, seen, &records)
+		f.Close()
+		if scanErr != nil {
+			res.Warnings = append(res.Warnings, "read_error:"+scanErr.Error())
+		}
+	}
+	processStatuslineRecords(&res, records)
+	return res, nil
+}
+
+func processStatuslineRecords(res *Result, records []parsedStatuslineRecord) {
+	type counters struct{ input, output *int64 }
+	last := map[string]*counters{}
+	lastObservedAt := map[string]*time.Time{}
 
 	// Chronological processing order: dated records sorted by
 	// ObservedAt into the positions dated records occupied in file
@@ -315,14 +352,14 @@ func Ingest(r io.Reader) Result {
 				maxSeen = &t
 			}
 		}
-		dated := make([]parsedRecord, 0, len(records))
+		dated := make([]parsedStatuslineRecord, 0, len(records))
 		for _, rec := range records {
 			if rec.observedAt != nil {
 				dated = append(dated, rec)
 			}
 		}
 		sort.SliceStable(dated, func(i, j int) bool { return dated[i].observedAt.Before(*dated[j].observedAt) })
-		ordered := make([]parsedRecord, len(records))
+		ordered := make([]parsedStatuslineRecord, len(records))
 		copy(ordered, records)
 		n := 0
 		for i, rec := range ordered {
@@ -448,9 +485,6 @@ func Ingest(r io.Reader) Result {
 			res.Stats.UnknownPayloads++
 		}
 	}
-	if readErr != nil {
-		res.Warnings = append(res.Warnings, "read_error:"+readErr.Error())
-	}
 	if res.Stats.OutOfOrderPayloads > 0 {
 		res.Warnings = append(res.Warnings, fmt.Sprintf("out_of_order_payloads_reordered_by_observed_at:%d", res.Stats.OutOfOrderPayloads))
 	}
@@ -466,7 +500,6 @@ func Ingest(r io.Reader) Result {
 	if res.Stats.UnknownPayloads > 0 {
 		res.Warnings = append(res.Warnings, fmt.Sprintf("payloads_without_documented_quota_or_context_window:%d", res.Stats.UnknownPayloads))
 	}
-	return res
 }
 
 // currentUsagePresent reports whether current_usage is present: the

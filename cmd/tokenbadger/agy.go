@@ -2,10 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"os"
+	"strings"
 	"time"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/agy"
@@ -30,22 +31,43 @@ func runAGY(args []string, out, diag io.Writer) int {
 	}
 }
 
+type agyInputList []string
+
+func (l *agyInputList) String() string { return strings.Join(*l, ",") }
+func (l *agyInputList) Set(v string) error {
+	if strings.TrimSpace(v) == "" {
+		return errors.New("empty input path")
+	}
+	*l = append(*l, v)
+	return nil
+}
+
 func runAGYIngest(args []string, out, diag io.Writer) int {
 	fs := flag.NewFlagSet("agy ingest", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	input := fs.String("input", "", "AGY statusline capture JSONL path")
+	var inputs agyInputList
+	fs.Var(&inputs, "input", "AGY statusline capture JSONL file or directory (repeatable; defaults to discovered logs)")
 	format := fs.String("format", "json", "json or text")
-	if fs.Parse(args) != nil || *input == "" || (*format != "json" && *format != "text") {
-		fmt.Fprintln(diag, "usage: tokenbadger agy ingest --input PATH [--format json|text]")
+	if fs.Parse(args) != nil || fs.NArg() > 0 || (*format != "json" && *format != "text") {
+		fmt.Fprintln(diag, "usage: tokenbadger agy ingest [--input PATH]... [--format json|text]")
 		return 1
 	}
-	f, err := os.Open(*input)
+	var paths []string
+	if len(inputs) > 0 {
+		var err error
+		paths, err = agy.ResolveInputs(inputs)
+		if err != nil {
+			fmt.Fprintf(diag, "agy ingest: %v\n", err)
+			return 1
+		}
+	} else {
+		paths = agy.DiscoverStatuslineLogs()
+	}
+	res, err := agy.IngestFiles(paths...)
 	if err != nil {
 		fmt.Fprintf(diag, "agy ingest: %v\n", err)
 		return 1
 	}
-	defer f.Close()
-	res := agy.Ingest(f)
 	if *format == "text" {
 		fmt.Fprintf(out, "grain=%s source=%s provenance=%s lines=%d parsed=%d malformed_skipped=%d duplicates_skipped=%d unknown_payloads=%d quota_edges=%d quota_observations=%d token_deltas=%d\n",
 			res.Grain, res.Source, res.Provenance, res.Stats.Lines, res.Stats.Parsed,

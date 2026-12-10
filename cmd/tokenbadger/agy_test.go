@@ -39,11 +39,122 @@ func TestAGYIngestCommandEmitsStatuslineGrain(t *testing.T) {
 	if len(res.TokenDeltas) != 1 || !res.TokenDeltas[0].Baseline {
 		t.Fatalf("first sighting must be a baseline delta record: %s", out.String())
 	}
-	if code := runAGY([]string{"ingest"}, &out, &diag); code == 0 {
-		t.Fatal("missing --input must fail")
+	diag.Reset()
+	if code := runAGY([]string{"ingest", "--format", "bogus"}, &out, &diag); code == 0 {
+		t.Fatal("invalid --format must fail")
 	}
 	if !strings.Contains(diag.String(), "agy ingest") && diag.Len() == 0 {
 		t.Fatal("expected usage diagnostic")
+	}
+	diag.Reset()
+	if code := runAGY([]string{"ingest", "--input", filepath.Join(t.TempDir(), "missing.jsonl")}, &out, &diag); code == 0 {
+		t.Fatal("missing explicit --input must fail")
+	}
+}
+
+func TestAGYIngestCommandRepeatableInputsAndDirectories(t *testing.T) {
+	tmp := t.TempDir()
+	sink := filepath.Join(tmp, "agy-capture")
+	if err := os.MkdirAll(sink, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f1 := filepath.Join(sink, "jail-a.jsonl")
+	f2 := filepath.Join(tmp, "jail-b.jsonl")
+	l1 := `{"received_at":"2026-10-16T10:00:00Z","payload":{"model":{"id":"invented-model-x"},"quota":{"bucket-a":{"remaining_fraction":0.8,"reset_in_seconds":3600}},"conversation_id":"conv-1","context_window":{"total_input_tokens":10,"total_output_tokens":2}}}` + "\n"
+	l2 := `{"received_at":"2026-10-16T10:01:00Z","payload":{"model":{"id":"invented-model-x"},"quota":{"bucket-a":{"remaining_fraction":0.6,"reset_in_seconds":3540}},"conversation_id":"conv-1","context_window":{"total_input_tokens":25,"total_output_tokens":7}}}` + "\n"
+	if err := os.WriteFile(f1, []byte(l1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f2, []byte(l2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, diag bytes.Buffer
+	// Pass sink dir, duplicate f1 explicitly, and f2.
+	if code := runAGY([]string{"ingest", "--input", sink, "--input", f1, "--input", f2}, &out, &diag); code != 0 {
+		t.Fatalf("code=%d diag=%s", code, diag.String())
+	}
+	var res struct {
+		QuotaEdges []struct {
+			RemainingFraction *float64 `json:"remaining_fraction"`
+		} `json:"quota_edges"`
+		TokenDeltas []struct {
+			Baseline   bool   `json:"baseline"`
+			InputDelta *int64 `json:"input_delta"`
+		} `json:"token_deltas"`
+		Stats struct {
+			Lines             int `json:"lines"`
+			Parsed            int `json:"parsed"`
+			DuplicatesSkipped int `json:"duplicates_skipped"`
+		} `json:"stats"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+		t.Fatalf("invalid json: %v\n%s", err, out.String())
+	}
+	if res.Stats.Lines != 2 || res.Stats.Parsed != 2 || res.Stats.DuplicatesSkipped != 0 {
+		t.Fatalf("expected deduplicated files without duplicate line counts: %+v", res.Stats)
+	}
+	if len(res.QuotaEdges) != 2 || len(res.TokenDeltas) != 2 || res.TokenDeltas[1].InputDelta == nil || *res.TokenDeltas[1].InputDelta != 15 {
+		t.Fatalf("unexpected merged ingest output: %s", out.String())
+	}
+}
+
+func TestAGYIngestCommandDefaultDiscoveryWithoutInput(t *testing.T) {
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	ws := filepath.Join(tmp, "ws")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "xdg"))
+	t.Setenv("TOKENBADGER_SESSION_ROOTS", home+string(os.PathListSeparator)+ws)
+
+	// Empty discovery should succeed with zero lines.
+	var emptyOut, emptyDiag bytes.Buffer
+	if code := runAGY([]string{"ingest"}, &emptyOut, &emptyDiag); code != 0 {
+		t.Fatalf("empty discovery failed: code=%d diag=%s", code, emptyDiag.String())
+	}
+
+	// Populate a shared sink log, a per-jail log, and a symlinked duplicate.
+	shared := filepath.Join(home, "agy-capture", "shared.jsonl")
+	perJail := filepath.Join(home, ".local", "share", "yolo-jail", "agents", "claude", "home", "jail-1", "agy-capture", "statusline.jsonl")
+	dupLink := filepath.Join(ws, ".yolo", "unified-home", "agy-capture", "shared.jsonl")
+	for _, p := range []string{shared, perJail, dupLink} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l1 := `{"received_at":"2026-10-16T10:00:00Z","payload":{"model":{"id":"invented-model-x"},"quota":{"bucket-a":{"remaining_fraction":0.8,"reset_in_seconds":3600}},"conversation_id":"conv-1","context_window":{"total_input_tokens":10,"total_output_tokens":2}}}` + "\n"
+	l2 := `{"received_at":"2026-10-16T10:02:00Z","payload":{"model":{"id":"invented-model-x"},"quota":{"bucket-a":{"remaining_fraction":0.5,"reset_in_seconds":3480}},"conversation_id":"conv-2","context_window":{"total_input_tokens":40,"total_output_tokens":5}}}` + "\n"
+	if err := os.WriteFile(shared, []byte(l1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(perJail, []byte(l2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(shared, dupLink); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, diag bytes.Buffer
+	if code := runAGY([]string{"ingest"}, &out, &diag); code != 0 {
+		t.Fatalf("code=%d diag=%s", code, diag.String())
+	}
+	var res struct {
+		QuotaEdges  []any `json:"quota_edges"`
+		TokenDeltas []any `json:"token_deltas"`
+		Stats       struct {
+			Lines             int `json:"lines"`
+			Parsed            int `json:"parsed"`
+			DuplicatesSkipped int `json:"duplicates_skipped"`
+		} `json:"stats"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+		t.Fatalf("invalid json: %v\n%s", err, out.String())
+	}
+	if res.Stats.Lines != 2 || res.Stats.Parsed != 2 || res.Stats.DuplicatesSkipped != 0 {
+		t.Fatalf("unexpected stats (symlinked duplicate must be deduped): %+v", res.Stats)
+	}
+	if len(res.QuotaEdges) != 2 || len(res.TokenDeltas) != 2 {
+		t.Fatalf("unexpected edges/deltas: %s", out.String())
 	}
 }
 

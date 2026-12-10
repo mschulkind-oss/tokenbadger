@@ -2,6 +2,8 @@ package agy
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -234,6 +236,36 @@ func TestAGYStatuslineEqualTimestampCounterDecreaseIsAmbiguousNotReset(t *testin
 	}
 	if !strings.Contains(strings.Join(res.Warnings, " "), "ambiguous_equal_timestamp_ordering_counter_decrease:1") {
 		t.Fatalf("ambiguous ordering must be warned about: %v", res.Warnings)
+	}
+}
+
+func TestAGYStatuslineIngestFilesMultipleAndDedupe(t *testing.T) {
+	dir := t.TempDir()
+	f1 := filepath.Join(dir, "jail-a.jsonl")
+	f2 := filepath.Join(dir, "jail-b.jsonl")
+	l1 := envelope("2026-10-16T10:00:00Z", `{"model":{"id":"m1"},"conversation_id":"c1","context_window":{"total_input_tokens":100,"total_output_tokens":10}}`)
+	l2 := envelope("2026-10-16T10:02:00Z", `{"model":{"id":"m1"},"conversation_id":"c1","context_window":{"total_input_tokens":200,"total_output_tokens":20}}`)
+	l3 := envelope("2026-10-16T10:01:00Z", `{"model":{"id":"m1"},"conversation_id":"c1","context_window":{"total_input_tokens":150,"total_output_tokens":15}}`)
+	// Intentionally omit trailing newline in f1 to verify file boundaries stay separate.
+	if err := os.WriteFile(f1, []byte(l1+"\n"+l2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// f2 contains an out-of-order point and a duplicate of l1.
+	if err := os.WriteFile(f2, []byte(l3+"\n"+l1+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := IngestFiles(f1, f2)
+	if err != nil {
+		t.Fatalf("IngestFiles: %v", err)
+	}
+	if res.Stats.Lines != 4 || res.Stats.Parsed != 3 || res.Stats.DuplicatesSkipped != 1 {
+		t.Fatalf("unexpected stats: %+v", res.Stats)
+	}
+	if len(res.TokenDeltas) != 3 {
+		t.Fatalf("deltas = %+v, want 3", res.TokenDeltas)
+	}
+	if !res.TokenDeltas[0].Baseline || *res.TokenDeltas[1].InputDelta != 50 || *res.TokenDeltas[2].InputDelta != 50 {
+		t.Fatalf("chronological cross-file differencing failed: %+v", res.TokenDeltas)
 	}
 }
 
