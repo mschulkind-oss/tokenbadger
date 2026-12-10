@@ -832,3 +832,49 @@ func TestWireCoverageSummary_TranscriptCoverageAndTokenDrift(t *testing.T) {
 		t.Fatalf("TokenDriftSamples = %+v", cov.TokenDriftSamples)
 	}
 }
+
+func TestPriceWireEvent_ProviderRouteAndBackfill(t *testing.T) {
+	ctx := context.Background()
+	dir := stateDir(t)
+	cat := embedded(t)
+	s := openAt(t, dir, cat)
+	defer s.Close()
+
+	// Ingest an unlogged github-copilot wire event using a real model in the embedded
+	// provider catalog (gpt-6.1-sol) with combined prompt_tokens = input + cache_read.
+	wirePath := filepath.Join(dir, "wire-usage.jsonl")
+	line := fmt.Sprintf(`{"schema_version":1,"event_id":"w-cop-1","at_ms":%d,"provider":"github-copilot","model":"gpt-6.1-sol","request_id":"req-cop-1","input_tokens":10000,"output_tokens":500,"cache_read_tokens":8000,"timing_grain":"ebpf_wire","agent":"pi"}`+"\n", t0.UnixMilli())
+	if err := os.WriteFile(wirePath, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestWireJSONL(ctx, wirePath); err != nil {
+		t.Fatalf("IngestWireJSONL: %v", err)
+	}
+
+	cov, err := s.WireCoverageSummary(ctx, 0, 0)
+	if err != nil {
+		t.Fatalf("WireCoverageSummary: %v", err)
+	}
+	if cov.UnpricedUnlogged != 0 || cov.UnloggedCostPico <= 0 {
+		t.Fatalf("expected github-copilot wire event to be priced via PriceRoute, got unpriced=%d cost_pico=%d", cov.UnpricedUnlogged, cov.UnloggedCostPico)
+	}
+
+	// Simulate an older unpriced row (from before PriceRoute support) and verify RepriceUnpricedWireEvents backfills it.
+	if _, err := s.db.ExecContext(ctx, `UPDATE wire_events SET priced = 0, cost_pico = 0, rate_id = '' WHERE event_id = 'w-cop-1'`); err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.RepriceUnpricedWireEvents(ctx)
+	if err != nil {
+		t.Fatalf("RepriceUnpricedWireEvents: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("RepriceUnpricedWireEvents updated %d rows, want 1", n)
+	}
+	cov2, err := s.WireCoverageSummary(ctx, 0, 0)
+	if err != nil {
+		t.Fatalf("WireCoverageSummary after backfill: %v", err)
+	}
+	if cov2.UnpricedUnlogged != 0 || cov2.UnloggedCostPico != cov.UnloggedCostPico {
+		t.Fatalf("backfilled cost_pico = %d (unpriced=%d), want %d (unpriced=0)", cov2.UnloggedCostPico, cov2.UnpricedUnlogged, cov.UnloggedCostPico)
+	}
+}

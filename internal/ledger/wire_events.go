@@ -587,7 +587,12 @@ func (s *Store) priceWireEvent(ev *WireEvent) {
 	out := ev.OutputTokens
 	cr := ev.CacheReadTokens
 	cw := ev.CacheWriteTokens
-	pr := s.cat.Price(price.Request{
+	// OpenAI / GitHub Copilot wire prompt_tokens includes cached_tokens; split
+	// uncached input so cache_read tokens are not charged at full input rates.
+	if (ev.Provider == "github-copilot" || ev.Provider == "openai") && cr > 0 && in >= cr {
+		in -= cr
+	}
+	req := price.Request{
 		Model:   ev.Model,
 		At:      time.UnixMilli(ev.AtMS).UTC(),
 		HasTime: true,
@@ -597,7 +602,20 @@ func (s *Store) priceWireEvent(ev *WireEvent) {
 			CacheRead:         &cr,
 			CacheWriteUnsplit: &cw,
 		},
-	})
+	}
+	var pr price.Result
+	if ev.Provider != "" && ev.Provider != "bedrock" && ev.Provider != "unknown" {
+		route := ev.Provider
+		if mapped, ok := perTokenProviders[ev.Provider]; ok {
+			route = mapped
+			req.UnsplitDuration = "1h"
+		}
+		pr = s.cat.PriceRoute(route, req)
+	}
+	if !pr.Priced {
+		req.UnsplitDuration = ""
+		pr = s.cat.Price(req)
+	}
 	if pr.Priced {
 		ev.Priced = true
 		ev.CostPico = pr.CostPico
@@ -607,6 +625,77 @@ func (s *Store) priceWireEvent(ev *WireEvent) {
 		ev.CostPico = 0
 		ev.RateID = ""
 	}
+}
+
+// RepriceUnpricedWireEvents prices any wire_events rows with priced = 0 that
+// now match the catalog (for example after adding provider-route pricing).
+// Reads run lock-free on s.readDB and updates commit in bounded chunks.
+func (s *Store) RepriceUnpricedWireEvents(ctx context.Context) (int, error) {
+	if s.cat == nil {
+		return 0, nil
+	}
+	rdb := s.readDB
+	if rdb == nil {
+		rdb = s.db
+	}
+	rows, err := rdb.QueryContext(ctx, `SELECT event_id, at_ms, provider, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens
+FROM wire_events
+WHERE priced = 0 AND model != ''`)
+	if err != nil {
+		return 0, err
+	}
+	type updateRow struct {
+		eventID  string
+		costPico int64
+		rateID   string
+	}
+	var updates []updateRow
+	for rows.Next() {
+		var ev WireEvent
+		if err := rows.Scan(&ev.EventID, &ev.AtMS, &ev.Provider, &ev.Model, &ev.InputTokens, &ev.OutputTokens, &ev.CacheReadTokens, &ev.CacheWriteTokens); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		s.priceWireEvent(&ev)
+		if ev.Priced {
+			updates = append(updates, updateRow{eventID: ev.EventID, costPico: ev.CostPico, rateID: ev.RateID})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+	if len(updates) == 0 {
+		return 0, nil
+	}
+	const chunkSize = 500
+	updated := 0
+	for start := 0; start < len(updates); start += chunkSize {
+		end := min(start+chunkSize, len(updates))
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return updated, err
+		}
+		stmt, err := tx.PrepareContext(ctx, `UPDATE wire_events SET priced = 1, cost_pico = ?, rate_id = ? WHERE event_id = ? AND priced = 0`)
+		if err != nil {
+			_ = tx.Rollback()
+			return updated, err
+		}
+		for _, u := range updates[start:end] {
+			if _, err := stmt.ExecContext(ctx, u.costPico, u.rateID, u.eventID); err != nil {
+				_ = stmt.Close()
+				_ = tx.Rollback()
+				return updated, err
+			}
+			updated++
+		}
+		_ = stmt.Close()
+		if err := tx.Commit(); err != nil {
+			return updated, err
+		}
+	}
+	return updated, nil
 }
 
 // ResetWireIngest clears all wire_events rows and wire_cursor:* meta entries so
@@ -1024,6 +1113,26 @@ ON CONFLICT (key) DO UPDATE SET value = excluded.value`, wireReconcileMaxFactMet
 			return true, err
 		}); err != nil {
 			return res, err
+		}
+	}
+
+	// Backfill previously unpriced wire_events once per catalog revision (e.g.
+	// after adding provider-route pricing for github-copilot).
+	if s.cat != nil {
+		wantRev := s.cat.Revision() + ":provider-route-v1"
+		var curRev string
+		_ = rdb.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = 'wire_reprice_catalog_rev'`).Scan(&curRev)
+		if curRev != wantRev {
+			if _, err := s.RepriceUnpricedWireEvents(ctx); err != nil {
+				return res, err
+			}
+			if err := s.write(ctx, func(tx *sql.Tx) (bool, error) {
+				_, err := tx.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES ('wire_reprice_catalog_rev', ?)
+ON CONFLICT (key) DO UPDATE SET value = excluded.value`, wantRev)
+				return true, err
+			}); err != nil {
+				return res, err
+			}
 		}
 	}
 
