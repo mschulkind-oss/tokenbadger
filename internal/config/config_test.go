@@ -354,6 +354,40 @@ func TestResolveDurableDirPrecedence(t *testing.T) {
 	}
 }
 
+func TestResolveCacheDirPrecedence(t *testing.T) {
+	home := t.TempDir()
+	xdg := filepath.Join(t.TempDir(), "xdg-cache")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", xdg)
+	t.Setenv("TOKENBADGER_CACHE_DIR", "/env/cache")
+
+	// 1. --cache-dir wins over everything.
+	path, src := ResolveCacheDir("/flag/cache")
+	if path != "/flag/cache" || src != "--cache-dir" {
+		t.Fatalf("step 1 = (%q, %q), want (/flag/cache, --cache-dir)", path, src)
+	}
+
+	// 2. $TOKENBADGER_CACHE_DIR wins over XDG_CACHE_HOME and HOME.
+	path, src = ResolveCacheDir("")
+	if path != "/env/cache" || src != "TOKENBADGER_CACHE_DIR" {
+		t.Fatalf("step 2 = (%q, %q), want (/env/cache, TOKENBADGER_CACHE_DIR)", path, src)
+	}
+
+	// 3. $XDG_CACHE_HOME/tokenbadger wins over HOME/.cache.
+	t.Setenv("TOKENBADGER_CACHE_DIR", "")
+	path, src = ResolveCacheDir("")
+	if want := filepath.Join(xdg, "tokenbadger"); path != want || src != "xdg" {
+		t.Fatalf("step 3 (XDG_CACHE_HOME) = (%q, %q), want (%q, xdg)", path, src, want)
+	}
+
+	// 4. ~/.cache/tokenbadger when XDG_CACHE_HOME is unset.
+	t.Setenv("XDG_CACHE_HOME", "")
+	path, src = ResolveCacheDir("")
+	if want := filepath.Join(home, ".cache", "tokenbadger"); path != want || src != "xdg" {
+		t.Fatalf("step 4 (HOME) = (%q, %q), want (%q, xdg)", path, src, want)
+	}
+}
+
 func TestCollectorSessionRootsGetSet(t *testing.T) {
 	cfg := DefaultUserConfig()
 	value := "/srv/a" + string(os.PathListSeparator) + "/srv/b"

@@ -47,9 +47,9 @@ var exploreSnapshotTTL = 120 * time.Second
 
 // exploreScan is the evidence-scan plumbing for the Explore handlers.
 // It defaults to a default-homes local.Scan with the server-owned
-// private cache dir (same durable root the quota neighbors keep state
-// in; local's own per-file fingerprint invalidation applies, exactly as
-// `breakdown --cache-dir` uses it). Tests override it with a fixture.
+// private cache dir (under the XDG cache root; local's own per-file
+// fingerprint invalidation applies, exactly as `breakdown --cache-dir` uses
+// it). Tests override it with a fixture.
 var exploreScan = func(cacheDir string) local.Result {
 	return local.Scan(local.Options{CacheDir: cacheDir})
 }
@@ -240,10 +240,10 @@ func (c *exploreSnapshotCache) getWithTime() (local.Result, time.Time) {
 	return c.res, c.at
 }
 
-func newExploreSnapshotCache(durableDir string) *exploreSnapshotCache {
+func newExploreSnapshotCache(cacheRoot string) *exploreSnapshotCache {
 	cacheDir := ""
-	if durableDir != "" {
-		cacheDir = filepath.Join(durableDir, "accounting-cache")
+	if cacheRoot != "" {
+		cacheDir = filepath.Join(cacheRoot, "accounting-cache")
 	}
 	return &exploreSnapshotCache{
 		dir:          cacheDir,

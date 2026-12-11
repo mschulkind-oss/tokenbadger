@@ -1052,3 +1052,45 @@ func TestTelemetryScanCacheAdmitsRowsWithMalformedMonetaryFields(t *testing.T) {
 		t.Errorf("antigravity = %+v, want the numeric balance 12.5", got["antigravity"])
 	}
 }
+
+func TestResolveCacheDirSeparationAndReadOnlyFallback(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "data")
+	cacheHome := filepath.Join(t.TempDir(), "cache-home")
+	t.Setenv("TOKENBADGER_DB_DIR", dataDir)
+	t.Setenv("TOKENBADGER_CACHE_DIR", "")
+	t.Setenv("XDG_CACHE_HOME", cacheHome)
+
+	if got, want := resolveCacheDir(), filepath.Join(cacheHome, "tokenbadger"); got != want {
+		t.Fatalf("resolveCacheDir() = %q, want %q (must not use durable dir %q)", got, want, dataDir)
+	}
+
+	override := filepath.Join(t.TempDir(), "override-cache")
+	t.Setenv("TOKENBADGER_CACHE_DIR", override)
+	if got := resolveCacheDir(); got != override {
+		t.Fatalf("resolveCacheDir() with TOKENBADGER_CACHE_DIR = %q, want %q", got, override)
+	}
+
+	// Read-only cache root degrades cleanly to in-memory-only scanning.
+	roParent := filepath.Join(t.TempDir(), "ro")
+	if err := os.MkdirAll(roParent, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(roParent, 0o700) })
+
+	_, path, _ := telemetryCacheTmp(t)
+	base := time.Date(2026, 10, 17, 13, 0, 0, 0, time.UTC)
+	writeTelemetryAt(t, path, []string{
+		`{"plan":"deepseek","timestamp":"` + base.Format(time.RFC3339Nano) + `","used_percent":10,"balance_usd":5.0,"source":"t"}`,
+	})
+	c := NewTelemetryScanCache(filepath.Join(roParent, telemetryCacheDirName))
+	if c.diskEnabled() && os.Geteuid() != 0 {
+		t.Fatalf("expected diskEnabled() = false under read-only parent")
+	}
+	got, err := c.LatestRows(path)
+	if err != nil {
+		t.Fatalf("LatestRows under read-only cache dir: %v", err)
+	}
+	if got["deepseek"] == nil || got["deepseek"].UsedPercent != 10 {
+		t.Fatalf("got = %+v, want deepseek row", got["deepseek"])
+	}
+}

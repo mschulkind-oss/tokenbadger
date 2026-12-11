@@ -210,6 +210,35 @@ func resolveDurableDirWith(flagVal string, cfg *UserConfig, ctxDir string) (path
 	return filepath.Join(".local", "share", "tokenbadger"), "xdg"
 }
 
+// CacheDirEnv overrides XDG_CACHE_HOME for TokenBadger's rebuildable caches.
+const CacheDirEnv = "TOKENBADGER_CACHE_DIR"
+
+// ResolveCacheDir returns the cache root directory and the step that matched,
+// implementing the 3-step precedence:
+//  1. --cache-dir flag
+//  2. $TOKENBADGER_CACHE_DIR
+//  3. XDG cache directory ($XDG_CACHE_HOME/tokenbadger, else ~/.cache/tokenbadger)
+//
+// Resolution is pure: it creates no directories and spawns no subprocess.
+func ResolveCacheDir(flagVal string) (path string, source string) {
+	if v := strings.TrimSpace(flagVal); v != "" {
+		return ExpandHome(v), "--cache-dir"
+	}
+	if v := strings.TrimSpace(os.Getenv(CacheDirEnv)); v != "" {
+		return ExpandHome(v), CacheDirEnv
+	}
+	if xdg := strings.TrimSpace(os.Getenv("XDG_CACHE_HOME")); xdg != "" {
+		return filepath.Join(ExpandHome(xdg), "tokenbadger"), "xdg"
+	}
+	if cacheDir, err := os.UserCacheDir(); err == nil && cacheDir != "" {
+		return filepath.Join(cacheDir, "tokenbadger"), "xdg"
+	}
+	if home := strings.TrimSpace(os.Getenv("HOME")); home != "" {
+		return filepath.Join(home, ".cache", "tokenbadger"), "xdg"
+	}
+	return filepath.Join(".cache", "tokenbadger"), "xdg"
+}
+
 var configMu sync.RWMutex
 
 // SessionRootsEnv overrides quota.session_roots with an OS path-list

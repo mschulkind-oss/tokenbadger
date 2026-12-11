@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -501,5 +502,17 @@ func TestExploreSnapshotWarmUpKnobsArePerCache(t *testing.T) {
 	case <-scanned:
 	case <-time.After(3 * time.Second): // deadlock guard only
 		t.Fatal("stale request did not wake the warmer: the staleness check read exploreSnapshotTTL (an hour) instead of the cache's captured ttl")
+	}
+}
+
+func TestNewExploreSnapshotCacheUsesCacheTier(t *testing.T) {
+	cacheRoot := filepath.Join(t.TempDir(), "cache-root")
+	c := newExploreSnapshotCache(cacheRoot)
+	want := filepath.Join(cacheRoot, "accounting-cache")
+	if c.dir != want {
+		t.Fatalf("newExploreSnapshotCache(%q).dir = %q, want %q", cacheRoot, c.dir, want)
+	}
+	if empty := newExploreSnapshotCache(""); empty.dir != "" {
+		t.Fatalf("newExploreSnapshotCache(\"\").dir = %q, want empty", empty.dir)
 	}
 }

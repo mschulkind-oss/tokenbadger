@@ -435,7 +435,8 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 	edgesPath := filepath.Join(durableDir, "quota_edges.jsonl")
 	snapshotCache := opts.SnapshotCache
 	if snapshotCache == nil {
-		snapshotCache = newExploreSnapshotCache(durableDir)
+		cacheRoot, _ := config.ResolveCacheDir("")
+		snapshotCache = newExploreSnapshotCache(cacheRoot)
 		if opts.DemoMode {
 			demoAt := time.Now().UTC()
 			demoRes := localfixture.DemoResult(demoAt)
@@ -1050,7 +1051,8 @@ func runWeb(args []string, out, diag io.Writer) int {
 		defer ledgerReader.Close()
 	}
 
-	snapshotCache := newExploreSnapshotCache(durableDir)
+	cacheRoot, _ := config.ResolveCacheDir("")
+	snapshotCache := newExploreSnapshotCache(cacheRoot)
 	if o.demoMode {
 		demoAt := time.Now().UTC()
 		demoRes := localfixture.DemoResult(demoAt)

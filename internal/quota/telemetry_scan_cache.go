@@ -14,6 +14,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/mschulkind-oss/tokenbadger/internal/config"
 )
 
 // Telemetry scan cache.
@@ -54,7 +56,7 @@ const (
 	// the source rescanned rather than read through a narrower row shape.
 	telemetryCacheVersion = 4
 	// telemetryCacheDirName is the private cache subdirectory under the
-	// resolved durable directory.
+	// resolved XDG cache directory.
 	telemetryCacheDirName = "quota-cache"
 	// telemetryCachePersistMinDelta bounds how much source growth accumulates
 	// before the on-disk snapshot is rewritten, so a growing log does not force
@@ -304,12 +306,19 @@ var (
 	defaultTelemetryCacheVal  *TelemetryScanCache
 )
 
+// resolveCacheDir returns TokenBadger's cache root (XDG_CACHE_HOME/tokenbadger
+// or TOKENBADGER_CACHE_DIR).
+func resolveCacheDir() string {
+	dir, _ := config.ResolveCacheDir("")
+	return dir
+}
+
 // defaultTelemetryScanCache returns the process-wide cache used by the
 // package-level read functions, rooted at a private dir under the resolved
-// durable directory.
+// cache directory.
 func defaultTelemetryScanCache() *TelemetryScanCache {
 	defaultTelemetryCacheOnce.Do(func() {
-		defaultTelemetryCacheVal = NewTelemetryScanCache(filepath.Join(resolveDurableDir(), telemetryCacheDirName))
+		defaultTelemetryCacheVal = NewTelemetryScanCache(filepath.Join(resolveCacheDir(), telemetryCacheDirName))
 	})
 	return defaultTelemetryCacheVal
 }
