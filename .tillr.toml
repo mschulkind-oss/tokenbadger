@@ -3,3 +3,6 @@ express = 2
 
 [sync]
 roadmaps = ["roadmap.md"]
+
+[push]
+what = "after-land"
