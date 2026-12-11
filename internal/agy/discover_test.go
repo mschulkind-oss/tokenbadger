@@ -51,6 +51,7 @@ func TestAGYDiscoverStatuslineLogsSessionRootsAndJailHomes(t *testing.T) {
 
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_DATA_HOME", xdgData)
+	t.Setenv("XDG_STATE_HOME", "")
 	t.Setenv("TOKENBADGER_SESSION_ROOTS", home+string(os.PathListSeparator)+extraRoot+string(os.PathListSeparator)+home)
 
 	wantFiles := []string{
@@ -94,5 +95,86 @@ func TestAGYDiscoverStatuslineLogsSessionRootsAndJailHomes(t *testing.T) {
 		if !seen[want] {
 			t.Fatalf("missing discovered file %q in %v", want, got)
 		}
+	}
+}
+
+func TestAGYDiscoverStatuslineLogsXDGStateAndJailHomes(t *testing.T) {
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	xdgState := filepath.Join(tmp, "xdg-state")
+	extraRoot := filepath.Join(tmp, "extra-root")
+
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("XDG_STATE_HOME", xdgState)
+	t.Setenv("TOKENBADGER_SESSION_ROOTS", home+string(os.PathListSeparator)+extraRoot)
+
+	hostLocalState := filepath.Join(home, ".local", "state", "agy-capture", "statusline.jsonl")
+	wantFiles := []string{
+		filepath.Join(xdgState, "agy-capture", "statusline.jsonl"),
+		hostLocalState,
+		filepath.Join(home, ".local", "share", "yolo-jail", "home", ".local", "state", "agy-capture", "shared.jsonl"),
+		filepath.Join(home, ".local", "share", "yolo-jail", "agents", "claude", "home", "jail-1", ".local", "state", "agy-capture", "statusline.jsonl"),
+		filepath.Join(home, ".local", "share", "yolo-jail", "agents", "pi", "home", ".local", "state", "agy-capture", "statusline.jsonl"),
+		filepath.Join(extraRoot, ".yolo", "unified-home", ".local", "state", "agy-capture", "statusline.jsonl"),
+		filepath.Join(extraRoot, "code", "demo", ".yolo", "home", ".local", "state", "agy-capture", "statusline.jsonl"),
+		filepath.Join(extraRoot, "code", "demo", ".yolo", "setups", "dev", "home", ".local", "state", "agy-capture", "statusline.jsonl"),
+	}
+	for _, p := range wantFiles {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("{}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Symlinked duplicates must be deduplicated.
+	for _, dup := range []struct {
+		link   string
+		target string
+	}{
+		{
+			link:   filepath.Join(xdgState, "agy-capture", "zz-alias.jsonl"),
+			target: filepath.Join(xdgState, "agy-capture", "statusline.jsonl"),
+		},
+		{
+			link:   filepath.Join(extraRoot, ".yolo", "home", ".local", "state", "agy-capture", "statusline.jsonl"),
+			target: hostLocalState,
+		},
+	} {
+		if err := os.MkdirAll(filepath.Dir(dup.link), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(dup.target, dup.link); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got := DiscoverStatuslineLogs()
+	if len(got) != len(wantFiles) {
+		t.Fatalf("discovered %d files %v, want %d %v", len(got), got, len(wantFiles), wantFiles)
+	}
+	seen := map[string]bool{}
+	for _, p := range got {
+		seen[p] = true
+	}
+	for _, want := range wantFiles {
+		if !seen[want] {
+			t.Fatalf("missing discovered file %q in %v", want, got)
+		}
+	}
+
+	// Setting XDG_STATE_HOME to ~/.local/state must deduplicate against hostLocalState.
+	t.Setenv("XDG_STATE_HOME", "~/.local/state")
+	got2 := DiscoverStatuslineLogs()
+	countHost := 0
+	for _, p := range got2 {
+		if p == hostLocalState {
+			countHost++
+		}
+	}
+	if countHost != 1 {
+		t.Fatalf("expected hostLocalState once when XDG_STATE_HOME=~/.local/state, got %d in %v", countHost, got2)
 	}
 }

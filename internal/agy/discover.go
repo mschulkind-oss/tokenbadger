@@ -100,10 +100,14 @@ func DiscoverStatuslineLogs() []string {
 	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" {
 		dataDirs = append(dataDirs, filepath.Join(config.ExpandHome(xdg), "tokenbadger"))
 	}
-	return discoverStatuslineLogs(roots, dataDirs...)
+	var stateDirs []string
+	if xdgState := strings.TrimSpace(os.Getenv("XDG_STATE_HOME")); xdgState != "" {
+		stateDirs = append(stateDirs, config.ExpandHome(xdgState))
+	}
+	return discoverStatuslineLogs(roots, dataDirs, stateDirs...)
 }
 
-func discoverStatuslineLogs(roots []string, dataDirs ...string) []string {
+func discoverStatuslineLogs(roots []string, dataDirs []string, stateDirs ...string) []string {
 	var dedup fileDedup
 	var paths []string
 
@@ -111,11 +115,18 @@ func discoverStatuslineLogs(roots []string, dataDirs ...string) []string {
 		if home == "" {
 			return
 		}
+		dedup.addJSONLDir(filepath.Join(home, ".local", "state", "agy-capture"), &paths)
 		dedup.addJSONLDir(filepath.Join(home, "agy-capture"), &paths)
 		for _, share := range []string{".local", "local"} {
 			base := filepath.Join(home, share, "share", "tokenbadger")
 			dedup.addFile(filepath.Join(base, "agy-statusline.jsonl"), &paths)
 			dedup.addJSONLDir(filepath.Join(base, "agy-capture"), &paths)
+		}
+	}
+
+	for _, stateDir := range stateDirs {
+		if stateDir != "" {
+			dedup.addJSONLDir(filepath.Join(stateDir, "agy-capture"), &paths)
 		}
 	}
 

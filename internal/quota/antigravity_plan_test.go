@@ -148,6 +148,7 @@ func TestProbeAntigravity_TailsLargeFile(t *testing.T) {
 func TestResolveAgyQuotaPath_FallsBackToAgyCapture(t *testing.T) {
 	fakeHome := t.TempDir()
 	t.Setenv("HOME", fakeHome)
+	t.Setenv("XDG_STATE_HOME", "")
 	captureDir := filepath.Join(fakeHome, "agy-capture")
 	if err := os.MkdirAll(captureDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -160,5 +161,62 @@ func TestResolveAgyQuotaPath_FallsBackToAgyCapture(t *testing.T) {
 	np := NewNativeProber(nil)
 	if got := np.resolveAgyQuotaPath(); got != captureFile {
 		t.Fatalf("resolveAgyQuotaPath() = %q, want %q", got, captureFile)
+	}
+}
+
+func TestResolveAgyQuotaPath_PrefersXDGStateHome(t *testing.T) {
+	fakeHome := t.TempDir()
+	xdgState := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("XDG_STATE_HOME", xdgState)
+
+	for _, p := range []string{
+		filepath.Join(fakeHome, ".local", "state", "agy-capture", "statusline.jsonl"),
+		filepath.Join(fakeHome, "agy-capture", "statusline.jsonl"),
+	} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("{}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	xdgFile := filepath.Join(xdgState, "agy-capture", "statusline.jsonl")
+	if err := os.MkdirAll(filepath.Dir(xdgFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(xdgFile, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	np := NewNativeProber(nil)
+	if got := np.resolveAgyQuotaPath(); got != xdgFile {
+		t.Fatalf("resolveAgyQuotaPath() = %q, want %q", got, xdgFile)
+	}
+}
+
+func TestResolveAgyQuotaPath_PrefersLocalStateOverLegacy(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("XDG_STATE_HOME", "")
+
+	localStateFile := filepath.Join(fakeHome, ".local", "state", "agy-capture", "statusline.jsonl")
+	for _, p := range []string{
+		localStateFile,
+		filepath.Join(fakeHome, ".local", "share", "tokenbadger", "agy-statusline.jsonl"),
+		filepath.Join(fakeHome, "agy-capture", "statusline.jsonl"),
+	} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("{}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	np := NewNativeProber(nil)
+	if got := np.resolveAgyQuotaPath(); got != localStateFile {
+		t.Fatalf("resolveAgyQuotaPath() = %q, want %q", got, localStateFile)
 	}
 }

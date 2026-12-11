@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/agy"
+	"github.com/mschulkind-oss/tokenbadger/internal/config"
 	"github.com/mschulkind-oss/tokenbadger/internal/quota/activity"
 )
 
@@ -1122,14 +1123,28 @@ func (n *NativeProber) resolveAgyQuotaPath() string {
 	if p := strings.TrimSpace(n.getenv("AGY_QUOTA_PATH")); p != "" {
 		return p
 	}
-	if home := strings.TrimSpace(n.getenv("HOME")); home != "" {
-		for _, candidate := range []string{
+	home := strings.TrimSpace(n.getenv("HOME"))
+	var candidates []string
+	if xdgState := strings.TrimSpace(n.getenv("XDG_STATE_HOME")); xdgState != "" {
+		if xdgState == "~" && home != "" {
+			xdgState = home
+		} else if strings.HasPrefix(xdgState, "~/") && home != "" {
+			xdgState = filepath.Join(home, xdgState[2:])
+		} else {
+			xdgState = config.ExpandHome(xdgState)
+		}
+		candidates = append(candidates, filepath.Join(xdgState, "agy-capture", "statusline.jsonl"))
+	}
+	if home != "" {
+		candidates = append(candidates,
+			filepath.Join(home, ".local", "state", "agy-capture", "statusline.jsonl"),
 			filepath.Join(home, ".local", "share", "tokenbadger", "agy-statusline.jsonl"),
 			filepath.Join(home, "agy-capture", "statusline.jsonl"),
-		} {
-			if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() {
-				return candidate
-			}
+		)
+	}
+	for _, candidate := range candidates {
+		if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() {
+			return candidate
 		}
 	}
 	return ""
