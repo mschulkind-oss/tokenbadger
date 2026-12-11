@@ -52,7 +52,20 @@ func (s *Store) write(ctx context.Context, fn func(tx *sql.Tx) (bool, error)) er
 		tx.Rollback()
 		return writeErr(err)
 	}
-	return writeErr(tx.Commit())
+	if err := tx.Commit(); err != nil {
+		return writeErr(err)
+	}
+	s.maybeCheckpoint(ctx)
+	return nil
+}
+
+// maybeCheckpoint runs PRAGMA wal_checkpoint(TRUNCATE) every walCheckpointInterval committed writes
+// so the WAL file stays bounded during unattended operation.
+func (s *Store) maybeCheckpoint(ctx context.Context) {
+	if s.writeCount.Add(1)%walCheckpointInterval != 0 {
+		return
+	}
+	_, _ = s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
 }
 
 func bumpGeneration(ctx context.Context, tx *sql.Tx) (int64, error) {

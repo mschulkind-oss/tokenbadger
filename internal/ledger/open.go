@@ -25,7 +25,12 @@ import (
 var schemaSQL string
 
 const (
-	writerQuery = "_pragma=busy_timeout(30000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_pragma=temp_store(2)&_txlock=immediate"
+	// walJournalSizeLimit caps the retained WAL file size (64 MiB) after checkpoints/resets.
+	walJournalSizeLimit = 64 << 20
+	// walCheckpointInterval is how many committed writes elapse between periodic TRUNCATE checkpoints.
+	walCheckpointInterval = 64
+
+	writerQuery = "_pragma=busy_timeout(30000)&_pragma=journal_mode(WAL)&_pragma=journal_size_limit(67108864)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_pragma=temp_store(2)&_txlock=immediate"
 	// temp_store(2) keeps sort and grouping scratch in memory: on disk SQLite writes it under /var/tmp,
 	// and the usage read alone wrote about 9 MB there each time it ran.
 	readerQuery = "mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(1)&_pragma=temp_store(2)"
@@ -282,6 +287,9 @@ func (s *Store) Close() error {
 	var rerr error
 	if s.readDB != nil {
 		rerr = s.readDB.Close()
+	}
+	if s.db != nil {
+		_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	}
 	werr := s.db.Close()
 	if werr != nil {

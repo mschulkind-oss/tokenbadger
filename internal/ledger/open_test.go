@@ -259,3 +259,17 @@ func TestCatalogRevisionChangeAndReprice(t *testing.T) {
 		t.Errorf("reprice when current %d %v", n, err)
 	}
 }
+
+func TestOpenSetsWALJournalSizeLimit(t *testing.T) {
+	dir := stateDir(t)
+	s := openAt(t, dir, embedded(t))
+
+	var mode string
+	if err := s.db.QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil || mode != "wal" {
+		t.Fatalf("journal_mode = %q (%v), want wal", mode, err)
+	}
+	var limit int64
+	if err := s.db.QueryRow(`PRAGMA journal_size_limit`).Scan(&limit); err != nil || limit != walJournalSizeLimit {
+		t.Fatalf("journal_size_limit = %d (%v), want %d", limit, err, walJournalSizeLimit)
+	}
+}

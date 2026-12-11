@@ -478,3 +478,69 @@ func TestGeneratedBatchesFoldAndReapply(t *testing.T) {
 		t.Error("re-reading every batch changed the ledger")
 	}
 }
+
+func TestPeriodicWALCheckpointTruncate(t *testing.T) {
+	ctx := context.Background()
+	dir := stateDir(t)
+	s := openAt(t, dir, embedded(t))
+	walPath := dir + "/" + FileName + "-wal"
+
+	// Open() runs create() and syncRevision(), advancing writeCount.
+	if got := s.writeCount.Load(); got == 0 {
+		t.Fatalf("initial writeCount = 0, want > 0")
+	}
+
+	// No-op PutCursor (unchanged) must not advance writeCount.
+	c := fileCursor(t, s, event.Claude, "/p/wal.jsonl", "ws", "s-wal", "", false)
+	afterCursor := s.writeCount.Load()
+	if _, committed, err := s.PutCursor(ctx, c); err != nil || committed {
+		t.Fatalf("no-op PutCursor committed=%v err=%v", committed, err)
+	}
+	if got := s.writeCount.Load(); got != afterCursor {
+		t.Fatalf("no-op PutCursor incremented writeCount: %d -> %d", afterCursor, got)
+	}
+
+	// Perform writes up to just before walCheckpointInterval; the WAL should be non-empty.
+	k := claudeKey("s-wal", "")
+	i := 0
+	for s.writeCount.Load() < walCheckpointInterval-1 {
+		i++
+		c.Consumed++
+		c.Size = c.Consumed
+		c.State = Current
+		if _, err := s.Apply(ctx, Batch{
+			Cursor: c,
+			Lines:  []event.Line{rl(rsp{run: k, id: fmt.Sprintf("m-%d", i), model: fable, at: t0.Add(time.Duration(i) * time.Second), out: ip(1)}.ev())},
+		}); err != nil {
+			t.Fatalf("apply %d: %v", i, err)
+		}
+	}
+	stBefore, err := os.Stat(walPath)
+	if err != nil {
+		t.Fatalf("stat wal before checkpoint: %v", err)
+	}
+	if stBefore.Size() == 0 {
+		t.Fatalf("expected non-empty WAL before checkpoint interval, got 0 bytes")
+	}
+
+	// The walCheckpointInterval-th committed write triggers PRAGMA wal_checkpoint(TRUNCATE).
+	i++
+	c.Consumed++
+	c.Size = c.Consumed
+	if _, err := s.Apply(ctx, Batch{
+		Cursor: c,
+		Lines:  []event.Line{rl(rsp{run: k, id: fmt.Sprintf("m-%d", i), model: fable, at: t0.Add(time.Duration(i) * time.Second), out: ip(1)}.ev())},
+	}); err != nil {
+		t.Fatalf("apply %d: %v", i, err)
+	}
+	if got := s.writeCount.Load(); got != walCheckpointInterval {
+		t.Fatalf("writeCount = %d, want %d", got, walCheckpointInterval)
+	}
+	stAfter, err := os.Stat(walPath)
+	if err != nil {
+		t.Fatalf("stat wal after checkpoint: %v", err)
+	}
+	if stAfter.Size() != 0 {
+		t.Fatalf("WAL size after periodic checkpoint = %d, want 0", stAfter.Size())
+	}
+}

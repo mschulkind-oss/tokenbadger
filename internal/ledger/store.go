@@ -90,11 +90,12 @@ type Applied struct {
 
 // Store is the read-write handle; exactly one per process.
 type Store struct {
-	db     *sql.DB
-	readDB *sql.DB
-	cat    *price.Catalog
-	stmtMu sync.Mutex
-	stmts  map[string]*sql.Stmt
+	db         *sql.DB
+	readDB     *sql.DB
+	cat        *price.Catalog
+	stmtMu     sync.Mutex
+	stmts      map[string]*sql.Stmt
+	writeCount atomic.Int64
 }
 
 // ensureHotStmts pre-prepares the hot Apply/Reprice/MergeBundle SQL statements
