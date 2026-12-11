@@ -29,6 +29,9 @@ func TestQuotaCLISubcommands(t *testing.T) {
 	if !strings.Contains(out.String(), "backfill") {
 		t.Fatalf("quota help must document the backfill subcommand: %s", out.String())
 	}
+	if !strings.Contains(out.String(), "usage") {
+		t.Fatalf("quota help must document the usage subcommand: %s", out.String())
+	}
 
 	// Test metamuse help
 	out.Reset()

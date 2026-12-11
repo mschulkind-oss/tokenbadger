@@ -96,6 +96,8 @@ func runQuota(args []string, out, diag io.Writer) int {
 		return runQuotaResets(subArgs, out, diag, reg.DurableDir())
 	case "correlate":
 		return runQuotaCorrelate(subArgs, out, diag, tracker)
+	case "usage":
+		return runQuotaUsage(subArgs, out, diag, tracker)
 	case "record-tier":
 		return runQuotaRecordTier(subArgs, out, diag, tracker)
 	case "backfill":
@@ -149,6 +151,7 @@ func printQuotaHelp(w io.Writer) {
 	fmt.Fprintln(w, "  edges  [--limit N] [--plan ID]      Show recorded monotonic quota transitions")
 	fmt.Fprintln(w, "  resets [--plan ID] [--since T]      Show windows that reset before the instant they announced")
 	fmt.Fprintln(w, "  correlate [--plan ID] [--era TIER]  Correlate recorded edges with session token consumption")
+	fmt.Fprintln(w, "  usage  --plan antigravity --by DIM [--window current|weekly] [--since T] [--until T] [--format text|json]  Attribute Antigravity quota burn additively")
 	fmt.Fprintln(w, "  record-tier --plan ID --tier NAME   Append a plan-tier transition to <db_dir>/plan_eras.jsonl")
 	fmt.Fprintln(w, "  backfill [--plan ID] [--out PATH]   Re-derive token attribution for recorded edges (non-destructive; writes the artifact the edges API reads, default <db_dir>/edge_attribution.json)")
 	fmt.Fprintln(w, "  analyze   [--plan ID] [--json]      Run empirical multi-model regression with error bars")
