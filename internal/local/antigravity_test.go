@@ -415,6 +415,32 @@ func TestGeminiBrainHistoryContainerWorkspaceFallsBackToHomeRepo(t *testing.T) {
 	}
 }
 
+func TestGeminiBrainHistoryWorkspacePreservesRawPath(t *testing.T) {
+	d := t.TempDir()
+	put(t, d, "gemini/antigravity-cli/history.jsonl",
+		`{"display":"p1","timestamp":1784687598978,"workspace":"/home/user/code/alpha/","conversationId":"conv-a1"}`+"\n"+
+			`{"display":"p2","timestamp":1784687599000,"workspace":"/home/user/code/alpha/worktrees/feat","conversationId":"conv-a2"}`+"\n"+
+			`{"display":"p3","timestamp":1784687600000,"workspace":"/workspace","conversationId":"conv-jail"}`+"\n")
+	for _, id := range []string{"conv-a1", "conv-a2", "conv-jail"} {
+		put(t, d, brainPath(id),
+			`{"step_index":0,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-09-20T00:01:00Z","input_tokens":10,"output_tokens":2}`+"\n")
+	}
+	r := run(d)
+	bySession := map[string]AntigravitySegment{}
+	for _, seg := range r.AntigravitySegments {
+		bySession[seg.Session] = seg
+	}
+	if got := bySession["conv-a1"]; got.Workspace != "/home/user/code/alpha" || got.Repo != "code/alpha" {
+		t.Fatalf("conv-a1: got workspace=%q repo=%q", got.Workspace, got.Repo)
+	}
+	if got := bySession["conv-a2"]; got.Workspace != "/home/user/code/alpha/worktrees/feat" || got.Repo != "code/alpha" {
+		t.Fatalf("conv-a2: got workspace=%q repo=%q", got.Workspace, got.Repo)
+	}
+	if got := bySession["conv-jail"]; got.Workspace != "" || got.Repo != "projects/sample" {
+		t.Fatalf("conv-jail: got workspace=%q repo=%q", got.Workspace, got.Repo)
+	}
+}
+
 func TestGeminiBrainIgnoresSettingsJSON(t *testing.T) {
 	d := t.TempDir()
 	put(t, d, filepath.Join("gemini", "antigravity-cli", "settings.json"), `{"model":"Gemini 4 Hydrogen (Medium)"}`)

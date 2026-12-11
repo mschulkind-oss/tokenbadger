@@ -43,6 +43,7 @@ type brainModelSegment struct {
 // observations, and the join input for quota edge attribution.
 type AntigravitySegment struct {
 	Session        string    `json:"session"`
+	Workspace      string    `json:"workspace,omitempty"`
 	Repo           string    `json:"repo,omitempty"`
 	Model          string    `json:"model"`
 	ReasoningLevel string    `json:"reasoning_level,omitempty"`
@@ -261,12 +262,25 @@ func splitReasoningLevel(label string) (model, level string) {
 	return label, ""
 }
 
+type antigravityWorkspaceMeta struct {
+	Workspace string
+	Repo      string
+}
+
+func cleanWorkspacePath(ws string) string {
+	ws = filepath.Clean(strings.TrimSpace(ws))
+	if ws == "" || ws == "." || ws == "/" || ws == "/workspace" {
+		return ""
+	}
+	return ws
+}
+
 // antigravityHistoryWorkspaces reads <geminiBase>/antigravity-cli/history.jsonl
 // and <geminiBase>/antigravity/history.jsonl and maps each conversationId to
-// its normalized repository label. Only conversationId and workspace are
-// decoded; prompt display text is never read.
-func antigravityHistoryWorkspaces(geminiBase string) map[string]string {
-	out := map[string]string{}
+// its raw cleaned workspace path and normalized repository label. Only
+// conversationId and workspace are decoded; prompt display text is never read.
+func antigravityHistoryWorkspaces(geminiBase string) map[string]antigravityWorkspaceMeta {
+	out := map[string]antigravityWorkspaceMeta{}
 	for _, subdir := range []string{"antigravity-cli", "antigravity"} {
 		f, err := os.Open(filepath.Join(geminiBase, subdir, "history.jsonl"))
 		if err != nil {
@@ -287,10 +301,11 @@ func antigravityHistoryWorkspaces(geminiBase string) map[string]string {
 				continue
 			}
 			id := strings.TrimSpace(rec.ConversationID)
+			ws := cleanWorkspacePath(rec.Workspace)
 			repo := normalizeWorkspaceRepo(rec.Workspace)
-			if id != "" && repo != "" {
+			if id != "" && (ws != "" || repo != "") {
 				if _, exists := out[id]; !exists {
-					out[id] = repo
+					out[id] = antigravityWorkspaceMeta{Workspace: ws, Repo: repo}
 				}
 			}
 		}
@@ -317,7 +332,7 @@ func dirIdentity(st os.FileInfo) string {
 // home-relative scanned vs absent root labels on c.
 func scanAntigravityGemini(o Options, h Home, geminiBase string, statuslineModels map[string]string, c *Coverage, r *Result, warn func(string, string)) {
 	geminiDir := filepath.Base(geminiBase)
-	convRepos := antigravityHistoryWorkspaces(geminiBase)
+	convWorkspaces := antigravityHistoryWorkspaces(geminiBase)
 	// parseable counts sessions parsed before --since/--as-of filtering, so a
 	// fully window-filtered store is not mislabelled unsupported below.
 	parseable := 0
@@ -435,10 +450,12 @@ func scanAntigravityGemini(o Options, h Home, geminiBase string, statuslineModel
 				if at.IsZero() {
 					at = sess.Last
 				}
-				segRepo := convRepos[sess.ID]
+				meta := convWorkspaces[sess.ID]
+				segRepo := meta.Repo
 				if segRepo == "" {
 					segRepo = h.Repo
 				}
+				segWorkspace := meta.Workspace
 				x := Observation{Agent: "gemini", ID: id, Session: sess.ID, Time: at, Model: seg.Model, Provider: "unknown", Grain: "session", SourceKind: "gemini_antigravity_brain", Disposition: "included", Repo: segRepo, Home: h.Label, Source: rootLabel + "/" + sess.ID, IdentityKey: hashKey("gemini/" + seg.Model + "/" + id)}
 				x.Tokens = Tokens{Input: observed(seg.Input), Output: observed(seg.Output), CacheRead: observed(seg.CacheRead), CacheWrite: observed(nil), Reasoning: observed(nil)}
 				// input_tokens is the UNCACHED prompt: across 3357 of 3359
@@ -458,7 +475,7 @@ func scanAntigravityGemini(o Options, h Home, geminiBase string, statuslineModel
 				emitted++
 				r.Observations = append(r.Observations, x)
 				r.AntigravitySegments = append(r.AntigravitySegments, AntigravitySegment{
-					Session: sess.ID, Repo: segRepo, Model: seg.Model, ReasoningLevel: seg.ReasoningLevel,
+					Session: sess.ID, Workspace: segWorkspace, Repo: segRepo, Model: seg.Model, ReasoningLevel: seg.ReasoningLevel,
 					First: seg.First, Last: at, Steps: seg.Steps, Metered: seg.Metered,
 					Input: seg.Input, CacheRead: seg.CacheRead, Output: seg.Output,
 				})
@@ -491,8 +508,8 @@ func scanAntigravityGemini(o Options, h Home, geminiBase string, statuslineModel
 }
 
 func normalizeWorkspaceRepo(ws string) string {
-	ws = filepath.Clean(strings.TrimSpace(ws))
-	if ws == "" || ws == "." || ws == "/" || ws == "/workspace" {
+	ws = cleanWorkspacePath(ws)
+	if ws == "" {
 		return ""
 	}
 	slash := filepath.ToSlash(ws)
