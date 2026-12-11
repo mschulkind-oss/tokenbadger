@@ -2,7 +2,7 @@
 title: "Antigravity Quota Usage Attribution — Additive Shares and Stable JSON Schema"
 date: 2026-12-10
 status: accepted
-stage: DECIDED
+stage: BUILT
 next: "Implement tokenbadger quota usage and additive Antigravity attribution against this spec, then graduate to docs/reference/"
 tags: [design, antigravity, quota, usage, attribution, cli]
 summary: "Specifies tokenbadger quota usage for Antigravity: window selection (current vs weekly), workspace vs project identity from history.jsonl, additive per-edge percentage share allocation with explicit unattributed remainder, and a stable v1 JSON schema with null-never-zero semantics."

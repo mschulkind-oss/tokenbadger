@@ -2,7 +2,7 @@
 title: "Plan: Antigravity Quota Usage Attribution — Additive Shares and Stable JSON Schema"
 date: 2026-12-10
 status: accepted
-stage: DECIDED
+stage: BUILT
 planning-actions: none
 next: "s1: retain raw cleaned workspace path on local.AntigravitySegment; then s2: implement additive ComputeAntigravityUsage engine in internal/derive; then s3: wire tokenbadger quota usage CLI"
 depends-on: [quota-usage-attribution.md]
