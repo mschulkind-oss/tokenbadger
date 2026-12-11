@@ -5,10 +5,9 @@
 // sessions: statusline numbers share only the statusline measurement
 // boundary (one payload per agent-state change, as reported by AGY).
 //
-// No live payload has been observed yet. Every payload field path below
-// is documented-best-known from the handoff, not live-confirmed; all of
-// them live in this one file (statuslinePayload and its nested types) so
-// a live payload can correct the mapping without redesign. Unknown or
+// Live AGY 1.5.28 statusline payloads have been observed and confirmed:
+// every payload field path below lives in this one file (statuslinePayload
+// and its nested types) so future schema updates stay isolated. Unknown or
 // missing fields contribute unknown (nil), never zero, never a crash.
 package agy
 
@@ -37,17 +36,24 @@ const (
 // ---------------------------------------------------------------------------
 // Field-name isolation: the ONLY place payload field paths appear.
 //
-// UNCONFIRMED (documented in docs/handoffs/agy-statusline-capture.md §2.1,
-// never yet seen in a live payload):
+// CONFIRMED against live AGY 1.5.28 statusline.jsonl payloads:
 //
 //	model.id, model.display_name
 //	quota.<bucket>.remaining_fraction, quota.<bucket>.reset_time,
 //	  quota.<bucket>.reset_in_seconds
+//	  (live buckets observed: 3p-5h, 3p-weekly, gemini-5h, gemini-weekly)
 //	context_window.total_input_tokens, context_window.total_output_tokens,
-//	  context_window.context_window_size, context_window.current_usage
-//	  (subfields entirely unknown, RQ-1; stored raw, uninterpreted)
-//	conversation_id, session_id, transcript_path, plan_tier, cwd, version
-//	envelope received_at (our own recorder's field, not AGY's)
+//	  context_window.context_window_size, context_window.used_percentage,
+//	  context_window.remaining_percentage, context_window.current_usage
+//	  (confirmed shape: {input_tokens, output_tokens,
+//	   cache_creation_input_tokens, cache_read_input_tokens})
+//	conversation_id, session_id, plan_tier, version
+//
+// Ignored/dropped PII and local-path fields (never emitted):
+//
+//	transcript_path, cwd, workspace, conversation_title, email
+//	(plus unparsed metadata: product, agent_state, vcs, cycle_mode,
+//	 sandbox, task_count, terminal_width, exceeds_200k_tokens)
 //
 // The capture-envelope field names (received_at, payload, payload_raw) are
 // ours, defined by scripts/agy-statusline-capture.py, and are confirmed by
@@ -81,8 +87,9 @@ type statuslineContextWindow struct {
 	TotalInputTokens  *int64 `json:"total_input_tokens"`
 	TotalOutputTokens *int64 `json:"total_output_tokens"`
 	ContextWindowSize *int64 `json:"context_window_size"`
-	// CurrentUsage is stored raw and uninterpreted until RQ-1 verifies
-	// its shape (handoff §4).
+	// CurrentUsage is stored raw as json.RawMessage; live AGY 1.5.28
+	// payloads confirm the shape {input_tokens, output_tokens,
+	// cache_creation_input_tokens, cache_read_input_tokens}.
 	CurrentUsage json.RawMessage `json:"current_usage"`
 }
 

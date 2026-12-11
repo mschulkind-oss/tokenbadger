@@ -293,3 +293,56 @@ func TestBuildModelAttributionIndex(t *testing.T) {
 		t.Fatalf("conflicting undated must be omitted, got %q", got["conv-undated-conflict"])
 	}
 }
+
+func TestIngestLiveShapedPayload(t *testing.T) {
+	line1 := `{"cwd":"/workspace/example","session_id":"conv-redacted-1","conversation_id":"conv-redacted-1","conversation_title":"Redacted Title","transcript_path":"/home/user/.gemini/antigravity/brain/conv-redacted-1/.system_generated/logs/transcript.jsonl","model":{"id":"Orchestrator (Neon)","display_name":"Orchestrator (Neon)"},"workspace":{"current_dir":"/workspace/example","project_dir":"/workspace/example"},"version":"1.5.28","context_window":{"total_input_tokens":222759,"total_output_tokens":245501,"context_window_size":1048576,"used_percentage":21.243953704833984,"remaining_percentage":78.75604629516602,"current_usage":{"input_tokens":181586,"output_tokens":194,"cache_creation_input_tokens":0,"cache_read_input_tokens":23799}},"exceeds_200k_tokens":true,"product":"antigravity","quota":{"3p-5h":{"remaining_fraction":0.68511844,"reset_time":"2026-12-11T03:32:18Z","reset_in_seconds":3073},"3p-weekly":{"remaining_fraction":0.8425593,"reset_time":"2026-12-17T22:32:18Z","reset_in_seconds":589873},"gemini-5h":{"remaining_fraction":0.9003728,"reset_time":"2026-12-11T07:09:39Z","reset_in_seconds":16114},"gemini-weekly":{"remaining_fraction":0.5846495,"reset_time":"2026-12-16T05:10:05Z","reset_in_seconds":440940}},"agent_state":"working","vcs":{"type":"git"},"cycle_mode":"auto","sandbox":{"enabled":false},"plan_tier":"Google AI Ultra","email":"redacted@example.invalid","task_count":2,"terminal_width":141}`
+	line2 := `{"cwd":"/workspace/example","session_id":"conv-redacted-1","conversation_id":"conv-redacted-1","conversation_title":"Redacted Title","transcript_path":"/home/user/.gemini/antigravity/brain/conv-redacted-1/.system_generated/logs/transcript.jsonl","model":{"id":"Orchestrator (Neon)","display_name":"Orchestrator (Neon)"},"workspace":{"current_dir":"/workspace/example","project_dir":"/workspace/example"},"version":"1.5.28","context_window":{"total_input_tokens":223057,"total_output_tokens":245591,"context_window_size":1048576,"used_percentage":21.27237319946289,"remaining_percentage":78.72762680053711,"current_usage":{"input_tokens":2425,"output_tokens":90,"cache_creation_input_tokens":0,"cache_read_input_tokens":203336}},"exceeds_200k_tokens":true,"product":"antigravity","quota":{"3p-5h":{"remaining_fraction":0.68511844,"reset_time":"2026-12-11T03:32:18Z","reset_in_seconds":3070},"3p-weekly":{"remaining_fraction":0.8425593,"reset_time":"2026-12-17T22:32:18Z","reset_in_seconds":589870},"gemini-5h":{"remaining_fraction":0.8968871,"reset_time":"2026-12-11T07:09:39Z","reset_in_seconds":16111},"gemini-weekly":{"remaining_fraction":0.5837781,"reset_time":"2026-12-16T05:10:05Z","reset_in_seconds":440937}},"agent_state":"idle","vcs":{"type":"git"},"cycle_mode":"auto","sandbox":{"enabled":false},"plan_tier":"Google AI Ultra","email":"redacted@example.invalid","task_count":2,"terminal_width":141}`
+
+	res := Ingest(strings.NewReader(line1 + "\n" + line2 + "\n"))
+	if res.Stats.Lines != 2 || res.Stats.Parsed != 2 || res.Stats.MalformedSkipped != 0 {
+		t.Fatalf("unexpected stats: %+v", res.Stats)
+	}
+	if len(res.QuotaEdges) != 6 {
+		t.Fatalf("QuotaEdges = %d, want 6 (4 initial + 2 changed)", len(res.QuotaEdges))
+	}
+	for _, edge := range res.QuotaEdges {
+		if edge.ModelID != "Orchestrator (Neon)" {
+			t.Fatalf("ModelID = %q, want Orchestrator (Neon)", edge.ModelID)
+		}
+		if edge.PlanTier != "Google AI Ultra" {
+			t.Fatalf("PlanTier = %q, want Google AI Ultra", edge.PlanTier)
+		}
+		switch {
+		case strings.HasSuffix(edge.Bucket, "-5h") && edge.Window != "5h":
+			t.Fatalf("bucket %q window = %q, want 5h", edge.Bucket, edge.Window)
+		case strings.HasSuffix(edge.Bucket, "-weekly") && edge.Window != "weekly":
+			t.Fatalf("bucket %q window = %q, want weekly", edge.Bucket, edge.Window)
+		}
+	}
+	if len(res.TokenDeltas) != 2 {
+		t.Fatalf("TokenDeltas = %d, want 2", len(res.TokenDeltas))
+	}
+	if !res.TokenDeltas[0].Baseline {
+		t.Fatalf("first delta should be baseline: %+v", res.TokenDeltas[0])
+	}
+	if res.TokenDeltas[1].InputDelta == nil || *res.TokenDeltas[1].InputDelta != 298 {
+		t.Fatalf("InputDelta = %v, want 298", res.TokenDeltas[1].InputDelta)
+	}
+	if res.TokenDeltas[1].OutputDelta == nil || *res.TokenDeltas[1].OutputDelta != 90 {
+		t.Fatalf("OutputDelta = %v, want 90", res.TokenDeltas[1].OutputDelta)
+	}
+	if len(res.RawObservations) != 2 || !strings.Contains(string(res.RawObservations[0].CurrentUsage), `"cache_read_input_tokens":23799`) {
+		t.Fatalf("RawObservations missing cache_read_input_tokens: %+v", res.RawObservations)
+	}
+
+	out, err := json.Marshal(res)
+	if err != nil {
+		t.Fatalf("json.Marshal(res) error = %v", err)
+	}
+	rawOut := string(out)
+	for _, secret := range []string{"redacted@example.invalid", "Redacted Title", "/workspace/example", "transcript.jsonl"} {
+		if strings.Contains(rawOut, secret) {
+			t.Fatalf("emitted JSON leaked PII/path %q", secret)
+		}
+	}
+}
