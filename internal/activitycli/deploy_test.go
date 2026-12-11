@@ -4,11 +4,15 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
 func TestDeployFailureIsVisibleAndMissingManagerWritesNothing(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("systemd user deploy is Linux-only")
+	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
@@ -28,6 +32,9 @@ func TestDeployFailureIsVisibleAndMissingManagerWritesNothing(t *testing.T) {
 }
 
 func TestDeployCommandInstallsAndRestartsUserService(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("systemd user deploy is Linux-only")
+	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))

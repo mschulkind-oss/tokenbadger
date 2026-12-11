@@ -9,12 +9,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
-	"unsafe"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/collector"
 	"golang.org/x/sys/unix"
@@ -509,58 +507,6 @@ func (p Profile) DiscoverCounted(ctx context.Context, prior collector.DiscoveryS
 		s.Diagnostics = append(s.Diagnostics, collector.DiscoveryDiagnostic{Code: code, Count: counts[code]})
 	}
 	return s.Clone(), expanded, nil
-}
-
-// directoryPage uses platform directory cookies, not indices or producer reads.
-// One fixed-size getdents page bounds allocations and enumeration per visit.
-func directoryPage(f *os.File, offset int64) ([]string, int64, bool, error) {
-	if _, e := unix.Seek(int(f.Fd()), offset, io.SeekStart); e != nil {
-		return nil, offset, false, e
-	}
-	buf := make([]byte, 4096)
-	n, e := unix.ReadDirent(int(f.Fd()), buf)
-	if e != nil {
-		return nil, offset, false, e
-	}
-	if n == 0 {
-		return nil, offset, true, nil
-	}
-	names := []string{}
-	for pos := 0; pos < n; {
-		if n-pos < int(unsafe.Offsetof(unix.Dirent{}.Name)) {
-			return nil, offset, false, errors.New("invalid directory metadata")
-		}
-		d := (*unix.Dirent)(unsafe.Pointer(&buf[pos]))
-		size := int(d.Reclen)
-		start := int(unsafe.Offsetof(d.Name))
-		if size <= start || size > n-pos {
-			return nil, offset, false, errors.New("invalid directory metadata")
-		}
-		raw := buf[pos+start : pos+size]
-		end := 0
-		for end < len(raw) && raw[end] != 0 {
-			end++
-		}
-		name := string(raw[:end])
-		cookie := reflect.ValueOf(d).Elem().FieldByName("Off")
-		if cookie.IsValid() {
-			offset = cookie.Int()
-		} else {
-			cookie = reflect.ValueOf(d).Elem().FieldByName("Seekoff")
-			if !cookie.IsValid() {
-				return nil, offset, false, errors.New("directory cookies unavailable")
-			}
-			offset = int64(cookie.Uint())
-		}
-		if name != "." && name != ".." && d.Ino != 0 {
-			var st unix.Stat_t
-			if unix.Fstatat(int(f.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW) == nil && st.Mode&unix.S_IFMT == unix.S_IFDIR {
-				names = append(names, name)
-			}
-		}
-		pos += size
-	}
-	return names, offset, false, nil
 }
 
 func ReadDiscovery(stateDir string) (collector.DiscoverySnapshot, error) {
