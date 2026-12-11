@@ -122,17 +122,49 @@ func TestSystemdArgumentQuoting(t *testing.T) {
 func TestGenerateUnitWithYolo(t *testing.T) {
 	binary := "/home/test/.local/bin/tokenbadger"
 
-	t.Run("with yolo host wrapper", func(t *testing.T) {
+	t.Run("credentials-only fast path", func(t *testing.T) {
+		yoloPath := writeFakeYolo(t, t.TempDir(), `echo "  --credentials-only  fast path"`)
 		unit, err := generateActivityUnit(binary, ActivityDeployOptions{
 			Profile:       "/tmp/my profile",
 			QuotaDisabled: true,
-		}, "/usr/local/bin/yolo")
+		}, yoloPath)
 		if err != nil {
 			t.Fatal(err)
 		}
-		wantExec := `ExecStart="/usr/local/bin/yolo" "host" "--credentials-only" "--with-credentials" "all" "--" "/home/test/.local/bin/tokenbadger" "activity" "serve" "--profile" "/tmp/my profile" "--quota-disabled"`
+		if !strings.Contains(unit, "# yolo host launch path: credentials-only fast path\n") {
+			t.Fatalf("missing fast path comment in unit:\n%s", unit)
+		}
+		wantExec := `ExecStart="` + yoloPath + `" "host" "--credentials-only" "--with-credentials" "all" "--" "/home/test/.local/bin/tokenbadger" "activity" "serve" "--profile" "/tmp/my profile" "--quota-disabled"`
 		if !strings.Contains(unit, wantExec) {
 			t.Fatalf("unexpected unit:\n%s\nwant ExecStart:\n%s", unit, wantExec)
+		}
+	})
+
+	t.Run("full host preparation", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			script string
+		}{
+			{"flag absent", `echo "  --with-credentials all"`},
+			{"non-zero exit", `echo "--credentials-only"; exit 1`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				yoloPath := writeFakeYolo(t, t.TempDir(), tc.script)
+				unit, err := generateActivityUnit(binary, ActivityDeployOptions{}, yoloPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(unit, "# yolo host launch path: full host preparation\n") {
+					t.Fatalf("missing full host preparation comment in unit:\n%s", unit)
+				}
+				wantExec := `ExecStart="` + yoloPath + `" "host" "--with-credentials" "all" "--" "/home/test/.local/bin/tokenbadger" "activity" "serve"`
+				if !strings.Contains(unit, wantExec) {
+					t.Fatalf("unexpected unit:\n%s\nwant ExecStart:\n%s", unit, wantExec)
+				}
+				if strings.Contains(unit, "--credentials-only") {
+					t.Fatalf("unexpected --credentials-only in fallback unit:\n%s", unit)
+				}
+			})
 		}
 	})
 

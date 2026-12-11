@@ -167,6 +167,14 @@ func TestRunQuotaStatusBindingWindow(t *testing.T) {
 }
 
 func TestQuotaServiceDefaultsYoloHostTrue(t *testing.T) {
+	binDir := t.TempDir()
+	yoloPath := filepath.Join(binDir, "yolo")
+	if err := os.WriteFile(yoloPath, []byte("#!/bin/sh\necho \"  --credentials-only  fast path\"\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+	t.Setenv("HOME", t.TempDir())
+
 	if unit := quota.GenerateUnit("/usr/local/bin/tokenbadger", 30); !strings.Contains(unit, "yolo host --credentials-only --with-credentials all") {
 		t.Errorf("quota.GenerateUnit must default to yolo host wrapper, got:\n%s", unit)
 	}

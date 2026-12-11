@@ -1094,7 +1094,7 @@ func runQuotaService(args []string, out, diag io.Writer) int {
 		interval := fs.Int("interval", 120, "polling interval seconds")
 		restart := fs.Bool("restart", true, "restart service after installing")
 		start := fs.Bool("start", false, "start service after installing")
-		useYoloHost := fs.Bool("yolo-host", true, "wrap ExecStart with yolo host --credentials-only --with-credentials all")
+		useYoloHost := fs.Bool("yolo-host", true, "wrap ExecStart with yolo host (using --credentials-only when supported by the target yolo binary)")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 1
 		}

@@ -11,14 +11,72 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/config"
 )
 
 const (
-	ServiceName = "tokenbadger"
-	ServiceFile = "tokenbadger.service"
+	ServiceName            = "tokenbadger"
+	ServiceFile            = "tokenbadger.service"
+	yoloHostLaunchPathFast = "credentials-only fast path"
+	yoloHostLaunchPathFull = "full host preparation"
 )
+
+var yoloProbeTimeout = 2 * time.Second
+
+func isYoloFlagBeforeChar(b byte) bool {
+	switch b {
+	case ' ', '\t', '\r', '\n', ',', '[', '(', '|', '/', '\'', '"':
+		return true
+	default:
+		return false
+	}
+}
+
+func isYoloFlagAfterChar(b byte) bool {
+	switch b {
+	case ' ', '\t', '\r', '\n', ',', ']', ')', '|', '/', '\'', '"', '=', ':', '.', ';':
+		return true
+	default:
+		return false
+	}
+}
+
+func helpAdvertisesCredentialsOnly(output string) bool {
+	const flag = "--credentials-only"
+	for offset := 0; offset < len(output); {
+		rel := strings.Index(output[offset:], flag)
+		if rel < 0 {
+			return false
+		}
+		idx := offset + rel
+		after := idx + len(flag)
+		beforeOK := idx == 0 || isYoloFlagBeforeChar(output[idx-1])
+		afterOK := after == len(output) || isYoloFlagAfterChar(output[after])
+		if beforeOK && afterOK {
+			return true
+		}
+		offset = after
+	}
+	return false
+}
+
+func probeYoloHostCredentialsOnly(yoloPath string) (bool, string) {
+	if yoloPath == "" {
+		return false, yoloHostLaunchPathFull
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), yoloProbeTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, yoloPath, "host", "--help").CombinedOutput()
+	if err != nil {
+		return false, yoloHostLaunchPathFull
+	}
+	if helpAdvertisesCredentialsOnly(string(out)) {
+		return true, yoloHostLaunchPathFast
+	}
+	return false, yoloHostLaunchPathFull
+}
 
 // UnitOptions controls the generation of the systemd unit file.
 type UnitOptions struct {
@@ -40,6 +98,11 @@ func GenerateUnit(execPath string, intervalSec int) string {
 
 // GenerateUnitWithOptions produces the systemd --user service unit definition with custom options.
 func GenerateUnitWithOptions(opts UnitOptions) string {
+	unit, _ := generateUnitWithLaunchPath(opts)
+	return unit
+}
+
+func generateUnitWithLaunchPath(opts UnitOptions) (string, string) {
 	execPath := opts.ExecPath
 	if execPath == "" {
 		execPath = "%h/.local/bin/tokenbadger"
@@ -49,11 +112,16 @@ func GenerateUnitWithOptions(opts UnitOptions) string {
 		intervalSec = 120
 	}
 
+	home, homeErr := os.UserHomeDir()
+	if homeErr != nil {
+		home = ""
+	}
+
 	workingDir := opts.WorkingDir
 	if workingDir == "" {
 		workingDir = "%h"
 	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" && strings.HasPrefix(workingDir, home+"/") {
+	if home != "" && strings.HasPrefix(workingDir, home+"/") {
 		workingDir = "%h/" + strings.TrimPrefix(workingDir, home+"/")
 	}
 	if strings.HasPrefix(workingDir, "~/") {
@@ -64,7 +132,7 @@ func GenerateUnitWithOptions(opts UnitOptions) string {
 	if dbDir == "" {
 		dbDir = "%h/.local/share/tokenbadger"
 	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" && strings.HasPrefix(dbDir, home+"/") {
+	if home != "" && strings.HasPrefix(dbDir, home+"/") {
 		dbDir = "%h/" + strings.TrimPrefix(dbDir, home+"/")
 	}
 	if strings.HasPrefix(dbDir, "~/") {
@@ -72,12 +140,21 @@ func GenerateUnitWithOptions(opts UnitOptions) string {
 	}
 
 	execStart := fmt.Sprintf("%s quota watch --interval %d", execPath, intervalSec)
+	var launchPath string
+	var launchComment string
 	if opts.UseYoloHost {
-		execStart = fmt.Sprintf("/bin/sh -c 'if command -v yolo >/dev/null 2>&1; then exec yolo host --credentials-only --with-credentials all -- %s quota watch --interval %d; elif [ -x %%h/.local/bin/yolo ]; then exec %%h/.local/bin/yolo host --credentials-only --with-credentials all -- %s quota watch --interval %d; else exec %s quota watch --interval %d; fi'", execPath, intervalSec, execPath, intervalSec, execPath, intervalSec)
+		supportsCredsOnly, mode := probeYoloHostCredentialsOnly(resolveYolo(home))
+		launchPath = mode
+		launchComment = fmt.Sprintf("# yolo host launch path: %s\n", mode)
+		yoloHostArgs := "--with-credentials all --"
+		if supportsCredsOnly {
+			yoloHostArgs = "--credentials-only --with-credentials all --"
+		}
+		execStart = fmt.Sprintf("/bin/sh -c 'if command -v yolo >/dev/null 2>&1; then exec yolo host %s %s quota watch --interval %d; elif [ -x %%h/.local/bin/yolo ]; then exec %%h/.local/bin/yolo host %s %s quota watch --interval %d; else exec %s quota watch --interval %d; fi'", yoloHostArgs, execPath, intervalSec, yoloHostArgs, execPath, intervalSec, execPath, intervalSec)
 	}
 
 	return fmt.Sprintf(`# %s.service
-[Unit]
+%s[Unit]
 Description=Tokenbadger LLM Quota and Edge Tracker Daemon
 After=network.target
 
@@ -96,7 +173,7 @@ StandardError=journal
 
 [Install]
 WantedBy=default.target
-`, ServiceName, workingDir, dbDir, execStart)
+`, ServiceName, launchComment, workingDir, dbDir, execStart), launchPath
 }
 
 // UserSystemdDir returns ~/.config/systemd/user.
@@ -165,7 +242,7 @@ func InstallWithOptions(opts InstallOptions) (*ServiceInstallResult, error) {
 		intervalSec = 120
 	}
 
-	unitContent := GenerateUnitWithOptions(UnitOptions{
+	unitContent, launchPath := generateUnitWithLaunchPath(UnitOptions{
 		ExecPath:    execPath,
 		WorkingDir:  opts.WorkingDir,
 		DbDir:       opts.DbDir,
@@ -213,6 +290,9 @@ func InstallWithOptions(opts InstallOptions) (*ServiceInstallResult, error) {
 		if err := cmd.Run(); err == nil {
 			res.SystemdLive = true
 			res.Message = fmt.Sprintf("Service successfully installed, enabled, and %sed via systemctl --user", action)
+			if launchPath != "" {
+				res.Message += "\nyolo host launch path: " + launchPath
+			}
 			return res, nil
 		}
 	}
@@ -244,6 +324,9 @@ systemctl --user status %s --no-pager
 	_ = os.WriteFile(hostScriptPath, []byte(scriptContent), 0755)
 	res.HostScript = hostScriptPath
 	res.Message = fmt.Sprintf("Systemd not active in container. Unit created at %s.\nTo enable and restart on host, run:\n  bash %s", res.UnitPath, hostScriptPath)
+	if launchPath != "" {
+		res.Message += "\nyolo host launch path: " + launchPath
+	}
 
 	return res, nil
 }
@@ -463,25 +546,39 @@ func resolveYolo(home string) string {
 }
 
 func generateActivityUnit(binary string, options ActivityDeployOptions, yoloPath string) (string, error) {
+	unit, _, err := generateActivityUnitWithLaunchPath(binary, options, yoloPath)
+	return unit, err
+}
+
+func generateActivityUnitWithLaunchPath(binary string, options ActivityDeployOptions, yoloPath string) (string, string, error) {
 	var args []string
+	var launchPath string
+	var launchComment string
 	if yoloPath != "" {
 		if strings.ContainsAny(yoloPath, "\x00\r\n") {
-			return "", errors.New("invalid yolo path")
+			return "", "", errors.New("invalid yolo path")
 		}
-		args = append(args, yoloPath, "host", "--credentials-only", "--with-credentials", "all", "--")
+		supportsCredsOnly, mode := probeYoloHostCredentialsOnly(yoloPath)
+		launchPath = mode
+		launchComment = "# yolo host launch path: " + mode + "\n"
+		if supportsCredsOnly {
+			args = append(args, yoloPath, "host", "--credentials-only", "--with-credentials", "all", "--")
+		} else {
+			args = append(args, yoloPath, "host", "--with-credentials", "all", "--")
+		}
 	}
 	args = append(args, binary, "activity", "serve")
 	if options.Profile != "" {
 		resolved, err := config.ResolveProfile(options.Profile)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		profile, err := filepath.Abs(resolved.Path)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		if strings.ContainsAny(profile, "\x00\r\n") {
-			return "", errors.New("invalid profile path")
+			return "", "", errors.New("invalid profile path")
 		}
 		args = append(args, "--profile", profile)
 	}
@@ -491,7 +588,7 @@ func generateActivityUnit(binary string, options ActivityDeployOptions, yoloPath
 	for i := range args {
 		args[i] = systemdQuote(args[i])
 	}
-	return "[Unit]\nDescription=TokenBadger local usage and quota monitor\n\n[Service]\nType=exec\nExecStart=" + strings.Join(args, " ") + "\nWorkingDirectory=%h\nRestart=on-failure\nRestartSec=5\nUMask=0077\nStandardOutput=journal\nStandardError=journal\nSyslogIdentifier=tokenbadger\nUnsetEnvironment=TOKENBADGER_ACTIVITY_ROOT\n\n[Install]\nWantedBy=default.target\n", nil
+	return launchComment + "[Unit]\nDescription=TokenBadger local usage and quota monitor\n\n[Service]\nType=exec\nExecStart=" + strings.Join(args, " ") + "\nWorkingDirectory=%h\nRestart=on-failure\nRestartSec=5\nUMask=0077\nStandardOutput=journal\nStandardError=journal\nSyslogIdentifier=tokenbadger\nUnsetEnvironment=TOKENBADGER_ACTIVITY_ROOT\n\n[Install]\nWantedBy=default.target\n", launchPath, nil
 }
 
 func RunActivityDeploy(ctx context.Context, options ActivityDeployOptions, out io.Writer) error {
@@ -518,7 +615,7 @@ func RunActivityDeploy(ctx context.Context, options ActivityDeployOptions, out i
 	if err = safeTarget(unitPath); err != nil {
 		return err
 	}
-	unit, err := generateActivityUnit(binary, options, resolveYolo(home))
+	unit, launchPath, err := generateActivityUnitWithLaunchPath(binary, options, resolveYolo(home))
 	if err != nil {
 		return err
 	}
@@ -546,6 +643,10 @@ func RunActivityDeploy(ctx context.Context, options ActivityDeployOptions, out i
 		if err = command.Run(); err != nil {
 			return fmt.Errorf("systemctl %s failed; files are installed and retrying deploy is safe: %w", strings.Join(args, " "), err)
 		}
+	}
+	if launchPath != "" {
+		_, err = fmt.Fprintf(out, "Installed %s\nInstalled %s\nEnabled and restarted %s (systemd user service).\nyolo host launch path: %s\nStatus: systemctl --user status %s\nLogs: journalctl --user -u %s\n", binary, unitPath, ActivityUnitName, launchPath, ActivityUnitName, ActivityUnitName)
+		return err
 	}
 	_, err = fmt.Fprintf(out, "Installed %s\nInstalled %s\nEnabled and restarted %s (systemd user service).\nStatus: systemctl --user status %s\nLogs: journalctl --user -u %s\n", binary, unitPath, ActivityUnitName, ActivityUnitName, ActivityUnitName)
 	return err
