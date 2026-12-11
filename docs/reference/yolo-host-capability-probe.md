@@ -1,107 +1,142 @@
 ---
-title: "Systemd yolo host capability probe — --credentials-only detection and launch-path logging"
+title: "Systemd yolo host capability probe"
 status: accepted
 stage: CURRENT
 verified: 2026-12-11
-verified_commit: 5548dd2
+verified_commit: 369fbbb
 covers:
   - internal/quota/service.go
   - cmd/tokenbadger/quota.go
 tags: [reference, quota, activity, systemd, yolo-host]
-summary: "As-built reference for unit-generation-time probing of `yolo host --help` so `tokenbadger.service` and `tokenbadger-activity.service` share one `--credentials-only` capability decision, fall back safely to full host preparation, and log the selected launch path."
+summary: "As-built reference for TokenBadger's unit-generation-time yolo host --help capability probe, which selects one shared --credentials-only launch path for both tokenbadger.service and tokenbadger-activity.service, degrades safely to full host preparation, and logs the chosen mode."
 vantage:
   status-chip: true
 ---
 
-# Systemd `yolo host` capability probe — `--credentials-only` detection and launch-path logging
+# Systemd `yolo host` capability probe
 
-**Status:** Verified 2026-12-11 against `5548dd2` (shipped in `479748b`). Covers the shared `yolo host --help` capability probe, standalone-token help parser, unit comment emission, and install/deploy launch-path logging across both `tokenbadger.service` (`quota watch`) and `tokenbadger-activity.service` (`activity serve`).
+**Status:** Verified 2026-12-11 against `369fbbb`. Unit tests in `internal/quota` and `cmd/tokenbadger` verify both launch paths, standalone flag parsing, timeout/non-zero fallback, absent-binary behavior, and shared-decision parity across both systemd units.
 
-At systemd unit generation time, TokenBadger resolves the target `yolo` binary once and probes `<yolo> host --help` to decide whether to emit `--credentials-only`. Both systemd units derive their launch arguments from that same capability decision, degrading safely to full host preparation whenever `yolo` is absent, fails, times out, or does not advertise the flag, and recording the chosen launch path in both the generated unit header and install/deploy CLI output.
+At systemd unit generation time, TokenBadger resolves the target `yolo` binary once and probes `<yolo> host --help` to determine whether `--credentials-only` is supported. Both `tokenbadger.service` (`quota watch`) and `tokenbadger-activity.service` (`activity serve`) consume that same capability decision, emit `--credentials-only` only when explicitly advertised, degrade safely to full host preparation otherwise, and record the chosen launch path in unit comments and install/deploy output.
 
 | Component | Lives in | Key symbols |
 | :--- | :--- | :--- |
-| Target `yolo` binary resolution | `internal/quota/service.go` | `resolveYolo` |
-| Pure help-output parser & bounded probe | `internal/quota/service.go` | `helpAdvertisesCredentialsOnly`, `isCredentialsOnlyBeforeBoundary`, `isCredentialsOnlyAfterBoundary`, `probeYoloHostCredentialsOnly`, `yoloProbeTimeout`, `yoloHostLaunchPathFast`, `yoloHostLaunchPathFull` |
-| Quota daemon unit generator & installer | `internal/quota/service.go` | `GenerateUnitWithOptions`, `generateUnitWithLaunchPath`, `InstallWithOptions` |
-| Activity service unit generator & deployer | `internal/quota/service.go` | `generateActivityUnit`, `generateActivityUnitWithLaunchPath`, `RunActivityDeploy` |
-| CLI `--yolo-host` flag help | `cmd/tokenbadger/quota.go` | `runQuotaService` |
-| Deterministic probe & parity unit tests | `internal/quota/service_test.go`, `internal/quota/deploy_test.go`, `internal/quota/quota_test.go`, `cmd/tokenbadger/quota_test.go` | `TestYoloHostCapabilityProbeAndSharedDecision`, `TestGenerateUnitWithYolo`, `TestInstallWithOptions`, `TestServiceUnitGeneration`, `TestQuotaServiceDefaultsYoloHostTrue` |
+| Binary resolution, help probe & token parser | `internal/quota` (`service.go`) | `resolveYolo`, `probeYoloHostCredentialsOnly`, `helpAdvertisesCredentialsOnly` |
+| Quota daemon unit generator & installer | `internal/quota` (`service.go`) | `GenerateUnit`, `GenerateUnitWithOptions`, `InstallWithOptions`, `UnitOptions`, `ServiceInstallResult` |
+| Activity daemon unit generator & deployer | `internal/quota` (`service.go`) | `generateActivityUnit`, `RunActivityDeploy`, `ActivityDeployOptions`, `ActivityUnitName` |
+| Quota service CLI flag surface | `cmd/tokenbadger` (`quota.go`) | `runQuotaService` (`--yolo-host`) |
 
-**Reads with:** [`native-quota-source.md`](native-quota-source.md) (quota daemon credential injection and `--yolo-host` default), [`activity-architecture.md`](../design/activity-architecture.md) (activity service deployment and systemd user unit context), and [`roadmap.md`](../../roadmap.md) (P0 #9).
+**Reads with:** [`native-quota-source.md`](native-quota-source.md) (quota daemon credential provenance and systemd installation), [`tokenbadger-architecture.md`](tokenbadger-architecture.md) (overall service topology), and [`activity-architecture.md`](../design/activity-architecture.md) (activity daemon deployment context).
 
 ---
 
-## Invariants and Scope
+## Principles and invariants
 
-- **P1. One capability decision for both units.** `tokenbadger.service` (`quota watch`) and `tokenbadger-activity.service` (`activity serve`) resolve `yolo` through `resolveYolo(home)` and probe it through `probeYoloHostCredentialsOnly`, so both services always select the same launch path on a given host.
-- **P2. Fail safe to full host preparation.** If `yolo` is absent on the generating machine, fails to execute, exceeds the 2-second timeout, exits non-zero, or emits unparsable help text, unit generation succeeds and omits `--credentials-only` while keeping `--with-credentials all --`.
-- **P3. Pure decision, separate effectful shell.** Help-output parsing (`helpAdvertisesCredentialsOnly`) is pure; subprocess execution (`probeYoloHostCredentialsOnly`) is isolated behind a small helper with a package-internal `yoloProbeTimeout` variable so tests verify both launch paths and timeouts deterministically with fake `yolo` binaries.
-- **P4. Visible launch path without breaking no-`yolo` fallback.** Whenever `yolo host` wrapping is active, both the generated unit header comment (`# yolo host launch path: <mode>`) and install/deploy output (`yolo host launch path: <mode>`) state the chosen mode verbatim. When `yolo host` wrapping is inactive, no `yolo` comment or launch-path line is emitted.
+### Principles
 
-### Explicit Non-Goals
+- **P1. One capability decision for both units.** `tokenbadger.service` (`quota watch`) and `tokenbadger-activity.service` (`activity serve`) derive `--credentials-only` support from the same target binary resolution and help-output probe so the two services never disagree on a host.
+- **P2. Fail safe to full host preparation.** If `yolo` is absent on the generating machine, fails to execute, times out, exits non-zero, or emits unparsable help text, unit generation succeeds and omits `--credentials-only` rather than failing installation or emitting an unsupported flag.
+- **P3. Pure decision, separate effectful shell.** Parsing help output and rendering unit templates are pure functions; subprocess execution (`yolo host --help`) is isolated behind a small probe helper so tests verify both launch paths deterministically without depending on host `PATH`.
+- **P4. Visible launch path without breaking no-`yolo` fallback.** Whenever a unit uses `yolo host`, both the generated unit comment and install/deploy output state the chosen launch path verbatim. When `yolo host` is not used, no `yolo` comment or launch-path line is emitted.
 
-- **No runtime probing inside systemd `ExecStart`.** Verified across `internal/` and `cmd/` via `rg -n "host.*--help|probeYoloHost" internal/ cmd/`: `probeYoloHostCredentialsOnly` is invoked only during unit generation (`generateUnitWithLaunchPath` and `generateActivityUnitWithLaunchPath` in `internal/quota/service.go`), and neither generated `ExecStart` runs `yolo host --help`.
-- **No probing of other `yolo` flags.** Verified across `internal/` and `cmd/` via `rg -n "helpAdvertises|credentialsOnlyFlag|host.*--help" internal/ cmd/`: `probeYoloHostCredentialsOnly` checks only `credentialsOnlyFlag` (`--credentials-only`) via `helpAdvertisesCredentialsOnly`, leaving `--with-credentials all` as the baseline host-preparation invocation.
-- **Unchanged `yolo` resolution order.** `resolveYolo` continues to check `PATH` first and fall back to `~/.local/bin/yolo`.
+### Invariants
+
+- **Probe once per install or deploy.** `InstallWithOptions` and `RunActivityDeploy` each generate the unit and capture its launch path in a single call (`generateUnitWithLaunchPath` and `generateActivityUnitWithLaunchPath`), so the unit header comment and CLI output never disagree.
+- **No cross-invocation probe cache.** Each unit generation runs a fresh bounded probe with no shared mutable state, making concurrent invocations independent and ensuring a re-run after upgrading `yolo` immediately picks up new flags.
+- **No `yolo` text in direct units.** When `UseYoloHost` is false for `tokenbadger.service` or no `yolo` binary is resolved for `tokenbadger-activity.service`, the generated unit contains neither `yolo host` arguments nor a `# yolo host launch path:` comment.
+
+### Non-goals
+
+- **Runtime probing inside systemd `ExecStart`.** Probing happens at unit generation time, never on every service restart.
+- **Probing other `yolo` flags.** Only `--credentials-only` is probed; `--with-credentials all` remains the baseline host-preparation invocation.
+- **Changing `yolo` resolution order.** `resolveYolo` continues to prefer `PATH` and fall back to the user's local bin directory.
 
 ---
 
-## Capability Probe and Launch-Path Contract
+## How it works
 
-A *capability probe* runs `<yolo> host --help` non-interactively at unit generation time and selects one of two *launch paths*:
+A **capability probe** *(coined here)* is a bounded, non-interactive invocation of `<yolo> host --help` at unit generation time to test whether the target `yolo` binary advertises `--credentials-only`. It is not a runtime check inside `ExecStart` and not a version-number comparison.
 
-- **`credentials-only fast path`** (`yoloHostLaunchPathFast`): emits `--credentials-only --with-credentials all --` to `yolo host`.
-- **`full host preparation`** (`yoloHostLaunchPathFull`): emits `--with-credentials all --` to `yolo host` without `--credentials-only`.
+A **launch path** *(coined here)* is the `yolo host` invocation mode chosen by the capability probe for a generated systemd unit (as distinct from direct execution without `yolo`):
 
-### Target Binary Resolution
+- **Credentials-only fast path** — passes `--credentials-only --with-credentials all --` to `yolo host`, skipping full host environment setup when the target binary advertises the flag.
+- **Full host preparation** — passes `--with-credentials all --` to `yolo host` without `--credentials-only`, keeping service startup compatible with older `yolo` binaries and hosts where `yolo` cannot be probed.
 
-Both unit generators resolve the target `yolo` binary with `resolveYolo(home string) string` in `internal/quota/service.go`:
+```mermaid
+flowchart LR
+    Resolve["resolveYolo(home)<br/>(PATH, then local bin)"] --> Check{"yoloPath empty?"}
+    Check -->|yes| Full["full host preparation<br/>(no subprocess)"]
+    Check -->|no| Probe["exec &lt;yolo&gt; host --help<br/>(bounded timeout, combined output)"]
+    Probe -->|"error / timeout / non-zero"| Full
+    Probe -->|"exit 0"| Parse["helpAdvertisesCredentialsOnly<br/>(standalone flag token)"]
+    Parse -->|match| Fast["credentials-only fast path<br/>(--credentials-only --with-credentials all --)"]
+    Parse -->|"no match"| Full
+```
 
-1. Check `exec.LookPath("yolo")`.
-2. If not on `PATH` and `home != ""`, check `filepath.Join(home, ".local", "bin", "yolo")` for a regular executable file (`!info.IsDir() && info.Mode()&0111 != 0`).
-3. Otherwise return `""`.
+### Target binary resolution
 
-`generateUnitWithLaunchPath` obtains `home` from `os.UserHomeDir()` (ignoring any error by passing `""` so `LookPath` still runs). `RunActivityDeploy` passes its resolved `home` to `resolveYolo(home)`.
+Both unit generators resolve the target `yolo` binary through `resolveYolo` in `internal/quota`:
 
-### Probing `yolo host --help`
+1. Look up `yolo` on `PATH` via `exec.LookPath`.
+2. If not found on `PATH` and a home directory is available, check the user-local `yolo` path for a regular, executable file.
+3. Otherwise return an empty path.
 
-`probeYoloHostCredentialsOnly(yoloPath string) (bool, string)` executes the following steps:
+`generateUnitWithLaunchPath` obtains the home directory from `os.UserHomeDir`, falling back to an empty string on error so `PATH` lookup still runs. `RunActivityDeploy` resolves the home directory once and passes the result of `resolveYolo` into `generateActivityUnitWithLaunchPath`, which also rejects paths containing NUL or newline characters before probing.
 
-1. **Empty binary path (`yoloPath == ""`):** Does not spawn a subprocess; returns `(false, "full host preparation")`.
-2. **Bounded subprocess execution:** Runs `exec.CommandContext(ctx, yoloPath, "host", "--help")` with `yoloProbeTimeout = 2 * time.Second`, `Stdin` unset (non-interactive), capturing combined stdout and stderr via `CombinedOutput()`.
-3. **Exit-status check:** If starting the process fails, the 2-second timeout expires, or the command exits non-zero, returns `(false, "full host preparation")`.
-4. **Standalone flag-token parsing:** `helpAdvertisesCredentialsOnly(output string) bool` scans combined output for `--credentials-only` as a standalone token:
-   - The character immediately before `--credentials-only` (if any) must be whitespace or flag-list punctuation (` `, `\t`, `\r`, `\n`, `,`, `[`, `(`, `|`, `/`, `'`, `"`).
-   - The character immediately after `--credentials-only` (if any) must be whitespace or flag-value/list punctuation (` `, `\t`, `\r`, `\n`, `,`, `]`, `)`, `|`, `/`, `'`, `"`, `=`, `:`, `.`, `;`).
-   - Accepts standard CLI help forms (`--credentials-only`, `[--credentials-only]`, `-c, --credentials-only`, `--credentials-only=bool`) and rejects lookalikes (`--credentials-only-extra`, `--no-credentials-only`).
-5. **Result:** Returns `(true, "credentials-only fast path")` if and only if step 3 succeeded and step 4 matched; otherwise returns `(false, "full host preparation")`.
+### Subprocess probe and standalone flag parsing
 
-### Behavior Matrix Across Both Units
+When a unit requires a `yolo host` capability decision, `probeYoloHostCredentialsOnly` runs:
 
-Each install/deploy command probes once via its `*WithLaunchPath` helper so the unit file comment and CLI output always agree.
+1. **Empty binary path:** returns full host preparation immediately without spawning a subprocess.
+2. **Bounded execution:** runs `<yolo> host --help` under a short single-digit-second context timeout (long enough for a local CLI help invocation, short enough that a wedged binary degrades cleanly instead of hanging unit generation), with standard input unset and stdout/stderr combined.
+3. **Exit check:** any start error, timeout, or non-zero exit returns full host preparation.
+4. **Standalone token match:** `helpAdvertisesCredentialsOnly` scans combined output for `--credentials-only` bounded on the left by start-of-output, whitespace, or opening/list punctuation, and on the right by end-of-output, whitespace, or closing/value/list punctuation. This accepts standard help formats (bare flag, bracketed optional flag, comma-separated short/long list, `=value` syntax) while rejecting lookalikes such as `--credentials-only-extra` or `--no-credentials-only`.
+5. **Decision:** returns the credentials-only fast path if and only if step 3 succeeded and step 4 matched; otherwise returns full host preparation.
 
-| Unit & generator | Condition | `ExecStart` `yolo host` args | Unit comment | Install / deploy output |
+> [!WARNING]
+> Do not replace the standalone token boundary check with `strings.Contains(output, "--credentials-only")`. Substring matching false-positives on flags like `--credentials-only-extra` or `--no-credentials-only`.
+
+> [!WARNING]
+> Do not move probing into `ExecStart` shell logic or switch to parsing `yolo --version`. Runtime shell probing adds latency and fragility on every systemd restart (and `tokenbadger-activity.service` invokes `ExecStart` directly without `/bin/sh -c`), while version parsing couples TokenBadger to `yolo` release numbering and breaks on untagged builds.
+
+### Behavior across both systemd units
+
+| Unit & generator | Condition | `ExecStart` `yolo host` arguments | Unit header comment | Install / deploy output |
 | :--- | :--- | :--- | :--- | :--- |
-| `tokenbadger.service` (`GenerateUnitWithOptions`) | `UseYoloHost == false` | *(none; direct `tokenbadger quota watch`)* | *(none)* | *(unchanged; no launch-path line)* |
-| `tokenbadger.service` (`GenerateUnitWithOptions`) | `UseYoloHost == true`, probe supports `--credentials-only` | `yolo host --credentials-only --with-credentials all --` in both `command -v yolo` and `%h/.local/bin/yolo` branches | `# yolo host launch path: credentials-only fast path` | Appends `yolo host launch path: credentials-only fast path` to `ServiceInstallResult.Message` (both live-systemd and container-fallback paths) |
-| `tokenbadger.service` (`GenerateUnitWithOptions`) | `UseYoloHost == true`, probe absent / failed / unparsable | `yolo host --with-credentials all --` in both `command -v yolo` and `%h/.local/bin/yolo` branches | `# yolo host launch path: full host preparation` | Appends `yolo host launch path: full host preparation` to `ServiceInstallResult.Message` (both live-systemd and container-fallback paths) |
-| `tokenbadger-activity.service` (`generateActivityUnit`) | `yoloPath == ""` | *(none; direct `tokenbadger activity serve`)* | *(none — keeps unit free of `"yolo"`)* | *(unchanged; no launch-path line)* |
-| `tokenbadger-activity.service` (`generateActivityUnit`) | `yoloPath != ""`, probe supports `--credentials-only` | `yoloPath, "host", "--credentials-only", "--with-credentials", "all", "--"` | `# yolo host launch path: credentials-only fast path` | Writes `yolo host launch path: credentials-only fast path` to `out` in `RunActivityDeploy` |
-| `tokenbadger-activity.service` (`generateActivityUnit`) | `yoloPath != ""`, probe absent / failed / unparsable | `yoloPath, "host", "--with-credentials", "all", "--"` | `# yolo host launch path: full host preparation` | Writes `yolo host launch path: full host preparation` to `out` in `RunActivityDeploy` |
+| `tokenbadger.service` (`GenerateUnitWithOptions`) | `UseYoloHost` is `false` | *(none; direct `tokenbadger quota watch`)* | *(none)* | *(unchanged; no launch-path line)* |
+| `tokenbadger.service` (`GenerateUnitWithOptions`) | `UseYoloHost` is `true`, probe matches | `--credentials-only --with-credentials all --` in both `PATH` and local-bin shell branches | Fast-path comment | Appends fast-path line to `ServiceInstallResult.Message` |
+| `tokenbadger.service` (`GenerateUnitWithOptions`) | `UseYoloHost` is `true`, probe absent / failed / unmatched | `--with-credentials all --` in both `PATH` and local-bin shell branches | Full-prep comment | Appends full-prep line to `ServiceInstallResult.Message` |
+| `tokenbadger-activity.service` (`generateActivityUnit`) | `yoloPath` is empty | *(none; direct `tokenbadger activity serve`)* | *(none — keeps unit free of `"yolo"`)* | *(unchanged; no launch-path line)* |
+| `tokenbadger-activity.service` (`generateActivityUnit`) | `yoloPath` non-empty, probe matches | `yoloPath`, `"host"`, `"--credentials-only"`, `"--with-credentials"`, `"all"`, `"--"` | Fast-path comment | Writes fast-path line to deploy output |
+| `tokenbadger-activity.service` (`generateActivityUnit`) | `yoloPath` non-empty, probe absent / failed / unmatched | `yoloPath`, `"host"`, `"--with-credentials"`, `"all"`, `"--"` | Full-prep comment | Writes full-prep line to deploy output |
 
-### CLI Surface and Concurrency
+`InstallWithOptions` appends the launch-path line to `ServiceInstallResult.Message` in both the live-systemd path and the container host-helper-script fallback path whenever `UseYoloHost` is `true`.
 
-- **`tokenbadger quota service install` (`cmd/tokenbadger/quota.go`):** `--yolo-host` defaults to `true` with help text `"wrap ExecStart with yolo host (using --credentials-only when supported by the target yolo binary)"`.
-- **No shared probe cache:** Verified across `internal/quota/service.go` via `rg -n "^var " internal/quota/service.go`: `yoloProbeTimeout` (`2 * time.Second`) is the sole package-level variable, so `probeYoloHostCredentialsOnly` holds no cached state and concurrent CLI invocations run independent 2-second-bounded probes.
+### Failure modes and operational notes
+
+- **Upgrading `yolo` after unit generation:** an existing unit generated before `yolo` gained `--credentials-only` stays on full host preparation until the operator re-runs `tokenbadger quota service install` or `tokenbadger activity deploy`. The unit header comment makes the active mode directly inspectable via `tokenbadger quota service cat` or the installed unit file.
+- **Container or CI generation without `yolo`:** `tokenbadger.service` (`UseYoloHost: true`) succeeds and emits full host preparation so host helper scripts remain valid; `tokenbadger-activity.service` omits `yolo` entirely.
+- **Hung or broken `yolo` binary:** the bounded probe timeout prevents unit generation from stalling and degrades cleanly to full host preparation without returning an error.
 
 ---
 
-## Operational Notes
+## Current values
 
-- **Upgrading `yolo` after install:** If a host upgrades `yolo` to a version supporting `--credentials-only` after units were generated, re-running `tokenbadger quota service install` or `tokenbadger activity deploy` re-probes and upgrades the unit; `# yolo host launch path: ...` in the unit file makes the active mode immediately inspectable.
-- **Hung or broken `yolo` binaries:** Bounded by the 2-second context timeout; unit generation degrades to `"full host preparation"` rather than stalling or failing installation.
-- **Direct no-`yolo` invariant:** Omitting the `# yolo host launch path:` comment when `yolo host` wrapping is inactive preserves the guarantee that a direct no-`yolo` activity unit contains no `"yolo"` references.
+Verified at `369fbbb`. The prose above explains what each setting is for; this table is the single home for the exact values.
+
+| Value | Setting | Defined in |
+| :--- | :--- | :--- |
+| Probe timeout | `2s` | `yoloProbeTimeout` in `internal/quota/service.go` |
+| Fast-path mode string | `"credentials-only fast path"` | `yoloHostLaunchPathFast` in `internal/quota/service.go` |
+| Full-preparation mode string | `"full host preparation"` | `yoloHostLaunchPathFull` in `internal/quota/service.go` |
+| Unit header comment format | `# yolo host launch path: <mode>` | `generateUnitWithLaunchPath`, `generateActivityUnitWithLaunchPath` in `internal/quota/service.go` |
+| Install / deploy log line format | `yolo host launch path: <mode>` | `InstallWithOptions`, `RunActivityDeploy` in `internal/quota/service.go` |
+| Fallback `yolo` binary path | `~/.local/bin/yolo` | `resolveYolo` in `internal/quota/service.go` |
+| Quota unit name | `tokenbadger.service` | `ServiceFile` in `internal/quota/service.go` |
+| Activity unit name | `tokenbadger-activity.service` | `ActivityUnitName` in `internal/quota/service.go` |
+| Quota service `--yolo-host` default | `true` | `runQuotaService` in `cmd/tokenbadger/quota.go` |
+| Left token boundary characters | space, `\t`, `\r`, `\n`, `,`, `[`, `(`, `\|`, `/`, `'`, `"` | `isYoloFlagBeforeChar` in `internal/quota/service.go` |
+| Right token boundary characters | space, `\t`, `\r`, `\n`, `,`, `]`, `)`, `\|`, `/`, `'`, `"`, `=`, `:`, `.`, `;` | `isYoloFlagAfterChar` in `internal/quota/service.go` |
 
 ---
 

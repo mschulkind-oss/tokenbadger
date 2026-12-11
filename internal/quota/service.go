@@ -1,3 +1,5 @@
+// Architecture and invariants: docs/reference/yolo-host-capability-probe.md
+
 package quota
 
 import (
