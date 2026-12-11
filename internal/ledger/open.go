@@ -181,6 +181,9 @@ func Open(ctx context.Context, stateDir string, cat *price.Catalog) (*Store, err
 		if err := s.migrateStatusIndexes(ctx); err != nil {
 			return fail(coded(ErrMigration, err))
 		}
+		if err := s.migrateVerdictTags(ctx); err != nil {
+			return fail(coded(ErrMigration, err))
+		}
 		pruneOldBackups(path, h.version)
 	}
 	for _, suffix := range []string{"", "-wal", "-shm"} {

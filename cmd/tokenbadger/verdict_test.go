@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -106,6 +107,111 @@ func TestVerdictCLI(t *testing.T) {
 		{"verdict", "unknown"},
 		{"verdict", "record", "--state-dir", dir, "--session", "s", "--value", "bad"},
 		{"verdict", "record", "--state-dir", dir, "--value", "keep"},
+	} {
+		out.Reset()
+		diag.Reset()
+		if code := run(badArgs, &out, &diag, provider.Reader{}); code != 1 {
+			t.Errorf("args %v: got code %d, want 1", badArgs, code)
+		}
+	}
+}
+
+func TestVerdictCLIStructuredTags(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, diag bytes.Buffer
+	if code := run([]string{
+		"verdict", "record",
+		"--state-dir", dir,
+		"--session", "s1",
+		"--value", "keep",
+		"--recorded-at", "2026-12-07T08:00:00Z",
+		"--tag", "seat=build",
+		"--tag", "effort=high",
+		"--tag", "benchmark_id=bench-1",
+		"--tag", "escalation_cell=cell-0",
+		"--json",
+	}, &out, &diag, provider.Reader{}); code != 0 {
+		t.Fatalf("record s1 failed: %d %s", code, diag.String())
+	}
+	var rec1 ledger.Verdict
+	if err := json.Unmarshal(out.Bytes(), &rec1); err != nil {
+		t.Fatalf("unmarshal s1: %v", err)
+	}
+	want1 := map[string]string{
+		"seat":            "build",
+		"effort":          "high",
+		"benchmark_id":    "bench-1",
+		"escalation_cell": "cell-0",
+	}
+	if !reflect.DeepEqual(rec1.Tags, want1) {
+		t.Fatalf("rec1.Tags = %+v, want %+v", rec1.Tags, want1)
+	}
+
+	out.Reset()
+	diag.Reset()
+	if code := run([]string{
+		"verdict", "record",
+		"--state-dir", dir,
+		"--session", "s2",
+		"--value", "redo",
+		"--recorded-at", "2026-12-07T08:05:00Z",
+		"--tag", "seat=review",
+		"--tag", "effort=high",
+		"--json",
+	}, &out, &diag, provider.Reader{}); code != 0 {
+		t.Fatalf("record s2 failed: %d %s", code, diag.String())
+	}
+
+	var listPayload struct {
+		Verdicts []ledger.Verdict `json:"verdicts"`
+	}
+
+	// Filter by single tag matches both s2 and s1.
+	out.Reset()
+	diag.Reset()
+	if code := run([]string{"verdict", "list", "--state-dir", dir, "--tag", "effort=high", "--json"}, &out, &diag, provider.Reader{}); code != 0 {
+		t.Fatalf("list --tag effort=high failed: %d %s", code, diag.String())
+	}
+	if err := json.Unmarshal(out.Bytes(), &listPayload); err != nil {
+		t.Fatalf("unmarshal list: %v", err)
+	}
+	if len(listPayload.Verdicts) != 2 {
+		t.Fatalf("expected 2 verdicts for effort=high, got %d", len(listPayload.Verdicts))
+	}
+
+	// Filter by multiple tags matches only s1 with full tags intact.
+	out.Reset()
+	diag.Reset()
+	if code := run([]string{"verdict", "list", "--state-dir", dir, "--tag", "seat=build", "--tag", "effort=high", "--json"}, &out, &diag, provider.Reader{}); code != 0 {
+		t.Fatalf("list --tag seat=build --tag effort=high failed: %d %s", code, diag.String())
+	}
+	if err := json.Unmarshal(out.Bytes(), &listPayload); err != nil {
+		t.Fatalf("unmarshal multi-tag list: %v", err)
+	}
+	if len(listPayload.Verdicts) != 1 || listPayload.Verdicts[0].SessionID != "s1" || !reflect.DeepEqual(listPayload.Verdicts[0].Tags, want1) {
+		t.Fatalf("unexpected multi-tag list: %+v", listPayload.Verdicts)
+	}
+
+	// Text output includes formatted tags.
+	out.Reset()
+	diag.Reset()
+	if code := run([]string{"verdict", "list", "--state-dir", dir, "--tag", "seat=build"}, &out, &diag, provider.Reader{}); code != 0 {
+		t.Fatalf("list text failed: %d %s", code, diag.String())
+	}
+	if !strings.Contains(out.String(), "benchmark_id=bench-1,effort=high,escalation_cell=cell-0,seat=build") {
+		t.Fatalf("expected formatted tags in text output, got:\n%s", out.String())
+	}
+
+	// Malformed --tag flags fail with exit code 1.
+	for _, badArgs := range [][]string{
+		{"verdict", "record", "--state-dir", dir, "--session", "s3", "--value", "keep", "--tag", "notakv"},
+		{"verdict", "record", "--state-dir", dir, "--session", "s3", "--value", "keep", "--tag", "=val"},
+		{"verdict", "record", "--state-dir", dir, "--session", "s3", "--value", "keep", "--tag", "key="},
+		{"verdict", "list", "--state-dir", dir, "--tag", "bad"},
 	} {
 		out.Reset()
 		diag.Reset()

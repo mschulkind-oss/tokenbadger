@@ -1,5 +1,5 @@
 PRAGMA application_id = 1279543122; -- 0x4C444752
-PRAGMA user_version = 12;
+PRAGMA user_version = 13;
 
 CREATE TABLE meta (
   key   TEXT PRIMARY KEY,   -- generation, catalog_revision, last_commit_ms, created_ms, catalog_models:<revision>, backup_v<N>
@@ -311,6 +311,15 @@ CREATE TABLE verdicts (
 CREATE INDEX verdicts_session ON verdicts (session_id, recorded_at) WHERE session_id != '';
 CREATE INDEX verdicts_run ON verdicts (run_id, recorded_at) WHERE run_id != '';
 CREATE INDEX verdicts_recorded ON verdicts (recorded_at);
+
+-- Optional generic structured metadata tags on verdicts (schema 13).
+CREATE TABLE IF NOT EXISTS verdict_tags (
+  verdict_id TEXT NOT NULL REFERENCES verdicts (verdict_id) ON DELETE CASCADE,
+  key        TEXT NOT NULL,
+  value      TEXT NOT NULL,
+  PRIMARY KEY (verdict_id, key)
+) STRICT;
+CREATE INDEX IF NOT EXISTS verdict_tags_kv ON verdict_tags (key, value, verdict_id);
 
 -- Optional local eBPF wire-usage events (schema 9).
 CREATE TABLE IF NOT EXISTS wire_events (

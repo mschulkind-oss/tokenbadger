@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -43,6 +44,48 @@ func resolveVerdictStateDir(stateDir, profileSpec string) (string, error) {
 	return p.StateDir, nil
 }
 
+type verdictTagFlag map[string]string
+
+func (f *verdictTagFlag) String() string {
+	if f == nil || len(*f) == 0 {
+		return ""
+	}
+	return formatVerdictTags(*f)
+}
+
+func (f *verdictTagFlag) Set(raw string) error {
+	k, v, ok := strings.Cut(raw, "=")
+	if !ok {
+		return fmt.Errorf("invalid tag %q: expected key=value", raw)
+	}
+	k = strings.TrimSpace(k)
+	v = strings.TrimSpace(v)
+	if k == "" || v == "" {
+		return fmt.Errorf("invalid tag %q: key and value must be non-empty", raw)
+	}
+	if *f == nil {
+		*f = make(map[string]string)
+	}
+	(*f)[k] = v
+	return nil
+}
+
+func formatVerdictTags(tags map[string]string) string {
+	if len(tags) == 0 {
+		return "-"
+	}
+	keys := make([]string, 0, len(tags))
+	for k := range tags {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, k+"="+tags[k])
+	}
+	return strings.Join(parts, ",")
+}
+
 func runVerdictRecord(args []string, out, diag io.Writer) int {
 	fs := flag.NewFlagSet("verdict record", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -52,6 +95,8 @@ func runVerdictRecord(args []string, out, diag io.Writer) int {
 	note := fs.String("note", "", "optional human note")
 	scaleVersion := fs.String("scale-version", ledger.DefaultVerdictScale, "verdict scale version")
 	recordedAtRaw := fs.String("recorded-at", "", "RFC3339 timestamp (default now UTC)")
+	var tagsFlag verdictTagFlag
+	fs.Var(&tagsFlag, "tag", "optional structured metadata tag (key=value, repeatable)")
 	profileSpec := fs.String("profile", "", "profile name or path")
 	stateDirFlag := fs.String("state-dir", "", "ledger state directory override")
 	jsonFlag := fs.Bool("json", false, "output JSON")
@@ -97,6 +142,7 @@ func runVerdictRecord(args []string, out, diag io.Writer) int {
 		RecordedAt:   recordedAt,
 		ScaleVersion: *scaleVersion,
 		Note:         *note,
+		Tags:         tagsFlag,
 	})
 	if err != nil {
 		fmt.Fprintf(diag, "verdict record: %v\n", err)
@@ -128,6 +174,8 @@ func runVerdictList(args []string, out, diag io.Writer) int {
 	sessionID := fs.String("session", "", "filter by session ID")
 	runID := fs.String("run", "", "filter by run ID")
 	value := fs.String("value", "", "filter by value (keep|redo|discard)")
+	var tagsFlag verdictTagFlag
+	fs.Var(&tagsFlag, "tag", "filter by structured metadata tag (key=value, repeatable)")
 	limit := fs.Int("limit", 0, "maximum number of verdicts to return")
 	profileSpec := fs.String("profile", "", "profile name or path")
 	stateDirFlag := fs.String("state-dir", "", "ledger state directory override")
@@ -162,6 +210,7 @@ func runVerdictList(args []string, out, diag io.Writer) int {
 			SessionID: *sessionID,
 			RunID:     *runID,
 			Value:     ledger.VerdictValue(strings.TrimSpace(*value)),
+			Tags:      tagsFlag,
 			Limit:     *limit,
 		})
 		if err != nil {
@@ -188,7 +237,7 @@ func runVerdictList(args []string, out, diag io.Writer) int {
 		return 0
 	}
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tVALUE\tSOURCE\tSESSION\tRUN\tRECORDED_AT\tNOTE")
+	fmt.Fprintln(tw, "ID\tVALUE\tSOURCE\tSESSION\tRUN\tRECORDED_AT\tTAGS\tNOTE")
 	for _, v := range verdicts {
 		sess := v.SessionID
 		if sess == "" {
@@ -198,8 +247,8 @@ func runVerdictList(args []string, out, diag io.Writer) int {
 		if runStr == "" {
 			runStr = "-"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			v.VerdictID, v.Value, v.Source, sess, runStr, v.RecordedAt.Format(time.RFC3339), v.Note)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			v.VerdictID, v.Value, v.Source, sess, runStr, v.RecordedAt.Format(time.RFC3339), formatVerdictTags(v.Tags), v.Note)
 	}
 	_ = tw.Flush()
 	return 0

@@ -516,6 +516,37 @@ func (s *Store) migrateStatusIndexes(ctx context.Context) error {
 	})
 }
 
+// migrateVerdictTags upgrades schema 12 to 13 in one transaction: it creates the
+// verdict_tags table and its key-value lookup index idempotently.
+func (s *Store) migrateVerdictTags(ctx context.Context) error {
+	return s.write(ctx, func(tx *sql.Tx) (bool, error) {
+		var version int64
+		if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+			return false, err
+		}
+		if version != 12 {
+			return false, nil
+		}
+		stmts := []string{
+			`CREATE TABLE IF NOT EXISTS verdict_tags (
+  verdict_id TEXT NOT NULL REFERENCES verdicts (verdict_id) ON DELETE CASCADE,
+  key        TEXT NOT NULL,
+  value      TEXT NOT NULL,
+  PRIMARY KEY (verdict_id, key)
+) STRICT`,
+			`CREATE INDEX IF NOT EXISTS verdict_tags_kv ON verdict_tags (key, value, verdict_id)`,
+			`PRAGMA user_version = 13`,
+		}
+		for _, q := range stmts {
+			if _, err := tx.ExecContext(ctx, q); err != nil {
+				return false, err
+			}
+		}
+		_, err := bumpGeneration(ctx, tx)
+		return true, err
+	})
+}
+
 const (
 	requestsDDL     = "-- One provider request:"
 	priceHistoryDDL = "-- Append-only derived price history"

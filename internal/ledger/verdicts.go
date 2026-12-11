@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -28,18 +29,20 @@ var (
 	ErrInvalidVerdict       = errors.New("verdict-invalid-value")
 	ErrInvalidVerdictSource = errors.New("verdict-invalid-source")
 	ErrMissingVerdictTarget = errors.New("verdict-missing-target")
+	ErrInvalidVerdictTag    = errors.New("verdict-invalid-tag")
 )
 
 // Verdict is a recorded human quality verdict for a session or workflow run.
 type Verdict struct {
-	VerdictID    string       `json:"verdict_id"`
-	SessionID    string       `json:"session_id,omitempty"`
-	RunID        string       `json:"run_id,omitempty"`
-	Value        VerdictValue `json:"value"`
-	Source       string       `json:"source"`
-	RecordedAt   time.Time    `json:"recorded_at"`
-	ScaleVersion string       `json:"scale_version"`
-	Note         string       `json:"note,omitempty"`
+	VerdictID    string            `json:"verdict_id"`
+	SessionID    string            `json:"session_id,omitempty"`
+	RunID        string            `json:"run_id,omitempty"`
+	Value        VerdictValue      `json:"value"`
+	Source       string            `json:"source"`
+	RecordedAt   time.Time         `json:"recorded_at"`
+	ScaleVersion string            `json:"scale_version"`
+	Note         string            `json:"note,omitempty"`
+	Tags         map[string]string `json:"tags,omitempty"`
 }
 
 // VerdictFilter filters ListVerdicts queries.
@@ -47,6 +50,7 @@ type VerdictFilter struct {
 	SessionID string
 	RunID     string
 	Value     VerdictValue
+	Tags      map[string]string
 	Limit     int
 }
 
@@ -54,6 +58,7 @@ type VerdictFilter struct {
 type KeptOutcomeFilter struct {
 	Workspace string
 	SessionID string
+	Tags      map[string]string
 }
 
 // PricingCoverage reports how much of the workload in scope has a known price.
@@ -97,6 +102,46 @@ func newVerdictID(now time.Time) string {
 	return fmt.Sprintf("vrd_%d_%s", now.UTC().UnixNano(), hex.EncodeToString(b[:]))
 }
 
+func normalizeVerdictTags(raw map[string]string) (map[string]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]string, len(raw))
+	for k, v := range raw {
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		if k == "" || v == "" {
+			return nil, ErrInvalidVerdictTag
+		}
+		if prev, dup := out[k]; dup && prev != v {
+			return nil, ErrInvalidVerdictTag
+		}
+		out[k] = v
+	}
+	return out, nil
+}
+
+func sortedTagKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func hasVerdictTagsTable(ctx context.Context, db *sql.DB) (bool, error) {
+	var ok int
+	err := db.QueryRowContext(ctx, `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'verdict_tags'`).Scan(&ok)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // RecordVerdict validates and persists a human-recorded verdict in the ledger.
 func (s *Store) RecordVerdict(ctx context.Context, v Verdict) (Verdict, error) {
 	if !v.Value.Valid() {
@@ -113,6 +158,11 @@ func (s *Store) RecordVerdict(ctx context.Context, v Verdict) (Verdict, error) {
 	if v.SessionID == "" && v.RunID == "" {
 		return Verdict{}, ErrMissingVerdictTarget
 	}
+	tags, err := normalizeVerdictTags(v.Tags)
+	if err != nil {
+		return Verdict{}, err
+	}
+	v.Tags = tags
 	if v.RecordedAt.IsZero() {
 		v.RecordedAt = time.Now().UTC()
 	} else {
@@ -128,7 +178,7 @@ func (s *Store) RecordVerdict(ctx context.Context, v Verdict) (Verdict, error) {
 	}
 	v.Note = strings.TrimSpace(v.Note)
 
-	err := s.write(ctx, func(tx *sql.Tx) (bool, error) {
+	err = s.write(ctx, func(tx *sql.Tx) (bool, error) {
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO verdicts (verdict_id, session_id, run_id, value, source, recorded_at, scale_version, note)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -136,6 +186,14 @@ func (s *Store) RecordVerdict(ctx context.Context, v Verdict) (Verdict, error) {
 			v.RecordedAt.Format(time.RFC3339Nano), v.ScaleVersion, v.Note,
 		); err != nil {
 			return false, err
+		}
+		for _, k := range sortedTagKeys(v.Tags) {
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO verdict_tags (verdict_id, key, value) VALUES (?, ?, ?)`,
+				v.VerdictID, k, v.Tags[k],
+			); err != nil {
+				return false, err
+			}
 		}
 		_, err := bumpGeneration(ctx, tx)
 		return true, err
@@ -160,6 +218,23 @@ func listVerdicts(ctx context.Context, db *sql.DB, f VerdictFilter) ([]Verdict, 
 	if f.Value != "" && !f.Value.Valid() {
 		return nil, ErrInvalidVerdict
 	}
+	filterTags, err := normalizeVerdictTags(f.Tags)
+	if err != nil {
+		return nil, err
+	}
+	var hasTagsTable bool
+	var checkedTagsTable bool
+	if len(filterTags) > 0 {
+		hasTagsTable, err = hasVerdictTagsTable(ctx, db)
+		if err != nil {
+			return nil, err
+		}
+		checkedTagsTable = true
+		if !hasTagsTable {
+			return []Verdict{}, nil
+		}
+	}
+
 	var where []string
 	var args []any
 	if s := strings.TrimSpace(f.SessionID); s != "" {
@@ -173,6 +248,10 @@ func listVerdicts(ctx context.Context, db *sql.DB, f VerdictFilter) ([]Verdict, 
 	if f.Value != "" {
 		where = append(where, `value = ?`)
 		args = append(args, string(f.Value))
+	}
+	for _, k := range sortedTagKeys(filterTags) {
+		where = append(where, `EXISTS (SELECT 1 FROM verdict_tags vt WHERE vt.verdict_id = verdicts.verdict_id AND vt.key = ? AND vt.value = ?)`)
+		args = append(args, k, filterTags[k])
 	}
 	q := `SELECT verdict_id, session_id, run_id, value, source, recorded_at, scale_version, note FROM verdicts`
 	if len(where) > 0 {
@@ -190,6 +269,7 @@ func listVerdicts(ctx context.Context, db *sql.DB, f VerdictFilter) ([]Verdict, 
 	defer rows.Close()
 
 	out := []Verdict{}
+	idxByID := map[string]int{}
 	for rows.Next() {
 		var v Verdict
 		var valStr, recStr string
@@ -202,9 +282,70 @@ func listVerdicts(ctx context.Context, db *sql.DB, f VerdictFilter) ([]Verdict, 
 			return nil, fmt.Errorf("parse verdict recorded_at %q: %w", recStr, err)
 		}
 		v.RecordedAt = t.UTC()
+		idxByID[v.VerdictID] = len(out)
 		out = append(out, v)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return out, nil
+	}
+	if !checkedTagsTable {
+		hasTagsTable, err = hasVerdictTagsTable(ctx, db)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !hasTagsTable {
+		return out, nil
+	}
+	if err := loadVerdictTags(ctx, db, out, idxByID); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func loadVerdictTags(ctx context.Context, db *sql.DB, verdicts []Verdict, idxByID map[string]int) error {
+	const chunkSize = 500
+	for start := 0; start < len(verdicts); start += chunkSize {
+		end := start + chunkSize
+		if end > len(verdicts) {
+			end = len(verdicts)
+		}
+		placeholders := make([]string, end-start)
+		args := make([]any, end-start)
+		for i, v := range verdicts[start:end] {
+			placeholders[i] = "?"
+			args[i] = v.VerdictID
+		}
+		q := `SELECT verdict_id, key, value FROM verdict_tags WHERE verdict_id IN (` + strings.Join(placeholders, ",") + `) ORDER BY verdict_id, key`
+		rows, err := db.QueryContext(ctx, q, args...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var vid, k, val string
+			if err := rows.Scan(&vid, &k, &val); err != nil {
+				rows.Close()
+				return err
+			}
+			idx, ok := idxByID[vid]
+			if !ok {
+				continue
+			}
+			if verdicts[idx].Tags == nil {
+				verdicts[idx].Tags = map[string]string{}
+			}
+			verdicts[idx].Tags[k] = val
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+	}
+	return nil
 }
 
 // CostPerKeptOutcome computes sum_known(priced_workload) / count(verdict == keep)
@@ -222,6 +363,35 @@ func (r *Reader) CostPerKeptOutcome(ctx context.Context, f KeptOutcomeFilter) (K
 }
 
 func costPerKeptOutcome(ctx context.Context, db *sql.DB, f KeptOutcomeFilter) (KeptOutcomeCost, error) {
+	filterTags, err := normalizeVerdictTags(f.Tags)
+	if err != nil {
+		return KeptOutcomeCost{}, err
+	}
+
+	var verdicts []Verdict
+	var matchedSessionVerdict map[string]VerdictValue
+	var matchedRunVerdict map[string]VerdictValue
+	if len(filterTags) > 0 {
+		verdicts, err = listVerdicts(ctx, db, VerdictFilter{Tags: filterTags})
+		if err != nil {
+			return KeptOutcomeCost{}, err
+		}
+		matchedSessionVerdict = make(map[string]VerdictValue, len(verdicts))
+		matchedRunVerdict = make(map[string]VerdictValue, len(verdicts))
+		for _, v := range verdicts {
+			if v.SessionID != "" {
+				if _, exists := matchedSessionVerdict[v.SessionID]; !exists {
+					matchedSessionVerdict[v.SessionID] = v.Value
+				}
+			}
+			if v.RunID != "" {
+				if _, exists := matchedRunVerdict[v.RunID]; !exists {
+					matchedRunVerdict[v.RunID] = v.Value
+				}
+			}
+		}
+	}
+
 	var where []string
 	var args []any
 	if ws := strings.TrimSpace(f.Workspace); ws != "" {
@@ -266,6 +436,13 @@ func costPerKeptOutcome(ctx context.Context, db *sql.DB, f KeptOutcomeFilter) (K
 			return KeptOutcomeCost{}, err
 		}
 		runIDStr := strconv.FormatInt(runIDNum, 10)
+		if len(filterTags) > 0 {
+			_, sessOK := matchedSessionVerdict[sessionID]
+			_, runOK := matchedRunVerdict[runIDStr]
+			if (sessionID == "" || !sessOK) && !runOK {
+				continue
+			}
+		}
 		unitKey := "run:" + runIDStr
 		if sessionID != "" {
 			unitKey = "session:" + sessionID
@@ -286,9 +463,11 @@ func costPerKeptOutcome(ctx context.Context, db *sql.DB, f KeptOutcomeFilter) (K
 		return KeptOutcomeCost{}, err
 	}
 
-	verdicts, err := listVerdicts(ctx, db, VerdictFilter{})
-	if err != nil {
-		return KeptOutcomeCost{}, err
+	if len(filterTags) == 0 {
+		verdicts, err = listVerdicts(ctx, db, VerdictFilter{})
+		if err != nil {
+			return KeptOutcomeCost{}, err
+		}
 	}
 
 	unitVerdict := map[string]VerdictValue{}

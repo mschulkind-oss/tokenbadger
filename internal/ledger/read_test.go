@@ -823,12 +823,10 @@ func TestMigrateV11ToV12AndBackupPruning(t *testing.T) {
 		`PRAGMA user_version = 11`,
 	)
 
-	// Read-only open on v11 must still succeed.
-	preReader, err := OpenReadOnly(ctx, dir, cat)
-	if err != nil {
-		t.Fatalf("OpenReadOnly on v11 ledger: %v", err)
+	// Pre-v12 read-only open is refused when SchemaVersion >= 13.
+	if _, err := OpenReadOnly(ctx, dir, cat); err == nil {
+		t.Fatal("reader opened a schema 11 ledger")
 	}
-	_ = preReader.Close()
 
 	s = openAt(t, dir, cat)
 	defer s.Close()
