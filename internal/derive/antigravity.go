@@ -748,6 +748,8 @@ func dedupeAntigravitySegments(segments []local.AntigravitySegment) []local.Anti
 		if idx, exists := idxByKey[k]; exists {
 			if rankRepo(s.Repo) > rankRepo(out[idx].Repo) {
 				out[idx] = s
+			} else if rankRepo(s.Repo) == rankRepo(out[idx].Repo) && out[idx].Workspace == "" && s.Workspace != "" {
+				out[idx].Workspace = s.Workspace
 			}
 			continue
 		}
