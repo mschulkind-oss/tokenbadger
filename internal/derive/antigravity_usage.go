@@ -1,3 +1,5 @@
+// Architecture and invariants: docs/reference/quota-usage-attribution.md
+
 package derive
 
 import (
