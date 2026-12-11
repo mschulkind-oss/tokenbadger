@@ -2,7 +2,7 @@
 title: "Plan: Probe yolo host --help Before Emitting --credentials-only in Systemd Units"
 date: 2026-12-10
 status: accepted
-stage: DECIDED
+stage: BUILT
 planning-actions: none
 next: "s1: implement shared yolo host --help capability probe, launch-path unit comments, and install/deploy logging in internal/quota/service.go and update CLI help and tests"
 depends-on: [yolo-host-capability-probe.md]

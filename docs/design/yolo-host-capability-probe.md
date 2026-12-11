@@ -2,7 +2,7 @@
 title: "Probe yolo host --help Before Emitting --credentials-only in Systemd Units"
 date: 2026-12-10
 status: accepted
-stage: DECIDED
+stage: BUILT
 next: "Implement the shared yolo host capability probe and launch-path logging in internal/quota/service.go and update unit tests"
 tags: [design, quota, activity, systemd, yolo-host]
 summary: "Specifies unit-generation-time probing of `yolo host --help` so both `tokenbadger.service` and `tokenbadger-activity.service` share one capability decision for `--credentials-only`, fall back safely to full host preparation when absent or unparsable, and log the chosen launch path."
