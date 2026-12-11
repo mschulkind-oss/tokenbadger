@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mschulkind-oss/tokenbadger/internal/derive"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/quota"
 )
@@ -357,4 +358,172 @@ func TestQuotaCorrelate_FailsLoudlyWhenWindowExceeds100Percent(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRunQuotaEdgesTokensColumn(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+	setupTracker := func(t *testing.T, edges []*quota.EdgeRecord) (string, *quota.Tracker) {
+		t.Helper()
+		dir := t.TempDir()
+		t.Setenv("HOME", dir)
+		t.Setenv("YOLO_DURABLE_DIR", dir)
+
+		reg, err := quota.NewRegistry(filepath.Join(dir, "quota_config.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tracker, err := quota.NewTracker(reg, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tracker.SetDurableDir(dir); err != nil {
+			t.Fatal(err)
+		}
+
+		var lines strings.Builder
+		for _, e := range edges {
+			b, err := json.Marshal(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines.Write(b)
+			lines.WriteByte('\n')
+		}
+		if err := os.WriteFile(filepath.Join(dir, "quota_edges.jsonl"), []byte(lines.String()), 0644); err != nil {
+			t.Fatal(err)
+		}
+		return dir, tracker
+	}
+
+	t.Run("omits empty TOKENS OBSERVED column and points to where tokens live", func(t *testing.T) {
+		edge := &quota.EdgeRecord{
+			Plan:         "antigravity",
+			EdgeID:       "e-empty",
+			FromPercent:  10.0,
+			ToPercent:    20.0,
+			DeltaPercent: 10.0,
+			StartTime:    t0,
+			EndTime:      t0.Add(5 * time.Minute),
+			DurationSecs: 300,
+			Source:       "test",
+		}
+		_, tracker := setupTracker(t, []*quota.EdgeRecord{edge})
+
+		var out, diag bytes.Buffer
+		if code := runQuotaEdges([]string{"--plan", "antigravity"}, &out, &diag, tracker); code != 0 {
+			t.Fatalf("runQuotaEdges failed (%d): %s", code, diag.String())
+		}
+		got := out.String()
+		if strings.Contains(got, "TOKENS OBSERVED") {
+			t.Errorf("expected empty TOKENS OBSERVED column to be omitted, got:\n%s", got)
+		}
+		if !strings.Contains(got, "quota backfill") || !strings.Contains(got, "quota correlate") {
+			t.Errorf("expected pointer to where tokens live, got:\n%s", got)
+		}
+		if strings.Contains(got, "quota usage") {
+			t.Errorf("expected no reference to nonexistent 'quota usage' subcommand, got:\n%s", got)
+		}
+	})
+
+	t.Run("populates TOKENS OBSERVED from edge_attribution join", func(t *testing.T) {
+		edge := &quota.EdgeRecord{
+			Plan:         "openai-codex",
+			EdgeID:       "e-backfill",
+			FromPercent:  0.0,
+			ToPercent:    12.5,
+			DeltaPercent: 12.5,
+			StartTime:    t0,
+			EndTime:      t0.Add(5 * time.Minute),
+			DurationSecs: 300,
+			Source:       "test",
+		}
+		dir, tracker := setupTracker(t, []*quota.EdgeRecord{edge})
+
+		art := backfillArtifact{
+			GeneratedAt: t0.Add(6 * time.Minute),
+			Rule:        "edge-to-edge",
+			Edges: map[string]backfillArtifactEntry{
+				derive.EdgeBackfillKey(edge): {
+					Plan:        edge.Plan,
+					WindowStart: edge.StartTime,
+					WindowEnd:   edge.EndTime,
+					Tokens: &quota.TokenBreakdown{
+						UncachedInput: 1000,
+						CachedInput:   2000,
+						Output:        500,
+						Total:         3500,
+						ListCost:      0.1234,
+					},
+				},
+			},
+		}
+		b, err := json.Marshal(art)
+		if err != nil {
+			t.Fatal(err)
+		}
+		attrPath := filepath.Join(dir, "edge_attribution.json")
+		if err := os.WriteFile(attrPath, b, 0644); err != nil {
+			t.Fatal(err)
+		}
+
+		var out, diag bytes.Buffer
+		if code := runQuotaEdges([]string{"--plan", "openai-codex", "--attribution-path", attrPath}, &out, &diag, tracker); code != 0 {
+			t.Fatalf("runQuotaEdges failed (%d): %s", code, diag.String())
+		}
+		got := out.String()
+		if !strings.Contains(got, "TOKENS OBSERVED") {
+			t.Errorf("expected TOKENS OBSERVED header, got:\n%s", got)
+		}
+		if !strings.Contains(got, "in:1000 out:500 cache:2000 ($0.1234)") {
+			t.Errorf("expected joined tokens in output, got:\n%s", got)
+		}
+
+		out.Reset()
+		diag.Reset()
+		if code := runQuotaEdges([]string{"--plan", "openai-codex", "--attribution-path", attrPath, "--json"}, &out, &diag, tracker); code != 0 {
+			t.Fatalf("runQuotaEdges --json failed (%d): %s", code, diag.String())
+		}
+		var parsed []*quota.EdgeRecord
+		if err := json.Unmarshal(out.Bytes(), &parsed); err != nil {
+			t.Fatalf("unmarshal json output: %v\n%s", err, out.String())
+		}
+		if len(parsed) != 1 || parsed[0].Tokens == nil || parsed[0].Tokens.Total != 3500 {
+			t.Fatalf("expected joined tokens in json output, got %+v", parsed)
+		}
+	})
+
+	t.Run("renders TOKENS OBSERVED when edge has recorded tokens", func(t *testing.T) {
+		edge := &quota.EdgeRecord{
+			Plan:         "openai-codex",
+			EdgeID:       "e-obs",
+			FromPercent:  5.0,
+			ToPercent:    10.0,
+			DeltaPercent: 5.0,
+			StartTime:    t0,
+			EndTime:      t0.Add(5 * time.Minute),
+			DurationSecs: 300,
+			Source:       "test",
+			Tokens: &quota.TokenBreakdown{
+				UncachedInput: 400,
+				CachedInput:   100,
+				Output:        50,
+				Total:         550,
+				ListCost:      0.0150,
+			},
+		}
+		_, tracker := setupTracker(t, []*quota.EdgeRecord{edge})
+
+		var out, diag bytes.Buffer
+		if code := runQuotaEdges([]string{"--plan", "openai-codex"}, &out, &diag, tracker); code != 0 {
+			t.Fatalf("runQuotaEdges failed (%d): %s", code, diag.String())
+		}
+		got := out.String()
+		if !strings.Contains(got, "TOKENS OBSERVED") {
+			t.Errorf("expected TOKENS OBSERVED header, got:\n%s", got)
+		}
+		if !strings.Contains(got, "in:400 out:50 cache:100 ($0.0150)") {
+			t.Errorf("expected observed tokens in output, got:\n%s", got)
+		}
+	})
 }

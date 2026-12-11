@@ -507,6 +507,7 @@ func runQuotaEdges(args []string, out, diag io.Writer, tracker *quota.Tracker) i
 	limit := fs.Int("limit", 20, "maximum number of edges to show")
 	plan := fs.String("plan", "", "filter to plan ID")
 	jsonFlag := fs.Bool("json", false, "output JSON format")
+	attrPathFlag := fs.String("attribution-path", "", "path to derived edge_attribution.json artifact")
 	if fs.Parse(args) != nil {
 		return 1
 	}
@@ -522,14 +523,33 @@ func runQuotaEdges(args []string, out, diag io.Writer, tracker *quota.Tracker) i
 		return 0
 	}
 
+	_, userCfg, _ := config.EnsureUserConfig()
+	attrPath := resolveEdgeAttributionPath(*attrPathFlag, userCfg, tracker.DurableDir())
+	lookup := loadEdgeAttributionLookup(attrPath)
+	attachReconstructedAttribution(edges, lookup)
+
 	if *jsonFlag {
 		b, _ := json.MarshalIndent(edges, "", "  ")
 		fmt.Fprintln(out, string(b))
 		return 0
 	}
 
-	fmt.Fprintf(out, "%-20s | %-16s | %-14s | %-10s | %s\n", "TIME (UTC)", "PLAN", "TRANSITION", "DURATION", "TOKENS OBSERVED")
-	fmt.Fprintln(out, "---------------------+------------------+----------------+------------+---------------------------------")
+	hasTokens := false
+	for _, e := range edges {
+		if e.Tokens != nil {
+			hasTokens = true
+			break
+		}
+	}
+
+	if hasTokens {
+		fmt.Fprintf(out, "%-20s | %-16s | %-14s | %-10s | %s\n", "TIME (UTC)", "PLAN", "TRANSITION", "DURATION", "TOKENS OBSERVED")
+		fmt.Fprintln(out, "---------------------+------------------+----------------+------------+---------------------------------")
+	} else {
+		fmt.Fprintf(out, "%-20s | %-16s | %-14s | %s\n", "TIME (UTC)", "PLAN", "TRANSITION", "DURATION")
+		fmt.Fprintln(out, "---------------------+------------------+----------------+-----------")
+	}
+
 	for _, e := range edges {
 		tag := ""
 		if e.IsReset {
@@ -537,6 +557,15 @@ func runQuotaEdges(args []string, out, diag io.Writer, tracker *quota.Tracker) i
 		}
 		trans := fmt.Sprintf("%.1f%% -> %.1f%%%s", e.FromPercent, e.ToPercent, tag)
 		dur := fmt.Sprintf("%.1fs", e.DurationSecs)
+		if !hasTokens {
+			fmt.Fprintf(out, "%-20s | %-16s | %-14s | %s\n",
+				e.EndTime.Format("2006-01-02 15:04:05"),
+				e.Plan,
+				trans,
+				dur,
+			)
+			continue
+		}
 		tokStr := "-"
 		// Tokens present is a measurement even when its total is genuinely
 		// zero; only a nil breakdown means no evidence ('-').
@@ -550,6 +579,10 @@ func runQuotaEdges(args []string, out, diag io.Writer, tracker *quota.Tracker) i
 			dur,
 			tokStr,
 		)
+	}
+
+	if !hasTokens {
+		fmt.Fprintln(out, "\nNo token attribution recorded for these edges. Run 'tokenbadger quota backfill' to populate edge attribution, or 'tokenbadger quota correlate' to inspect attributed tokens.")
 	}
 
 	return 0
