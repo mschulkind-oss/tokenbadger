@@ -26,8 +26,9 @@ func (s *Store) Reprice(ctx context.Context, limit int) (left int64, err error) 
 		limit = RepriceBatch
 	}
 	rev := s.cat.Revision()
+	baseStmts := s.ensureHotStmts(ctx)
 	err = s.write(ctx, func(tx *sql.Tx) (bool, error) {
-		a := newApplier(ctx, tx, s.cat)
+		a := newApplier(ctx, tx, s.cat, baseStmts)
 		defer a.close()
 		rs, err := tx.QueryContext(ctx, `SELECT `+factCols+` FROM facts WHERE catalog_revision != ? ORDER BY priced, id DESC LIMIT ?`, rev, limit)
 		if err != nil {

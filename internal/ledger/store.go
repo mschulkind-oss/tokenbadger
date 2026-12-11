@@ -2,8 +2,10 @@
 package ledger
 
 import (
+	"context"
 	"database/sql"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -91,6 +93,41 @@ type Store struct {
 	db     *sql.DB
 	readDB *sql.DB
 	cat    *price.Catalog
+	stmtMu sync.Mutex
+	stmts  map[string]*sql.Stmt
+}
+
+// ensureHotStmts pre-prepares the hot Apply/Reprice/MergeBundle SQL statements
+// once on s.db (outside any transaction) so per-transaction appliers can reuse
+// the compiled SQLite statements via tx.StmtContext without re-running
+// sqlite3_prepare on every batch.
+func (s *Store) ensureHotStmts(ctx context.Context) map[string]*sql.Stmt {
+	s.stmtMu.Lock()
+	defer s.stmtMu.Unlock()
+	if s.stmts != nil {
+		return s.stmts
+	}
+	m := make(map[string]*sql.Stmt, len(hotApplySQL))
+	for _, q := range hotApplySQL {
+		st, err := s.db.PrepareContext(ctx, q)
+		if err != nil {
+			// Best-effort: applier falls back to tx.PrepareContext on miss.
+			continue
+		}
+		m[q] = st
+	}
+	s.stmts = m
+	return s.stmts
+}
+
+func (s *Store) closeHotStmts() {
+	s.stmtMu.Lock()
+	stmts := s.stmts
+	s.stmts = nil
+	s.stmtMu.Unlock()
+	for _, st := range stmts {
+		_ = st.Close()
+	}
 }
 
 // Reader is a read-only handle; any number per process.

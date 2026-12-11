@@ -249,7 +249,7 @@ func (s *Store) MergeBundle(ctx context.Context, r io.Reader, opts MergeOptions)
 		}
 	}
 
-	a := newApplier(ctx, tx, s.cat)
+	a := newApplier(ctx, tx, s.cat, nil)
 	defer a.close()
 
 	ensureRun := func(key RunKey, workspace, role string) (int64, error) {

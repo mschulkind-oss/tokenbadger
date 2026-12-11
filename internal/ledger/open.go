@@ -278,6 +278,7 @@ func refuseOlder(path string, from int64) error {
 
 // Close closes the database.
 func (s *Store) Close() error {
+	s.closeHotStmts()
 	var rerr error
 	if s.readDB != nil {
 		rerr = s.readDB.Close()

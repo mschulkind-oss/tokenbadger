@@ -92,12 +92,13 @@ func (s *Store) ApplyAll(ctx context.Context, bs []Batch) ([]Applied, error) {
 	if len(bs) == 0 {
 		return nil, nil
 	}
+	baseStmts := s.ensureHotStmts(ctx)
 	var out []Applied
 	var failed error
 	err := s.write(ctx, func(tx *sql.Tx) (bool, error) {
 		out, failed = out[:0], nil
 		for _, b := range bs {
-			n, err := applySaved(ctx, tx, s.cat, b)
+			n, err := applySaved(ctx, tx, s.cat, baseStmts, b)
 			var ab aborted
 			if errors.As(err, &ab) {
 				return false, err
@@ -124,14 +125,14 @@ func (s *Store) ApplyAll(ctx context.Context, bs []Batch) ([]Applied, error) {
 }
 
 // applySaved applies one batch inside a savepoint and rolls back to it on failure.
-func applySaved(ctx context.Context, tx *sql.Tx, cat *price.Catalog, b Batch) (int, error) {
+func applySaved(ctx context.Context, tx *sql.Tx, cat *price.Catalog, baseStmts map[string]*sql.Stmt, b Batch) (int, error) {
 	if b.Cursor.ID == 0 {
 		return 0, coded(ErrWriteFailed, errCursorUnknown)
 	}
 	if _, err := tx.ExecContext(ctx, `SAVEPOINT batch`); err != nil {
 		return 0, aborted{err}
 	}
-	a := newApplier(ctx, tx, cat)
+	a := newApplier(ctx, tx, cat, baseStmts)
 	n, err := a.apply(b)
 	a.close()
 	if err != nil {

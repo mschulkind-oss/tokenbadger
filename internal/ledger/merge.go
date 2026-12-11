@@ -497,23 +497,24 @@ type obs struct {
 
 // applier holds one transaction's state: run cache, pending rollup deltas, runs to relink.
 type applier struct {
-	ctx     context.Context
-	tx      *sql.Tx
-	cat     *price.Catalog
-	stmts   map[string]*sql.Stmt
-	runs    map[event.RunKey]*runInfo
-	byID    map[int64]*runInfo
-	minutes map[minuteKey]*[nContrib]int64
-	totals  map[int64]*runDelta
-	bounds  map[int64]bool
-	relink  map[int64]bool
-	stored  map[[2]string]request // requests rows as last loaded or saved
-	settle  map[string]settling   // Claude sessions to settle
-	facts   int
+	ctx       context.Context
+	tx        *sql.Tx
+	cat       *price.Catalog
+	baseStmts map[string]*sql.Stmt
+	stmts     map[string]*sql.Stmt
+	runs      map[event.RunKey]*runInfo
+	byID      map[int64]*runInfo
+	minutes   map[minuteKey]*[nContrib]int64
+	totals    map[int64]*runDelta
+	bounds    map[int64]bool
+	relink    map[int64]bool
+	stored    map[[2]string]request // requests rows as last loaded or saved
+	settle    map[string]settling   // Claude sessions to settle
+	facts     int
 }
 
-func newApplier(ctx context.Context, tx *sql.Tx, cat *price.Catalog) *applier {
-	return &applier{ctx: ctx, tx: tx, cat: cat, stmts: map[string]*sql.Stmt{}, runs: map[event.RunKey]*runInfo{},
+func newApplier(ctx context.Context, tx *sql.Tx, cat *price.Catalog, baseStmts map[string]*sql.Stmt) *applier {
+	return &applier{ctx: ctx, tx: tx, cat: cat, baseStmts: baseStmts, stmts: map[string]*sql.Stmt{}, runs: map[event.RunKey]*runInfo{},
 		byID: map[int64]*runInfo{}, minutes: map[minuteKey]*[nContrib]int64{}, totals: map[int64]*runDelta{},
 		bounds: map[int64]bool{}, relink: map[int64]bool{}, stored: map[[2]string]request{}, settle: map[string]settling{}}
 }
@@ -526,6 +527,11 @@ func (a *applier) close() {
 
 func (a *applier) stmt(q string) (*sql.Stmt, error) {
 	if s, ok := a.stmts[q]; ok {
+		return s, nil
+	}
+	if base, ok := a.baseStmts[q]; ok {
+		s := a.tx.StmtContext(a.ctx, base)
+		a.stmts[q] = s
 		return s, nil
 	}
 	s, err := a.tx.PrepareContext(a.ctx, q)
@@ -552,6 +558,14 @@ func (a *applier) queryRow(q string, args ...any) (*sql.Row, error) {
 	return s.QueryRowContext(a.ctx, args...), nil
 }
 
+func (a *applier) query(q string, args ...any) (*sql.Rows, error) {
+	s, err := a.stmt(q)
+	if err != nil {
+		return nil, err
+	}
+	return s.QueryContext(a.ctx, args...)
+}
+
 // run returns the run for a key, creating it with a structural role (Trap 9) and the file's workspace.
 func (a *applier) run(k event.RunKey, subagent bool, workspace string) (*runInfo, error) {
 	if r, ok := a.runs[k]; ok {
@@ -562,15 +576,14 @@ func (a *applier) run(k event.RunKey, subagent bool, workspace string) (*runInfo
 		role = "subagent"
 	}
 	r := &runInfo{session: k.Session, agent: k.Agent}
-	row, err := a.queryRow(`INSERT INTO runs (harness, session_id, agent_id, role, workspace) VALUES (?, ?, ?, ?, ?)
-	  ON CONFLICT (harness, session_id, agent_id) DO NOTHING RETURNING id, workspace, role`,
+	row, err := a.queryRow(insertRunQ,
 		string(k.Harness), k.Session, k.Agent, role, workspace)
 	if err != nil {
 		return nil, err
 	}
 	err = row.Scan(&r.id, &r.workspace, &r.role)
 	if errors.Is(err, sql.ErrNoRows) {
-		if row, err = a.queryRow(`SELECT id, workspace, role FROM runs WHERE harness = ? AND session_id = ? AND agent_id = ?`,
+		if row, err = a.queryRow(selectRunByKeyQ,
 			string(k.Harness), k.Session, k.Agent); err != nil {
 			return nil, err
 		}
@@ -597,7 +610,7 @@ func (a *applier) runByID(id int64) (*runInfo, error) {
 		return r, nil
 	}
 	r := &runInfo{id: id}
-	row, err := a.queryRow(`SELECT session_id, agent_id, workspace, role FROM runs WHERE id = ?`, id)
+	row, err := a.queryRow(selectRunByIDQ, id)
 	if err != nil {
 		return nil, err
 	}
@@ -634,7 +647,7 @@ func (a *applier) addContrib(c contrib, sign int64) {
 
 // mergeObs folds one response's observations into its stored fact.
 func (a *applier) mergeObs(o *obs) error {
-	row, err := a.queryRow(`SELECT `+factCols+` FROM facts WHERE harness = ? AND response_id = ?`, string(o.harness), o.id)
+	row, err := a.queryRow(selectFactByKeyQ, string(o.harness), o.id)
 	if err != nil {
 		return err
 	}
@@ -661,7 +674,7 @@ func (a *applier) mergeObs(o *obs) error {
 	// Claims: stored ones merged with this batch's, then the owner chosen among them.
 	claims := map[int64]nint{}
 	if exists {
-		rs, err := a.tx.QueryContext(a.ctx, `SELECT run_id, first_ms FROM response_claims WHERE fact_id = ?`, old.id)
+		rs, err := a.query(selectClaimsByFactQ, old.id)
 		if err != nil {
 			return err
 		}
@@ -725,8 +738,7 @@ func (a *applier) mergeObs(o *obs) error {
 			return err
 		}
 	} else if o.harness == event.Pi && o.requestID != "" {
-		if _, err := a.exec(`INSERT INTO requests (harness, request_id, fact_id, twin, recorded) VALUES ('pi', ?, ?, 1, 0)
-		  ON CONFLICT (harness, request_id) DO NOTHING`, o.requestID, nf.id); err != nil {
+		if _, err := a.exec(insertPiRequestQ, o.requestID, nf.id); err != nil {
 			return err
 		}
 	}
@@ -739,8 +751,7 @@ func (a *applier) writeClaims(factID int64, ids []int64, claims map[int64]nint) 
 		if err != nil {
 			return err
 		}
-		if _, err := a.exec(`INSERT INTO response_claims (fact_id, run_id, first_ms, session) VALUES (?, ?, ?, ?)
-		  ON CONFLICT (fact_id, run_id) DO UPDATE SET first_ms = excluded.first_ms`,
+		if _, err := a.exec(upsertClaimQ,
 			factID, id, claims[id].arg(), r.session); err != nil {
 			return err
 		}
@@ -748,31 +759,83 @@ func (a *applier) writeClaims(factID int64, ids []int64, claims map[int64]nint) 
 	return nil
 }
 
-// flush writes pending rollup deltas, deletes rows at zero responses (Trap 8) and recomputes run bounds (Trap 7).
-func (a *applier) flush() error {
+const (
+	insertRunQ = `INSERT INTO runs (harness, session_id, agent_id, role, workspace) VALUES (?, ?, ?, ?, ?)
+	  ON CONFLICT (harness, session_id, agent_id) DO NOTHING RETURNING id, workspace, role`
+	selectRunByKeyQ     = `SELECT id, workspace, role FROM runs WHERE harness = ? AND session_id = ? AND agent_id = ?`
+	selectRunByIDQ      = `SELECT session_id, agent_id, workspace, role FROM runs WHERE id = ?`
+	selectClaimsByFactQ = `SELECT run_id, first_ms FROM response_claims WHERE fact_id = ?`
+	insertPiRequestQ    = `INSERT INTO requests (harness, request_id, fact_id, twin, recorded) VALUES ('pi', ?, ?, 1, 0)
+		  ON CONFLICT (harness, request_id) DO NOTHING`
+	upsertClaimQ = `INSERT INTO response_claims (fact_id, run_id, first_ms, session) VALUES (?, ?, ?, ?)
+		  ON CONFLICT (fact_id, run_id) DO UPDATE SET first_ms = excluded.first_ms`
+	deleteEmptyMinuteQ = `DELETE FROM minute_usage WHERE minute = ? AND workspace = ? AND harness = ? AND model = ?
+			  AND role = ? AND responses = 0`
+	deleteEmptyRunTotalsQ = `DELETE FROM run_totals WHERE run_id = ? AND responses = 0`
+	updateRunBoundsQ      = `UPDATE run_totals SET first_ms = (SELECT min(at_ms) FROM facts WHERE run_id = ?1),
+		  last_ms = (SELECT max(at_ms) FROM facts WHERE run_id = ?1) WHERE run_id = ?1`
+)
+
+var (
+	selectFactByKeyQ   = `SELECT ` + factCols + ` FROM facts WHERE harness = ? AND response_id = ?`
+	minuteUpsertSQL    = buildMinuteUpsertSQL()
+	runTotalsUpsertSQL = buildRunTotalsUpsertSQL()
+	hotApplySQL        = []string{
+		insertRunQ,
+		selectRunByKeyQ,
+		selectRunByIDQ,
+		selectFactByKeyQ,
+		insertFactQ,
+		updateFactQ,
+		upsertPriceHistoryQ,
+		selectClaimsByFactQ,
+		insertPiRequestQ,
+		upsertClaimQ,
+		minuteUpsertSQL,
+		runTotalsUpsertSQL,
+		deleteEmptyMinuteQ,
+		deleteEmptyRunTotalsQ,
+		updateRunBoundsQ,
+	}
+)
+
+func buildRollupUpdateSet() (string, string) {
 	set := make([]string, len(rollupNames))
 	for i, n := range rollupNames {
 		set[i] = n + " = " + n + " + excluded." + n
 	}
 	places := strings.TrimSuffix(strings.Repeat("?, ", nContrib), ", ")
-	minuteQ := `INSERT INTO minute_usage (minute, workspace, harness, model, role, ` + rollupCols + `)
-	  VALUES (?, ?, ?, ?, ?, ` + places + `) ON CONFLICT (minute, workspace, harness, model, role) DO UPDATE SET ` + strings.Join(set, ", ")
-	runQ := `INSERT INTO run_totals (run_id, ` + rollupCols + `, undated) VALUES (?, ` + places + `, ?)
-	  ON CONFLICT (run_id) DO UPDATE SET ` + strings.Join(set, ", ") + `, undated = undated + excluded.undated`
+	return strings.Join(set, ", "), places
+}
+
+func buildMinuteUpsertSQL() string {
+	setClause, places := buildRollupUpdateSet()
+	return `INSERT INTO minute_usage (minute, workspace, harness, model, role, ` + rollupCols + `)
+	  VALUES (?, ?, ?, ?, ?, ` + places + `) ON CONFLICT (minute, workspace, harness, model, role) DO UPDATE SET ` + setClause
+}
+
+func buildRunTotalsUpsertSQL() string {
+	setClause, places := buildRollupUpdateSet()
+	return `INSERT INTO run_totals (run_id, ` + rollupCols + `, undated) VALUES (?, ` + places + `, ?)
+	  ON CONFLICT (run_id) DO UPDATE SET ` + setClause + `, undated = undated + excluded.undated`
+}
+
+// flush writes pending rollup deltas, deletes rows at zero responses (Trap 8) and recomputes run bounds (Trap 7).
+func (a *applier) flush() error {
 	for k, d := range a.minutes {
 		if *d == ([nContrib]int64{}) {
 			continue
 		}
-		args := []any{k.minute, k.workspace, k.harness, k.model, k.role}
+		args := make([]any, 0, 5+nContrib)
+		args = append(args, k.minute, k.workspace, k.harness, k.model, k.role)
 		for _, v := range d {
 			args = append(args, v)
 		}
-		if _, err := a.exec(minuteQ, args...); err != nil {
+		if _, err := a.exec(minuteUpsertSQL, args...); err != nil {
 			return err
 		}
 		if d[cResponses] < 0 {
-			if _, err := a.exec(`DELETE FROM minute_usage WHERE minute = ? AND workspace = ? AND harness = ? AND model = ?
-			  AND role = ? AND responses = 0`, k.minute, k.workspace, k.harness, k.model, k.role); err != nil {
+			if _, err := a.exec(deleteEmptyMinuteQ, k.minute, k.workspace, k.harness, k.model, k.role); err != nil {
 				return err
 			}
 		}
@@ -781,23 +844,23 @@ func (a *applier) flush() error {
 		if *d == (runDelta{}) {
 			continue
 		}
-		args := []any{id}
+		args := make([]any, 0, 2+nContrib)
+		args = append(args, id)
 		for _, v := range d.v {
 			args = append(args, v)
 		}
 		args = append(args, d.undated)
-		if _, err := a.exec(runQ, args...); err != nil {
+		if _, err := a.exec(runTotalsUpsertSQL, args...); err != nil {
 			return err
 		}
 		if d.v[cResponses] < 0 {
-			if _, err := a.exec(`DELETE FROM run_totals WHERE run_id = ? AND responses = 0`, id); err != nil {
+			if _, err := a.exec(deleteEmptyRunTotalsQ, id); err != nil {
 				return err
 			}
 		}
 	}
 	for id := range a.bounds {
-		if _, err := a.exec(`UPDATE run_totals SET first_ms = (SELECT min(at_ms) FROM facts WHERE run_id = ?1),
-		  last_ms = (SELECT max(at_ms) FROM facts WHERE run_id = ?1) WHERE run_id = ?1`, id); err != nil {
+		if _, err := a.exec(updateRunBoundsQ, id); err != nil {
 			return err
 		}
 	}
