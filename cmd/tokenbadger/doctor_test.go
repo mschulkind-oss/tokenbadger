@@ -527,3 +527,141 @@ func TestDoctorNativeCredentialProvenanceAllSixVendors(t *testing.T) {
 		}
 	})
 }
+
+func TestSummarizeDoctorChecks(t *testing.T) {
+	t.Run("no_failures", func(t *testing.T) {
+		results := []DoctorCheckResult{
+			{Name: "Runtime Environment", RawCode: StatusPass},
+			{Name: "Go Toolchain", RawCode: StatusWarn},
+		}
+		passed, warned, failed, summary := summarizeDoctorChecks(results)
+		if passed != 1 || warned != 1 || failed != 0 {
+			t.Fatalf("counts = (%d, %d, %d), want (1, 1, 0)", passed, warned, failed)
+		}
+		if summary != "1 passed, 1 warnings, 0 failed" {
+			t.Fatalf("summary = %q, want %q", summary, "1 passed, 1 warnings, 0 failed")
+		}
+	})
+
+	t.Run("single_failure", func(t *testing.T) {
+		results := []DoctorCheckResult{
+			{Name: "Runtime Environment", RawCode: StatusPass},
+			{Name: "Plan Registry", RawCode: StatusFail},
+		}
+		passed, warned, failed, summary := summarizeDoctorChecks(results)
+		if passed != 1 || warned != 0 || failed != 1 {
+			t.Fatalf("counts = (%d, %d, %d), want (1, 0, 1)", passed, warned, failed)
+		}
+		want := "1 passed, 0 warnings, 1 failed (Plan Registry)"
+		if summary != want {
+			t.Fatalf("summary = %q, want %q", summary, want)
+		}
+	})
+
+	t.Run("multiple_failures", func(t *testing.T) {
+		results := []DoctorCheckResult{
+			{Name: "Runtime Environment", RawCode: StatusPass},
+			{Name: "Plan Registry", RawCode: StatusFail},
+			{Name: "Go Build Cache", RawCode: StatusWarn},
+			{Name: "Edge Continuity Audit", RawCode: StatusFail},
+		}
+		passed, warned, failed, summary := summarizeDoctorChecks(results)
+		if passed != 1 || warned != 1 || failed != 2 {
+			t.Fatalf("counts = (%d, %d, %d), want (1, 1, 2)", passed, warned, failed)
+		}
+		want := "1 passed, 1 warnings, 2 failed (Plan Registry, Edge Continuity Audit)"
+		if summary != want {
+			t.Fatalf("summary = %q, want %q", summary, want)
+		}
+	})
+}
+
+func TestDoctorSummarySurfacesFailedCheckNames(t *testing.T) {
+	dir := t.TempDir()
+	writeContinuityEdges(t, dir, "muse-code", 0, 90, 13*time.Hour, false)
+
+	// Text mode: Result line must include the failed check name.
+	out := &bytes.Buffer{}
+	diag := &bytes.Buffer{}
+	code := runDoctor([]string{"quota-continuity", "--durable-dir", dir}, out, diag)
+	if code != 1 {
+		t.Fatalf("expected exit 1, got %d (out: %s)", code, out.String())
+	}
+	var resultLine string
+	for _, line := range strings.Split(out.String(), "\n") {
+		if strings.HasPrefix(line, "Result:") {
+			resultLine = line
+			break
+		}
+	}
+	if resultLine == "" {
+		t.Fatalf("missing Result: summary line in output:\n%s", out.String())
+	}
+	if !strings.Contains(resultLine, "1 failed (Edge Continuity Audit)") {
+		t.Fatalf("Result line = %q, want failed check name surfaced", resultLine)
+	}
+
+	// JSON mode: Summary field must include the failed check name.
+	out.Reset()
+	diag.Reset()
+	code = runDoctor([]string{"quota-continuity", "--json", "--durable-dir", dir}, out, diag)
+	if code != 1 {
+		t.Fatalf("expected exit 1 in json mode, got %d", code)
+	}
+	var rep QuotaContinuityReport
+	if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+		t.Fatalf("unmarshal json: %v", err)
+	}
+	if !strings.Contains(rep.Summary, "1 failed (Edge Continuity Audit)") {
+		t.Fatalf("JSON summary = %q, want failed check name surfaced", rep.Summary)
+	}
+
+	// Full doctor command: isolate HOME/XDG so Plan Registry fails, and verify
+	// every failed check name appears on the Result: summary line.
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmpHome, ".local", "share"))
+	t.Setenv("TOKENBADGER_DURABLE_DIR", filepath.Join(tmpHome, "durable"))
+
+	out.Reset()
+	diag.Reset()
+	code = runDoctor([]string{"--json"}, out, diag)
+	if code != 1 {
+		t.Fatalf("expected exit 1 from full doctor with missing config, got %d", code)
+	}
+	var fullRep DoctorReport
+	if err := json.Unmarshal(out.Bytes(), &fullRep); err != nil {
+		t.Fatalf("unmarshal full doctor json: %v", err)
+	}
+	if fullRep.Failed == 0 {
+		t.Fatalf("expected at least 1 failed check in isolated env")
+	}
+	for _, c := range fullRep.Checks {
+		if c.RawCode == StatusFail || c.Status == StatusFail.String() {
+			if !strings.Contains(fullRep.Summary, c.Name) {
+				t.Errorf("JSON summary %q missing failed check %q", fullRep.Summary, c.Name)
+			}
+		}
+	}
+
+	out.Reset()
+	diag.Reset()
+	code = runDoctor([]string{}, out, diag)
+	if code != 1 {
+		t.Fatalf("expected exit 1 from full doctor text mode, got %d", code)
+	}
+	var fullResultLine string
+	for _, line := range strings.Split(out.String(), "\n") {
+		if strings.HasPrefix(line, "Result:") {
+			fullResultLine = line
+			break
+		}
+	}
+	if fullResultLine == "" {
+		t.Fatalf("missing Result: summary line in full doctor output:\n%s", out.String())
+	}
+	if !strings.Contains(fullResultLine, "Plan Registry") {
+		t.Fatalf("full doctor Result line = %q, want Plan Registry surfaced", fullResultLine)
+	}
+}

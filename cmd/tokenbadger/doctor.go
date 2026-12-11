@@ -116,7 +116,22 @@ func buildDoctorReport(fix bool) DoctorReport {
 	// Category 5: Pi Telemetry Integration
 	results = append(results, checkPiTelemetryIntegration())
 
-	passed, warned, failed := 0, 0, 0
+	passed, warned, failed, summary := summarizeDoctorChecks(results)
+
+	return DoctorReport{
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+		Summary:   summary,
+		Passed:    passed,
+		Warnings:  warned,
+		Failed:    failed,
+		Checks:    results,
+	}
+}
+
+// summarizeDoctorChecks counts passed, warned, and failed checks and formats
+// the summary line, appending failed check names in order when any fail.
+func summarizeDoctorChecks(results []DoctorCheckResult) (passed, warned, failed int, summary string) {
+	var failedNames []string
 	for _, r := range results {
 		switch r.RawCode {
 		case StatusPass:
@@ -125,17 +140,16 @@ func buildDoctorReport(fix bool) DoctorReport {
 			warned++
 		case StatusFail:
 			failed++
+			if r.Name != "" {
+				failedNames = append(failedNames, r.Name)
+			}
 		}
 	}
-
-	return DoctorReport{
-		Timestamp: time.Now().UTC().Format(time.RFC3339),
-		Summary:   fmt.Sprintf("%d passed, %d warnings, %d failed", passed, warned, failed),
-		Passed:    passed,
-		Warnings:  warned,
-		Failed:    failed,
-		Checks:    results,
+	summary = fmt.Sprintf("%d passed, %d warnings, %d failed", passed, warned, failed)
+	if len(failedNames) > 0 {
+		summary += " (" + strings.Join(failedNames, ", ") + ")"
 	}
+	return passed, warned, failed, summary
 }
 
 type QuotaContinuityReport struct {
@@ -149,17 +163,7 @@ func buildQuotaContinuityReport(durableDir string) QuotaContinuityReport {
 		checkEdgesContinuity(durableDir),
 		checkQuotaContinuitySentinels(durableDir),
 	}
-	passed, warned, failed := 0, 0, 0
-	for _, r := range results {
-		switch r.RawCode {
-		case StatusPass:
-			passed++
-		case StatusWarn:
-			warned++
-		case StatusFail:
-			failed++
-		}
-	}
+	passed, warned, failed, summary := summarizeDoctorChecks(results)
 	sentinels, _ := quota.ReadContinuitySentinels(durableDir)
 	if sentinels == nil {
 		sentinels = []*quota.ContinuitySentinelEvent{}
@@ -171,7 +175,7 @@ func buildQuotaContinuityReport(durableDir string) QuotaContinuityReport {
 	return QuotaContinuityReport{
 		DoctorReport: DoctorReport{
 			Timestamp: time.Now().UTC().Format(time.RFC3339),
-			Summary:   fmt.Sprintf("%d passed, %d warnings, %d failed", passed, warned, failed),
+			Summary:   summary,
 			Passed:    passed,
 			Warnings:  warned,
 			Failed:    failed,
@@ -217,7 +221,7 @@ func runDoctorQuotaContinuity(args []string, out, diag io.Writer, defaultJSON bo
 		fmt.Fprintf(out, "\n  Pending unconfirmed resets: %d\n", rep.PendingResets)
 	}
 	fmt.Fprintf(out, "\n------------------------------------------------------------------------\n")
-	fmt.Fprintf(out, "Result: %d passed, %d warnings, %d failed\n", rep.Passed, rep.Warnings, rep.Failed)
+	fmt.Fprintf(out, "Result: %s\n", rep.Summary)
 	if rep.Failed > 0 {
 		return 1
 	}
@@ -268,7 +272,7 @@ func runDoctor(args []string, out, diag io.Writer) int {
 	}
 
 	fmt.Fprintf(out, "\n-------------------------------------------------------------\n")
-	fmt.Fprintf(out, "Result: %d passed, %d warnings, %d failed\n", rep.Passed, rep.Warnings, rep.Failed)
+	fmt.Fprintf(out, "Result: %s\n", rep.Summary)
 
 	if rep.Failed > 0 {
 		fmt.Fprintln(diag, "\nDoctor detected issues that require attention.")
