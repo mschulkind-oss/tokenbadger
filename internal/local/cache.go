@@ -9,6 +9,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -81,7 +83,7 @@ func writeCache(path string, v any) {
 	atomicWriteFile(path, b)
 }
 func atomicWriteFile(path string, b []byte) {
-	f, e := os.CreateTemp(filepath.Dir(path), ".accounting-")
+	f, e := os.CreateTemp(filepath.Dir(path), accountingTempPrefix)
 	if e != nil {
 		return
 	}
@@ -432,11 +434,12 @@ func cachedLines(f *os.File, dir string, revalidate bool, stats *Collection, con
 	st, _ := f.Stat()
 	stamp := fingerprint(st)
 	path := filepath.Join(dir, hashKey(f.Name())+".json")
-	b, e := readBounded(path, 128<<20)
+	b, cacheSt, e := readBoundedWithStat(path, 128<<20)
 	if !revalidate && e == nil {
 		if h, body, ok := splitHeader(b); ok && h.Version == sessionCacheVersion && h.Stamp == stamp && stamp != "" {
 			// v8 hit: lines decode one by one, no whole-file re-parse.
 			if consumeNDJSON(body, h, stats, int64(len(b)), consume, warn) {
+				touchCacheIfStale(path, cacheSt, time.Now())
 				return
 			}
 		}
@@ -458,6 +461,7 @@ func cachedLines(f *os.File, dir string, revalidate bool, stats *Collection, con
 			for _, w := range c.Warnings {
 				warn(w)
 			}
+			touchCacheIfStale(path, cacheSt, time.Now())
 			return
 		}
 	}
@@ -532,7 +536,7 @@ func cachedWorkflow(path string, h Home, o Options, stats *Collection) (*workflo
 		f.Close()
 	}
 	if o.CacheDir != "" && !o.Revalidate {
-		b, e := readBounded(cachePath, 32<<20)
+		b, cacheSt, e := readBoundedWithStat(cachePath, 32<<20)
 		if e == nil && jsonUnmarshal(b, &c) == nil && c.Version == 7 && c.Stamp == stamp && stamp != "" {
 			stats.Reused++
 			stats.CacheBytesRead += int64(len(b))
@@ -553,6 +557,7 @@ func cachedWorkflow(path string, h Home, o Options, stats *Collection) (*workflo
 			if workflowStamp(path) != stamp {
 				return nil, fmt.Errorf("changed during collection")
 			}
+			touchCacheIfStale(cachePath, cacheSt, time.Now())
 			return &c.Result, nil
 		}
 	}
@@ -599,3 +604,123 @@ func protectFields(m map[string]json.RawMessage, keys ...string) {
 	}
 }
 func SessionKey(s string) string { return sessionPublicKey(s) }
+
+const (
+	// DefaultAccountingCacheMaxBytes bounds total on-disk size of accounting-cache.
+	DefaultAccountingCacheMaxBytes int64 = 512 << 20
+	// DefaultAccountingCacheMaxAge bounds how long unused accounting-cache entries survive.
+	DefaultAccountingCacheMaxAge = 30 * 24 * time.Hour
+	// DefaultAccountingCacheKeepN bounds total cache entry files retained in accounting-cache.
+	DefaultAccountingCacheKeepN = 50000
+
+	accountingTempPrefix   = ".accounting-"
+	accountingTempSweepAge = time.Hour
+	cacheTouchInterval     = 24 * time.Hour
+)
+
+// CacheLimits bounds disk growth in an accounting-cache directory. Zero or
+// negative fields fall back to the package defaults.
+type CacheLimits struct {
+	MaxBytes int64
+	MaxAge   time.Duration
+	KeepN    int
+}
+
+func resolveAccountingCacheLimits(l CacheLimits) CacheLimits {
+	if l.MaxBytes <= 0 {
+		l.MaxBytes = DefaultAccountingCacheMaxBytes
+	}
+	if l.MaxAge <= 0 {
+		l.MaxAge = DefaultAccountingCacheMaxAge
+	}
+	if l.KeepN <= 0 {
+		l.KeepN = DefaultAccountingCacheKeepN
+	}
+	return l
+}
+
+// touchCacheIfStale refreshes a cache entry's mtime when it is at least
+// cacheTouchInterval old so active entries are not evicted by age or LRU order.
+func touchCacheIfStale(path string, st os.FileInfo, now time.Time) {
+	if st == nil || now.Sub(st.ModTime()) < cacheTouchInterval {
+		return
+	}
+	_ = os.Chtimes(path, now, now)
+}
+
+// pruneAccountingCache sweeps stale orphan temp files and enforces age,
+// keep-N, and total-byte caps on accounting-cache entries (oldest-mtime first).
+func pruneAccountingCache(dir string, limits CacheLimits, now time.Time) int {
+	if dir == "" {
+		return 0
+	}
+	limits = resolveAccountingCacheLimits(limits)
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	type cacheEntry struct {
+		name    string
+		size    int64
+		modTime time.Time
+	}
+	var kept []cacheEntry
+	removed := 0
+	for _, ent := range ents {
+		if ent.IsDir() || ent.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		name := ent.Name()
+		info, err := ent.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if strings.HasPrefix(name, accountingTempPrefix) {
+			if now.Sub(info.ModTime()) >= accountingTempSweepAge {
+				_ = os.Remove(filepath.Join(dir, name))
+			}
+			continue
+		}
+		if strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		if limits.MaxAge > 0 && now.Sub(info.ModTime()) > limits.MaxAge {
+			if os.Remove(filepath.Join(dir, name)) == nil {
+				removed++
+			}
+			continue
+		}
+		kept = append(kept, cacheEntry{
+			name:    name,
+			size:    info.Size(),
+			modTime: info.ModTime(),
+		})
+	}
+	sort.Slice(kept, func(i, j int) bool {
+		if !kept[i].modTime.Equal(kept[j].modTime) {
+			return kept[i].modTime.After(kept[j].modTime)
+		}
+		return kept[i].name < kept[j].name
+	})
+	if limits.KeepN > 0 && len(kept) > limits.KeepN {
+		for _, e := range kept[limits.KeepN:] {
+			if os.Remove(filepath.Join(dir, e.name)) == nil {
+				removed++
+			}
+		}
+		kept = kept[:limits.KeepN]
+	}
+	var totalBytes int64
+	for _, e := range kept {
+		totalBytes += e.size
+	}
+	for limits.MaxBytes > 0 && totalBytes > limits.MaxBytes && len(kept) > 0 {
+		last := kept[len(kept)-1]
+		kept = kept[:len(kept)-1]
+		totalBytes -= last.size
+		if os.Remove(filepath.Join(dir, last.name)) == nil {
+			removed++
+		}
+	}
+	return removed
+}

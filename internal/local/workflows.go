@@ -41,23 +41,28 @@ type WorkflowAgent struct {
 
 func hashKey(s string) string { b := sha256.Sum256([]byte(s)); return hex.EncodeToString(b[:])[:24] }
 func readBounded(path string, limit int64) ([]byte, error) {
+	b, _, err := readBoundedWithStat(path, limit)
+	return b, err
+}
+
+func readBoundedWithStat(path string, limit int64) ([]byte, os.FileInfo, error) {
 	st, e := os.Lstat(path)
 	if e != nil {
-		return nil, e
+		return nil, nil, e
 	}
 	if !st.Mode().IsRegular() || st.Size() > limit {
-		return nil, fmt.Errorf("invalid accounting file")
+		return nil, nil, fmt.Errorf("invalid accounting file")
 	}
 	f, e := os.Open(path)
 	if e != nil {
-		return nil, e
+		return nil, nil, e
 	}
 	defer f.Close()
 	b, e := io.ReadAll(io.LimitReader(f, limit+1))
 	if int64(len(b)) > limit {
-		return nil, fmt.Errorf("accounting file bound")
+		return nil, nil, fmt.Errorf("accounting file bound")
 	}
-	return b, e
+	return b, st, e
 }
 
 type workflowResult struct {

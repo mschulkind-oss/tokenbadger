@@ -9,11 +9,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/mschulkind-oss/tokenbadger/internal/config"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/localfixture"
 	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
@@ -514,5 +516,40 @@ func TestNewExploreSnapshotCacheUsesCacheTier(t *testing.T) {
 	}
 	if empty := newExploreSnapshotCache(""); empty.dir != "" {
 		t.Fatalf("newExploreSnapshotCache(\"\").dir = %q, want empty", empty.dir)
+	}
+}
+
+func TestExploreScanEnforcesAccountingCacheDefaultAgeCap(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(config.SessionRootsEnv, home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local/share"))
+
+	cacheRoot := t.TempDir()
+	c := newExploreSnapshotCache(cacheRoot)
+	if err := os.MkdirAll(c.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	expired := filepath.Join(c.dir, "expired-session.json")
+	fresh := filepath.Join(c.dir, "fresh-session.json")
+	for _, p := range []string{expired, fresh} {
+		if err := os.WriteFile(p, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expiredAt := time.Now().Add(-local.DefaultAccountingCacheMaxAge - time.Hour)
+	if err := os.Chtimes(expired, expiredAt, expiredAt); err != nil {
+		t.Fatal(err)
+	}
+
+	_ = c.scanEvidence()
+
+	if _, err := os.Stat(expired); !os.IsNotExist(err) {
+		t.Fatalf("expected expired accounting-cache entry to be evicted, err=%v", err)
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Fatalf("expected fresh accounting-cache entry to survive, err=%v", err)
 	}
 }

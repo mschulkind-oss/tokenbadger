@@ -152,7 +152,8 @@ func loadStoredPartial(dir, path, stamp string, since time.Time) (storedPartial,
 	if dir == "" || stamp == "" {
 		return s, false
 	}
-	b, e := readBounded(partialCachePath(dir, path), partialLoadCap)
+	cp := partialCachePath(dir, path)
+	b, cacheSt, e := readBoundedWithStat(cp, partialLoadCap)
 	if e != nil {
 		return s, false
 	}
@@ -165,6 +166,7 @@ func loadStoredPartial(dir, path, stamp string, since time.Time) (storedPartial,
 	if s.SinceUnixNano != since.UnixNano() {
 		return s, false
 	}
+	touchCacheIfStale(cp, cacheSt, time.Now())
 	return s, true
 }
 

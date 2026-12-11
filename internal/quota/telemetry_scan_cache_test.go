@@ -1094,3 +1094,125 @@ func TestResolveCacheDirSeparationAndReadOnlyFallback(t *testing.T) {
 		t.Fatalf("got = %+v, want deepseek row", got["deepseek"])
 	}
 }
+
+func TestTelemetryScanCacheDefaultLimits(t *testing.T) {
+	got := resolveQuotaCacheLimits(TelemetryCacheLimits{})
+	if got.MaxBytes != defaultQuotaCacheMaxBytes {
+		t.Fatalf("MaxBytes = %d, want %d", got.MaxBytes, defaultQuotaCacheMaxBytes)
+	}
+	if got.MaxAge != defaultQuotaCacheMaxAge {
+		t.Fatalf("MaxAge = %v, want %v", got.MaxAge, defaultQuotaCacheMaxAge)
+	}
+	if got.KeepN != defaultQuotaCacheKeepN {
+		t.Fatalf("KeepN = %d, want %d", got.KeepN, defaultQuotaCacheKeepN)
+	}
+}
+
+func TestTelemetryScanCacheEvictsAgeKeepNAndMaxBytes(t *testing.T) {
+	_, path, cacheDir := telemetryCacheTmp(t)
+	base := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	writeTelemetryAt(t, path, []string{
+		`{"plan":"claude","timestamp":"` + base.Format(time.RFC3339Nano) + `","used_percent":25,"window_minutes":300,"source":"t"}`,
+	})
+
+	// Seed 4 pre-existing snapshots:
+	// - expired: older than MaxAge
+	// - old1, old2: within MaxAge, older than the newly persisted snapshot
+	// - staleTmp: orphan temp file older than telemetryTempSweepAge
+	expired := filepath.Join(cacheDir, "000000000000000000000000"+telemetrySnapshotSuffix)
+	old1 := filepath.Join(cacheDir, "111111111111111111111111"+telemetrySnapshotSuffix)
+	old2 := filepath.Join(cacheDir, "222222222222222222222222"+telemetrySnapshotSuffix)
+	staleTmp := filepath.Join(cacheDir, telemetryTempPrefix+"orphan")
+
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pad := make([]byte, 400)
+	for i := range pad {
+		pad[i] = ' '
+	}
+	for _, p := range []string{expired, old1, old2, staleTmp} {
+		if err := os.WriteFile(p, pad, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	_ = os.Chtimes(expired, now.Add(-10*24*time.Hour), now.Add(-10*24*time.Hour))
+	_ = os.Chtimes(old1, now.Add(-48*time.Hour), now.Add(-48*time.Hour))
+	_ = os.Chtimes(old2, now.Add(-24*time.Hour), now.Add(-24*time.Hour))
+	_ = os.Chtimes(staleTmp, now.Add(-2*telemetryTempSweepAge), now.Add(-2*telemetryTempSweepAge))
+
+	// Warm with KeepN=2 and MaxBytes=700:
+	// 1. expired and staleTmp are removed by age/orphan sweep.
+	// 2. New snapshot (~250B) + old2 (400B) + old1 (400B) = 3 files -> KeepN=2 evicts old1.
+	// 3. New snapshot (~250B) + old2 (400B) <= 700B -> both survive.
+	c := NewTelemetryScanCacheWithLimits(cacheDir, TelemetryCacheLimits{
+		MaxAge:   7 * 24 * time.Hour,
+		KeepN:    2,
+		MaxBytes: 700,
+	})
+	if err := c.Warm(path); err != nil {
+		t.Fatalf("Warm failed: %v", err)
+	}
+	for _, gone := range []string{expired, old1, staleTmp} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be evicted, err=%v", gone, err)
+		}
+	}
+	for _, keep := range []string{old2, c.snapshotPath(path)} {
+		if _, err := os.Stat(keep); err != nil {
+			t.Fatalf("expected %s to survive, err=%v", keep, err)
+		}
+	}
+
+	// Now tighten MaxBytes to 350B via a fresh cache instance and prune: old2 (400B) must be evicted,
+	// leaving only the newest snapshot (~250B <= 350B).
+	c2 := NewTelemetryScanCacheWithLimits(cacheDir, TelemetryCacheLimits{
+		MaxAge:   7 * 24 * time.Hour,
+		KeepN:    10,
+		MaxBytes: 350,
+	})
+	if removed := c2.prune(time.Now()); removed != 1 {
+		t.Fatalf("prune removed %d, want 1", removed)
+	}
+	if _, err := os.Stat(old2); !os.IsNotExist(err) {
+		t.Fatalf("expected %s to be evicted by MaxBytes, err=%v", old2, err)
+	}
+	if _, err := os.Stat(c.snapshotPath(path)); err != nil {
+		t.Fatalf("expected newest snapshot to survive MaxBytes, err=%v", err)
+	}
+}
+
+func TestTelemetryScanCacheLoadFromDiskRefreshesActiveMtime(t *testing.T) {
+	_, path, cacheDir := telemetryCacheTmp(t)
+	base := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	writeTelemetryAt(t, path, []string{
+		`{"plan":"claude","timestamp":"` + base.Format(time.RFC3339Nano) + `","used_percent":30,"window_minutes":300,"source":"t"}`,
+	})
+	c1 := NewTelemetryScanCache(cacheDir)
+	if err := c1.Warm(path); err != nil {
+		t.Fatal(err)
+	}
+	snapPath := c1.snapshotPath(path)
+	twoDaysAgo := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(snapPath, twoDaysAgo, twoDaysAgo); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reload in a fresh cache instance: loadFromDisk should refresh mtime so active snapshots do not age out.
+	c2 := NewTelemetryScanCacheWithLimits(cacheDir, TelemetryCacheLimits{
+		MaxAge:   7 * 24 * time.Hour,
+		KeepN:    10,
+		MaxBytes: 1 << 20,
+	})
+	if _, err := c2.LatestRows(path); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(snapPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(st.ModTime()) > time.Hour {
+		t.Fatalf("expected active snapshot mtime to be refreshed on loadFromDisk, got %v", st.ModTime())
+	}
+}

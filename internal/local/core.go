@@ -413,13 +413,14 @@ func readCoreFile(path string, o Options, stats *Collection, budget int64) (core
 	}
 	cp := filepath.Join(o.CacheDir, hashKey(path)+"-core.json")
 	if o.CacheDir != "" && !o.Revalidate {
-		if b, e := readBounded(cp, 16<<20); e == nil {
+		if b, cacheSt, e := readBoundedWithStat(cp, 16<<20); e == nil {
 			var old coreCache
 			if jsonUnmarshal(b, &old) == nil && old.Version == 1 && old.Stamp == c.Stamp {
 				after, e := os.Lstat(path)
 				if e == nil && fingerprint(after) == c.Stamp {
 					stats.Reused++
 					stats.CacheBytesRead += int64(len(b))
+					touchCacheIfStale(cp, cacheSt, time.Now())
 					return old, ""
 				}
 				return c, "core_source_changed"

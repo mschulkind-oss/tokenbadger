@@ -78,6 +78,15 @@ const (
 	// off instead (all its atomic writers use a random-suffixed CreateTemp plus
 	// a defer os.Remove, which SIGKILL skips).
 	telemetryTempSweepAge = time.Hour
+
+	// Default quota-cache eviction caps: bounded size, age, and keep-N
+	// snapshots so rotated or abandoned telemetry logs cannot grow disk usage
+	// without bound.
+	defaultQuotaCacheMaxBytes int64 = 256 << 20
+	defaultQuotaCacheMaxAge         = 30 * 24 * time.Hour
+	defaultQuotaCacheKeepN          = 32
+	telemetrySnapshotSuffix         = "-telemetry-summary.json"
+	telemetryTouchInterval          = 24 * time.Hour
 )
 
 // telemetryWarmInterval is how often the web tier's background warmer re-reads
@@ -275,6 +284,7 @@ type TelemetryScanCache struct {
 	mu       sync.Mutex
 	cacheDir string
 	enabled  bool
+	limits   TelemetryCacheLimits
 	entries  map[string]*telemetrySummary
 	// scanCount records how many file scans this cache has run. It is
 	// unexported instrumentation for the "one scan serves a request" contract
@@ -290,13 +300,41 @@ type TelemetryScanCache struct {
 	backgroundPersist bool
 }
 
+// TelemetryCacheLimits bounds disk growth in quota-cache. Zero or negative
+// fields fall back to the package defaults.
+type TelemetryCacheLimits struct {
+	MaxBytes int64
+	MaxAge   time.Duration
+	KeepN    int
+}
+
+func resolveQuotaCacheLimits(l TelemetryCacheLimits) TelemetryCacheLimits {
+	if l.MaxBytes <= 0 {
+		l.MaxBytes = defaultQuotaCacheMaxBytes
+	}
+	if l.MaxAge <= 0 {
+		l.MaxAge = defaultQuotaCacheMaxAge
+	}
+	if l.KeepN <= 0 {
+		l.KeepN = defaultQuotaCacheKeepN
+	}
+	return l
+}
+
 // NewTelemetryScanCache builds a cache persisting snapshots into cacheDir when
 // that directory can be created and held at mode 0700; an empty or unwritable
 // cacheDir yields a correct in-memory-only cache.
 func NewTelemetryScanCache(cacheDir string) *TelemetryScanCache {
+	return NewTelemetryScanCacheWithLimits(cacheDir, TelemetryCacheLimits{})
+}
+
+// NewTelemetryScanCacheWithLimits builds a cache with explicit eviction caps;
+// zero or negative fields fall back to package defaults.
+func NewTelemetryScanCacheWithLimits(cacheDir string, limits TelemetryCacheLimits) *TelemetryScanCache {
 	return &TelemetryScanCache{
 		cacheDir: cacheDir,
 		enabled:  ensurePrivateCacheDir(cacheDir),
+		limits:   resolveQuotaCacheLimits(limits),
 		entries:  map[string]*telemetrySummary{},
 	}
 }
@@ -354,7 +392,7 @@ func (c *TelemetryScanCache) startBackgroundWarm(ctx context.Context, telemetryP
 	if interval <= 0 {
 		interval = telemetryWarmInterval
 	}
-	c.sweepOrphanTempFiles(time.Now())
+	c.prune(time.Now())
 	c.mu.Lock()
 	c.backgroundPersist = true
 	c.mu.Unlock()
@@ -423,6 +461,85 @@ func (c *TelemetryScanCache) sweepOrphanTempFiles(now time.Time) int {
 			continue
 		}
 		if os.Remove(filepath.Join(c.cacheDir, ent.Name())) == nil {
+			removed++
+		}
+	}
+	return removed
+}
+
+func (c *TelemetryScanCache) prune(now time.Time) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.pruneCacheLocked(now)
+}
+
+// pruneCacheLocked sweeps stale orphan temp files and enforces age, keep-N,
+// and total-byte caps on quota-cache snapshot files (oldest-mtime first).
+// Caller holds c.mu.
+func (c *TelemetryScanCache) pruneCacheLocked(now time.Time) int {
+	if c.cacheDir == "" {
+		return 0
+	}
+	c.sweepOrphanTempFiles(now)
+	limits := resolveQuotaCacheLimits(c.limits)
+	ents, err := os.ReadDir(c.cacheDir)
+	if err != nil {
+		return 0
+	}
+	type snapEntry struct {
+		name    string
+		size    int64
+		modTime time.Time
+	}
+	var kept []snapEntry
+	removed := 0
+	for _, ent := range ents {
+		if ent.IsDir() || ent.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		name := ent.Name()
+		if strings.HasPrefix(name, ".") || !strings.HasSuffix(name, telemetrySnapshotSuffix) {
+			continue
+		}
+		info, err := ent.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if limits.MaxAge > 0 && now.Sub(info.ModTime()) > limits.MaxAge {
+			if os.Remove(filepath.Join(c.cacheDir, name)) == nil {
+				removed++
+			}
+			continue
+		}
+		kept = append(kept, snapEntry{
+			name:    name,
+			size:    info.Size(),
+			modTime: info.ModTime(),
+		})
+	}
+	sort.Slice(kept, func(i, j int) bool {
+		if !kept[i].modTime.Equal(kept[j].modTime) {
+			return kept[i].modTime.After(kept[j].modTime)
+		}
+		return kept[i].name < kept[j].name
+	})
+	if limits.KeepN > 0 && len(kept) > limits.KeepN {
+		for _, e := range kept[limits.KeepN:] {
+			if os.Remove(filepath.Join(c.cacheDir, e.name)) == nil {
+				removed++
+			}
+		}
+		kept = kept[:limits.KeepN]
+	}
+	var totalBytes int64
+	for _, e := range kept {
+		totalBytes += e.size
+	}
+	for limits.MaxBytes > 0 && totalBytes > limits.MaxBytes && len(kept) > 0 {
+		last := kept[len(kept)-1]
+		kept = kept[:len(kept)-1]
+		totalBytes -= last.size
+		if os.Remove(filepath.Join(c.cacheDir, last.name)) == nil {
 			removed++
 		}
 	}
@@ -691,7 +808,12 @@ func (c *TelemetryScanCache) loadFromDisk(path string, dev, ino uint64, size, mt
 	if !c.enabled {
 		return nil
 	}
-	b, err := os.ReadFile(c.snapshotPath(path))
+	snapPath := c.snapshotPath(path)
+	snapSt, stErr := os.Lstat(snapPath)
+	if stErr != nil || !snapSt.Mode().IsRegular() {
+		return nil
+	}
+	b, err := os.ReadFile(snapPath)
 	if err != nil {
 		return nil
 	}
@@ -717,6 +839,9 @@ func (c *TelemetryScanCache) loadFromDisk(path string, dev, ino uint64, size, mt
 	}
 	if d.Plans == nil {
 		d.Plans = map[string][]telemetryRow{}
+	}
+	if now := time.Now(); now.Sub(snapSt.ModTime()) >= telemetryTouchInterval {
+		_ = os.Chtimes(snapPath, now, now)
 	}
 	return &telemetrySummary{
 		dev: dev, ino: ino, mtime: mtime, offset: d.Offset,
@@ -758,6 +883,7 @@ func (c *TelemetryScanCache) persistLocked(path string, e *telemetrySummary) {
 	}
 	e.persistedOffset = e.offset
 	e.havePersisted = true
+	c.pruneCacheLocked(time.Now())
 }
 
 // atomicWriteCacheFile writes b to path via a temp file + rename. The temp file

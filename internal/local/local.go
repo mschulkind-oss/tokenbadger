@@ -31,6 +31,7 @@ type Options struct {
 	// at 8, and 1 forces the legacy serial scan.
 	Workers           int
 	CacheDir          string
+	CacheLimits       CacheLimits
 	Revalidate        bool
 	Homes             []Home
 	NoDefaults        bool
@@ -540,6 +541,9 @@ func Scan(o Options) Result {
 		r.Collection.Mode = "cached"
 	default:
 		r.Collection.Mode = "incremental"
+	}
+	if o.CacheDir != "" {
+		pruneAccountingCache(o.CacheDir, o.CacheLimits, time.Now())
 	}
 	return r
 }
