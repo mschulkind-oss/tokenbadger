@@ -1,12 +1,16 @@
 package ledger
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"strconv"
 	"strings"
@@ -142,8 +146,7 @@ func hasVerdictTagsTable(ctx context.Context, db *sql.DB) (bool, error) {
 	return true, nil
 }
 
-// RecordVerdict validates and persists a human-recorded verdict in the ledger.
-func (s *Store) RecordVerdict(ctx context.Context, v Verdict) (Verdict, error) {
+func normalizeVerdict(v Verdict) (Verdict, error) {
 	if !v.Value.Valid() {
 		return Verdict{}, ErrInvalidVerdict
 	}
@@ -177,23 +180,62 @@ func (s *Store) RecordVerdict(ctx context.Context, v Verdict) (Verdict, error) {
 		v.VerdictID = newVerdictID(v.RecordedAt)
 	}
 	v.Note = strings.TrimSpace(v.Note)
+	return v, nil
+}
 
-	err = s.write(ctx, func(tx *sql.Tx) (bool, error) {
+func insertVerdictTx(ctx context.Context, tx *sql.Tx, v Verdict) error {
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO verdicts (verdict_id, session_id, run_id, value, source, recorded_at, scale_version, note)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		v.VerdictID, v.SessionID, v.RunID, string(v.Value), v.Source,
+		v.RecordedAt.Format(time.RFC3339Nano), v.ScaleVersion, v.Note,
+	); err != nil {
+		return err
+	}
+	for _, k := range sortedTagKeys(v.Tags) {
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO verdicts (verdict_id, session_id, run_id, value, source, recorded_at, scale_version, note)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			v.VerdictID, v.SessionID, v.RunID, string(v.Value), v.Source,
-			v.RecordedAt.Format(time.RFC3339Nano), v.ScaleVersion, v.Note,
+			`INSERT INTO verdict_tags (verdict_id, key, value) VALUES (?, ?, ?)`,
+			v.VerdictID, k, v.Tags[k],
 		); err != nil {
-			return false, err
+			return err
 		}
-		for _, k := range sortedTagKeys(v.Tags) {
-			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO verdict_tags (verdict_id, key, value) VALUES (?, ?, ?)`,
-				v.VerdictID, k, v.Tags[k],
-			); err != nil {
-				return false, err
-			}
+	}
+	return nil
+}
+
+// ParseVerdictsJSONL decodes newline-delimited JSON verdict records, skipping blank lines.
+func ParseVerdictsJSONL(r io.Reader) ([]Verdict, error) {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	out := []Verdict{}
+	lineNum := 0
+	for scanner.Scan() {
+		lineNum++
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var v Verdict
+		if err := json.Unmarshal(line, &v); err != nil {
+			return nil, fmt.Errorf("line %d: %w", lineNum, err)
+		}
+		out = append(out, v)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// RecordVerdict validates and persists a human-recorded verdict in the ledger.
+func (s *Store) RecordVerdict(ctx context.Context, v Verdict) (Verdict, error) {
+	v, err := normalizeVerdict(v)
+	if err != nil {
+		return Verdict{}, err
+	}
+	err = s.write(ctx, func(tx *sql.Tx) (bool, error) {
+		if err := insertVerdictTx(ctx, tx, v); err != nil {
+			return false, err
 		}
 		_, err := bumpGeneration(ctx, tx)
 		return true, err
@@ -202,6 +244,34 @@ func (s *Store) RecordVerdict(ctx context.Context, v Verdict) (Verdict, error) {
 		return Verdict{}, err
 	}
 	return v, nil
+}
+
+// RecordVerdicts validates and persists a batch of human-recorded verdicts in a single transaction.
+func (s *Store) RecordVerdicts(ctx context.Context, verdicts []Verdict) ([]Verdict, error) {
+	if len(verdicts) == 0 {
+		return []Verdict{}, nil
+	}
+	out := make([]Verdict, len(verdicts))
+	for i, v := range verdicts {
+		norm, err := normalizeVerdict(v)
+		if err != nil {
+			return nil, fmt.Errorf("verdict %d: %w", i, err)
+		}
+		out[i] = norm
+	}
+	err := s.write(ctx, func(tx *sql.Tx) (bool, error) {
+		for _, v := range out {
+			if err := insertVerdictTx(ctx, tx, v); err != nil {
+				return false, err
+			}
+		}
+		_, err := bumpGeneration(ctx, tx)
+		return true, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // ListVerdicts returns recorded verdicts matching the filter, newest first.

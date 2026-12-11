@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -567,5 +568,86 @@ func TestVerdictCostPerKeptOutcomeTagJoins(t *testing.T) {
 	}
 	if resRunOnly.KeptCount != 1 || resRunOnly.SumKnownPico != c4Cost.SumKnownPico {
 		t.Fatalf("resRunOnly = %+v, want KeptCount=1 SumKnownPico=%d", resRunOnly, c4Cost.SumKnownPico)
+	}
+}
+
+func TestVerdictBatchJSONL(t *testing.T) {
+	ctx := context.Background()
+	dir := stateDir(t)
+	s := openAt(t, dir, embedded(t))
+
+	// Empty / whitespace-only JSONL parses cleanly and RecordVerdicts is a no-op.
+	empty, err := ParseVerdictsJSONL(strings.NewReader("\n   \n\t\n"))
+	if err != nil {
+		t.Fatalf("ParseVerdictsJSONL(empty): %v", err)
+	}
+	if len(empty) != 0 {
+		t.Fatalf("expected 0 verdicts, got %d", len(empty))
+	}
+	genBefore := gen(t, s)
+	noop, err := s.RecordVerdicts(ctx, empty)
+	if err != nil {
+		t.Fatalf("RecordVerdicts(empty): %v", err)
+	}
+	if len(noop) != 0 || gen(t, s) != genBefore {
+		t.Fatalf("expected no-op for empty batch, got len=%d gen=%d (want %d)", len(noop), gen(t, s), genBefore)
+	}
+
+	// Malformed JSONL reports line number.
+	if _, err := ParseVerdictsJSONL(strings.NewReader(`{"session_id":"s1","value":"keep"}` + "\n" + `{bad json` + "\n")); err == nil || !strings.Contains(err.Error(), "line 2") {
+		t.Fatalf("expected line 2 parse error, got %v", err)
+	}
+
+	// Batch JSONL with blank lines and optional structured tags.
+	jsonlInput := strings.Join([]string{
+		`{"session_id":"s1","value":"keep","recorded_at":"2026-12-07T08:00:00Z","note":"clean","tags":{"seat":"build","effort":"high","benchmark_id":"b1"}}`,
+		``,
+		`{"run_id":"r2","value":"redo","recorded_at":"2026-12-07T08:01:00Z","tags":{"seat":"review","effort":"low"}}`,
+		`{"session_id":"s3","value":"discard","recorded_at":"2026-12-07T08:02:00Z"}`,
+		``,
+	}, "\n")
+	parsed, err := ParseVerdictsJSONL(strings.NewReader(jsonlInput))
+	if err != nil {
+		t.Fatalf("ParseVerdictsJSONL: %v", err)
+	}
+	if len(parsed) != 3 {
+		t.Fatalf("len(parsed) = %d, want 3", len(parsed))
+	}
+
+	recorded, err := s.RecordVerdicts(ctx, parsed)
+	if err != nil {
+		t.Fatalf("RecordVerdicts: %v", err)
+	}
+	if len(recorded) != 3 {
+		t.Fatalf("len(recorded) = %d, want 3", len(recorded))
+	}
+	if gen(t, s) != genBefore+1 {
+		t.Fatalf("generation = %d, want %d (single transaction)", gen(t, s), genBefore+1)
+	}
+
+	// Verify structured tags round-trip via ListVerdicts.
+	gotTagged, err := s.ListVerdicts(ctx, VerdictFilter{Tags: map[string]string{"seat": "build", "effort": "high"}})
+	if err != nil {
+		t.Fatalf("ListVerdicts: %v", err)
+	}
+	wantTags := map[string]string{"seat": "build", "effort": "high", "benchmark_id": "b1"}
+	if len(gotTagged) != 1 || gotTagged[0].SessionID != "s1" || !reflect.DeepEqual(gotTagged[0].Tags, wantTags) {
+		t.Fatalf("gotTagged = %+v, want s1 with tags %+v", gotTagged, wantTags)
+	}
+
+	// Atomicity: if any verdict in a batch fails validation, none are persisted.
+	badBatch := []Verdict{
+		{SessionID: "s4", Value: VerdictKeep, Tags: map[string]string{"seat": "build"}},
+		{SessionID: "s5", Value: VerdictKeep, Tags: map[string]string{"bad": ""}},
+	}
+	if _, err := s.RecordVerdicts(ctx, badBatch); !errors.Is(err, ErrInvalidVerdictTag) {
+		t.Fatalf("RecordVerdicts(badBatch) err = %v, want %v", err, ErrInvalidVerdictTag)
+	}
+	all, err := s.ListVerdicts(ctx, VerdictFilter{})
+	if err != nil {
+		t.Fatalf("ListVerdicts(all): %v", err)
+	}
+	if len(all) != 3 {
+		t.Fatalf("expected 3 verdicts after failed batch, got %d", len(all))
 	}
 }

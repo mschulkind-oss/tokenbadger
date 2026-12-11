@@ -17,14 +17,14 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/price"
 )
 
-func runVerdict(args []string, out, diag io.Writer) int {
+func runVerdict(args []string, in io.Reader, out, diag io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprintln(diag, "usage: tokenbadger verdict record|list")
 		return 1
 	}
 	switch args[0] {
 	case "record":
-		return runVerdictRecord(args[1:], out, diag)
+		return runVerdictRecord(args[1:], in, out, diag)
 	case "list":
 		return runVerdictList(args[1:], out, diag)
 	default:
@@ -86,7 +86,7 @@ func formatVerdictTags(tags map[string]string) string {
 	return strings.Join(parts, ",")
 }
 
-func runVerdictRecord(args []string, out, diag io.Writer) int {
+func runVerdictRecord(args []string, in io.Reader, out, diag io.Writer) int {
 	fs := flag.NewFlagSet("verdict record", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	sessionID := fs.String("session", "", "session ID")
@@ -97,12 +97,79 @@ func runVerdictRecord(args []string, out, diag io.Writer) int {
 	recordedAtRaw := fs.String("recorded-at", "", "RFC3339 timestamp (default now UTC)")
 	var tagsFlag verdictTagFlag
 	fs.Var(&tagsFlag, "tag", "optional structured metadata tag (key=value, repeatable)")
+	stdinFlag := fs.Bool("stdin", false, "read batch JSONL verdicts from stdin")
 	profileSpec := fs.String("profile", "", "profile name or path")
 	stateDirFlag := fs.String("state-dir", "", "ledger state directory override")
 	jsonFlag := fs.Bool("json", false, "output JSON")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		fmt.Fprintln(diag, "invalid flags")
 		return 1
+	}
+
+	if *stdinFlag {
+		var conflict string
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "session", "run", "value", "note", "scale-version", "recorded-at", "tag":
+				if conflict == "" {
+					conflict = f.Name
+				}
+			}
+		})
+		if conflict != "" {
+			fmt.Fprintf(diag, "verdict record: cannot combine --stdin with --%s\n", conflict)
+			return 1
+		}
+		if in == nil {
+			fmt.Fprintln(diag, "verdict record: stdin is unavailable")
+			return 1
+		}
+		verdicts, err := ledger.ParseVerdictsJSONL(in)
+		if err != nil {
+			fmt.Fprintf(diag, "verdict record: parse stdin jsonl: %v\n", err)
+			return 1
+		}
+		stateDir, err := resolveVerdictStateDir(*stateDirFlag, *profileSpec)
+		if err != nil {
+			fmt.Fprintf(diag, "verdict record: %v\n", err)
+			return 1
+		}
+		cat, err := price.Load(nil)
+		if err != nil {
+			fmt.Fprintf(diag, "verdict record: load price catalog: %v\n", err)
+			return 1
+		}
+		ctx := context.Background()
+		store, err := ledger.Open(ctx, stateDir, cat)
+		if err != nil {
+			fmt.Fprintf(diag, "verdict record: open ledger: %v\n", err)
+			return 1
+		}
+		defer store.Close()
+
+		recs, err := store.RecordVerdicts(ctx, verdicts)
+		if err != nil {
+			fmt.Fprintf(diag, "verdict record: %v\n", err)
+			return 1
+		}
+		if *jsonFlag {
+			payload := struct {
+				Verdicts []ledger.Verdict `json:"verdicts"`
+			}{Verdicts: recs}
+			enc := json.NewEncoder(out)
+			enc.SetIndent("", "  ")
+			if err := enc.Encode(payload); err != nil {
+				fmt.Fprintf(diag, "verdict record: %v\n", err)
+				return 1
+			}
+			return 0
+		}
+		if len(recs) == 1 {
+			fmt.Fprintln(out, "recorded 1 verdict")
+		} else {
+			fmt.Fprintf(out, "recorded %d verdicts\n", len(recs))
+		}
+		return 0
 	}
 
 	var recordedAt time.Time

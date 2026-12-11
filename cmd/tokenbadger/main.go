@@ -64,6 +64,10 @@ func includeDefaultHomes(explicit homes, noDefaults bool) bool {
 }
 
 func run(args []string, out, diag io.Writer, reader provider.Reader) int {
+	return runWithInput(args, os.Stdin, out, diag, reader)
+}
+
+func runWithInput(args []string, in io.Reader, out, diag io.Writer, reader provider.Reader) int {
 	if len(args) > 0 && (args[0] == "--version" || args[0] == "-V" || args[0] == "version") {
 		fmt.Fprintf(out, "tokenbadger %s\n", buildinfo.Version())
 		return 0
@@ -144,7 +148,7 @@ func run(args []string, out, diag io.Writer, reader provider.Reader) int {
 		return runPricing(args[1:], out, diag)
 	}
 	if len(args) > 0 && args[0] == "verdict" {
-		return runVerdict(args[1:], out, diag)
+		return runVerdict(args[1:], in, out, diag)
 	}
 	if len(args) == 0 || args[0] != "report" {
 		fmt.Fprintln(diag, "usage: tokenbadger collect | compare | report | spend | ledger | activity | requests | sources | routes | quota | agy | openrouter | web | config | profile | pricing | verdict | tags | doctor | breakdown | projects | brief | models | cache | coordination | session | insights | performance")

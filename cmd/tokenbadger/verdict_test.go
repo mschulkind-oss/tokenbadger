@@ -220,3 +220,124 @@ func TestVerdictCLIStructuredTags(t *testing.T) {
 		}
 	}
 }
+
+func TestVerdictCLIBatchJSONL(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	jsonlInput := strings.Join([]string{
+		`{"session_id":"s1","value":"keep","recorded_at":"2026-12-07T08:00:00Z","note":"clean","tags":{"seat":"build","effort":"high","benchmark_id":"b1"}}`,
+		``,
+		`{"run_id":"r2","value":"redo","recorded_at":"2026-12-07T08:01:00Z","tags":{"seat":"review","effort":"low"}}`,
+	}, "\n")
+
+	var out, diag bytes.Buffer
+	if code := runWithInput(
+		[]string{"verdict", "record", "--stdin", "--state-dir", dir, "--json"},
+		strings.NewReader(jsonlInput),
+		&out, &diag, provider.Reader{},
+	); code != 0 {
+		t.Fatalf("batch record json failed: %d %s", code, diag.String())
+	}
+	var batchPayload struct {
+		Verdicts []ledger.Verdict `json:"verdicts"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &batchPayload); err != nil {
+		t.Fatalf("unmarshal batch record: %v (%s)", err, out.String())
+	}
+	if len(batchPayload.Verdicts) != 2 {
+		t.Fatalf("expected 2 recorded verdicts, got %d", len(batchPayload.Verdicts))
+	}
+	wantTags1 := map[string]string{"seat": "build", "effort": "high", "benchmark_id": "b1"}
+	if batchPayload.Verdicts[0].SessionID != "s1" || !reflect.DeepEqual(batchPayload.Verdicts[0].Tags, wantTags1) {
+		t.Fatalf("unexpected first verdict: %+v", batchPayload.Verdicts[0])
+	}
+
+	// Text mode batch ingestion.
+	out.Reset()
+	diag.Reset()
+	if code := runWithInput(
+		[]string{"verdict", "record", "--stdin", "--state-dir", dir},
+		strings.NewReader(`{"session_id":"s3","value":"discard","recorded_at":"2026-12-07T08:02:00Z"}`+"\n"),
+		&out, &diag, provider.Reader{},
+	); code != 0 {
+		t.Fatalf("batch record text failed: %d %s", code, diag.String())
+	}
+	if strings.TrimSpace(out.String()) != "recorded 1 verdict" {
+		t.Fatalf("unexpected text output: %q", out.String())
+	}
+
+	// Empty stdin is a clean no-op.
+	out.Reset()
+	diag.Reset()
+	if code := runWithInput(
+		[]string{"verdict", "record", "--stdin", "--state-dir", dir},
+		strings.NewReader("  \n"),
+		&out, &diag, provider.Reader{},
+	); code != 0 {
+		t.Fatalf("batch record empty failed: %d %s", code, diag.String())
+	}
+	if strings.TrimSpace(out.String()) != "recorded 0 verdicts" {
+		t.Fatalf("unexpected empty text output: %q", out.String())
+	}
+
+	// Round-trip tags via verdict list.
+	out.Reset()
+	diag.Reset()
+	if code := run([]string{"verdict", "list", "--state-dir", dir, "--tag", "seat=build", "--json"}, &out, &diag, provider.Reader{}); code != 0 {
+		t.Fatalf("list --tag seat=build failed: %d %s", code, diag.String())
+	}
+	var listPayload struct {
+		Verdicts []ledger.Verdict `json:"verdicts"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &listPayload); err != nil {
+		t.Fatalf("unmarshal list: %v", err)
+	}
+	if len(listPayload.Verdicts) != 1 || listPayload.Verdicts[0].SessionID != "s1" || !reflect.DeepEqual(listPayload.Verdicts[0].Tags, wantTags1) {
+		t.Fatalf("unexpected list result: %+v", listPayload.Verdicts)
+	}
+
+	// Error cases: malformed JSONL, invalid record in batch, and conflicting flags.
+	for _, tc := range []struct {
+		args  []string
+		stdin string
+	}{
+		{
+			args:  []string{"verdict", "record", "--stdin", "--state-dir", dir},
+			stdin: `{"session_id":"s4","value":"keep"}` + "\n" + `{bad` + "\n",
+		},
+		{
+			args:  []string{"verdict", "record", "--stdin", "--state-dir", dir},
+			stdin: `{"session_id":"s4","value":"keep"}` + "\n" + `{"session_id":"s5","value":"invalid"}` + "\n",
+		},
+		{
+			args:  []string{"verdict", "record", "--stdin", "--state-dir", dir, "--session", "s4"},
+			stdin: `{"session_id":"s4","value":"keep"}` + "\n",
+		},
+		{
+			args:  []string{"verdict", "record", "--stdin", "--state-dir", dir, "--tag", "seat=build"},
+			stdin: `{"session_id":"s4","value":"keep"}` + "\n",
+		},
+	} {
+		out.Reset()
+		diag.Reset()
+		if code := runWithInput(tc.args, strings.NewReader(tc.stdin), &out, &diag, provider.Reader{}); code != 1 {
+			t.Errorf("args %v stdin %q: got code %d, want 1", tc.args, tc.stdin, code)
+		}
+	}
+
+	// Confirm failed batches did not persist s4.
+	out.Reset()
+	diag.Reset()
+	if code := run([]string{"verdict", "list", "--state-dir", dir, "--json"}, &out, &diag, provider.Reader{}); code != 0 {
+		t.Fatalf("list all failed: %d %s", code, diag.String())
+	}
+	if err := json.Unmarshal(out.Bytes(), &listPayload); err != nil {
+		t.Fatalf("unmarshal list all: %v", err)
+	}
+	if len(listPayload.Verdicts) != 3 {
+		t.Fatalf("expected 3 verdicts total after failed batches, got %d", len(listPayload.Verdicts))
+	}
+}
