@@ -1,3 +1,4 @@
+// Architecture and invariants: docs/reference/agy-token-accounting.md
 package local
 
 import (

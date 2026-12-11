@@ -62,5 +62,5 @@ Evaluated at the `2026-11-13` workhorse traffic shape (`97.40%` cache hit, `out/
 ## 5. Open / Caveats
 
 1. **Telemetry edge extraction:** `quota_edges.jsonl` historically omitted non-headline `antigravity` windows (`151` Argon edges only exist in `quota_telemetry.jsonl` `raw_payload`).
-2. **AGY transcript model labeling:** `internal/local/antigravity.go` mislabeled `gemini-4-argon-low` (`a56f3b5d`) as `Gemini 4 Hydrogen (Medium)`; fix that mapping before relying on per-model attribution of `-low` Argon sessions.
+2. **AGY transcript model labeling (resolved):** `internal/local/antigravity.go` historically fell back to mutable `antigravity-cli/settings.json` state, mislabeling `gemini-4-argon-low` (`a56f3b5d`) as `Gemini 4 Hydrogen (Medium)`. That fallback has been removed; model attribution now uses positive per-session evidence only ([`agy-token-accounting.md`](agy-token-accounting.md)).
 3. **Output multiplier (`5x` vs `1x`) on Argon:** Leg A pinned `cache_read ≈ 0.05x`, while `output` was tiny (`155` tokens). A cold-cache output-heavy run (`~40k` output tokens) would directly confirm `5x` output vs `1x`.

@@ -29,7 +29,7 @@ vantage:
 | Additive usage engine & text renderer | `internal/derive` (`antigravity_usage.go`) | `ComputeAntigravityUsage`, `RenderAntigravityUsageText`, `AntigravityUsageOptions`, `AntigravityUsageReport`, `AntigravityUsageRow`, `AntigravityUsageTokens` |
 | CLI dispatch, flag validation & JSON/text output | `cmd/tokenbadger` (`quota.go`, `quota_usage.go`) | `runQuota`, `runQuotaUsage`, `runQuotaUsageWithData`, `printQuotaHelp` |
 
-**Reads with:** [`antigravity-quota-model.md`](antigravity-quota-model.md) (Antigravity burst vs. weekly pools and API-dollar caps), [`request-evidence.md`](request-evidence.md) (evidence grains and content-free local evidence), and [`agy-token-accounting.md`](../design/agy-token-accounting.md) (disjoint token totals and nil-never-zero unmetered semantics).
+**Reads with:** [`antigravity-quota-model.md`](antigravity-quota-model.md) (Antigravity burst vs. weekly pools and API-dollar caps), [`request-evidence.md`](request-evidence.md) (evidence grains and content-free local evidence), and [`agy-token-accounting.md`](agy-token-accounting.md) (disjoint token totals and nil-never-zero unmetered semantics).
 
 ---
 

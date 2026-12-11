@@ -1,3 +1,5 @@
+// Architecture and invariants: docs/reference/agy-token-accounting.md
+
 // Package agy ingests AGY statusline capture JSONL (see
 // docs/handoffs/agy-statusline-capture.md) under the single grain label
 // "agy-statusline". This grain is never pooled with sdk, tokstats,
