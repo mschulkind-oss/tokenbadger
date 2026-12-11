@@ -14,6 +14,7 @@ import (
 // window length.
 type QuotaWindow struct {
 	Label         string     `json:"label,omitempty"`
+	Group         string     `json:"group,omitempty"`
 	UsedPercent   float64    `json:"used_percent"`
 	WindowMinutes int        `json:"window_minutes,omitempty"`
 	ResetsAt      *time.Time `json:"resets_at,omitempty"`

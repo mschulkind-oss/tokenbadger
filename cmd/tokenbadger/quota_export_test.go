@@ -430,3 +430,97 @@ func TestQuotaExportRunQuotaFastPath(t *testing.T) {
 		t.Errorf("fast-path should not create quota_recorder.lock")
 	}
 }
+
+type staticQuotaProber struct {
+	snaps map[string]*quota.QuotaSnapshot
+}
+
+func (s *staticQuotaProber) Probe(_ context.Context, plan *quota.Plan) (*quota.QuotaSnapshot, error) {
+	if snap, ok := s.snaps[plan.ID]; ok {
+		return snap, nil
+	}
+	return nil, errors.New("not configured")
+}
+
+func TestQuotaExportPropagatesGroupForAntigravity(t *testing.T) {
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	freshAt := now.Add(-1 * time.Minute)
+	reset5h := now.Add(3 * time.Hour)
+	resetWeekly := now.Add(5 * 24 * time.Hour)
+
+	antigravitySnap := &quota.QuotaSnapshot{
+		Plan:      "antigravity",
+		Timestamp: freshAt,
+		PlanType:  "Google AI Ultra",
+		Source:    "native:antigravity",
+		Windows: []quota.QuotaWindow{
+			{Group: "Gemini Models", Label: "5-Hour", UsedPercent: 10.0, WindowMinutes: 300, ResetsAt: &reset5h},
+			{Group: "Gemini Models", Label: "Weekly", UsedPercent: 42.0, WindowMinutes: 10080, ResetsAt: &resetWeekly},
+			{Group: "Claude & GPT Models", Label: "5-Hour", UsedPercent: 0.0, WindowMinutes: 300, ResetsAt: &reset5h},
+			{Group: "Claude & GPT Models", Label: "Weekly", UsedPercent: 15.0, WindowMinutes: 10080, ResetsAt: &resetWeekly},
+		},
+	}
+
+	assertAntigravityPlan := func(t *testing.T, pl QuotaExportPlan) {
+		t.Helper()
+		if pl.Status != "ok" {
+			t.Fatalf("status = %q, want ok (err=%q)", pl.Status, pl.Error)
+		}
+		if pl.Binding == nil || pl.Binding.Group != "Gemini Models" || pl.Binding.Label != "Weekly (7d)" {
+			t.Fatalf("binding = %+v, want Group=Gemini Models Label=Weekly (7d)", pl.Binding)
+		}
+		if len(pl.Metrics) != 4 {
+			t.Fatalf("len(metrics) = %d, want 4: %+v", len(pl.Metrics), pl.Metrics)
+		}
+		want := []struct {
+			group string
+			label string
+			secs  int
+		}{
+			{"Gemini Models", "5-Hour (5h)", 18000},
+			{"Gemini Models", "Weekly (7d)", 604800},
+			{"Claude & GPT Models", "5-Hour (5h)", 18000},
+			{"Claude & GPT Models", "Weekly (7d)", 604800},
+		}
+		for i, m := range pl.Metrics {
+			if m.Group != want[i].group || m.Label != want[i].label || m.WindowSecs != want[i].secs {
+				t.Errorf("metric[%d] = {Group:%q Label:%q WindowSecs:%d}, want %+v", i, m.Group, m.Label, m.WindowSecs, want[i])
+			}
+		}
+	}
+
+	// 1. State-backed export (buildExportPlanFromState)
+	regState := planRegistryWithEnabled(t, "antigravity")
+	writeExportStateFile(t, regState.DurableDir(), quota.TrackerState{
+		Updated:       freshAt,
+		LastSnapshots: map[string]*quota.QuotaSnapshot{"antigravity": antigravitySnap},
+	})
+	var outState, diagState bytes.Buffer
+	if code := runQuotaExportWithNow([]string{"--json"}, &outState, &diagState, regState, &panicProber{t: t}, func() time.Time { return now }); code != 0 {
+		t.Fatalf("state export exit = %d, want 0: %s", code, diagState.String())
+	}
+	var envState QuotaExportEnvelope
+	if err := json.Unmarshal(outState.Bytes(), &envState); err != nil {
+		t.Fatalf("unmarshal state export: %v", err)
+	}
+	if len(envState.Plans) != 1 {
+		t.Fatalf("len(plans) = %d, want 1", len(envState.Plans))
+	}
+	assertAntigravityPlan(t, envState.Plans[0])
+
+	// 2. Live export (probePlansForExport)
+	regLive := planRegistryWithEnabled(t, "antigravity")
+	var outLive, diagLive bytes.Buffer
+	prober := &staticQuotaProber{snaps: map[string]*quota.QuotaSnapshot{"antigravity": antigravitySnap}}
+	if code := runQuotaExportWithNow([]string{"--json", "--live"}, &outLive, &diagLive, regLive, prober, func() time.Time { return now }); code != 0 {
+		t.Fatalf("live export exit = %d, want 0: %s", code, diagLive.String())
+	}
+	var envLive QuotaExportEnvelope
+	if err := json.Unmarshal(outLive.Bytes(), &envLive); err != nil {
+		t.Fatalf("unmarshal live export: %v", err)
+	}
+	if len(envLive.Plans) != 1 {
+		t.Fatalf("len(plans) = %d, want 1", len(envLive.Plans))
+	}
+	assertAntigravityPlan(t, envLive.Plans[0])
+}

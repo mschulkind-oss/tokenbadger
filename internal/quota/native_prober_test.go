@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mschulkind-oss/tokenbadger/internal/agy"
 	"github.com/mschulkind-oss/tokenbadger/internal/quota/activity"
 )
 
@@ -281,6 +282,7 @@ func TestNativeProber_Antigravity_JSONLFixture(t *testing.T) {
 	}
 
 	p := NewNativeProber(nil)
+	p.now = func() time.Time { return time.Date(2026, 12, 7, 19, 10, 0, 0, time.UTC) }
 	p.envLookup = func(k string) string {
 		if k == "AGY_QUOTA_PATH" {
 			return fixturePath
@@ -308,6 +310,165 @@ func TestNativeProber_Antigravity_JSONLFixture(t *testing.T) {
 	// Binding should be Weekly (remaining 0.25 -> 75% used, 10080m)
 	if snap.BindingWindow == nil || snap.BindingWindow.UsedPercent < 74.99 || snap.BindingWindow.UsedPercent > 75.01 || snap.BindingWindow.WindowMinutes != 10080 {
 		t.Errorf("BindingWindow = %+v, want ~75%%/10080m", snap.BindingWindow)
+	}
+}
+
+func TestParseAntigravityResult_NormalizesGroupsLabelsAndDeduplicates(t *testing.T) {
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	tOld := now.Add(-10 * time.Minute)
+	tNew := now.Add(-2 * time.Minute)
+	reset5h := now.Add(3 * time.Hour)
+	resetWeekly := now.Add(5 * 24 * time.Hour)
+	f64 := func(v float64) *float64 { return &v }
+
+	res := agy.Result{
+		QuotaEdges: []agy.QuotaEdge{
+			// Out-of-order newer observation for 3p-5h with empty Window and Orchestrator (Neon) modelID.
+			{
+				ModelID:           "Orchestrator (Neon)",
+				Bucket:            "3p-5h",
+				Window:            "",
+				RemainingFraction: f64(1.0), // 0% used
+				ResetTime:         &reset5h,
+				ObservedAt:        &tNew,
+				PlanTier:          "Google AI Ultra",
+			},
+			// Older observation for 3p-5h with different modelID and explicit "5h" window: must NOT overwrite newer.
+			{
+				ModelID:           "Claude Opus 4.6",
+				Bucket:            "3p-5h",
+				Window:            "5h",
+				RemainingFraction: f64(0.6851),
+				ResetTime:         &reset5h,
+				ObservedAt:        &tOld,
+			},
+			{
+				ModelID:           "Orchestrator (Neon)",
+				Bucket:            "3p-weekly",
+				Window:            "",
+				RemainingFraction: f64(0.85), // 15% used
+				ResetTime:         &resetWeekly,
+				ObservedAt:        &tNew,
+			},
+			{
+				ModelID:           "Orchestrator (Neon)",
+				Bucket:            "gemini-weekly",
+				Window:            "weekly",
+				RemainingFraction: f64(0.58), // 42% used
+				ResetTime:         &resetWeekly,
+				ObservedAt:        &tNew,
+			},
+			{
+				ModelID:           "Orchestrator (Neon)",
+				Bucket:            "gemini-5h",
+				Window:            "unknown",
+				RemainingFraction: f64(0.90), // 10% used
+				ResetTime:         &reset5h,
+				ObservedAt:        &tNew,
+			},
+		},
+	}
+
+	snap, err := parseAntigravityResult("antigravity", now, res)
+	if err != nil {
+		t.Fatalf("parseAntigravityResult: %v", err)
+	}
+	if snap.PlanType != "Google AI Ultra" {
+		t.Errorf("PlanType = %q, want Google AI Ultra", snap.PlanType)
+	}
+	if len(snap.Windows) != 4 {
+		t.Fatalf("len(Windows) = %d, want 4: %+v", len(snap.Windows), snap.Windows)
+	}
+
+	want := []struct {
+		group  string
+		label  string
+		winMin int
+		pct    float64
+	}{
+		{"Gemini Models", "5-Hour", 300, 10},
+		{"Gemini Models", "Weekly", 10080, 42},
+		{"Claude & GPT Models", "5-Hour", 300, 0},
+		{"Claude & GPT Models", "Weekly", 10080, 15},
+	}
+	for i, w := range snap.Windows {
+		if w.Group != want[i].group || w.Label != want[i].label || w.WindowMinutes != want[i].winMin {
+			t.Errorf("window[%d] = {Group:%q Label:%q WinMin:%d}, want %+v", i, w.Group, w.Label, w.WindowMinutes, want[i])
+		}
+		if w.UsedPercent < want[i].pct-0.01 || w.UsedPercent > want[i].pct+0.01 {
+			t.Errorf("window[%d].UsedPercent = %v, want ~%v", i, w.UsedPercent, want[i].pct)
+		}
+		if strings.Contains(w.Label, "Orchestrator") || strings.Contains(w.Label, "3p-") || strings.Contains(w.Label, "gemini-") {
+			t.Errorf("window[%d].Label leaked raw identifier: %q", i, w.Label)
+		}
+	}
+}
+
+func TestParseAntigravityResult_DropsExpiredBuckets(t *testing.T) {
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	tObs := now.Add(-1 * time.Minute)
+	expiredReset := now.Add(-11 * time.Hour)
+	freshReset := now.Add(4 * time.Hour)
+	f64 := func(v float64) *float64 { return &v }
+
+	// Fresh 3p-5h at 0% (window="") alongside 11h-expired 3p-5h at 31.49% (window="5h"),
+	// plus an expired gemini-weekly with no fresh replacement.
+	res := agy.Result{
+		QuotaEdges: []agy.QuotaEdge{
+			{
+				ModelID:           "Orchestrator (Neon)",
+				Bucket:            "3p-5h",
+				Window:            "",
+				RemainingFraction: f64(1.0), // 0% used
+				ResetTime:         &freshReset,
+				ObservedAt:        &tObs,
+			},
+			{
+				ModelID:           "Claude Sonnet 4.6",
+				Bucket:            "3p-5h",
+				Window:            "5h",
+				RemainingFraction: f64(0.6851), // 31.49% used, expired
+				ResetTime:         &expiredReset,
+				ObservedAt:        &now,
+			},
+			{
+				ModelID:           "Orchestrator (Neon)",
+				Bucket:            "gemini-weekly",
+				Window:            "weekly",
+				RemainingFraction: f64(0.40), // 60% used, expired with no fresh row
+				ResetTime:         &expiredReset,
+				ObservedAt:        &tObs,
+			},
+		},
+	}
+
+	snap, err := parseAntigravityResult("antigravity", now, res)
+	if err != nil {
+		t.Fatalf("parseAntigravityResult: %v", err)
+	}
+	if len(snap.Windows) != 1 {
+		t.Fatalf("len(Windows) = %d, want 1 (expired rows dropped): %+v", len(snap.Windows), snap.Windows)
+	}
+	w := snap.Windows[0]
+	if w.Group != "Claude & GPT Models" || w.Label != "5-Hour" || w.WindowMinutes != 300 || w.UsedPercent != 0 {
+		t.Errorf("got window %+v, want Claude & GPT Models / 5-Hour / 300m / 0%%", w)
+	}
+
+	// All-expired telemetry returns an error rather than emitting stale active utilization.
+	allExpired := agy.Result{
+		QuotaEdges: []agy.QuotaEdge{
+			{
+				ModelID:           "Orchestrator (Neon)",
+				Bucket:            "3p-5h",
+				Window:            "5h",
+				RemainingFraction: f64(0.5),
+				ResetTime:         &expiredReset,
+				ObservedAt:        &tObs,
+			},
+		},
+	}
+	if _, err := parseAntigravityResult("antigravity", now, allExpired); err == nil {
+		t.Errorf("expected error when all antigravity quota observations are expired")
 	}
 }
 

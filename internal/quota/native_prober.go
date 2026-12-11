@@ -1199,20 +1199,121 @@ func (n *NativeProber) probeAntigravity(ctx context.Context, planID string, now 
 	return snap, nil
 }
 
-func parseAntigravityResult(planID string, now time.Time, res agy.Result) (*QuotaSnapshot, error) {
-	type edgeKey struct {
-		modelID string
-		bucket  string
-		window  string
+type antigravityEdgeKey struct {
+	modelID string
+	pool    string
+	window  string
+}
+
+type antigravityBucketEntry struct {
+	edge     agy.QuotaEdge
+	resetsAt *time.Time
+	group    string
+	label    string
+	winMin   int
+}
+
+func resolveAntigravityResetAt(e agy.QuotaEdge) *time.Time {
+	if e.ResetTime != nil {
+		return e.ResetTime
 	}
-	latest := make(map[edgeKey]agy.QuotaEdge)
+	if e.ResetInSeconds != nil && e.ObservedAt != nil {
+		t := e.ObservedAt.Add(time.Duration(*e.ResetInSeconds * float64(time.Second))).UTC()
+		return &t
+	}
+	return nil
+}
+
+func normalizeAntigravityBucket(bucket, window, modelID string) (key antigravityEdgeKey, group, label string, winMin int) {
+	b := strings.ToLower(strings.TrimSpace(bucket))
+	w := strings.ToLower(strings.TrimSpace(window))
+	if w == "unknown" {
+		w = ""
+	}
+	switch b {
+	case "gemini-5h":
+		return antigravityEdgeKey{pool: "gemini", window: "5h"}, "Gemini Models", "5-Hour", 300
+	case "gemini-weekly":
+		return antigravityEdgeKey{pool: "gemini", window: "weekly"}, "Gemini Models", "Weekly", 10080
+	case "3p-5h":
+		return antigravityEdgeKey{pool: "3p", window: "5h"}, "Claude & GPT Models", "5-Hour", 300
+	case "3p-weekly":
+		return antigravityEdgeKey{pool: "3p", window: "weekly"}, "Claude & GPT Models", "Weekly", 10080
+	}
+
+	if w == "" {
+		switch {
+		case strings.HasSuffix(b, "-5h"):
+			w = "5h"
+		case strings.HasSuffix(b, "-weekly"):
+			w = "weekly"
+		}
+	}
+	switch w {
+	case "5h":
+		winMin = 300
+	case "weekly":
+		winMin = 10080
+	}
+
+	if b != "" {
+		return antigravityEdgeKey{pool: b, window: w}, "", strings.TrimSpace(bucket), winMin
+	}
+	label = strings.TrimSpace(modelID)
+	if label == "" {
+		label = "Quota"
+	}
+	return antigravityEdgeKey{modelID: modelID, window: w}, "", label, winMin
+}
+
+func shouldReplaceAntigravityEdge(prev, cand agy.QuotaEdge) bool {
+	if cand.ObservedAt != nil && prev.ObservedAt != nil {
+		return !cand.ObservedAt.Before(*prev.ObservedAt)
+	}
+	if cand.ObservedAt != nil && prev.ObservedAt == nil {
+		return true
+	}
+	if cand.ObservedAt == nil && prev.ObservedAt != nil {
+		return false
+	}
+	return true
+}
+
+func antigravityGroupRank(group string) int {
+	switch group {
+	case "Gemini Models":
+		return 0
+	case "Claude & GPT Models":
+		return 1
+	case "":
+		return 2
+	default:
+		return 3
+	}
+}
+
+func parseAntigravityResult(planID string, now time.Time, res agy.Result) (*QuotaSnapshot, error) {
+	latest := make(map[antigravityEdgeKey]antigravityBucketEntry)
 	var planTier string
 	for _, e := range res.QuotaEdges {
 		if e.RemainingFraction == nil {
 			continue
 		}
-		k := edgeKey{modelID: e.ModelID, bucket: e.Bucket, window: e.Window}
-		latest[k] = e
+		resetsAt := resolveAntigravityResetAt(e)
+		if resetsAt != nil && !resetsAt.IsZero() && resetsAt.Before(now) {
+			continue
+		}
+		k, group, label, winMin := normalizeAntigravityBucket(e.Bucket, e.Window, e.ModelID)
+		if prev, exists := latest[k]; exists && !shouldReplaceAntigravityEdge(prev.edge, e) {
+			continue
+		}
+		latest[k] = antigravityBucketEntry{
+			edge:     e,
+			resetsAt: resetsAt,
+			group:    group,
+			label:    label,
+			winMin:   winMin,
+		}
 		if e.PlanTier != "" {
 			planTier = e.PlanTier
 		}
@@ -1222,45 +1323,30 @@ func parseAntigravityResult(planID string, now time.Time, res agy.Result) (*Quot
 	}
 
 	windows := make([]QuotaWindow, 0, len(latest))
-	for _, e := range latest {
-		usedPct := (1.0 - *e.RemainingFraction) * 100.0
+	for _, entry := range latest {
+		usedPct := (1.0 - *entry.edge.RemainingFraction) * 100.0
 		if usedPct < 0 {
 			usedPct = 0
 		} else if usedPct > 100 {
 			usedPct = 100
 		}
-		winMin := 0
-		switch e.Window {
-		case "5h":
-			winMin = 300
-		case "weekly":
-			winMin = 10080
-		}
-		var label string
-		switch {
-		case e.Bucket != "" && e.ModelID != "":
-			label = fmt.Sprintf("%s (%s)", e.Bucket, e.ModelID)
-		case e.Bucket != "":
-			label = e.Bucket
-		case e.ModelID != "":
-			label = e.ModelID
-		default:
-			label = "Quota"
-		}
-		resetsAt := e.ResetTime
-		if resetsAt == nil && e.ResetInSeconds != nil && e.ObservedAt != nil {
-			t := e.ObservedAt.Add(time.Duration(*e.ResetInSeconds * float64(time.Second))).UTC()
-			resetsAt = &t
-		}
 		windows = append(windows, QuotaWindow{
-			Label:         label,
+			Label:         entry.label,
+			Group:         entry.group,
 			UsedPercent:   usedPct,
-			WindowMinutes: winMin,
-			ResetsAt:      resetsAt,
+			WindowMinutes: entry.winMin,
+			ResetsAt:      entry.resetsAt,
 		})
 	}
 
 	sort.Slice(windows, func(i, j int) bool {
+		ri, rj := antigravityGroupRank(windows[i].Group), antigravityGroupRank(windows[j].Group)
+		if ri != rj {
+			return ri < rj
+		}
+		if windows[i].Group != windows[j].Group {
+			return windows[i].Group < windows[j].Group
+		}
 		if windows[i].WindowMinutes != windows[j].WindowMinutes {
 			return windows[i].WindowMinutes < windows[j].WindowMinutes
 		}

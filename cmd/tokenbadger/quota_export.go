@@ -52,6 +52,7 @@ type QuotaExportPlan struct {
 // selected by quota.SelectBindingWindow.
 type QuotaExportBinding struct {
 	Label      string  `json:"label"`
+	Group      string  `json:"group,omitempty"`
 	Percent    float64 `json:"percent"`
 	ResetAt    string  `json:"reset_at,omitempty"`
 	WindowSecs int     `json:"window_secs"`
@@ -60,6 +61,7 @@ type QuotaExportBinding struct {
 // QuotaExportMetric represents a single quota window measurement.
 type QuotaExportMetric struct {
 	Label      string   `json:"label"`
+	Group      string   `json:"group,omitempty"`
 	Percent    *float64 `json:"percent,omitempty"`
 	Value      string   `json:"value"`
 	ResetAt    string   `json:"reset_at,omitempty"`
@@ -330,6 +332,7 @@ func buildOKExportPlanWithWindows(p *quota.Plan, id string, snap *quota.QuotaSna
 	if bw, ok := quota.SelectBindingWindow(windows); ok && bw != nil {
 		b := &QuotaExportBinding{
 			Label:      formatExportWindowLabel(*bw),
+			Group:      bw.Group,
 			Percent:    bw.UsedPercent,
 			WindowSecs: bw.WindowMinutes * 60,
 		}
@@ -347,6 +350,7 @@ func buildOKExportPlanWithWindows(p *quota.Plan, id string, snap *quota.QuotaSna
 		pct := w.UsedPercent
 		m := QuotaExportMetric{
 			Label:      formatExportWindowLabel(w),
+			Group:      w.Group,
 			Percent:    &pct,
 			Value:      fmt.Sprintf("%.1f%%", pct),
 			WindowSecs: w.WindowMinutes * 60,
