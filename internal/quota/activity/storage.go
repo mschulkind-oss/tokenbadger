@@ -79,6 +79,7 @@ func secureDir(path string) error {
 	if err != nil {
 		return err
 	}
+	abs = canonicalDarwinSystemRoot(abs)
 	cur := string(filepath.Separator)
 	for _, part := range strings.Split(abs, string(filepath.Separator)) {
 		if part == "" {

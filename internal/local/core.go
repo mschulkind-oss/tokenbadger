@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"syscall"
@@ -280,12 +281,28 @@ func decodeCore(b []byte) (CoreRecord, string) {
 	return x, ""
 }
 
+func canonicalDarwinSystemRoot(path string) string {
+	if runtime.GOOS != "darwin" {
+		return path
+	}
+	for _, root := range []string{"/var", "/tmp", "/etc"} {
+		if path == root {
+			return "/private" + root
+		}
+		if strings.HasPrefix(path, root+"/") {
+			return "/private" + path
+		}
+	}
+	return path
+}
+
 // No configured directory is enabled or created by collection. Every path component
 // must be nonsymlink; the terminal directory and files must be private and owned.
 func corePrivate(path string, dir bool) bool {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return false
 	}
+	path = canonicalDarwinSystemRoot(path)
 	for p := path; ; p = filepath.Dir(p) {
 		st, e := os.Lstat(p)
 		if e != nil || st.Mode()&os.ModeSymlink != 0 {
@@ -668,6 +685,7 @@ func coreOpen(path string) (*os.File, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return nil, syscall.EINVAL
 	}
+	path = canonicalDarwinSystemRoot(path)
 	fd, e := unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if e != nil {
 		return nil, e

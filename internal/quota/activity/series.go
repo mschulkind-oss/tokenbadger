@@ -4,6 +4,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -61,12 +62,28 @@ type SeriesEdge struct {
 	UtilizationDelta *float64 `json:"utilizationDelta"`
 }
 
+func canonicalDarwinSystemRoot(path string) string {
+	if runtime.GOOS != "darwin" {
+		return path
+	}
+	for _, root := range []string{"/var", "/tmp", "/etc"} {
+		if path == root {
+			return "/private" + root
+		}
+		if strings.HasPrefix(path, root+"/") {
+			return "/private" + path
+		}
+	}
+	return path
+}
+
 // safeJournal opens the retained journal at dir when every path component is a real directory.
 func safeJournal(dir string) (*journal, bool) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, false
 	}
+	abs = canonicalDarwinSystemRoot(abs)
 	cur := string(filepath.Separator)
 	for _, p := range strings.Split(abs, string(filepath.Separator)) {
 		if p == "" {

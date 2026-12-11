@@ -110,6 +110,10 @@ func TestNamedProfileResolutionAndIsolation(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", cfgHome)
 	t.Setenv("XDG_STATE_HOME", stateHome)
+	wantCfgBase, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	// Default profile (empty spec) stays backward-compatible.
 	def, err := ResolveProfile("")
@@ -119,7 +123,7 @@ func TestNamedProfileResolutionAndIsolation(t *testing.T) {
 	if !def.IsDefault || def.IsNamed || def.Name != "" {
 		t.Fatalf("unexpected default resolved metadata: %+v", def)
 	}
-	if def.Path != filepath.Join(cfgHome, "tokenbadger", "profile.json") {
+	if def.Path != filepath.Join(wantCfgBase, "tokenbadger", "profile.json") {
 		t.Fatalf("default path = %q", def.Path)
 	}
 	if def.DefaultDir != filepath.Join(stateHome, "tokenbadger") {
@@ -135,7 +139,7 @@ func TestNamedProfileResolutionAndIsolation(t *testing.T) {
 		if !res.IsNamed || res.IsDefault || res.Name != name {
 			t.Fatalf("unexpected named resolved metadata for %q: %+v", name, res)
 		}
-		wantPath := filepath.Join(cfgHome, "tokenbadger", "profiles", name+".json")
+		wantPath := filepath.Join(wantCfgBase, "tokenbadger", "profiles", name+".json")
 		wantState := filepath.Join(stateHome, "tokenbadger", "profiles", name)
 		if res.Path != wantPath {
 			t.Fatalf("named path for %q = %q, want %q", name, res.Path, wantPath)

@@ -10,7 +10,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const nonLinuxDirPageSize = 128
+const nonLinuxDirPageSize = 150
 
 // directoryPage on non-Linux platforms (notably macOS APFS) avoids raw
 // lseek+ReadDirent/getdirentries cookies, which do not advance reliably across
