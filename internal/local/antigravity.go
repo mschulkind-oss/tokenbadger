@@ -315,9 +315,8 @@ func dirIdentity(st os.FileInfo) string {
 // <geminiBase>/antigravity/brain, deduplicating identical brain directories or
 // conversation transcripts across the two roots and recording logical
 // home-relative scanned vs absent root labels on c.
-func scanAntigravityGemini(o Options, h Home, geminiBase string, c *Coverage, r *Result, warn func(string, string)) {
+func scanAntigravityGemini(o Options, h Home, geminiBase string, statuslineModels map[string]string, c *Coverage, r *Result, warn func(string, string)) {
 	geminiDir := filepath.Base(geminiBase)
-	initialModel, initialLevel := unknownModel, ""
 	convRepos := antigravityHistoryWorkspaces(geminiBase)
 	// parseable counts sessions parsed before --since/--as-of filtering, so a
 	// fully window-filtered store is not mislabelled unsupported below.
@@ -378,6 +377,12 @@ func scanAntigravityGemini(o Options, h Home, geminiBase string, c *Coverage, r 
 			}
 			found++
 			c.Files++
+			initialModel, initialLevel := unknownModel, ""
+			if rawModel := statuslineModels[entry.Name()]; rawModel != "" {
+				if m, lvl := splitReasoningLevel(rawModel); m != "" {
+					initialModel, initialLevel = m, lvl
+				}
+			}
 			sess, ok := parseBrainTranscript(candidates[0], entry.Name(), initialModel, initialLevel)
 			// A corrupt canonical (no parseable line, or only
 			// malformed/unmetered fragments) must not defeat the

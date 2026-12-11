@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/config"
-	"github.com/mschulkind-oss/tokenbadger/internal/local"
 )
 
 type fileDedup struct {
@@ -146,7 +145,7 @@ func discoverStatuslineLogs(roots []string, dataDirs ...string) []string {
 			}
 		}
 
-		for _, h := range local.HomesFromRoots([]string{root}) {
+		for _, h := range config.HomesFromRoots([]string{root}) {
 			if h.Issue == "" && h.Path != "" {
 				scanHome(h.Path)
 			}

@@ -286,6 +286,80 @@ func scanStatuslineLines(r io.Reader, res *Result, seen map[string]bool, records
 	return sc.Err()
 }
 
+// BuildModelAttributionIndex reads statusline JSONL from r and maps each
+// conversation_id to its attributed model.id.
+//
+// When a conversation has dated records (non-empty observed_at) with a non-empty
+// model.id, the earliest observed_at ascending (stable on file order) wins.
+// When all records for a conversation lack observed_at, model.id is emitted only
+// if all non-empty model.id values agree; conflicting undated records omit the
+// conversation. Malformed lines are skipped without aborting.
+func BuildModelAttributionIndex(r io.Reader) map[string]string {
+	out := map[string]string{}
+	if r == nil {
+		return out
+	}
+	type convEntry struct {
+		hasDated        bool
+		earliestAt      time.Time
+		datedModel      string
+		undatedModel    string
+		undatedConflict bool
+	}
+	entries := map[string]*convEntry{}
+
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		payloadRaw, receivedAt, ok := unwrapLine(line)
+		if !ok {
+			continue
+		}
+		var p statuslinePayload
+		if err := json.Unmarshal(payloadRaw, &p); err != nil {
+			continue
+		}
+		if p.ConversationID == "" || p.Model.ID == "" {
+			continue
+		}
+		e := entries[p.ConversationID]
+		if e == nil {
+			e = &convEntry{}
+			entries[p.ConversationID] = e
+		}
+		if observedAt := parseTime(receivedAt); observedAt != nil {
+			if !e.hasDated || observedAt.Before(e.earliestAt) {
+				e.hasDated = true
+				e.earliestAt = *observedAt
+				e.datedModel = p.Model.ID
+			}
+			continue
+		}
+		if e.undatedConflict {
+			continue
+		}
+		if e.undatedModel == "" {
+			e.undatedModel = p.Model.ID
+		} else if e.undatedModel != p.Model.ID {
+			e.undatedConflict = true
+		}
+	}
+
+	for convID, e := range entries {
+		switch {
+		case e.hasDated:
+			out[convID] = e.datedModel
+		case !e.undatedConflict && e.undatedModel != "":
+			out[convID] = e.undatedModel
+		}
+	}
+	return out
+}
+
 // Ingest parses capture JSONL from r. Malformed lines are skipped and
 // counted. Exact duplicate lines (replay/re-ingest of the same capture)
 // are skipped and counted, and every emitted record carries a

@@ -270,3 +270,26 @@ func TestAGYStatuslineIngestFilesMultipleAndDedupe(t *testing.T) {
 }
 
 func itoa(v int) string { return strconv.Itoa(v) }
+
+func TestBuildModelAttributionIndex(t *testing.T) {
+	input := strings.Join([]string{
+		`{"received_at":"2026-09-20T00:05:00Z","payload":{"conversation_id":"conv-dated","model":{"id":"Gemini 4 Argon (High)"}}}`,
+		`{"received_at":"2026-09-20T00:01:00Z","payload":{"conversation_id":"conv-dated","model":{"id":"Gemini 3.8 Flash (Low)"}}}`,
+		`{"received_at":"2026-09-20T00:01:00Z","payload":{"conversation_id":"conv-dated","model":{"id":"Gemini 4 Hydrogen (Medium)"}}}`,
+		`{"payload":{"conversation_id":"conv-undated-agree","model":{"id":"Gemini 4 Argon (Medium)"}}}`,
+		`{"payload":{"conversation_id":"conv-undated-agree","model":{"id":"Gemini 4 Argon (Medium)"}}}`,
+		`{"payload":{"conversation_id":"conv-undated-conflict","model":{"id":"Gemini 4 Argon"}}}`,
+		`{"payload":{"conversation_id":"conv-undated-conflict","model":{"id":"Gemini 4 Hydrogen"}}}`,
+		`not json`,
+	}, "\n")
+	got := BuildModelAttributionIndex(strings.NewReader(input))
+	if got["conv-dated"] != "Gemini 3.8 Flash (Low)" {
+		t.Fatalf("earliest dated should win (stable on file order), got %q", got["conv-dated"])
+	}
+	if got["conv-undated-agree"] != "Gemini 4 Argon (Medium)" {
+		t.Fatalf("unanimous undated should resolve, got %q", got["conv-undated-agree"])
+	}
+	if _, ok := got["conv-undated-conflict"]; ok {
+		t.Fatalf("conflicting undated must be omitted, got %q", got["conv-undated-conflict"])
+	}
+}

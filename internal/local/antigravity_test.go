@@ -2,6 +2,7 @@ package local
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -527,5 +528,51 @@ func TestGeminiBrainScanLabelsDoNotLeakHostPath(t *testing.T) {
 	}
 	if strings.Contains(string(first), d) {
 		t.Fatalf("leaked host filesystem path %q in output: %s", d, first)
+	}
+}
+
+func TestGeminiBrainStatuslineAttributionJoin(t *testing.T) {
+	d := t.TempDir()
+	slPath := filepath.Join(d, "statusline.jsonl")
+	sl := `{"received_at":"2026-09-20T00:00:30Z","payload":{"conversation_id":"conv-sl","model":{"id":"Gemini 3.8 Flash (Low)"}}}` + "\n"
+	if err := os.WriteFile(slPath, []byte(sl), 0600); err != nil {
+		t.Fatal(err)
+	}
+	put(t, d, filepath.Join("gemini", "antigravity-cli", "settings.json"), `{"model":"Gemini 4 Hydrogen (Medium)"}`)
+	data := `{"step_index":0,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-09-20T00:01:00Z","input_tokens":100,"output_tokens":10}` + "\n" +
+		`{"step_index":1,"type":"USER_INPUT","status":"DONE","created_at":"2026-09-20T00:02:00Z","content":"Model Selection from Gemini 3.8 Flash (Low) to Gemini 4 Argon (High)."}` + "\n" +
+		`{"step_index":2,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-09-20T00:03:00Z","input_tokens":50,"output_tokens":5}` + "\n"
+	put(t, d, brainPath("conv-sl"), data)
+
+	r := Scan(Options{
+		NoDefaults:        true,
+		Homes:             []Home{{Path: d, Repo: "projects/sample", Label: "fixture", Explicit: true}},
+		AsOf:              time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC),
+		AGYStatuslinePath: slPath,
+	})
+	if len(r.Observations) != 2 || r.Observations[0].Model != "Gemini 3.8 Flash" || r.Observations[1].Model != "Gemini 4 Argon" {
+		t.Fatalf("statusline + switch attribution: %+v", r.Observations)
+	}
+	if r.AntigravitySegments[0].ReasoningLevel != "Low" || r.AntigravitySegments[1].ReasoningLevel != "High" {
+		t.Fatalf("levels: %+v", r.AntigravitySegments)
+	}
+
+	missing := Scan(Options{
+		NoDefaults:        true,
+		Homes:             []Home{{Path: d, Repo: "projects/sample", Label: "fixture", Explicit: true}},
+		AsOf:              time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC),
+		AGYStatuslinePath: filepath.Join(d, "missing.jsonl"),
+	})
+	if len(missing.Observations) != 2 || missing.Observations[0].Model != unknownModel {
+		t.Fatalf("missing statusline should degrade to unknown: %+v", missing.Observations)
+	}
+	foundWarn := false
+	for _, w := range missing.Warnings {
+		if w.Code == "source_failure" && w.Source == "agy-statusline" {
+			foundWarn = true
+		}
+	}
+	if !foundWarn {
+		t.Fatalf("expected source_failure warning for missing statusline, got %+v", missing.Warnings)
 	}
 }

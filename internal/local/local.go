@@ -15,18 +15,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/mschulkind-oss/tokenbadger/internal/agy"
 	"github.com/mschulkind-oss/tokenbadger/internal/config"
 )
 
 const maxLine = 8 << 20
 
-type Home struct {
-	Issue    string `json:"-"`
-	Path     string `json:"-"`
-	Repo     string `json:"repo"`
-	Label    string `json:"label"`
-	Explicit bool   `json:"-"`
-}
+type Home = config.Home
 type Options struct {
 	PerformanceDirs []string
 	PerformanceRepo string
@@ -34,15 +29,16 @@ type Options struct {
 	MaxFiles int
 	// Workers sizes the S1 session-file pool: <=0 selects GOMAXPROCS capped
 	// at 8, and 1 forces the legacy serial scan.
-	Workers    int
-	CacheDir   string
-	Revalidate bool
-	Homes      []Home
-	NoDefaults bool
-	AsOf       time.Time
-	Since      time.Time
-	Repo       string // Exact repo label or basename, selected before reading stores.
-	Agent      string // Optional agent selector.
+	Workers           int
+	CacheDir          string
+	Revalidate        bool
+	Homes             []Home
+	NoDefaults        bool
+	AsOf              time.Time
+	Since             time.Time
+	Repo              string // Exact repo label or basename, selected before reading stores.
+	Agent             string // Optional agent selector.
+	AGYStatuslinePath string // Optional path to AGY statusline JSONL for conversation_id -> model attribution.
 }
 type Token struct {
 	Value    *int64 `json:"value"`
@@ -259,197 +255,9 @@ func collectorConfig() *config.UserConfig {
 	return config.DefaultUserConfig()
 }
 
-// HomesFromRoots expands each existing collector root into concrete agent
-// homes. A root may hold agent-configuration homes ($HOME/.claude), workspace
-// homes (.yolo/home, .yolo/unified-home, and .pi), yolo setup homes
-// (.yolo/setups/<name>/home), host yolo-jail agent homes
-// (.local/share/yolo-jail/agents/<agent>/home/<instance>), a dotfiles repo
-// (.dotfiles), and code/projects/workspaces repo trees whose .yolo/home,
-// .yolo/unified-home, .pi, setup homes, and declared worktrees are scanned.
-// Derived homes that are absent are skipped; only the roots themselves are
-// reported as missing (by DefaultHomes) when they do not exist.
+// HomesFromRoots delegates to config.HomesFromRoots.
 func HomesFromRoots(roots []string) []Home {
-	userHome, _ := os.UserHomeDir()
-	homes := []Home{}
-	for _, root := range roots {
-		homes = append(homes, rootHomes(root, userHome)...)
-	}
-	return homes
-}
-
-// rootHomes expands one existing root. Agent-configuration dotdirs are labelled
-// host/<agent> unless the root is the process user's own home, which is local.
-func rootHomes(root, userHome string) []Home {
-	label := filepath.Base(root)
-	repo, role := "LOCAL", "local"
-	if filepath.Clean(root) != filepath.Clean(userHome) {
-		repo, role = "HOST", "host"
-	}
-	homes := []Home{}
-	for _, name := range []string{"claude", "codex", "pi", "gemini", "copilot", "opencode"} {
-		p := filepath.Join(root, "."+name)
-		if isDir(p) {
-			homes = append(homes, Home{Path: p, Repo: repo, Label: role + "/" + name})
-		}
-	}
-	if p := filepath.Join(root, ".yolo", "home"); isDir(p) {
-		homes = append(homes, Home{Path: p, Repo: "LOCAL", Label: label + "-home"})
-	}
-	if p := filepath.Join(root, ".yolo", "unified-home"); isDir(p) {
-		homes = append(homes, Home{Path: p, Repo: "LOCAL", Label: label + "-unified-home"})
-	}
-	if p := filepath.Join(root, ".dotfiles", ".yolo", "home"); isDir(p) {
-		homes = append(homes, Home{Path: p, Repo: "DOTFILES", Label: "dotfiles"})
-	}
-	if p := filepath.Join(root, ".dotfiles", ".yolo", "unified-home"); isDir(p) {
-		homes = append(homes, Home{Path: p, Repo: "DOTFILES", Label: "dotfiles-unified"})
-	}
-	if p := filepath.Join(root, ".dotfiles", ".pi"); isDir(p) {
-		homes = append(homes, Home{Path: p, Repo: "DOTFILES", Label: "dotfiles/repo-pi"})
-	}
-	// yolo setup homes: .yolo/setups/<name>/home and
-	// .dotfiles/.yolo/setups/<name>/home. The Muse Code client keeps its
-	// sessions under these homes, and yolo binds its own agent homes there,
-	// so they are scanned like any other home.
-	homes = append(homes, setupHomes(filepath.Join(root, ".yolo", "setups"), "LOCAL", label)...)
-	homes = append(homes, setupHomes(filepath.Join(root, ".dotfiles", ".yolo", "setups"), "DOTFILES", label)...)
-	homes = append(homes, yoloJailHomes(root, "LOCAL", label)...)
-	// workspaces holds yolo workspaces, which carry a `.yolo/home` like any
-	// repo checkout and keep their agent stores there.
-	for _, group := range []string{"code", "projects", "workspaces"} {
-		homes = append(homes, repoGroupHomes(filepath.Join(root, group), group)...)
-	}
-	homes = append(homes, worktreeHomes(root, "LOCAL")...)
-	return homes
-}
-
-// repoGroupHomes expands the repo trees under one code/projects/workspaces
-// group directory, skipping a group that is absent on this host.
-func repoGroupHomes(groupDir, group string) []Home {
-	homes := []Home{}
-	dirs, err := os.ReadDir(groupDir)
-	if err != nil {
-		if !os.IsNotExist(err) {
-			homes = append(homes, Home{Label: group, Issue: "discovery_failure"})
-		}
-		return homes
-	}
-	if len(dirs) > 512 {
-		homes = append(homes, Home{Label: group, Issue: "discovery_bound"})
-		dirs = dirs[:512]
-	}
-	for _, d := range dirs {
-		if strings.HasPrefix(d.Name(), ".") {
-			continue
-		}
-		repo := filepath.Join(groupDir, d.Name())
-		// A repository may be a symlink to a directory: a host that relocates
-		// repos to another filesystem and links them back under ~/code keeps
-		// the same repo. Its stores may not be links; isDir below still rejects
-		// a symlinked .yolo/home or .pi.
-		if !d.IsDir() {
-			if st, err := os.Stat(repo); err != nil || !st.IsDir() {
-				continue
-			}
-		}
-		label := group + "/" + d.Name()
-		homes = append(homes, worktreeHomes(repo, label)...)
-		for _, sub := range []struct {
-			dir   string
-			label string
-		}{
-			{"home", label},
-			{"unified-home", label + "-unified"},
-		} {
-			if p := filepath.Join(repo, ".yolo", sub.dir); isDir(p) {
-				homes = append(homes, Home{Path: p, Repo: label, Label: sub.label})
-			}
-		}
-		// A repo that runs yolo keeps its setup homes under its own .yolo, the
-		// same shape a root does. Skipping them hid every AGY brain transcript
-		// in a repo that has no `.yolo/home` of its own.
-		homes = append(homes, setupHomes(filepath.Join(repo, ".yolo", "setups"), label, label)...)
-		homes = append(homes, setupHomes(filepath.Join(repo, ".dotfiles", ".yolo", "setups"), "DOTFILES", label)...)
-		if p := filepath.Join(repo, ".pi"); isDir(p) {
-			homes = append(homes, Home{Path: p, Repo: label, Label: label + "/repo-pi"})
-		}
-	}
-	return homes
-}
-
-// setupHomes expands one `.yolo/setups` directory into the agent homes of the
-// setups inside it: `<setups>/<name>/home`. A missing or unreadable directory
-// yields nothing, so a root or repo without setups is not an error.
-func setupHomes(baseDir, repo, label string) []Home {
-	if !isDir(baseDir) {
-		return nil
-	}
-	entries, err := os.ReadDir(baseDir)
-	if err != nil {
-		return nil
-	}
-	var homes []Home
-	for _, e := range entries {
-		if !e.IsDir() || e.Type()&os.ModeSymlink != 0 {
-			continue
-		}
-		p := filepath.Join(baseDir, e.Name(), "home")
-		if isDir(p) {
-			homes = append(homes, Home{Path: p, Repo: repo, Label: label + "-setup-" + e.Name()})
-		}
-	}
-	return homes
-}
-
-// yoloJailHomes expands `<root>/.local/share/yolo-jail/agents/<agent>/home/<instance>`
-// into concrete agent homes without walking `<root>`. Every directory along the
-// path must be a real directory (not a symlink).
-func yoloJailHomes(root, repo, label string) []Home {
-	cur := root
-	for _, seg := range []string{".local", "share", "yolo-jail", "agents"} {
-		cur = filepath.Join(cur, seg)
-		if !isDir(cur) {
-			return nil
-		}
-	}
-	agents, err := os.ReadDir(cur)
-	if err != nil {
-		return nil
-	}
-	var homes []Home
-	for _, agent := range agents {
-		if !agent.IsDir() || agent.Type()&os.ModeSymlink != 0 {
-			continue
-		}
-		homeDir := filepath.Join(cur, agent.Name(), "home")
-		if !isDir(homeDir) {
-			continue
-		}
-		instances, err := os.ReadDir(homeDir)
-		if err != nil {
-			continue
-		}
-		for _, inst := range instances {
-			if !inst.IsDir() || inst.Type()&os.ModeSymlink != 0 {
-				continue
-			}
-			p := filepath.Join(homeDir, inst.Name())
-			if isDir(p) {
-				homes = append(homes, Home{
-					Path:  p,
-					Repo:  repo,
-					Label: label + "/yolo-jail/" + agent.Name() + "/" + inst.Name(),
-				})
-			}
-		}
-	}
-	return homes
-}
-
-// isDir reports whether path is a real directory (not a symlink).
-func isDir(path string) bool {
-	st, err := os.Lstat(path)
-	return err == nil && st.IsDir() && st.Mode()&os.ModeSymlink == 0
+	return config.HomesFromRoots(roots)
 }
 
 // Scan reads only recognized usage paths. Missing default roots warn; missing explicit roots fail as source warnings.
@@ -473,6 +281,16 @@ func Scan(o Options) Result {
 	warnings := map[string]int{}
 	storesSeen := map[string]bool{}
 	warn := func(code, src string) { warnings[code+"|"+src]++ }
+	var statuslineModels map[string]string
+	if slPath := strings.TrimSpace(o.AGYStatuslinePath); slPath != "" {
+		f, err := os.Open(slPath)
+		if err != nil {
+			warn("source_failure", "agy-statusline")
+		} else {
+			statuslineModels = agy.BuildModelAttributionIndex(f)
+			f.Close()
+		}
+	}
 	for _, h := range homes {
 		if h.Issue != "" {
 			warn(h.Issue, h.Label)
@@ -570,7 +388,7 @@ func Scan(o Options) Result {
 				continue
 			}
 			if base.agent == "gemini" {
-				scanAntigravityGemini(o, h, base.path, &c, &r, warn)
+				scanAntigravityGemini(o, h, base.path, statuslineModels, &c, &r, warn)
 				r.Coverage = append(r.Coverage, c)
 				continue
 			}
@@ -909,60 +727,6 @@ func tokenConflict(a, b Tokens) bool {
 		}
 	}
 	return false
-}
-
-// Only declared worktree containers are inspected; repository contents are never searched.
-func worktreeHomes(repo, label string) []Home {
-	out := []Home{}
-	for _, rel := range []string{".pi/worktrees", ".claude/worktrees", ".yolo/durable/worktrees"} {
-		root := filepath.Join(repo, rel)
-		st, e := os.Lstat(root)
-		if os.IsNotExist(e) {
-			continue
-		}
-		if e != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
-			out = append(out, Home{Repo: label, Label: label + "/" + rel, Issue: "discovery_failure"})
-			continue
-		}
-		dirs, e := os.ReadDir(root)
-		if e != nil {
-			out = append(out, Home{Repo: label, Label: label + "/" + rel, Issue: "discovery_failure"})
-			continue
-		}
-		if len(dirs) > 512 {
-			out = append(out, Home{Repo: label, Label: label + "/" + rel, Issue: "discovery_bound"})
-			dirs = dirs[:512]
-		}
-		for _, d := range dirs {
-			if !d.IsDir() || d.Type()&os.ModeSymlink != 0 {
-				continue
-			}
-			paths := []string{filepath.Join(root, d.Name())}
-			if d.Name() == "pi-subagents" {
-				entries, e := os.ReadDir(paths[0])
-				if e == nil {
-					if len(entries) > 512 {
-						entries = entries[:512]
-						out = append(out, Home{Repo: label, Label: label + "/" + rel, Issue: "discovery_bound"})
-					}
-					for _, entry := range entries {
-						if entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
-							paths = append(paths, filepath.Join(paths[0], entry.Name()))
-						}
-					}
-				}
-			}
-			for _, p := range paths {
-				for _, store := range []string{".pi", ".yolo/home", ".yolo/unified-home"} {
-					candidate := filepath.Join(p, store)
-					if st, e := os.Lstat(candidate); e == nil && st.IsDir() && st.Mode()&os.ModeSymlink == 0 {
-						out = append(out, Home{Path: candidate, Repo: label, Label: label + "/worktree/" + d.Name() + "/" + store})
-					}
-				}
-			}
-		}
-	}
-	return out
 }
 
 func markRequestConflict(r *Result, views ...Observation) {
