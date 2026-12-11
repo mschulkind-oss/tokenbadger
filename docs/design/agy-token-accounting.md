@@ -2,7 +2,7 @@
 title: "AGY Token Accounting: Containment, Totals, and Model Attribution"
 date: 2026-12-07
 status: accepted
-stage: DECIDED
+stage: BUILT
 next: "Remove the antigravity-cli/settings.json fallback in internal/local/local.go, wire optional statusline conversation_id→model attribution join into local.Scan once live payloads confirm field paths, remove stale No-Total comments, then graduate to docs/reference/"
 tags: [design, antigravity, agy, tokens, accounting, collector]
 summary: "Settles Antigravity token containment semantics via multi-turn empirical proof, records shipped total computation and warning retirement, settles model attribution integrity and unmetered session rollups, and specifies the remaining statusline attribution join."

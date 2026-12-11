@@ -2,7 +2,7 @@
 title: "Plan: AGY Token Accounting — Containment, Totals, and Model Attribution"
 date: 2026-12-10
 status: accepted
-stage: DECIDED
+stage: BUILT
 planning-actions: none
 next: "s1: remove antigravitySettingsModel fallback and stale No-Total comments; then s2: add statusline conversation_id→model attribution index and wire AGYStatuslinePath into local.Scan"
 depends-on: [agy-token-accounting.md]
