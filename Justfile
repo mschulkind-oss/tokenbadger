@@ -218,14 +218,6 @@ quota-disable plan:
 correlate-quota plan="":
     tokenbadger quota correlate --plan "{{plan}}"
 
-# Incrementally update session processing cache across all repositories
-session-cache-scan:
-    tokenbadger session-cache scan
-
-# Ad hoc session analysis query across cached sessions
-session-query since="" repo="" role="":
-    tokenbadger session-cache query --since "{{since}}" --repo "{{repo}}" --role "{{role}}"
-
 # Sync OpenRouter upstream activity, generation records, and optionally reconcile with session cache
 openrouter-sync *args:
     tokenbadger openrouter sync {{args}}
