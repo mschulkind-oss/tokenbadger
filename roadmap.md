@@ -66,7 +66,7 @@ Obsolete and superseded design docs (`quota-web-frontend.md`, `quota-web-fronten
 
 ### P3 — Open Design Rulings & Extensions
 
-No P3 rulings remain open ([`OQ-SR1`](docs/design/subscription-and-routing-strategy.md#OQ-SR1) and [`OQ-R1`](docs/research/provider-billing-apis.md#OQ-R1) were settled on 2026-12-10):
+No P3 rulings remain open ([`OQ-R1`](docs/research/provider-billing-apis.md#OQ-R1) was settled on 2026-12-10):
 
 | Doc | Ruling | Outcome |
 | :--- | :--- | :--- |
