@@ -6,7 +6,7 @@ require (
 	github.com/charmbracelet/lipgloss v1.1.0
 	github.com/fsnotify/fsnotify v1.9.0
 	github.com/goccy/go-json v0.12.0
-	github.com/mattn/go-isatty v0.0.20
+	github.com/mattn/go-isatty v0.0.24
 	github.com/mschulkind-oss/bedrock-spend v0.0.0
 	github.com/muesli/termenv v0.16.0
 	golang.org/x/sys v0.42.0
