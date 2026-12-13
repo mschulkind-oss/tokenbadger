@@ -199,6 +199,21 @@ func resolveDurableDir() string {
 	return dir
 }
 
+// diskDurableDirApplies reports whether a durable_dir saved in
+// quota_config.json may replace the resolved one. The saved value is a copy of
+// where some process (often the host service) once resolved the directory, so
+// a different machine or jail must not be pointed at a path that does not
+// exist there while the resolved directory (env, /ctx, XDG) does. A saved
+// directory that exists still applies.
+func diskDurableDirApplies(saved, resolved string) bool {
+	return isDir(saved) || !isDir(resolved)
+}
+
+func isDir(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && fi.IsDir()
+}
+
 func (r *Registry) load() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -216,7 +231,7 @@ func (r *Registry) load() error {
 	if diskConfig.IntervalSec > 0 {
 		r.config.IntervalSec = diskConfig.IntervalSec
 	}
-	if diskConfig.DurableDir != "" {
+	if diskConfig.DurableDir != "" && diskDurableDirApplies(diskConfig.DurableDir, r.config.DurableDir) {
 		r.config.DurableDir = diskConfig.DurableDir
 	}
 
