@@ -589,6 +589,7 @@ func applyHeadlineWindow(snap *QuotaSnapshot, planID string, resolveWindow Windo
 	snap.ResetsAt = w.ResetsAt
 	snap.ResetsIn = w.ResetsIn
 	snap.HeadlineWindowLabel = w.Label
+	snap.HeadlineWindowGroup = w.Group
 	snap.HeadlineWindowRule = rule
 }
 

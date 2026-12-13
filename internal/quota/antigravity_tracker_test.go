@@ -97,7 +97,7 @@ func TestAntigravityEveryWindowPersistedAndNonHeadlineEdgeRecorded(t *testing.T)
 		}
 		seen := map[string]bool{}
 		for _, w := range row.Windows {
-			seen[windowSeriesKey(w.Label, w.WindowMinutes)] = true
+			seen[windowSeriesKey(w.Group, w.Label, w.WindowMinutes)] = true
 		}
 		for _, want := range []string{"Gemini/300", "Claude & GPT OSS/300", "Gemini/10080", "Claude & GPT OSS/10080", "Weekly/10080"} {
 			if !seen[want] {

@@ -77,6 +77,11 @@ type QuotaSnapshot struct {
 	// window identity the tracker pins across polls, so the series keeps
 	// measuring one window instead of re-selecting from scratch each poll.
 	HeadlineWindowLabel string `json:"headline_window_label,omitempty"`
+	// HeadlineWindowGroup names the pool the headline window belongs to when
+	// the source groups windows (antigravity's "Gemini Models" and "Claude &
+	// GPT Models" both report a "Weekly" 10080-minute window). Empty for
+	// sources without groups and for rows written before it was retained.
+	HeadlineWindowGroup string `json:"headline_window_group,omitempty"`
 
 	// BindingWindow records the window that is actually gating the user
 	// (highest UsedPercent among percent-carrying windows, breaking ties by
@@ -333,16 +338,17 @@ func builtinWindowMinutes(planID string) int {
 // duration- or resets_at-only guard cannot see (antigravity reports two pools
 // at the same 300 minutes).
 type headlineWindowIdentity struct {
+	Group         string
 	Label         string
 	WindowMinutes int
 }
 
 func windowIdentity(w QuotaWindow) headlineWindowIdentity {
-	return headlineWindowIdentity{Label: w.Label, WindowMinutes: w.WindowMinutes}
+	return headlineWindowIdentity{Group: w.Group, Label: w.Label, WindowMinutes: w.WindowMinutes}
 }
 
 func (s *QuotaSnapshot) headlineIdentity() headlineWindowIdentity {
-	return headlineWindowIdentity{Label: s.HeadlineWindowLabel, WindowMinutes: s.WindowMinutes}
+	return headlineWindowIdentity{Group: s.HeadlineWindowGroup, Label: s.HeadlineWindowLabel, WindowMinutes: s.WindowMinutes}
 }
 
 // present reports whether the identity carries any signal; an all-zero
@@ -356,6 +362,9 @@ func (id headlineWindowIdentity) present() bool {
 // row written before the label was retained still matches by length alone.
 func (id headlineWindowIdentity) same(other headlineWindowIdentity) bool {
 	if id.WindowMinutes != other.WindowMinutes {
+		return false
+	}
+	if id.Group != "" && other.Group != "" && id.Group != other.Group {
 		return false
 	}
 	return id.Label == other.Label || id.Label == "" || other.Label == ""
@@ -423,6 +432,7 @@ func pinHeadlineWindow(prev, curr *QuotaSnapshot) (switched bool) {
 	curr.ResetsAt = w.ResetsAt
 	curr.ResetsIn = w.ResetsIn
 	curr.HeadlineWindowLabel = w.Label
+	curr.HeadlineWindowGroup = w.Group
 	curr.HeadlineWindowRule = headlineRulePinned
 	return false
 }

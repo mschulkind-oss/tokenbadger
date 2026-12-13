@@ -68,6 +68,10 @@ type EdgeRecord struct {
 	// belongs to. Omitted on rows recorded before the identity was retained.
 	HeadlineWindowLabel string `json:"headline_window_label,omitempty"`
 	HeadlineWindowRule  string `json:"headline_window_rule,omitempty"`
+	// WindowGroup is the pool the window belongs to (antigravity's Gemini vs
+	// Claude & GPT), which separates same-label, same-length windows such as
+	// the two "Weekly" 10080-minute pools. Omitted for ungrouped sources.
+	WindowGroup string `json:"window_group,omitempty"`
 	// WindowSeries marks an edge recorded for a NON-headline window of the
 	// plan (antigravity's 10080-minute weekly pools, its second 300-minute
 	// pool). The headline edge already covers the pinned window, so a
@@ -569,7 +573,7 @@ func (t *Tracker) Tick(ctx context.Context) ([]*EdgeRecord, error) {
 					// ever committing a permanent reset edge.
 					winLabel := ""
 					if id := pre.headlineIdentity(); id.present() {
-						winLabel = windowSeriesKey(id.Label, id.WindowMinutes)
+						winLabel = windowSeriesKey(id.Group, id.Label, id.WindowMinutes)
 					}
 					ev := &ContinuitySentinelEvent{
 						Plan:              NormalizePlanID(plan.ID),
@@ -1000,6 +1004,7 @@ func (t *Tracker) createEdge(plan *Plan, prev, curr *QuotaSnapshot, pinSwitched 
 
 		HeadlineWindowLabel: curr.HeadlineWindowLabel,
 		HeadlineWindowRule:  curr.HeadlineWindowRule,
+		WindowGroup:         curr.HeadlineWindowGroup,
 	}
 
 	return edge
@@ -1009,8 +1014,16 @@ func (t *Tracker) createEdge(plan *Plan, prev, curr *QuotaSnapshot, pinSwitched 
 // It is the identity the per-window edge log is keyed by, so two same-length
 // pools (antigravity's Gemini and Claude & GPT OSS 300-minute windows) stay
 // separate series instead of collapsing into one.
-func windowSeriesKey(label string, minutes int) string {
-	return fmt.Sprintf("%s/%d", label, minutes)
+//
+// When the source groups its windows the group is part of the key: antigravity
+// reports a "Weekly" 10080-minute window in both its Gemini and Claude & GPT
+// pools, and keying on (label, minutes) alone diffed one pool against the
+// other. Ungrouped windows keep the legacy "label/minutes" form.
+func windowSeriesKey(group, label string, minutes int) string {
+	if group == "" {
+		return fmt.Sprintf("%s/%d", label, minutes)
+	}
+	return fmt.Sprintf("%s|%s/%d", group, label, minutes)
 }
 
 // createWindowEdges records one edge per reported window that moved, for every
@@ -1029,7 +1042,7 @@ func (t *Tracker) createWindowEdges(plan *Plan, prev, curr *QuotaSnapshot) []*Ed
 		if !windowReportsPercent(w) {
 			continue
 		}
-		prevByKey[windowSeriesKey(w.Label, w.WindowMinutes)] = w
+		prevByKey[windowSeriesKey(w.Group, w.Label, w.WindowMinutes)] = w
 	}
 	headline := curr.headlineIdentity()
 	seen := make(map[string]bool, len(curr.Windows))
@@ -1038,14 +1051,14 @@ func (t *Tracker) createWindowEdges(plan *Plan, prev, curr *QuotaSnapshot) []*Ed
 		if !windowReportsPercent(w) {
 			continue
 		}
-		key := windowSeriesKey(w.Label, w.WindowMinutes)
+		key := windowSeriesKey(w.Group, w.Label, w.WindowMinutes)
 		// A report may repeat a window; one edge per (label, window_minutes)
 		// key per poll keeps the series at one point per transition.
 		if seen[key] {
 			continue
 		}
 		seen[key] = true
-		if headline.present() && w.Label == headline.Label && w.WindowMinutes == headline.WindowMinutes {
+		if headline.present() && windowIdentity(w).same(headline) {
 			continue
 		}
 		pw, ok := prevByKey[key]
@@ -1062,6 +1075,7 @@ func (t *Tracker) createWindowEdges(plan *Plan, prev, curr *QuotaSnapshot) []*Ed
 					ResetsAt:            w.ResetsAt,
 					Source:              curr.Source,
 					HeadlineWindowLabel: w.Label,
+					HeadlineWindowGroup: w.Group,
 				}
 				if isResetRollback(preSnap, candSnap, currWinSnap) {
 					_ = t.appendSentinel(&ContinuitySentinelEvent{
@@ -1176,6 +1190,7 @@ func (t *Tracker) createWindowEdges(plan *Plan, prev, curr *QuotaSnapshot) []*Ed
 					ResetsAt:            pw.ResetsAt,
 					Source:              prev.Source,
 					HeadlineWindowLabel: pw.Label,
+					HeadlineWindowGroup: pw.Group,
 				},
 				CandidateSnapshot: &QuotaSnapshot{
 					Plan:                plan.ID,
@@ -1185,6 +1200,7 @@ func (t *Tracker) createWindowEdges(plan *Plan, prev, curr *QuotaSnapshot) []*Ed
 					ResetsAt:            w.ResetsAt,
 					Source:              curr.Source,
 					HeadlineWindowLabel: w.Label,
+					HeadlineWindowGroup: w.Group,
 				},
 				FirstSeenAt:  curr.Timestamp,
 				LastSeenAt:   curr.Timestamp,
@@ -1194,7 +1210,7 @@ func (t *Tracker) createWindowEdges(plan *Plan, prev, curr *QuotaSnapshot) []*Ed
 		}
 		out = append(out, &EdgeRecord{
 			Plan:                plan.ID,
-			EdgeID:              fmt.Sprintf("edge-%s-%s-%d-%.0f-to-%.0f", plan.ID, windowSeriesKey(w.Label, w.WindowMinutes), curr.Timestamp.Unix(), pw.UsedPercent, w.UsedPercent),
+			EdgeID:              fmt.Sprintf("edge-%s-%s-%d-%.0f-to-%.0f", plan.ID, windowSeriesKey(w.Group, w.Label, w.WindowMinutes), curr.Timestamp.Unix(), pw.UsedPercent, w.UsedPercent),
 			FromPercent:         pw.UsedPercent,
 			ToPercent:           w.UsedPercent,
 			DeltaPercent:        delta,
@@ -1207,6 +1223,7 @@ func (t *Tracker) createWindowEdges(plan *Plan, prev, curr *QuotaSnapshot) []*Ed
 			Source:              curr.Source,
 			WindowRoll:          roll,
 			HeadlineWindowLabel: w.Label,
+			WindowGroup:         w.Group,
 			WindowSeries:        true,
 		})
 	}
