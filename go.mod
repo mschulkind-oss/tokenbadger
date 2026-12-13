@@ -9,7 +9,7 @@ require (
 	github.com/mattn/go-isatty v0.0.20
 	github.com/mschulkind-oss/bedrock-spend v0.0.0
 	github.com/muesli/termenv v0.16.0
-	golang.org/x/sys v0.42.0
+	golang.org/x/sys v0.51.0
 	modernc.org/sqlite v1.46.1
 )
 
