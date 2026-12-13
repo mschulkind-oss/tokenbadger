@@ -72,7 +72,7 @@ flowchart LR
 | **`openrouter`** (`openrouter`) | `GET https://openrouter.ai/api/v1/credits` + `GET https://openrouter.ai/api/v1/key` | `OPENROUTER_API_KEY`, `OPENROUTER_MANAGEMENT_KEY` | `native:openrouter` — `BalanceUSD`, `UsedUSD`, `LimitUSD`, `Currency: "USD"` (`NoPercent: true` when no positive limit) |
 | **`deepseek`** (`deepseek`) | `GET https://api.deepseek.com/user/balance` | `DEEPSEEK_API_KEY` | `native:deepseek` — `BalanceUSD`, `Currency` (`NoPercent: true`) |
 | **`metamuse-coder`** (`metamuse`) | `GET <METAMUSE_API_URL>` (default `https://api.metamuse.ai/v1/user/quota`) | `METAMUSE_API_KEY`, `METAMUSE_TOKEN` via `MetaAuthResolver` | `native:metamuse` — reported windows, `ResetsAt`, `PlanType` |
-| **`antigravity`** (`antigravity`) | Local statusline/quota telemetry (`AGY_QUOTA_PATH` or default Antigravity statusline capture via `internal/agy/`) | None (local telemetry only; never scrapes auth files) | `native:antigravity` — per-pool utilization, `ResetsAt`, `PlanType` |
+| **`antigravity`** (`antigravity`) | Live `agy usage --json` run on each probe (`internal/quota/antigravity_usage.go`); no statusline-file fallback, so a missing or failing `agy` fails visibly | None (`agy` signs itself in; never scrapes auth files) | `native:antigravity` — per-pool utilization, `ResetsAt`, `PlanType` |
 | **`openai-codex`** (`openai`) | `GET <OPENAI_CODEX_USAGE_URL>` (default `https://chatgpt.com/backend-api/wham/usage`; optional `ChatGPT-Account-Id` from `OPENAI_CODEX_ACCOUNT_ID`) | `OPENAI_CODEX_ACCESS_TOKEN`, `CODEX_ACCESS_TOKEN` | `native:openai-codex` — primary/secondary rate-limit windows, `ResetsAt`, `PlanType` |
 
 ### Concurrency and Per-Vendor Backoff

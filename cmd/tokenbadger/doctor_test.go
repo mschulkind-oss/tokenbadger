@@ -480,15 +480,18 @@ func TestDoctorSurfacesCorruptStateMissingConfigAndGapWriteErrors(t *testing.T) 
 func TestDoctorNativeCredentialProvenanceAllSixVendors(t *testing.T) {
 	t.Run("all_env_provenance_passes", func(t *testing.T) {
 		tmp := t.TempDir()
-		agyPath := filepath.Join(tmp, "agy-statusline.jsonl")
-		if err := os.WriteFile(agyPath, []byte(`{"used_percent":10}`+"\n"), 0600); err != nil {
+		agyBin := filepath.Join(tmp, "bin")
+		if err := os.MkdirAll(agyBin, 0o755); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.WriteFile(filepath.Join(agyBin, "agy"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", agyBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 		t.Setenv("ANTHROPIC_OAUTH_TOKEN", "ant-env")
 		t.Setenv("OPENROUTER_API_KEY", "or-env")
 		t.Setenv("DEEPSEEK_API_KEY", "ds-env")
 		t.Setenv("METAMUSE_API_KEY", "mm-env")
-		t.Setenv("AGY_QUOTA_PATH", agyPath)
 		t.Setenv("OPENAI_CODEX_ACCESS_TOKEN", "oai-env")
 
 		res := checkNativeCredentialProvenance()

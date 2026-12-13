@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -271,24 +272,11 @@ func TestNativeProber_MetamuseCoder(t *testing.T) {
 	}
 }
 
-func TestNativeProber_Antigravity_JSONLFixture(t *testing.T) {
-	fixturePath := filepath.Join(t.TempDir(), "agy-statusline.jsonl")
-	lines := strings.Join([]string{
-		`{"received_at":"2026-12-07T19:00:00Z","payload":{"model":{"id":"gemini-2.5-pro"},"plan_tier":"Pro","quota":{"Gemini":{"remaining_fraction":0.80,"reset_time":"2026-12-08T00:00:00Z","reset_in_seconds":18000}}}}`,
-		`{"received_at":"2026-12-07T19:05:00Z","payload":{"model":{"id":"gemini-2.5-pro"},"plan_tier":"Pro","quota":{"Gemini":{"remaining_fraction":0.65,"reset_time":"2026-12-08T00:00:00Z","reset_in_seconds":17700},"Weekly":{"remaining_fraction":0.25,"reset_time":"2026-12-14T00:00:00Z","reset_in_seconds":604800}}}}`,
-	}, "\n") + "\n"
-	if err := os.WriteFile(fixturePath, []byte(lines), 0644); err != nil {
-		t.Fatal(err)
-	}
-
+func TestNativeProber_Antigravity_UsageJSON(t *testing.T) {
 	p := NewNativeProber(nil)
-	p.now = func() time.Time { return time.Date(2026, 12, 7, 19, 10, 0, 0, time.UTC) }
-	p.envLookup = func(k string) string {
-		if k == "AGY_QUOTA_PATH" {
-			return fixturePath
-		}
-		return ""
-	}
+	p.now = func() time.Time { return agyFixtureNow }
+	p.agyUsage = func(context.Context) ([]byte, error) { return []byte(agyUsageJSON(agyFixtureNow)), nil }
+	p.agyTokenLookup = func(context.Context) string { return "" }
 
 	snap, err := p.Probe(context.Background(), &Plan{ID: "antigravity", Vendor: "antigravity"})
 	if err != nil {
@@ -297,19 +285,12 @@ func TestNativeProber_Antigravity_JSONLFixture(t *testing.T) {
 	if snap.Source != "native:antigravity" {
 		t.Errorf("Source = %q, want native:antigravity", snap.Source)
 	}
-	if snap.PlanType != "Pro" {
-		t.Errorf("PlanType = %q, want Pro", snap.PlanType)
+	// Disabled gemini-5h is skipped: gemini weekly, 3p 5h, 3p weekly remain.
+	if len(snap.Windows) != 3 {
+		t.Fatalf("len(Windows) = %d, want 3: %+v", len(snap.Windows), snap.Windows)
 	}
-	if len(snap.Windows) != 2 {
-		t.Fatalf("len(Windows) = %d, want 2: %+v", len(snap.Windows), snap.Windows)
-	}
-	// Latest Gemini remaining_fraction = 0.65 -> 35% used, 300m
-	if snap.UsedPercent < 34.99 || snap.UsedPercent > 35.01 || snap.WindowMinutes != 300 {
-		t.Errorf("headline = %v%%/%dm, want ~35%%/300m", snap.UsedPercent, snap.WindowMinutes)
-	}
-	// Binding should be Weekly (remaining 0.25 -> 75% used, 10080m)
-	if snap.BindingWindow == nil || snap.BindingWindow.UsedPercent < 74.99 || snap.BindingWindow.UsedPercent > 75.01 || snap.BindingWindow.WindowMinutes != 10080 {
-		t.Errorf("BindingWindow = %+v, want ~75%%/10080m", snap.BindingWindow)
+	if snap.BindingWindow == nil || snap.BindingWindow.UsedPercent != 100 || snap.BindingWindow.WindowMinutes != 10080 {
+		t.Errorf("BindingWindow = %+v, want 100%%/10080m (Gemini weekly exhausted)", snap.BindingWindow)
 	}
 }
 
@@ -545,6 +526,9 @@ func TestNativeProber_MissingCredentialsReturnUnavailableNeverZero(t *testing.T)
 		t.Run(tc.id, func(t *testing.T) {
 			p := NewNativeProber(nil)
 			p.envLookup = func(string) string { return "" }
+			p.agyUsage = func(context.Context) ([]byte, error) {
+				return nil, &exec.Error{Name: "agy", Err: exec.ErrNotFound}
+			}
 			p.claudeOpts = activity.Options{HomeDir: emptyHome, ClaudeConfigDir: filepath.Join(emptyHome, ".claude")}
 
 			snap, err := p.Probe(context.Background(), &Plan{ID: tc.id, Vendor: tc.vendor})
@@ -608,11 +592,6 @@ func TestNativeProber_ProbeAll_ConcurrentEnabledRegistryPlans(t *testing.T) {
 	}))
 	defer codexSrv.Close()
 
-	agyFixture := filepath.Join(t.TempDir(), "agy.jsonl")
-	if err := os.WriteFile(agyFixture, []byte(`{"received_at":"2026-12-07T19:00:00Z","payload":{"model":{"id":"gemini-2.5-pro"},"quota":{"Gemini":{"remaining_fraction":0.5,"reset_in_seconds":3600}}}}`+"\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
 	reg, err := NewRegistry(filepath.Join(t.TempDir(), "quota_config.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -628,6 +607,8 @@ func TestNativeProber_ProbeAll_ConcurrentEnabledRegistryPlans(t *testing.T) {
 	p.DeepSeekBaseURL = deepseekSrv.URL
 	p.MetamuseUsageURL = metamuseSrv.URL
 	p.OpenAICodexUsageURL = codexSrv.URL
+	p.agyUsage = func(context.Context) ([]byte, error) { return []byte(agyUsageJSON(time.Now())), nil }
+	p.agyTokenLookup = func(context.Context) string { return "" }
 	p.envLookup = func(k string) string {
 		switch k {
 		case "ANTHROPIC_OAUTH_TOKEN":
@@ -638,8 +619,6 @@ func TestNativeProber_ProbeAll_ConcurrentEnabledRegistryPlans(t *testing.T) {
 			return "t3"
 		case "METAMUSE_API_KEY":
 			return "t4"
-		case "AGY_QUOTA_PATH":
-			return agyFixture
 		case "OPENAI_CODEX_ACCESS_TOKEN":
 			return "t5"
 		}

@@ -1,7 +1,6 @@
 package quota
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -11,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,7 +17,6 @@ import (
 	"time"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/agy"
-	"github.com/mschulkind-oss/tokenbadger/internal/config"
 	"github.com/mschulkind-oss/tokenbadger/internal/quota/activity"
 )
 
@@ -81,12 +78,15 @@ type NativeProber struct {
 	now           func() time.Time
 
 	// Optional endpoint/path overrides for testing.
-	AnthropicUsageURL    string
-	OpenRouterBaseURL    string
-	DeepSeekBaseURL      string
-	MetamuseUsageURL     string
-	OpenAICodexUsageURL  string
-	AgyQuotaPath         string
+	AnthropicUsageURL   string
+	OpenRouterBaseURL   string
+	DeepSeekBaseURL     string
+	MetamuseUsageURL    string
+	OpenAICodexUsageURL string
+	// agyUsage runs `agy usage --json` and returns its stdout; nil uses the
+	// real binary. Tests inject a fake.
+	agyUsage             func(context.Context) ([]byte, error)
+	agyLookPath          func(string) (string, error)
 	AgyLoadCodeAssistURL string
 	agyTokenLookup       func(context.Context) string
 
@@ -1116,89 +1116,6 @@ func parseMetamuse(planID string, now time.Time, body []byte) (*QuotaSnapshot, e
 // 5. Antigravity (antigravity)
 // ---------------------------------------------------------------------------
 
-func (n *NativeProber) resolveAgyQuotaPath() string {
-	if n.AgyQuotaPath != "" {
-		return n.AgyQuotaPath
-	}
-	if p := strings.TrimSpace(n.getenv("AGY_QUOTA_PATH")); p != "" {
-		return p
-	}
-	home := strings.TrimSpace(n.getenv("HOME"))
-	var candidates []string
-	if xdgState := strings.TrimSpace(n.getenv("XDG_STATE_HOME")); xdgState != "" {
-		if xdgState == "~" && home != "" {
-			xdgState = home
-		} else if strings.HasPrefix(xdgState, "~/") && home != "" {
-			xdgState = filepath.Join(home, xdgState[2:])
-		} else {
-			xdgState = config.ExpandHome(xdgState)
-		}
-		candidates = append(candidates, filepath.Join(xdgState, "agy-capture", "statusline.jsonl"))
-	}
-	if home != "" {
-		candidates = append(candidates,
-			filepath.Join(home, ".local", "state", "agy-capture", "statusline.jsonl"),
-			filepath.Join(home, ".local", "share", "tokenbadger", "agy-statusline.jsonl"),
-			filepath.Join(home, "agy-capture", "statusline.jsonl"),
-		)
-	}
-	for _, candidate := range candidates {
-		if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() {
-			return candidate
-		}
-	}
-	return ""
-}
-
-func (n *NativeProber) probeAntigravity(ctx context.Context, planID string, now time.Time) (*QuotaSnapshot, error) {
-	path := n.resolveAgyQuotaPath()
-	if path == "" {
-		reason := "missing AGY_QUOTA_PATH / local antigravity statusline telemetry"
-		n.recordMissingCredentials("antigravity", now, reason)
-		return nil, &UnavailableError{PlanID: planID, Vendor: "antigravity", Reason: reason}
-	}
-
-	f, err := os.Open(path)
-	if err != nil {
-		reason := fmt.Sprintf("open antigravity telemetry %q: %v", path, err)
-		if os.IsNotExist(err) {
-			n.recordMissingCredentials("antigravity", now, reason)
-			return nil, &UnavailableError{PlanID: planID, Vendor: "antigravity", Reason: reason}
-		}
-		n.recordFailure("antigravity", now, 0, nil, reason)
-		return nil, fmt.Errorf("antigravity telemetry unavailable: %w", err)
-	}
-	defer f.Close()
-
-	const agyTailBytes = 8 << 20
-	var reader io.Reader = io.LimitReader(f, agyTailBytes)
-	if fi, err := f.Stat(); err == nil && fi.Size() > agyTailBytes {
-		if _, err := f.Seek(fi.Size()-agyTailBytes, io.SeekStart); err == nil {
-			tail, readErr := io.ReadAll(io.LimitReader(f, agyTailBytes))
-			if readErr == nil {
-				if idx := bytes.IndexByte(tail, '\n'); idx >= 0 && idx+1 < len(tail) {
-					tail = tail[idx+1:]
-				}
-				reader = bytes.NewReader(tail)
-			}
-		}
-	}
-
-	res := agy.Ingest(reader)
-	snap, err := parseAntigravityResult(planID, now, res)
-	if err != nil {
-		n.recordMissingCredentials("antigravity", now, err.Error())
-		return nil, &UnavailableError{PlanID: planID, Vendor: "antigravity", Reason: err.Error()}
-	}
-	if snap.PlanType == "" || strings.Contains(strings.ToLower(snap.PlanType), "ultra") {
-		if tier := n.resolveAntigravityPlan(ctx, now); tier != "" {
-			snap.PlanType = tier
-		}
-	}
-	n.recordSuccess("antigravity")
-	return snap, nil
-}
-
 type antigravityEdgeKey struct {
 	modelID string
 	pool    string
@@ -1750,35 +1667,21 @@ func (n *NativeProber) CredentialProvenance(now time.Time) []VendorCredentialSta
 		})
 	}
 
-	// 5. antigravity (local telemetry)
-	agyPath := n.resolveAgyQuotaPath()
-	if agyPath != "" {
-		if _, err := os.Stat(agyPath); err == nil {
-			src := "file:" + agyPath
-			if strings.TrimSpace(n.getenv("AGY_QUOTA_PATH")) != "" {
-				src = "env:AGY_QUOTA_PATH"
-			}
-			out = append(out, VendorCredentialStatus{
-				PlanID:    "antigravity",
-				Vendor:    "antigravity",
-				Available: true,
-				Source:    src,
-				Detail:    "local telemetry (" + agyPath + ")",
-			})
-		} else {
-			out = append(out, VendorCredentialStatus{
-				PlanID:    "antigravity",
-				Vendor:    "antigravity",
-				Available: false,
-				Detail:    "missing local telemetry (" + agyPath + ")",
-			})
-		}
+	// 5. antigravity (`agy usage --json`)
+	if path, err := n.lookAgy(); err == nil {
+		out = append(out, VendorCredentialStatus{
+			PlanID:    "antigravity",
+			Vendor:    "antigravity",
+			Available: true,
+			Source:    "cli:agy",
+			Detail:    "agy usage --json (" + path + ")",
+		})
 	} else {
 		out = append(out, VendorCredentialStatus{
 			PlanID:    "antigravity",
 			Vendor:    "antigravity",
 			Available: false,
-			Detail:    "missing AGY_QUOTA_PATH / local antigravity statusline telemetry",
+			Detail:    "missing `agy` binary on PATH (quota is read with `agy usage --json`)",
 		})
 	}
 
