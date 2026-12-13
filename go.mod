@@ -3,7 +3,7 @@ module github.com/mschulkind-oss/tokenbadger
 go 1.26.0
 
 require (
-	github.com/charmbracelet/lipgloss v1.1.0
+	github.com/charmbracelet/lipgloss v1.1.1
 	github.com/fsnotify/fsnotify v1.9.0
 	github.com/goccy/go-json v0.12.0
 	github.com/mattn/go-isatty v0.0.20
