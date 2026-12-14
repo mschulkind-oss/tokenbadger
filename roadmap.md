@@ -66,6 +66,46 @@ Obsolete and superseded design docs (`quota-web-frontend.md`, `quota-web-fronten
 | **5** | ✅ **Complete — Retire legacy `internal/usage` (`usage.sqlite`)** — deleted the October ingestion engine, its tests, and `cache` CLI callers while keeping v1 wire types in `internal/ledger/usagev1/` and `engines/bedrock-spend/` pricing code | Removes ~17k lines of superseded indexing code and speeds up the Go test suite significantly (decided in [`OQ-L4`](docs/reference/sqlite-usage-ledger.md#settled-decisions)) | [`docs/reference/sqlite-usage-ledger.md`](docs/reference/sqlite-usage-ledger.md) |
 | **6** | ✅ **Complete — Converge web dashboards & HTTP servers** — unified `cmd/tokenbadger/web/static/` (`:8080`) and `frontend/` (`:8310`) onto one hardened read-only `internal/server` (`/api/v1/*` `serve.Envelope` + typed SSE `/api/v1/events`) and one design-system React shell (`frontend/` → `web/dist/`) with Today, Activity, Quota, Projects, Models, Cache, Coordination, and Session detail; retired `cmd/tokenbadger/web/static/` and `cmd/tokenbadger/websocket.go` | Removes duplicate HTTP serving, replaces the rough current activity UI design, and lets Activity, Coordinators, Usage Ledger, Quota, Explore, and Performance live in one dashboard | [`docs/reference/web-ui-redesign.md`](docs/reference/web-ui-redesign.md), [`docs/reference/web-experienced-user.md`](docs/reference/web-experienced-user.md), [`docs/design/activity-architecture.md`](docs/design/activity-architecture.md) |
 
+## Ticket follow-ups (December 14, 2026)
+
+1. Review the six dependency updates after the live service repair. These are routine maintenance, below the measurement work above. Check each actual merge candidate locally and in CI before merging:
+   [setup-go #5](https://github.com/mschulkind-oss/tokenbadger/pull/5),
+   [SQLite #6](https://github.com/mschulkind-oss/tokenbadger/pull/6),
+   [Lip Gloss #7](https://github.com/mschulkind-oss/tokenbadger/pull/7),
+   [go-isatty #8](https://github.com/mschulkind-oss/tokenbadger/pull/8),
+   [x/sys #9](https://github.com/mschulkind-oss/tokenbadger/pull/9), and
+   [fsnotify #10](https://github.com/mschulkind-oss/tokenbadger/pull/10).
+   Their current heads all have failing Linux and macOS checks. The fsnotify run
+   [49157544563](https://github.com/mschulkind-oss/tokenbadger/actions/runs/49157544563)
+   failed on the concurrent native-prober test and the cache-directory test.
+   Reassess on the current base rather than attributing these failures to the dependency changes.
+
+2. Correct the platform assumption in `TestResolveCacheDirPrecedence` in
+   [the configuration tests](internal/config/config_test.go). It assumes the default cache
+   directory is `~/.cache` on every platform, while macOS uses `~/Library/Caches`.
+   First reproduce with a macOS test run, then match the platform's documented cache
+   directory without changing the existing precedence rules. The failure above blocks
+   dependency verification; the latest main CI run's macOS job was canceled, not passed.
+
+3. Repair the root help contract in [the CLI entry point](cmd/tokenbadger/main.go).
+   `goldfish check <binary> --level 1` found that `--help` exits 1 and writes help to
+   stderr, with no runnable examples. Add regression tests for successful stdout help
+   and examples before changing behavior; keep unknown commands nonzero.
+
+4. Make timing available from the normal test command in [the Justfile](Justfile),
+   using the recommendations in the `agent-friendly-stacks` skill. The existing
+   `test-slow` recipe records timings, but `test` does not. Bound retained data and
+   record invocation conditions before comparing runs. Investigate the
+   `internal/activitycli` package's multi-minute full-gate runtime with per-test
+   output rather than another silent run; the existing timing artifact predates
+   this session and is not a current measurement.
+
+5. Repair the ten stale source anchors reported by the documentation census:
+   deleted web files in [the overhaul design](docs/design/token-badger-overhaul.md)
+   and [UI foundations](docs/design/ui/r0-foundations.md), plus two obsolete test
+   line references in [the warmer QA record](docs/qa/explore-warmer-isolation-landing.md).
+   Reproduce with `just check-doc-anchors`; these are outside the service-policy change.
+
 ### P3 — Open Design Rulings & Extensions
 
 No P3 rulings remain open ([`OQ-R1`](docs/research/provider-billing-apis.md#OQ-R1) was settled on 2026-12-10):
