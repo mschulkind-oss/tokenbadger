@@ -310,6 +310,10 @@ func buildWaybarTooltip(
 	}
 
 	for _, w := range windows {
+		if w.Disabled {
+			lines = append(lines, fmt.Sprintf("%s: disabled", formatExportWindowLabel(w)))
+			continue
+		}
 		if w.NoPercent {
 			continue
 		}

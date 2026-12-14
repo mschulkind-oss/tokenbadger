@@ -26,6 +26,11 @@ type QuotaWindow struct {
 	// classification; omitempty keeps the telemetry shape byte-identical
 	// for every window that does report a percent.
 	NoPercent bool `json:"no_percent,omitempty"`
+	// Disabled marks a limit the plan has that does not currently apply
+	// (for example a 5-hour limit while the weekly limit is exhausted). It is
+	// kept as a window so the set of bars never shifts with the cycle; it
+	// always also sets NoPercent, because it has no meaningful 0 or 100.
+	Disabled bool `json:"disabled,omitempty"`
 }
 
 // windowReportsPercent reports whether a window carries a percent

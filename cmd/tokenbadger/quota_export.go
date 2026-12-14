@@ -60,12 +60,15 @@ type QuotaExportBinding struct {
 
 // QuotaExportMetric represents a single quota window measurement.
 type QuotaExportMetric struct {
-	Label      string   `json:"label"`
-	Group      string   `json:"group,omitempty"`
-	Percent    *float64 `json:"percent,omitempty"`
-	Value      string   `json:"value"`
-	ResetAt    string   `json:"reset_at,omitempty"`
-	WindowSecs int      `json:"window_secs"`
+	Label   string   `json:"label"`
+	Group   string   `json:"group,omitempty"`
+	Percent *float64 `json:"percent,omitempty"`
+	// State is empty for a normal reading and "disabled" for a limit the
+	// plan has that does not currently apply (no percent, Value "disabled").
+	State      string `json:"state,omitempty"`
+	Value      string `json:"value"`
+	ResetAt    string `json:"reset_at,omitempty"`
+	WindowSecs int    `json:"window_secs"`
 }
 
 // QuotaExportBalance represents a structured monetary balance for balance
@@ -344,6 +347,16 @@ func buildOKExportPlanWithWindows(p *quota.Plan, id string, snap *quota.QuotaSna
 
 	metrics := make([]QuotaExportMetric, 0, len(windows))
 	for _, w := range windows {
+		if w.Disabled {
+			metrics = append(metrics, QuotaExportMetric{
+				Label:      formatExportWindowLabel(w),
+				Group:      w.Group,
+				State:      "disabled",
+				Value:      "disabled",
+				WindowSecs: w.WindowMinutes * 60,
+			})
+			continue
+		}
 		if w.NoPercent {
 			continue
 		}

@@ -128,6 +128,9 @@ type QuotaEdge struct {
 	WindowProvenance string     `json:"window_provenance"`
 	ObservedAt       *time.Time `json:"observed_at,omitempty"`
 	PlanTier         string     `json:"plan_tier,omitempty"`
+	// Disabled marks a limit the account has but that does not currently
+	// apply (the 5-hour limit while the weekly limit is exhausted).
+	Disabled bool `json:"disabled,omitempty"`
 	// ObservationCount is the number of observations of this
 	// (model,bucket,window) key up to and including this edge.
 	ObservationCount int             `json:"observation_count"`

@@ -1219,7 +1219,7 @@ func parseAntigravityResult(planID string, now time.Time, res agy.Result) (*Quot
 			continue
 		}
 		resetsAt := resolveAntigravityResetAt(e)
-		if resetsAt != nil && !resetsAt.IsZero() && resetsAt.Before(now) {
+		if !e.Disabled && resetsAt != nil && !resetsAt.IsZero() && resetsAt.Before(now) {
 			continue
 		}
 		k, group, label, winMin := normalizeAntigravityBucket(e.Bucket, e.Window, e.ModelID)
@@ -1249,13 +1249,18 @@ func parseAntigravityResult(planID string, now time.Time, res agy.Result) (*Quot
 		} else if usedPct > 100 {
 			usedPct = 100
 		}
-		windows = append(windows, QuotaWindow{
+		w := QuotaWindow{
 			Label:         entry.label,
 			Group:         entry.group,
 			UsedPercent:   usedPct,
 			WindowMinutes: entry.winMin,
 			ResetsAt:      entry.resetsAt,
-		})
+		}
+		if entry.edge.Disabled {
+			w.UsedPercent, w.ResetsAt = 0, nil
+			w.NoPercent, w.Disabled = true, true
+		}
+		windows = append(windows, w)
 	}
 
 	sort.Slice(windows, func(i, j int) bool {

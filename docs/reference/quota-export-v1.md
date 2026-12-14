@@ -77,13 +77,14 @@ and `1` on flag/registry/JSON-parse failure.
 
 ## Metric entry (`QuotaExportMetric`)
 
-Windows flagged `NoPercent` are omitted from `metrics`.
+Other windows flagged `NoPercent` are omitted from `metrics`. A window flagged `Disabled` (a limit the plan has that does not currently apply, such as Gemini's 5-hour limit while its weekly limit is exhausted) is kept, so the set of bars never shifts with the cycle: it carries `state: "disabled"`, `value: "disabled"`, and no `percent` or `reset_at`.
 
 | Field | JSON type | Presence | Notes |
 | --- | --- | --- | --- |
 | `label` | string | always | Formatted window label (e.g., `"Session (5h)"`, `"Weekly (7d)"`, `"Daily (24h)"`). |
-| `percent` | number (`float64`) | omitted only if `nil` | Utilization percentage as a JSON number (`float64`). Always present on emitted metrics in v1 because `NoPercent` windows are skipped. |
-| `value` | string | always | Human-formatted percentage string (`fmt.Sprintf("%.1f%%", percent)`, e.g., `"42.5%"`). |
+| `percent` | number (`float64`) | omitted when `state` is `"disabled"` | Utilization percentage as a JSON number (`float64`). |
+| `state` | string | omitted for a normal reading | `"disabled"` when the limit does not currently apply. Consumers should draw the bar as disabled, not as 0% or 100%. |
+| `value` | string | always | Human-formatted percentage string (`fmt.Sprintf("%.1f%%", percent)`, e.g., `"42.5%"`), or `"disabled"`. |
 | `reset_at` | string | omitted when absent | UTC RFC 3339 reset timestamp; omitted (never `null` or `""`) if absent. |
 | `window_secs` | integer | always | Window duration in seconds (`0` if unknown). |
 

@@ -202,7 +202,7 @@ func (r telemetryRow) snapshot() *QuotaSnapshot {
 	if len(r.Windows) > 0 {
 		s.Windows = make([]QuotaWindow, len(r.Windows))
 		for i, w := range r.Windows {
-			s.Windows[i] = QuotaWindow{Label: w.Label, UsedPercent: w.UsedPercent, WindowMinutes: w.WindowMinutes, NoPercent: w.NoPercent, ResetsAt: w.ResetsAt}
+			s.Windows[i] = QuotaWindow{Label: w.Label, UsedPercent: w.UsedPercent, WindowMinutes: w.WindowMinutes, NoPercent: w.NoPercent, Disabled: w.Disabled, ResetsAt: w.ResetsAt}
 		}
 	}
 	return s
@@ -219,6 +219,7 @@ type telemetryWindow struct {
 	// IsQuotaReading exactly as ingest does. Absent on pre-flag rows,
 	// which decode as percent-known and keep their classification.
 	NoPercent bool `json:"no_percent,omitempty"`
+	Disabled  bool `json:"disabled,omitempty"`
 }
 
 // UnmarshalJSON decodes one windows[] entry tolerantly: a malformed
@@ -235,6 +236,7 @@ func (w *telemetryWindow) UnmarshalJSON(data []byte) error {
 		UsedPercent   float64         `json:"used_percent"`
 		WindowMinutes int             `json:"window_minutes"`
 		NoPercent     bool            `json:"no_percent"`
+		Disabled      bool            `json:"disabled"`
 		ResetsAt      json.RawMessage `json:"resets_at"`
 	}
 	if err := json.Unmarshal(data, &aux); err != nil {
@@ -245,6 +247,7 @@ func (w *telemetryWindow) UnmarshalJSON(data []byte) error {
 		UsedPercent:   aux.UsedPercent,
 		WindowMinutes: aux.WindowMinutes,
 		NoPercent:     aux.NoPercent,
+		Disabled:      aux.Disabled,
 	}
 	if at, ok := resetInstant(aux.ResetsAt); ok {
 		w.ResetsAt = &at

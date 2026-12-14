@@ -69,8 +69,8 @@ func (n *NativeProber) runAgyUsage(ctx context.Context) ([]byte, error) {
 }
 
 // parseAgyUsageJSON turns `agy usage --json` output into a snapshot observed
-// at now. Disabled buckets (a 5-hour limit that does not currently apply) are
-// not windows and are skipped.
+// at now. A disabled bucket (a 5-hour limit that does not currently apply) is
+// kept as a Disabled window with no percent, so the bar set never shifts.
 func parseAgyUsageJSON(planID string, now time.Time, body []byte) (*QuotaSnapshot, error) {
 	var rep agyUsageReport
 	if err := json.Unmarshal(body, &rep); err != nil {
@@ -80,9 +80,10 @@ func parseAgyUsageJSON(planID string, now time.Time, body []byte) (*QuotaSnapsho
 		return nil, fmt.Errorf("agy usage reported status %q", rep.Status)
 	}
 	var res agy.Result
+	active := 0
 	for _, g := range rep.Command.Data.Groups {
 		for _, b := range g.Buckets {
-			if b.Disabled || b.RemainingFraction == nil {
+			if b.RemainingFraction == nil && !b.Disabled {
 				continue
 			}
 			e := agy.QuotaEdge{
@@ -90,6 +91,11 @@ func parseAgyUsageJSON(planID string, now time.Time, body []byte) (*QuotaSnapsho
 				Window:            b.Window,
 				RemainingFraction: b.RemainingFraction,
 				ObservedAt:        &now,
+				Disabled:          b.Disabled,
+			}
+			if e.RemainingFraction == nil {
+				one := 1.0
+				e.RemainingFraction = &one
 			}
 			if b.ResetTime != "" {
 				t, err := time.Parse(time.RFC3339, b.ResetTime)
@@ -100,9 +106,12 @@ func parseAgyUsageJSON(planID string, now time.Time, body []byte) (*QuotaSnapsho
 				e.ResetTime = &t
 			}
 			res.QuotaEdges = append(res.QuotaEdges, e)
+			if !b.Disabled {
+				active++
+			}
 		}
 	}
-	if len(res.QuotaEdges) == 0 {
+	if active == 0 {
 		return nil, errors.New("agy usage output contained no active quota buckets")
 	}
 	return parseAntigravityResult(planID, now, res)

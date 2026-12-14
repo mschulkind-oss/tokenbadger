@@ -524,3 +524,45 @@ func TestQuotaExportPropagatesGroupForAntigravity(t *testing.T) {
 	}
 	assertAntigravityPlan(t, envLive.Plans[0])
 }
+
+// A limit that does not currently apply (a 5-hour limit while the weekly is
+// exhausted) stays in the export as a "disabled" metric with no percent, so
+// the number of bars never shifts with the cycle.
+func TestQuotaExportKeepsDisabledWindowAsMetric(t *testing.T) {
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	resetWeekly := now.Add(36 * time.Hour)
+	p := &quota.Plan{Vendor: "antigravity", Name: "Antigravity", Enabled: true}
+	snap := &quota.QuotaSnapshot{
+		Plan:      "antigravity",
+		Timestamp: now,
+		Windows: []quota.QuotaWindow{
+			{Group: "Gemini Models", Label: "5-Hour", WindowMinutes: 300, NoPercent: true, Disabled: true},
+			{Group: "Gemini Models", Label: "Weekly", UsedPercent: 100, WindowMinutes: 10080, ResetsAt: &resetWeekly},
+		},
+	}
+	pl := buildOKExportPlan(p, "antigravity", snap, false, now)
+	if len(pl.Metrics) != 2 {
+		t.Fatalf("metrics = %+v, want 2 (disabled 5h kept)", pl.Metrics)
+	}
+	m := pl.Metrics[0]
+	if m.State != "disabled" || m.Percent != nil || m.Value != "disabled" || m.WindowSecs != 18000 {
+		t.Errorf("disabled metric = %+v, want state=disabled, no percent, value=disabled, 18000s", m)
+	}
+	if w := pl.Metrics[1]; w.State != "" || w.Percent == nil || *w.Percent != 100 {
+		t.Errorf("weekly metric = %+v, want a normal 100%% reading", w)
+	}
+}
+
+func TestWaybarTooltipShowsDisabledWindow(t *testing.T) {
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	resetWeekly := now.Add(36 * time.Hour)
+	windows := []quota.QuotaWindow{
+		{Group: "Gemini Models", Label: "5-Hour", WindowMinutes: 300, NoPercent: true, Disabled: true},
+		{Group: "Gemini Models", Label: "Weekly", UsedPercent: 100, WindowMinutes: 10080, ResetsAt: &resetWeekly},
+	}
+	snap := &quota.QuotaSnapshot{Plan: "antigravity", Timestamp: now, Windows: windows}
+	tip := buildWaybarTooltip(&quota.Plan{Vendor: "antigravity", Name: "Antigravity"}, "antigravity", snap, windows, nil, false, "USD", false, now, "")
+	if !strings.Contains(tip, "5-Hour (5h): disabled") {
+		t.Errorf("tooltip lacks the disabled 5h line:\n%s", tip)
+	}
+}

@@ -285,9 +285,9 @@ func TestNativeProber_Antigravity_UsageJSON(t *testing.T) {
 	if snap.Source != "native:antigravity" {
 		t.Errorf("Source = %q, want native:antigravity", snap.Source)
 	}
-	// Disabled gemini-5h is skipped: gemini weekly, 3p 5h, 3p weekly remain.
-	if len(snap.Windows) != 3 {
-		t.Fatalf("len(Windows) = %d, want 3: %+v", len(snap.Windows), snap.Windows)
+	// Disabled gemini-5h is kept as a Disabled window: four bars, always.
+	if len(snap.Windows) != 4 {
+		t.Fatalf("len(Windows) = %d, want 4: %+v", len(snap.Windows), snap.Windows)
 	}
 	if snap.BindingWindow == nil || snap.BindingWindow.UsedPercent != 100 || snap.BindingWindow.WindowMinutes != 10080 {
 		t.Errorf("BindingWindow = %+v, want 100%%/10080m (Gemini weekly exhausted)", snap.BindingWindow)

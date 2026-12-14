@@ -35,20 +35,26 @@ func TestParseAgyUsageJSON_GroupsWindowsAndDisabled(t *testing.T) {
 		t.Errorf("Timestamp = %v, want observation time", snap.Timestamp)
 	}
 	got := map[string]float64{}
+	var disabled []QuotaWindow
 	for _, w := range snap.Windows {
 		got[fmt.Sprintf("%s/%d", w.Group, w.WindowMinutes)] = w.UsedPercent
+		if w.Disabled {
+			disabled = append(disabled, w)
+		}
 	}
-	if len(got) != 3 {
-		t.Fatalf("windows = %+v, want 3 (disabled gemini-5h skipped)", snap.Windows)
+	// The bar count never shifts: a disabled 5h limit is still a window,
+	// flagged Disabled and carrying no percent.
+	if len(got) != 4 {
+		t.Fatalf("windows = %+v, want 4 (disabled gemini-5h kept as a disabled window)", snap.Windows)
+	}
+	if len(disabled) != 1 || disabled[0].Group != "Gemini Models" || disabled[0].WindowMinutes != 300 || !disabled[0].NoPercent {
+		t.Fatalf("disabled windows = %+v, want only Gemini 5h with NoPercent", disabled)
 	}
 	if v := got["Gemini Models/10080"]; v != 100 {
 		t.Errorf("gemini weekly used = %v, want 100", v)
 	}
 	if v := got["Claude & GPT Models/10080"]; v < 16.4 || v > 16.5 {
 		t.Errorf("3p weekly used = %v, want ~16.42", v)
-	}
-	if _, ok := got["Gemini Models/300"]; ok {
-		t.Error("disabled gemini 5h bucket must not become a window")
 	}
 }
 
