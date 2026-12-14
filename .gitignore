@@ -33,3 +33,6 @@ data/private/
 # Optional local yeet-tap eBPF build artifacts
 pack/yeet-tap/bin/
 pack/yeet-tap/bpf/vmlinux.h
+
+# per-test timing from `just test-slow`
+.test-metrics/

@@ -174,6 +174,16 @@ lint-ci:
 test *args:
     go test -p 1 ./cmd/... ./internal/... ./web/... {{args}}
 
+# Run the Go suite with per-test timing: prints the slowest tests and keeps the
+# raw `go test -json` stream in .test-metrics/last.json (gotestsum pinned).
+test-slow *args:
+    mkdir -p .test-metrics
+    go run gotest.tools/gotestsum@v1.13.0 --jsonfile .test-metrics/last.json --format testname -- -p 1 ./cmd/... ./internal/... ./web/... {{args}}; rc=$?; just slowest; exit $rc
+
+# Print the 20 slowest tests (over 1s) from the last `just test-slow` run.
+slowest:
+    go run gotest.tools/gotestsum@v1.13.0 tool slowest --jsonfile .test-metrics/last.json --threshold 1s --num 20
+
 # Run frontend lint, typecheck, and vitest suite
 test-frontend: frontend-deps
     npm --prefix frontend run lint
