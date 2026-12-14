@@ -87,6 +87,10 @@ type UnitOptions struct {
 	DbDir       string
 	IntervalSec int
 	UseYoloHost bool
+	// OpenAICodexGrant adds the explicit Yolo openai-codex capability, which
+	// lets the service borrow the shared OpenAI subscription sign-in through
+	// `yolo openai-auth token`. Opt-in: `all` alone does not grant it.
+	OpenAICodexGrant bool
 }
 
 // GenerateUnit produces the systemd --user service unit definition.
@@ -148,9 +152,13 @@ func generateUnitWithLaunchPath(opts UnitOptions) (string, string) {
 		supportsCredsOnly, mode := probeYoloHostCredentialsOnly(resolveYolo(home))
 		launchPath = mode
 		launchComment = fmt.Sprintf("# yolo host launch path: %s\n", mode)
-		yoloHostArgs := "--with-credentials all --"
+		creds := "all"
+		if opts.OpenAICodexGrant {
+			creds = "all,openai-codex"
+		}
+		yoloHostArgs := "--with-credentials " + creds + " --"
 		if supportsCredsOnly {
-			yoloHostArgs = "--credentials-only --with-credentials all --"
+			yoloHostArgs = "--credentials-only --with-credentials " + creds + " --"
 		}
 		execStart = fmt.Sprintf("/bin/sh -c 'if command -v yolo >/dev/null 2>&1; then exec yolo host %s %s quota watch --interval %d; elif [ -x %%h/.local/bin/yolo ]; then exec %%h/.local/bin/yolo host %s %s quota watch --interval %d; else exec %s quota watch --interval %d; fi'", yoloHostArgs, execPath, intervalSec, yoloHostArgs, execPath, intervalSec, execPath, intervalSec)
 	}
@@ -203,6 +211,8 @@ type InstallOptions struct {
 	IntervalSec int
 	Restart     bool
 	UseYoloHost bool
+	// OpenAICodexGrant: see UnitOptions.OpenAICodexGrant.
+	OpenAICodexGrant bool
 }
 
 // Install writes the unit file and attempts systemctl --user activation, restarting by default.
@@ -245,11 +255,12 @@ func InstallWithOptions(opts InstallOptions) (*ServiceInstallResult, error) {
 	}
 
 	unitContent, launchPath := generateUnitWithLaunchPath(UnitOptions{
-		ExecPath:    execPath,
-		WorkingDir:  opts.WorkingDir,
-		DbDir:       opts.DbDir,
-		IntervalSec: intervalSec,
-		UseYoloHost: opts.UseYoloHost,
+		ExecPath:         execPath,
+		WorkingDir:       opts.WorkingDir,
+		DbDir:            opts.DbDir,
+		IntervalSec:      intervalSec,
+		UseYoloHost:      opts.UseYoloHost,
+		OpenAICodexGrant: opts.OpenAICodexGrant,
 	})
 
 	res := &ServiceInstallResult{}

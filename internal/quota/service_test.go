@@ -269,3 +269,26 @@ func TestYoloHostCapabilityProbeAndSharedDecision(t *testing.T) {
 		}
 	})
 }
+
+// The Yolo OpenAI subscription grant is opt-in: `all` keeps its static-key
+// meaning, and naming openai-codex adds the renewable access capability.
+func TestGenerateUnit_OpenAICodexGrantIsOptIn(t *testing.T) {
+	binDir := t.TempDir()
+	writeFakeYolo(t, binDir, `echo "  --credentials-only  fast path"`)
+	t.Setenv("PATH", binDir)
+	t.Setenv("HOME", t.TempDir())
+
+	def := GenerateUnitWithOptions(UnitOptions{ExecPath: "%h/.local/bin/tokenbadger", IntervalSec: 120, UseYoloHost: true})
+	if strings.Contains(def, "openai-codex") {
+		t.Fatalf("default unit must not request the OpenAI grant:\n%s", def)
+	}
+	on := GenerateUnitWithOptions(UnitOptions{ExecPath: "%h/.local/bin/tokenbadger", IntervalSec: 120, UseYoloHost: true, OpenAICodexGrant: true})
+	for _, want := range []string{
+		"yolo host --credentials-only --with-credentials all,openai-codex --",
+		"%h/.local/bin/yolo host --credentials-only --with-credentials all,openai-codex --",
+	} {
+		if !strings.Contains(on, want) {
+			t.Fatalf("opt-in unit missing %q:\n%s", want, on)
+		}
+	}
+}

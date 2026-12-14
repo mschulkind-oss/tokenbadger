@@ -1098,6 +1098,7 @@ func runQuotaService(args []string, out, diag io.Writer) int {
 		restart := fs.Bool("restart", true, "restart service after installing")
 		start := fs.Bool("start", false, "start service after installing")
 		useYoloHost := fs.Bool("yolo-host", true, "wrap ExecStart with yolo host (using --credentials-only when supported by the target yolo binary)")
+		codexGrant := fs.Bool("openai-codex-grant", false, "also request Yolo's renewable OpenAI subscription grant (--with-credentials all,openai-codex) for Codex quota")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 1
 		}
@@ -1106,12 +1107,13 @@ func runQuotaService(args []string, out, diag io.Writer) int {
 			binPath, _ = os.Executable()
 		}
 		res, err := quota.InstallWithOptions(quota.InstallOptions{
-			ExecPath:    binPath,
-			WorkingDir:  *workingDir,
-			DbDir:       *dbDir,
-			IntervalSec: *interval,
-			Restart:     *restart || *start,
-			UseYoloHost: *useYoloHost,
+			ExecPath:         binPath,
+			WorkingDir:       *workingDir,
+			DbDir:            *dbDir,
+			IntervalSec:      *interval,
+			Restart:          *restart || *start,
+			UseYoloHost:      *useYoloHost,
+			OpenAICodexGrant: *codexGrant,
 		})
 		if err != nil {
 			fmt.Fprintf(diag, "install failed: %v\n", err)
@@ -1162,11 +1164,13 @@ func runQuotaService(args []string, out, diag io.Writer) int {
 	case "cat":
 		fs := flag.NewFlagSet("service cat", flag.ContinueOnError)
 		useYoloHost := fs.Bool("yolo-host", true, "show unit with yolo host wrapper")
+		codexGrant := fs.Bool("openai-codex-grant", false, "show unit with Yolo's OpenAI subscription grant")
 		_ = fs.Parse(args[1:])
 		unit := quota.GenerateUnitWithOptions(quota.UnitOptions{
-			ExecPath:    "%h/.local/bin/tokenbadger",
-			IntervalSec: 120,
-			UseYoloHost: *useYoloHost,
+			ExecPath:         "%h/.local/bin/tokenbadger",
+			IntervalSec:      120,
+			UseYoloHost:      *useYoloHost,
+			OpenAICodexGrant: *codexGrant,
 		})
 		fmt.Fprintln(out, unit)
 		return 0
