@@ -83,6 +83,7 @@ type NativeProber struct {
 	DeepSeekBaseURL     string
 	MetamuseUsageURL    string
 	OpenAICodexUsageURL string
+	OpenAICodexTokenURL string
 	// agyUsage runs `agy usage --json` and returns its stdout; nil uses the
 	// real binary. Tests inject a fake.
 	agyUsage             func(context.Context) ([]byte, error)
@@ -1284,13 +1285,25 @@ func parseAntigravityResult(planID string, now time.Time, res agy.Result) (*Quot
 // ---------------------------------------------------------------------------
 
 func (n *NativeProber) probeOpenAICodex(ctx context.Context, planID string, now time.Time) (*QuotaSnapshot, error) {
+	// An explicit token in the environment wins; otherwise use the Codex
+	// CLI's own saved login (refreshing it when expired).
 	token := strings.TrimSpace(n.getenv("OPENAI_CODEX_ACCESS_TOKEN"))
 	if token == "" {
 		token = strings.TrimSpace(n.getenv("CODEX_ACCESS_TOKEN"))
 	}
+	accountID := strings.TrimSpace(n.getenv("OPENAI_CODEX_ACCOUNT_ID"))
 	if token == "" {
-		n.recordMissingCredentials("openai", now, "missing OPENAI_CODEX_ACCESS_TOKEN / CODEX_ACCESS_TOKEN")
-		return nil, &UnavailableError{PlanID: planID, Vendor: "openai", Reason: "missing OPENAI_CODEX_ACCESS_TOKEN / CODEX_ACCESS_TOKEN"}
+		var err error
+		token, accountID, err = n.codexAccessToken(ctx, now)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				reason := "no Codex login found (" + n.codexAuthPath() + "); run `codex login`"
+				n.recordMissingCredentials("openai", now, reason)
+				return nil, &UnavailableError{PlanID: planID, Vendor: "openai", Reason: reason}
+			}
+			n.recordFailure("openai", now, 0, nil, err.Error())
+			return nil, err
+		}
 	}
 
 	endpoint := n.OpenAICodexUsageURL
@@ -1298,12 +1311,12 @@ func (n *NativeProber) probeOpenAICodex(ctx context.Context, planID string, now 
 		endpoint = strings.TrimSpace(n.getenv("OPENAI_CODEX_USAGE_URL"))
 	}
 	if endpoint == "" {
-		endpoint = "https://chatgpt.com/backend-api/wham/usage"
+		endpoint = codexUsageURL
 	}
 
 	var extraHeaders map[string]string
-	if acctID := strings.TrimSpace(n.getenv("OPENAI_CODEX_ACCOUNT_ID")); acctID != "" {
-		extraHeaders = map[string]string{"ChatGPT-Account-Id": acctID}
+	if accountID != "" {
+		extraHeaders = map[string]string{"ChatGPT-Account-Id": accountID}
 	}
 
 	body, status, retryAfter, err := n.doGet(ctx, endpoint, token, extraHeaders)
@@ -1704,12 +1717,23 @@ func (n *NativeProber) CredentialProvenance(now time.Time) []VendorCredentialSta
 			Detail:    "env:CODEX_ACCESS_TOKEN (yolo host env)",
 		})
 	} else {
-		out = append(out, VendorCredentialStatus{
-			PlanID:    "openai-codex",
-			Vendor:    "openai",
-			Available: false,
-			Detail:    "missing env (OPENAI_CODEX_ACCESS_TOKEN / CODEX_ACCESS_TOKEN)",
-		})
+		path := n.codexAuthPath()
+		if _, err := os.Stat(path); path != "" && err == nil {
+			out = append(out, VendorCredentialStatus{
+				PlanID:    "openai-codex",
+				Vendor:    "openai",
+				Available: true,
+				Source:    "file:" + path,
+				Detail:    "Codex CLI saved login (" + path + "), refreshed in place",
+			})
+		} else {
+			out = append(out, VendorCredentialStatus{
+				PlanID:    "openai-codex",
+				Vendor:    "openai",
+				Available: false,
+				Detail:    "no Codex login found (" + path + "); run `codex login` (or set OPENAI_CODEX_ACCESS_TOKEN)",
+			})
+		}
 	}
 
 	return out
