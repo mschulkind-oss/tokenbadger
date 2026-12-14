@@ -156,9 +156,12 @@ func generateUnitWithLaunchPath(opts UnitOptions) (string, string) {
 		if opts.OpenAICodexGrant {
 			creds = "all,openai-codex"
 		}
-		yoloHostArgs := "--with-credentials " + creds + " --"
+		// systemd consumes $$ as a literal $, leaving shell expansion until
+		// launch time so host-owned drop-ins can override generated defaults.
+		credentialArg := `"$${TOKENBADGER_YOLO_GRANTS:-` + creds + `}"`
+		yoloHostArgs := "--with-credentials " + credentialArg + " --"
 		if supportsCredsOnly {
-			yoloHostArgs = "--credentials-only --with-credentials " + creds + " --"
+			yoloHostArgs = "--credentials-only " + yoloHostArgs
 		}
 		execStart = fmt.Sprintf("/bin/sh -c 'if command -v yolo >/dev/null 2>&1; then exec yolo host %s %s quota watch --interval %d; elif [ -x %%h/.local/bin/yolo ]; then exec %%h/.local/bin/yolo host %s %s quota watch --interval %d; else exec %s quota watch --interval %d; fi'", yoloHostArgs, execPath, intervalSec, yoloHostArgs, execPath, intervalSec, execPath, intervalSec)
 	}
@@ -211,8 +214,10 @@ type InstallOptions struct {
 	IntervalSec int
 	Restart     bool
 	UseYoloHost bool
-	// OpenAICodexGrant: see UnitOptions.OpenAICodexGrant.
-	OpenAICodexGrant bool
+	// OpenAICodexGrant: see UnitOptions.OpenAICodexGrant. Reinstalls preserve
+	// an existing unit's explicit grant unless OpenAICodexGrantSet is true.
+	OpenAICodexGrant    bool
+	OpenAICodexGrantSet bool
 }
 
 // Install writes the unit file and attempts systemctl --user activation, restarting by default.
@@ -254,19 +259,30 @@ func InstallWithOptions(opts InstallOptions) (*ServiceInstallResult, error) {
 		intervalSec = 120
 	}
 
+	// Inspect the installed unit before overwriting it. Never infer consent
+	// from the current process environment or a staged unit from another host.
+	sysDir, err := UserSystemdDir()
+	codexGrant := opts.OpenAICodexGrant
+	if opts.UseYoloHost && !codexGrant && !opts.OpenAICodexGrantSet && err == nil {
+		existing, readErr := os.ReadFile(filepath.Join(sysDir, ServiceFile))
+		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+			return nil, fmt.Errorf("read installed quota service before preserving grants: %w", readErr)
+		}
+		codexGrant = unitHasCodexGrant(string(existing))
+	}
+
 	unitContent, launchPath := generateUnitWithLaunchPath(UnitOptions{
 		ExecPath:         execPath,
 		WorkingDir:       opts.WorkingDir,
 		DbDir:            opts.DbDir,
 		IntervalSec:      intervalSec,
 		UseYoloHost:      opts.UseYoloHost,
-		OpenAICodexGrant: opts.OpenAICodexGrant,
+		OpenAICodexGrant: codexGrant,
 	})
 
 	res := &ServiceInstallResult{}
 
 	// 1. Try local user systemd directory
-	sysDir, err := UserSystemdDir()
 	if err == nil {
 		_ = os.MkdirAll(sysDir, 0755)
 		target := filepath.Join(sysDir, ServiceFile)
@@ -312,6 +328,13 @@ func InstallWithOptions(opts InstallOptions) (*ServiceInstallResult, error) {
 
 	// 4. In jail: create host helper script
 	hostScriptPath := filepath.Join(resolveDurableDir(), "install-quota-service-host.sh")
+	// Resolve consent on the destination host too; copying a jail-generated
+	// unit directly would erase an opt-in that is only visible on that host.
+	installArgs := fmt.Sprintf("--exec-path %s --working-dir %s --db-dir %s --interval %d --yolo-host=%t",
+		quoteServiceArg(execPath), quoteServiceArg(opts.WorkingDir), quoteServiceArg(opts.DbDir), intervalSec, opts.UseYoloHost)
+	if opts.OpenAICodexGrant || opts.OpenAICodexGrantSet {
+		installArgs += fmt.Sprintf(" --openai-codex-grant=%t", opts.OpenAICodexGrant)
+	}
 	scriptContent := fmt.Sprintf(`#!/usr/bin/env bash
 # Run this on your host machine to install and restart the user service:
 set -euo pipefail
@@ -327,12 +350,9 @@ systemctl --user stop llm-quota-watcher.service 2>/dev/null || true
 systemctl --user disable llm-quota-watcher.service 2>/dev/null || true
 rm -f ~/.config/systemd/user/llm-quota-watcher.service
 
-cp -f "${SCRIPT_DIR}/%s" ~/.config/systemd/user/%s
-systemctl --user daemon-reload
-systemctl --user enable --now %s
-systemctl --user restart %s
+~/.local/bin/tokenbadger quota service install %s
 systemctl --user status %s --no-pager
-`, ServiceFile, ServiceFile, ServiceFile, ServiceFile, ServiceFile)
+`, installArgs, ServiceFile)
 
 	_ = os.WriteFile(hostScriptPath, []byte(scriptContent), 0755)
 	res.HostScript = hostScriptPath
@@ -342,6 +362,47 @@ systemctl --user status %s --no-pager
 	}
 
 	return res, nil
+}
+
+// unitHasCodexGrant recognizes an explicit credential-list entry in the
+// installed service command, not a mention in a comment or environment value.
+func unitHasCodexGrant(unit string) bool {
+	inService := false
+	granted := false
+	for _, line := range strings.Split(unit, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			inService = line == "[Service]"
+		}
+		if !inService || !strings.HasPrefix(line, "ExecStart=") {
+			continue
+		}
+		command := strings.TrimSpace(strings.TrimPrefix(line, "ExecStart="))
+		if command == "" {
+			granted = false // systemd's empty assignment clears prior commands.
+		}
+		fields := strings.Fields(command)
+		for i, field := range fields {
+			var credentials string
+			if field == "--with-credentials" && i+1 < len(fields) {
+				credentials = fields[i+1]
+			} else if strings.HasPrefix(field, "--with-credentials=") {
+				credentials = strings.TrimPrefix(field, "--with-credentials=")
+			}
+			credentials = strings.Trim(credentials, "\"'")
+			credentials = strings.TrimSuffix(strings.TrimPrefix(credentials, "$${TOKENBADGER_YOLO_GRANTS:-"), "}")
+			for _, grant := range strings.Split(credentials, ",") {
+				if grant == "openai-codex" {
+					granted = true
+				}
+			}
+		}
+	}
+	return granted
+}
+
+func quoteServiceArg(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
 }
 
 // Restart reloads systemd units and restarts the user service.

@@ -48,7 +48,7 @@ At systemd unit generation time, TokenBadger resolves the target `yolo` binary o
 ### Non-goals
 
 - **Runtime probing inside systemd `ExecStart`.** Probing happens at unit generation time, never on every service restart.
-- **Probing other `yolo` flags.** Only `--credentials-only` is probed; `--with-credentials all` remains the baseline host-preparation invocation.
+- **Probing other `yolo` flags.** Only `--credentials-only` is probed. Activity uses `--with-credentials all`; quota resolves its credential list from [host policy and the generated default](native-quota-source.md#host-owned-quota-service-grants).
 - **Changing `yolo` resolution order.** `resolveYolo` continues to prefer `PATH` and fall back to the user's local bin directory.
 
 ---
@@ -59,8 +59,13 @@ A **capability probe** *(coined here)* is a bounded, non-interactive invocation 
 
 A **launch path** *(coined here)* is the `yolo host` invocation mode chosen by the capability probe for a generated systemd unit (as distinct from direct execution without `yolo`):
 
-- **Credentials-only fast path** — passes `--credentials-only --with-credentials all --` to `yolo host`, skipping full host environment setup when the target binary advertises the flag.
-- **Full host preparation** — passes `--with-credentials all --` to `yolo host` without `--credentials-only`, keeping service startup compatible with older `yolo` binaries and hosts where `yolo` cannot be probed.
+- **Credentials-only fast path** — passes `--credentials-only` and a credential list to `yolo host`, skipping full host environment setup when the target binary advertises the flag.
+- **Full host preparation** — passes the same credential list without `--credentials-only`, keeping service startup compatible with older `yolo` binaries and hosts where `yolo` cannot be probed.
+
+Activity's list is `all`. Quota passes one quoted argument from
+`TOKENBADGER_YOLO_GRANTS`, falling back to the generated default. See
+[host-owned quota service grants](native-quota-source.md#host-owned-quota-service-grants)
+for precedence, legacy opt-in preservation, and migration.
 
 ```mermaid
 flowchart LR
@@ -69,7 +74,7 @@ flowchart LR
     Check -->|no| Probe["exec &lt;yolo&gt; host --help<br/>(bounded timeout, combined output)"]
     Probe -->|"error / timeout / non-zero"| Full
     Probe -->|"exit 0"| Parse["helpAdvertisesCredentialsOnly<br/>(standalone flag token)"]
-    Parse -->|match| Fast["credentials-only fast path<br/>(--credentials-only --with-credentials all --)"]
+    Parse -->|match| Fast["credentials-only fast path<br/>(--credentials-only plus credential list)"]
     Parse -->|"no match"| Full
 ```
 
@@ -104,8 +109,8 @@ When a unit requires a `yolo host` capability decision, `probeYoloHostCredential
 | Unit & generator | Condition | `ExecStart` `yolo host` arguments | Unit header comment | Install / deploy output |
 | :--- | :--- | :--- | :--- | :--- |
 | `tokenbadger.service` (`GenerateUnitWithOptions`) | `UseYoloHost` is `false` | *(none; direct `tokenbadger quota watch`)* | *(none)* | *(unchanged; no launch-path line)* |
-| `tokenbadger.service` (`GenerateUnitWithOptions`) | `UseYoloHost` is `true`, probe matches | `--credentials-only --with-credentials all --` in both `PATH` and local-bin shell branches | Fast-path comment | Appends fast-path line to `ServiceInstallResult.Message` |
-| `tokenbadger.service` (`GenerateUnitWithOptions`) | `UseYoloHost` is `true`, probe absent / failed / unmatched | `--with-credentials all --` in both `PATH` and local-bin shell branches | Full-prep comment | Appends full-prep line to `ServiceInstallResult.Message` |
+| `tokenbadger.service` (`GenerateUnitWithOptions`) | `UseYoloHost` is `true`, probe matches | `--credentials-only` plus the quoted host-policy/default credential list in both `PATH` and local-bin shell branches | Fast-path comment | Appends fast-path line to `ServiceInstallResult.Message` |
+| `tokenbadger.service` (`GenerateUnitWithOptions`) | `UseYoloHost` is `true`, probe absent / failed / unmatched | Quoted host-policy/default credential list without `--credentials-only` in both shell branches | Full-prep comment | Appends full-prep line to `ServiceInstallResult.Message` |
 | `tokenbadger-activity.service` (`generateActivityUnit`) | `yoloPath` is empty | *(none; direct `tokenbadger activity serve`)* | *(none — keeps unit free of `"yolo"`)* | *(unchanged; no launch-path line)* |
 | `tokenbadger-activity.service` (`generateActivityUnit`) | `yoloPath` non-empty, probe matches | `yoloPath`, `"host"`, `"--credentials-only"`, `"--with-credentials"`, `"all"`, `"--"` | Fast-path comment | Writes fast-path line to deploy output |
 | `tokenbadger-activity.service` (`generateActivityUnit`) | `yoloPath` non-empty, probe absent / failed / unmatched | `yoloPath`, `"host"`, `"--with-credentials"`, `"all"`, `"--"` | Full-prep comment | Writes full-prep line to deploy output |

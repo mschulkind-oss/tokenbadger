@@ -161,7 +161,7 @@ func TestServiceUnitGeneration(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 
 	unit := GenerateUnit("/usr/bin/usage", 30)
-	if !strings.Contains(unit, "yolo host --credentials-only --with-credentials all -- /usr/bin/usage quota watch --interval 30") {
+	if !strings.Contains(unit, `yolo host --credentials-only --with-credentials "$${TOKENBADGER_YOLO_GRANTS:-all}" -- /usr/bin/usage quota watch --interval 30`) {
 		t.Fatalf("missing ExecStart command in unit: %s", unit)
 	}
 	if !strings.Contains(unit, "Restart=always") {

@@ -88,6 +88,49 @@ flowchart LR
 - `tokenbadger quota service install` defaults `--yolo-host` to `true` (`GenerateUnitWithOptions` probes `<yolo> host --help` for `--credentials-only` at unit generation time, logs the chosen launch path, and wraps `ExecStart` with a runtime fallback to direct `exec` when `yolo` is absent from `PATH`; see [`yolo-host-capability-probe.md`](yolo-host-capability-probe.md) and [OQ-NQ4](#settled-decisions)).
 - `tokenbadger doctor` calls `(*NativeProber).CredentialProvenance` to report env/`yolo` credential provenance for all six vendors and explicitly warns when Anthropic/Claude falls back to read-only `.credentials.json`.
 
+### Host-owned quota service grants
+
+Host credential policy belongs in a systemd **drop-in** (a separate configuration
+file that supplements the generated unit). The installer, reinstall, and host
+helper never write or delete this directory. For Codex quota, the host operator
+creates `~/.config/systemd/user/tokenbadger.service.d/50-host-grants.conf`:
+
+```ini
+[Service]
+Environment=TOKENBADGER_YOLO_GRANTS=all,openai-codex
+```
+
+Both Yolo launcher paths pass this value as one quoted argument after
+`--with-credentials`. The generated unit uses `$$` so systemd leaves the dollar
+sign for the shell to expand at service startup. Policy is evaluated when the
+service starts, not from the installer's environment.
+
+Precedence:
+
+1. A nonempty `TOKENBADGER_YOLO_GRANTS` in the service environment wins.
+   Set it to `all` in the drop-in to explicitly opt out of Codex access.
+2. Otherwise the generated default applies. An install with
+   `--openai-codex-grant` chooses `all,openai-codex`; an explicit
+   `--openai-codex-grant=false` chooses `all`.
+3. When that flag is omitted, reinstall preserves the installed unit's explicit
+   Codex default, including legacy units with a literal credential list.
+   Fresh installs default to `all`, which does not grant Codex access.
+
+An empty environment value falls back to the generated default. Removing the
+drop-in can therefore restore a preserved legacy opt-in. To revoke access, use
+an explicit `all` policy; the CLI opt-out changes only the generated default and
+does not override host policy. With `--yolo-host=false`, no Yolo grant is requested.
+
+Migration on an already opted-in host: install a binary supporting this contract,
+create the drop-in above, regenerate the unit with `tokenbadger quota service
+install`, then run `systemctl --user daemon-reload` and restart the service.
+Coordinate the restart with the host operator: installation can restart the
+service. Confirm the effective unit with `systemctl --user cat tokenbadger.service`
+and check fresh `quota status`, `quota export --json`, and Waybar readings.
+The helper resolves the default against the destination host's installed unit,
+rather than copying a jail-generated unit over it. No host deployment is implied
+by these instructions.
+
 ---
 
 ## Binding-Window Semantics (`SelectBindingWindow`)

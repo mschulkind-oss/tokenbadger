@@ -178,7 +178,7 @@ func TestQuotaServiceDefaultsYoloHostTrue(t *testing.T) {
 	t.Setenv("PATH", binDir)
 	t.Setenv("HOME", t.TempDir())
 
-	if unit := quota.GenerateUnit("/usr/local/bin/tokenbadger", 30); !strings.Contains(unit, "yolo host --credentials-only --with-credentials all") {
+	if unit := quota.GenerateUnit("/usr/local/bin/tokenbadger", 30); !strings.Contains(unit, `yolo host --credentials-only --with-credentials "$${TOKENBADGER_YOLO_GRANTS:-all}"`) {
 		t.Errorf("quota.GenerateUnit must default to yolo host wrapper, got:\n%s", unit)
 	}
 
@@ -186,7 +186,7 @@ func TestQuotaServiceDefaultsYoloHostTrue(t *testing.T) {
 	if code := runQuotaService([]string{"cat"}, &out, &diag); code != 0 {
 		t.Fatalf("quota service cat failed: %d (%s)", code, diag.String())
 	}
-	if !strings.Contains(out.String(), "yolo host --credentials-only --with-credentials all") {
+	if !strings.Contains(out.String(), `yolo host --credentials-only --with-credentials "$${TOKENBADGER_YOLO_GRANTS:-all}"`) {
 		t.Errorf("quota service cat must default --yolo-host to true, got:\n%s", out.String())
 	}
 }

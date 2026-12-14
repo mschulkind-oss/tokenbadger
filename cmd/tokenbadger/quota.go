@@ -1098,7 +1098,7 @@ func runQuotaService(args []string, out, diag io.Writer) int {
 		restart := fs.Bool("restart", true, "restart service after installing")
 		start := fs.Bool("start", false, "start service after installing")
 		useYoloHost := fs.Bool("yolo-host", true, "wrap ExecStart with yolo host (using --credentials-only when supported by the target yolo binary)")
-		codexGrant := fs.Bool("openai-codex-grant", false, "also request Yolo's renewable OpenAI subscription grant (--with-credentials all,openai-codex) for Codex quota")
+		codexGrant := fs.Bool("openai-codex-grant", false, "request Yolo's OpenAI subscription grant; omitted preserves the installed opt-in, =false removes it")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 1
 		}
@@ -1106,14 +1106,21 @@ func runQuotaService(args []string, out, diag io.Writer) int {
 		if binPath == "" {
 			binPath, _ = os.Executable()
 		}
+		codexGrantSet := false
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "openai-codex-grant" {
+				codexGrantSet = true
+			}
+		})
 		res, err := quota.InstallWithOptions(quota.InstallOptions{
-			ExecPath:         binPath,
-			WorkingDir:       *workingDir,
-			DbDir:            *dbDir,
-			IntervalSec:      *interval,
-			Restart:          *restart || *start,
-			UseYoloHost:      *useYoloHost,
-			OpenAICodexGrant: *codexGrant,
+			ExecPath:            binPath,
+			WorkingDir:          *workingDir,
+			DbDir:               *dbDir,
+			IntervalSec:         *interval,
+			Restart:             *restart || *start,
+			UseYoloHost:         *useYoloHost,
+			OpenAICodexGrant:    *codexGrant,
+			OpenAICodexGrantSet: codexGrantSet,
 		})
 		if err != nil {
 			fmt.Fprintf(diag, "install failed: %v\n", err)

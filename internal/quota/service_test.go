@@ -34,7 +34,7 @@ func TestGenerateUnit(t *testing.T) {
 	if !strings.Contains(unit, "EnvironmentFile=-%h/.config/tokenbadger/env") {
 		t.Errorf("expected tokenbadger EnvironmentFile directive in unit:\n%s", unit)
 	}
-	if !strings.Contains(unit, "yolo host --credentials-only --with-credentials all -- %h/.local/bin/tokenbadger quota watch --interval 30") {
+	if !strings.Contains(unit, `yolo host --credentials-only --with-credentials "$${TOKENBADGER_YOLO_GRANTS:-all}" -- %h/.local/bin/tokenbadger quota watch --interval 30`) {
 		t.Errorf("expected yolo host credentials-only ExecStart line in unit:\n%s", unit)
 	}
 	if !strings.Contains(unit, "else exec %h/.local/bin/tokenbadger quota watch --interval 30; fi") {
@@ -60,10 +60,10 @@ func TestGenerateUnitWithOptions_UseYoloHost(t *testing.T) {
 	if !strings.Contains(unit, "EnvironmentFile=-%h/.config/tokenbadger/env") {
 		t.Errorf("expected tokenbadger EnvironmentFile directive in unit:\n%s", unit)
 	}
-	if !strings.Contains(unit, "yolo host --credentials-only --with-credentials all --") {
+	if !strings.Contains(unit, `yolo host --credentials-only --with-credentials "$${TOKENBADGER_YOLO_GRANTS:-all}" --`) {
 		t.Errorf("expected yolo host wrapper in ExecStart:\n%s", unit)
 	}
-	if !strings.Contains(unit, "%h/.local/bin/yolo host --credentials-only --with-credentials all --") {
+	if !strings.Contains(unit, `%h/.local/bin/yolo host --credentials-only --with-credentials "$${TOKENBADGER_YOLO_GRANTS:-all}" --`) {
 		t.Errorf("expected fallback yolo host wrapper in ExecStart:\n%s", unit)
 	}
 	if !strings.Contains(unit, "--interval 15") {
@@ -98,7 +98,7 @@ func TestInstallWithOptions(t *testing.T) {
 	}
 
 	content := string(data)
-	if !strings.Contains(content, "yolo host --credentials-only --with-credentials all --") {
+	if !strings.Contains(content, `yolo host --credentials-only --with-credentials "$${TOKENBADGER_YOLO_GRANTS:-all}" --`) {
 		t.Errorf("expected yolo host in unit content:\n%s", content)
 	}
 	if !strings.Contains(content, "# yolo host launch path: credentials-only fast path") {
@@ -284,8 +284,8 @@ func TestGenerateUnit_OpenAICodexGrantIsOptIn(t *testing.T) {
 	}
 	on := GenerateUnitWithOptions(UnitOptions{ExecPath: "%h/.local/bin/tokenbadger", IntervalSec: 120, UseYoloHost: true, OpenAICodexGrant: true})
 	for _, want := range []string{
-		"yolo host --credentials-only --with-credentials all,openai-codex --",
-		"%h/.local/bin/yolo host --credentials-only --with-credentials all,openai-codex --",
+		`yolo host --credentials-only --with-credentials "$${TOKENBADGER_YOLO_GRANTS:-all,openai-codex}" --`,
+		`%h/.local/bin/yolo host --credentials-only --with-credentials "$${TOKENBADGER_YOLO_GRANTS:-all,openai-codex}" --`,
 	} {
 		if !strings.Contains(on, want) {
 			t.Fatalf("opt-in unit missing %q:\n%s", want, on)
