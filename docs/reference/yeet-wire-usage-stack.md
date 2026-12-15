@@ -29,7 +29,7 @@ vantage:
 
 # Local `yeet.cx` eBPF Wire-Usage Fallback Stack
 
-**Status:** Verified end-to-end 2026-12-08 against `cc018c3`. **MEASURED:** (1) `just check-ci` (all 33 Go packages), `just test-yeet-tap` (15/15 pure-JS parser + BTF bridge + reorder-buffer tests across 8 providers including `github-copilot`), and `GOOS=darwin GOARCH=arm64 go build ./cmd/tokenbadger` pass; (2) live Linux 7.3 host verification with signed-out `yeet` 0.26.0 and `tokenbadger-yeet-tap.service` (`TOKENBADGER-5`/`6`/`7`) passed: 20/20 synthetic API capture, 279/279 live jailed-`pi` `github-copilot` records ingested with zero duplicates or content leaks, and `tokenbadger doctor` `wire-tap` PASS.
+**Historical verification:** On 2026-12-08 against `cc018c3`, the test measured ingestion, not the fraction of all requests captured. **MEASURED:** (1) `just check-ci` (all 33 Go packages), `just test-yeet-tap` (15/15 pure-JS parser + BTF bridge + reorder-buffer tests across 8 providers including `github-copilot`), and `GOOS=darwin GOARCH=arm64 go build ./cmd/tokenbadger` pass; (2) live Linux 7.3 host verification with signed-out `yeet` 0.26.0 and `tokenbadger-yeet-tap.service` (`TOKENBADGER-5`/`6`/`7`) passed: 20/20 synthetic API capture, 279/279 live jailed-`pi` `github-copilot` records ingested with zero duplicates or content leaks, and `tokenbadger doctor` `wire-tap` PASS.
 
 An optional, signed-out local `yeetd` eBPF tap observes unlogged LLM API calls off the request path and writes strictly content-free usage metadata into a separate `ledger.sqlite` `wire_events` table, where deterministic 1-to-1 deduplication against local transcripts measures coverage gaps and fallback spend without mutating primary transcript totals.
 
@@ -62,7 +62,7 @@ flowchart LR
 - **P2. Double-enforced content-free boundary.** `pack/yeet-tap/src/llm_parser.js` parses HTTP/SSE usage metadata in memory and discards all auth headers and prompt/completion bodies before writing JSONL. Go's `ParseWireEventLine` independently enforces an allowlist and rejects any record carrying forbidden content or credential keys without logging raw lines.
 - **P3. Strict grain separation and zero double-counting.** Wire-observed calls land exclusively in `wire_events` (schema v9), never mutating `facts`, `minute_usage`, or `run_totals`. Wire TTFT carries its own `ebpf_wire` timing grain (`CHECK (timing_grain = 'ebpf_wire')`) and is never pooled with `sdk`, `tokstats`, `legacy_tokrate`, `core`, or `or-upstream`.
 - **P4. One writer, cross-platform core.** Only the process holding `config.HoldWriter` writes `wire_events` and wire ingestion cursors in `ledger.sqlite`. The `tokenbadger` Go binary remains unprivileged and pure-Go (no `cilium/ebpf`, no CGO) across Linux and macOS; only the optional `pack/yeet-tap/` helper requires Linux eBPF and `yeetd`.
-- **P5. Honest coverage over false completeness.** Known v1 capture gaps (Podman/Docker container TLS, Go `crypto/tls`, HTTP/3 QUIC, single-call `> 32 KiB` truncation) are surfaced explicitly rather than hidden behind synthetic 100% coverage figures.
+- **P5. Measure both directions.** Report how many wire records match transcripts and how many transcript requests match wire records. If either source is unavailable, report that limitation instead of inferring coverage.
 
 ### State Ownership (One-Writer Rules)
 
@@ -205,7 +205,8 @@ CREATE INDEX IF NOT EXISTS wire_events_agent_at ON wire_events (agent, at_ms);
 
 ### Known v1 Blind Spots
 
-- **Container TLS (`yolo-jail` Podman/Docker)** and **Go `crypto/tls`** binaries are not observed by v1 OpenSSL/BoringSSL host uprobes.
+- **Container coverage is unverified.** The 279 jailed Pi records establish that Copilot records reached the ledger. The report does not identify the host, the total number of requests made, or the transport. It establishes neither universal Podman support nor universal failure. Evaluate host and container requests separately, and distinguish Pi Codex HTTP from WebSocket traffic. Neither Codex path was verified by that test.
+- **Go `crypto/tls`** is outside the v1 OpenSSL/BoringSSL coverage.
 - **HTTP/3 (QUIC)** traffic is not captured.
 - **Large non-streaming responses (`> 32 KiB` per `SSL_read`)** may truncate trailing usage JSON (flagged with `truncated: true`); SSE streaming responses are unaffected.
 

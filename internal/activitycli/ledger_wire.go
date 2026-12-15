@@ -7,8 +7,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	config "github.com/mschulkind-oss/tokenbadger/internal/config"
@@ -135,6 +137,15 @@ func runLedgerWireIngest(ctx context.Context, env ledgerEnv, args []string, stdo
 		if !ok {
 			return runtimeError("wire ingest", errors.New("ledger store does not support wire reset"))
 		}
+		if err := checkWireResetSource(filepath.Clean(targetFile)); err != nil {
+			if !os.IsNotExist(err) {
+				return runtimeError("wire ingest", err)
+			}
+			if explicitFile {
+				return runtimeError("wire ingest", fmt.Errorf("file not found: %s", targetFile))
+			}
+			return finishWireIngest(stdout, cf.format, wireIngestReport{File: targetFile, Missing: true})
+		}
 		if err := rst.ResetWireIngest(ctx); err != nil {
 			return runtimeError("wire ingest reset", err)
 		}
@@ -168,7 +179,28 @@ func runLedgerWireIngest(ctx context.Context, env ledgerEnv, args []string, stdo
 		MatchedHeuristic: recRes.MatchedHeuristic,
 		UnloggedTotal:    recRes.UnloggedTotal,
 	}
-	if cf.format == "json" {
+	return finishWireIngest(stdout, cf.format, rep)
+}
+
+func checkWireResetSource(path string) error {
+	// Match IngestWireJSONL's no-follow open, but don't block on a FIFO before Stat.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("wire file %s is not a regular file", path)
+	}
+	return nil
+}
+
+func finishWireIngest(stdout io.Writer, format string, rep wireIngestReport) error {
+	if format == "json" {
 		if err := json.NewEncoder(stdout).Encode(rep); err != nil {
 			return runtimeError("wire ingest", err)
 		}

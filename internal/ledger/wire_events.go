@@ -837,66 +837,15 @@ ORDER BY r.fact_id ASC`, c.requestID)
 		}
 	}
 
-	// Phase A, Pass 2: heuristic match for remaining unchecked wire events via facts_at_ms range index.
-	for _, c := range unchecked {
-		if _, done := matchedEvents[c.eventID]; done {
-			continue
-		}
-		windowMS := wireHeuristicWindowMS(c.durationMS)
-		frows, err := rdb.QueryContext(ctx, `SELECT f.id
-FROM facts f
-WHERE f.at_ms IS NOT NULL
-  AND f.at_ms >= ? AND f.at_ms <= ?
-  AND (lower(f.model) = lower(?) OR lower(f.wire_model) = lower(?))
-  AND (
-    COALESCE(f.input, 0) = ?
-    OR (COALESCE(f.input, 0) + COALESCE(f.cache_read, 0) = ? AND COALESCE(f.cache_read, 0) = ?)
-  )
-  AND COALESCE(f.output, 0) = ?
-  AND NOT EXISTS (SELECT 1 FROM wire_events w WHERE w.matched_fact_id = f.id)
-ORDER BY ABS(f.at_ms - ?) ASC, f.id ASC`,
-			c.atMS-windowMS, c.atMS+windowMS, c.model, c.model, c.input, c.input, c.cacheRead, c.output, c.atMS)
-		if err != nil {
-			return res, err
-		}
-		var picked int64
-		var found bool
-		for frows.Next() {
-			var fid int64
-			if err := frows.Scan(&fid); err != nil {
-				frows.Close()
-				return res, err
-			}
-			if _, used := claimedFacts[fid]; used {
-				continue
-			}
-			picked = fid
-			found = true
-			break
-		}
-		frows.Close()
-		if err := frows.Err(); err != nil {
-			return res, err
-		}
-		if found {
-			claimedFacts[picked] = struct{}{}
-			matchedEvents[c.eventID] = struct{}{}
-			matches = append(matches, wireMatch{eventID: c.eventID, factID: picked, method: "heuristic"})
-		}
-	}
-
-	// Phase B: incremental delta reconciliation for already-checked unmatched wire events
-	// ONLY when new facts arrived since the last reconcile pass (curMaxFactID > lastFactID)
-	// AND at least one already-checked unmatched wire event exists (skips Phase B completely
-	// on initial v11 bootstrap when lastFactID == 0 and all unmatched events were just handled
-	// in Phase A).
+	// Reserve exact matches for checked events before either heuristic pass.
+	// A zero watermark can mean wire events arrived before the first fact.
 	var hasCheckedUnmatched int
-	if curMaxFactID > lastFactID && lastFactID > 0 {
+	if curMaxFactID > lastFactID {
 		if err := rdb.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM wire_events WHERE matched_fact_id IS NULL AND reconcile_checked = 1)`).Scan(&hasCheckedUnmatched); err != nil {
 			return res, err
 		}
 	}
-	if curMaxFactID > lastFactID && hasCheckedUnmatched == 1 {
+	if hasCheckedUnmatched == 1 {
 		// Delta Pass 1: newly-facted requests matched against wire_events_request_id.
 		type newReq struct {
 			factID    int64
@@ -958,7 +907,60 @@ ORDER BY at_ms ASC, event_id ASC`, nr.requestID)
 				matches = append(matches, wireMatch{eventID: pickedEvent, factID: nr.factID, method: "request_id"})
 			}
 		}
+	}
 
+	// Phase A, Pass 2: heuristic match for remaining unchecked wire events via facts_at_ms range index.
+	for _, c := range unchecked {
+		if _, done := matchedEvents[c.eventID]; done {
+			continue
+		}
+		windowMS := wireHeuristicWindowMS(c.durationMS)
+		frows, err := rdb.QueryContext(ctx, `SELECT f.id
+FROM facts f
+WHERE f.at_ms IS NOT NULL
+  AND f.at_ms >= ? AND f.at_ms <= ?
+  AND (lower(f.model) = lower(?) OR lower(f.wire_model) = lower(?))
+  AND (
+    COALESCE(f.input, 0) = ?
+    OR (COALESCE(f.input, 0) + COALESCE(f.cache_read, 0) = ? AND COALESCE(f.cache_read, 0) = ?)
+  )
+  AND COALESCE(f.output, 0) = ?
+  AND (? = '' OR NOT EXISTS (
+    SELECT 1 FROM requests r WHERE r.fact_id = f.id AND r.request_id != '' AND r.request_id != ?
+  ))
+  AND NOT EXISTS (SELECT 1 FROM wire_events w WHERE w.matched_fact_id = f.id)
+ORDER BY ABS(f.at_ms - ?) ASC, f.id ASC`,
+			c.atMS-windowMS, c.atMS+windowMS, c.model, c.model, c.input, c.input, c.cacheRead, c.output, c.requestID, c.requestID, c.atMS)
+		if err != nil {
+			return res, err
+		}
+		var picked int64
+		var found bool
+		for frows.Next() {
+			var fid int64
+			if err := frows.Scan(&fid); err != nil {
+				frows.Close()
+				return res, err
+			}
+			if _, used := claimedFacts[fid]; used {
+				continue
+			}
+			picked = fid
+			found = true
+			break
+		}
+		frows.Close()
+		if err := frows.Err(); err != nil {
+			return res, err
+		}
+		if found {
+			claimedFacts[picked] = struct{}{}
+			matchedEvents[c.eventID] = struct{}{}
+			matches = append(matches, wireMatch{eventID: c.eventID, factID: picked, method: "heuristic"})
+		}
+	}
+
+	if hasCheckedUnmatched == 1 {
 		// Delta Pass 2: newly-added facts matched against wire_events_unmatched within ±130s.
 		type newFact struct {
 			id        int64
@@ -1000,8 +1002,11 @@ ORDER BY f.id ASC`, lastFactID)
 FROM wire_events INDEXED BY wire_events_unmatched
 WHERE matched_fact_id IS NULL AND reconcile_checked = 1
   AND at_ms >= ? AND at_ms <= ?
+  AND (request_id = '' OR NOT EXISTS (
+    SELECT 1 FROM requests r WHERE r.fact_id = ? AND r.request_id != '' AND r.request_id != wire_events.request_id
+  ))
 ORDER BY ABS(at_ms - ?) ASC, event_id ASC`,
-				nf.atMS-maxHeuristicWindowMS, nf.atMS+maxHeuristicWindowMS, nf.atMS)
+				nf.atMS-maxHeuristicWindowMS, nf.atMS+maxHeuristicWindowMS, nf.id, nf.atMS)
 			if err != nil {
 				return res, err
 			}
@@ -1376,9 +1381,9 @@ func populateWireTokenDrift(ctx context.Context, db *sql.DB, sinceMS, untilMS in
   w.input_tokens,
   w.output_tokens,
   w.cache_read_tokens,
-  coalesce(f.input, 0),
-  coalesce(f.output, 0),
-  coalesce(f.cache_read, 0),
+  f.input,
+  f.output,
+  f.cache_read,
   f.harness
 FROM wire_events w
 JOIN facts f ON f.id = w.matched_fact_id`+where, args...)
@@ -1390,6 +1395,7 @@ JOIN facts f ON f.id = w.matched_fact_id`+where, args...)
 	var samples []WireTokenDriftSample
 	for rows.Next() {
 		var s WireTokenDriftSample
+		var input, output, cacheRead sql.NullInt64
 		if err := rows.Scan(
 			&s.EventID,
 			&s.AtMS,
@@ -1400,17 +1406,15 @@ JOIN facts f ON f.id = w.matched_fact_id`+where, args...)
 			&s.WireInput,
 			&s.WireOutput,
 			&s.WireCacheRead,
-			&s.FactInput,
-			&s.FactOutput,
-			&s.FactCacheRead,
+			&input,
+			&output,
+			&cacheRead,
 			&s.Harness,
 		); err != nil {
 			return err
 		}
-		inDelta, outDelta, maxRel := computeWireTokenDrift(
-			s.WireInput, s.WireOutput, s.WireCacheRead,
-			s.FactInput, s.FactOutput, s.FactCacheRead,
-		)
+		s.FactInput, s.FactOutput, s.FactCacheRead = input.Int64, output.Int64, cacheRead.Int64
+		inDelta, outDelta, maxRel := computeWireTokenDrift(s, input, output, cacheRead)
 		totalDelta := inDelta + outDelta
 		if totalDelta == 0 {
 			continue
@@ -1454,25 +1458,9 @@ JOIN facts f ON f.id = w.matched_fact_id`+where, args...)
 	return nil
 }
 
-func computeWireTokenDrift(wireIn, wireOut, wireCache, factIn, factOut, factCache int64) (inputDelta, outputDelta int64, maxRelPct float64) {
-	outputDelta = abs64(wireOut - factOut)
-
-	// Input tokens may be reported uncached (Anthropic/Bedrock) or combined with
-	// cache_read (OpenAI/Copilot prompt_tokens = input + cache_read).
-	inCandidates := []int64{
-		abs64(wireIn - factIn),
-		abs64(wireIn - (factIn + factCache)),
-	}
-	if wireCache > 0 {
-		inCandidates = append(inCandidates, abs64((wireIn+wireCache)-(factIn+factCache)))
-	}
-	inputDelta = inCandidates[0]
-	for _, c := range inCandidates[1:] {
-		if c < inputDelta {
-			inputDelta = c
-		}
-	}
-
+// Wire v1 stores omitted counters as zero. Only facts distinguish missing
+// counters from measured zero, so check their presence independently.
+func computeWireTokenDrift(s WireTokenDriftSample, input, output, cacheRead sql.NullInt64) (inputDelta, outputDelta int64, maxRelPct float64) {
 	relPct := func(delta, a, b int64) float64 {
 		if delta == 0 {
 			return 0
@@ -1483,11 +1471,34 @@ func computeWireTokenDrift(wireIn, wireOut, wireCache, factIn, factOut, factCach
 		}
 		return 100.0 * float64(delta) / float64(denom)
 	}
-	inRef := max(factIn, factIn+factCache)
-	inRel := relPct(inputDelta, wireIn+wireCache, inRef)
-	outRel := relPct(outputDelta, wireOut, factOut)
-	maxRelPct = math.Max(inRel, outRel)
-	return inputDelta, outputDelta, maxRelPct
+	if output.Valid {
+		outputDelta = abs64(s.WireOutput - output.Int64)
+		maxRelPct = relPct(outputDelta, s.WireOutput, output.Int64)
+	}
+	if !input.Valid {
+		return
+	}
+
+	wireRef, factRef := s.WireInput, input.Int64
+	if s.Provider == "openai" || s.Provider == "github-copilot" {
+		// Wire prompt tokens already include cache reads; ledger input excludes them.
+		if !cacheRead.Valid {
+			return
+		}
+		factRef += cacheRead.Int64
+		inputDelta = abs64(wireRef - factRef)
+	} else {
+		// Other routes retain the legacy closest-convention fallback.
+		inputDelta = abs64(wireRef - factRef)
+		if cacheRead.Valid {
+			factRef += cacheRead.Int64
+			inputDelta = min(inputDelta, abs64(wireRef-factRef))
+			wireRef += s.WireCacheRead
+			inputDelta = min(inputDelta, abs64(wireRef-factRef))
+		}
+	}
+	maxRelPct = math.Max(maxRelPct, relPct(inputDelta, wireRef, factRef))
+	return
 }
 
 // UnloggedWireRow summarizes unmatched wire_events (matched_fact_id IS NULL) for one
