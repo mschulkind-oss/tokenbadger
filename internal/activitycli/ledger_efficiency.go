@@ -127,9 +127,9 @@ func renderEfficiencyTable(w io.Writer, rep ledger.SessionTimeBreakdownReport, d
 	}
 	if _, err := fmt.Fprintf(
 		w,
-		"  timing_source=%s  wire_coverage=%.1f%%  resource_coverage=%t  sessions=%d  events=%d",
+		"  timing_source=%s  wire_coverage=%s  resource_coverage=%t  sessions=%d  events=%d",
 		rep.TimingSource,
-		rep.WireCoveragePct,
+		formatEffPct(rep.MeasuredWireCoveragePct()),
 		rep.ResourceCoverage,
 		rep.Sessions,
 		rep.Events,

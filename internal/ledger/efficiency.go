@@ -38,6 +38,7 @@ type SessionTimeBreakdownReport struct {
 	IdleThresholdMS   int64              `json:"idle_threshold_ms"`
 	RetryBackoffMaxMS int64              `json:"retry_backoff_max_ms"`
 	TimingSource      string             `json:"timing_source"`
+	TranscriptFacts   int                `json:"transcript_facts"`
 	WireCoveragePct   float64            `json:"wire_coverage_pct"`
 	ResourceCoverage  bool               `json:"resource_coverage"`
 	Sessions          int                `json:"sessions"`
@@ -60,6 +61,15 @@ type SessionTimeBreakdownReport struct {
 	LocalComputePct   *float64           `json:"local_compute_pct"`
 	LocalWaitPct      *float64           `json:"local_wait_pct"`
 	BySession         []SessionBreakdown `json:"by_session"`
+}
+
+// MeasuredWireCoveragePct distinguishes an empty denominator from measured zero.
+// WireCoveragePct stays numeric in JSON for compatibility.
+func (r SessionTimeBreakdownReport) MeasuredWireCoveragePct() *float64 {
+	if r.TranscriptFacts == 0 {
+		return nil
+	}
+	return &r.WireCoveragePct
 }
 
 // SessionBreakdown holds wall-clock breakdown metrics for one transcript or synthetic wire session.
@@ -211,12 +221,9 @@ func sessionTimeBreakdown(ctx context.Context, db *sql.DB, opts SessionTimeBreak
 	}
 	out.UndatedExcluded = undated
 
-	hasWireTable, wireCount, err := countWireEventsInWindow(ctx, db, opts.SinceMS, opts.UntilMS)
+	hasWireTable, err := ledgerTableExists(ctx, db, "wire_events")
 	if err != nil {
 		return out, err
-	}
-	if wireCount > 0 {
-		out.TimingSource = timingSourceWireEnriched
 	}
 
 	factRows, err := loadEfficiencyFacts(ctx, db, opts, hasWireTable)
@@ -225,14 +232,13 @@ func sessionTimeBreakdown(ctx context.Context, db *sql.DB, opts SessionTimeBreak
 	}
 
 	var unmatchedWire []effWireRow
-	if wireCount > 0 {
+	if hasWireTable {
 		unmatchedWire, err = loadUnmatchedWireEvents(ctx, db, opts.SinceMS, opts.UntilMS)
 		if err != nil {
 			return out, err
 		}
 	}
 
-	totalFacts := 0
 	matchedFacts := 0
 
 	// Group transcript facts by (harness, session_id).
@@ -245,11 +251,17 @@ func sessionTimeBreakdown(ctx context.Context, db *sql.DB, opts SessionTimeBreak
 
 	for _, fr := range factRows {
 		prov := effectiveFactProvider(fr.wireProvider, fr.bedrock, fr.otherProvider, fr.harness)
-		if opts.Provider != "" && !strings.EqualFold(prov, opts.Provider) {
+		// A wire endpoint (openai) need not identify the requested subscription
+		// (openai-codex). Keep the endpoint for retry classification only.
+		requested := prov
+		if fr.otherProvider != "" && fr.otherProvider != "?" {
+			requested = fr.otherProvider
+		}
+		if opts.Provider != "" && !strings.EqualFold(requested, opts.Provider) {
 			continue
 		}
-		totalFacts++
-		hasWire := wireCount > 0 && fr.wireEventID != ""
+		out.TranscriptFacts++
+		hasWire := fr.wireEventID != ""
 		if hasWire {
 			matchedFacts++
 		}
@@ -298,16 +310,12 @@ func sessionTimeBreakdown(ctx context.Context, db *sql.DB, opts SessionTimeBreak
 		g.events = append(g.events, ev)
 	}
 
-	if wireCount > 0 {
-		if totalFacts > 0 {
-			out.WireCoveragePct = float64(matchedFacts) / float64(totalFacts) * 100.0
-		} else {
-			out.WireCoveragePct = 100.0
-		}
+	if out.TranscriptFacts > 0 {
+		out.WireCoveragePct = float64(matchedFacts) / float64(out.TranscriptFacts) * 100.0
 	}
 
 	// Absorb nearby unmatched non-2xx retries into matching transcript sessions.
-	if wireCount > 0 && len(sessOrder) > 0 && len(unmatchedWire) > 0 {
+	if len(sessOrder) > 0 && len(unmatchedWire) > 0 {
 		for i := range unmatchedWire {
 			w := &unmatchedWire[i]
 			if w.httpStatus < 400 {
@@ -361,7 +369,7 @@ func sessionTimeBreakdown(ctx context.Context, db *sql.DB, opts SessionTimeBreak
 	}
 
 	// Group remaining unmatched wire events by (agent, cwd) or fallback (comm, pid).
-	if wireCount > 0 && len(unmatchedWire) > 0 {
+	if len(unmatchedWire) > 0 {
 		synthetic := buildSyntheticWireSessions(unmatchedWire, opts)
 		sessions = append(sessions, synthetic...)
 	}
@@ -386,12 +394,17 @@ func sessionTimeBreakdown(ctx context.Context, db *sql.DB, opts SessionTimeBreak
 	for _, g := range sessions {
 		part := partitionSessionTimeline(g.events, opts.IdleThresholdMS, opts.RetryBackoffMaxMS)
 
+		source := timingSourceFactsOnly
+		if g.synthetic || g.matchedWireEvents > 0 || g.absorbedRetryEvents > 0 {
+			source = timingSourceWireEnriched
+			out.TimingSource = source
+		}
 		sb := SessionBreakdown{
 			SessionID:           g.sessionID,
 			Agent:               g.agent,
 			Workspace:           g.workspace,
 			Synthetic:           g.synthetic,
-			TimingSource:        out.TimingSource,
+			TimingSource:        source,
 			FirstMS:             part.FirstMS,
 			LastMS:              part.LastMS,
 			Events:              len(g.events),
@@ -839,31 +852,6 @@ func countUndatedFacts(ctx context.Context, db *sql.DB, opts SessionTimeBreakdow
 	return n, nil
 }
 
-func countWireEventsInWindow(ctx context.Context, db *sql.DB, sinceMS, untilMS int64) (bool, int, error) {
-	var conds []string
-	var args []any
-	if sinceMS > 0 {
-		conds = append(conds, "at_ms >= ?")
-		args = append(args, sinceMS)
-	}
-	if untilMS > 0 {
-		conds = append(conds, "at_ms < ?")
-		args = append(args, untilMS)
-	}
-	q := `SELECT count(*) FROM wire_events`
-	if len(conds) > 0 {
-		q += ` WHERE ` + strings.Join(conds, " AND ")
-	}
-	var n int
-	if err := db.QueryRowContext(ctx, q, args...).Scan(&n); err != nil {
-		if isMissingTableErr(err, "wire_events") {
-			return false, 0, nil
-		}
-		return false, 0, err
-	}
-	return true, n, nil
-}
-
 func loadEfficiencyFacts(ctx context.Context, db *sql.DB, opts SessionTimeBreakdownOptions, hasWireTable bool) ([]effFactRow, error) {
 	conds := []string{"f.at_ms IS NOT NULL"}
 	var args []any
@@ -886,6 +874,19 @@ func loadEfficiencyFacts(ctx context.Context, db *sql.DB, opts SessionTimeBreakd
 
 	var q string
 	if hasWireTable {
+		// Bound the join, not the WHERE clause: a fact with an out-of-window
+		// match still belongs in the coverage denominator.
+		join := "w.matched_fact_id = f.id"
+		var joinArgs []any
+		if opts.SinceMS > 0 {
+			join += " AND w.at_ms >= ?"
+			joinArgs = append(joinArgs, opts.SinceMS)
+		}
+		if opts.UntilMS > 0 {
+			join += " AND w.at_ms < ?"
+			joinArgs = append(joinArgs, opts.UntilMS)
+		}
+		args = append(joinArgs, args...)
 		q = `SELECT
   f.id, f.harness, r.session_id, r.workspace, f.at_ms,
   f.model, f.bedrock, f.other_provider,
@@ -893,7 +894,7 @@ func loadEfficiencyFacts(ctx context.Context, db *sql.DB, opts SessionTimeBreakd
   w.ttft_ms, w.duration_ms, COALESCE(w.http_status, 0)
 FROM facts f
 JOIN runs r ON r.id = f.run_id
-LEFT JOIN wire_events w ON w.matched_fact_id = f.id
+LEFT JOIN wire_events w ON ` + join + `
 WHERE ` + strings.Join(conds, " AND ") + `
 ORDER BY f.at_ms ASC, f.id ASC`
 	} else {

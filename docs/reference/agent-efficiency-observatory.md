@@ -78,11 +78,12 @@ Every observatory subsystem obeys the invariants of TokenBadger's [Charter](../c
 `SessionTimeBreakdown` separates SQLite loading from pure timeline partitioning (`partitionSessionTimeline` and `sweepTimelineSpans`). It accepts `[sinceMS, untilMS)`, optional `agent`, `provider`, and `session_id` filters, `IdleThresholdMS` (default `DefaultIdleThresholdMS` = `15m` / `900_000 ms`), and `RetryBackoffMaxMS` (default `DefaultRetryBackoffMaxMS` = `60s` / `60_000 ms`):
 
 1. **Source Precedence & Session Grouping ([D-E1](#settled-decisions)):**
-   - **Wire-enriched sessions (default when `wire_events` exist in the window):**
-     - Load transcript `facts` joined with `runs` (grouped by `(runs.harness, runs.session_id)`) and `LEFT JOIN wire_events` on `wire_events.matched_fact_id = facts.id`.
+   - **Wire-enriched sessions (at least one selected wire event):**
+     - Load transcript `facts` joined with `runs` (grouped by `(runs.harness, runs.session_id)`) and `LEFT JOIN wire_events` on `wire_events.matched_fact_id = facts.id`. Both timestamps must fall in `[sinceMS, untilMS)` for a match. If only the fact falls inside, it still counts toward `transcript_facts`.
+     - `--provider` prefers an explicit `facts.other_provider` over the wire endpoint. A request recorded as `openai-codex` stays separate from `openai` even if both use the same endpoint. Unmatched wire events lack that transcript evidence, so filtering them by endpoint cannot establish which subscription sent a retry.
      - For each transcript session span `[session_first_ms - 60s, session_last_ms + 60s]`, attach unmatched non-2xx (`http_status >= 400`) `wire_events` whose `agent` matches `runs.harness` (or whose `cwd` matches the session workspace). HTTP 429/5xx retries, which never produce transcript lines, are attributed to the session that triggered them.
      - Remaining unmatched `wire_events` (`matched_fact_id IS NULL` and not absorbed as a transcript retry) are grouped by `(agent, cwd)` — falling back to `(comm, pid)` when `agent == ""` — and split into synthetic sessions at inter-event gaps `> IdleThresholdMS`.
-   - **Facts-only fallback (when zero `wire_events` exist in the window):**
+   - **Facts-only fallback (no selected wire events):**
      - Group `facts` by `(runs.harness, runs.session_id)`.
      - Set `ttft_ms = 0`, `streaming_ms = 0`, `retry_ms = 0`, `timing_source = "facts_only"`, and `wire_coverage_pct = 0`. Only inter-turn `local_exec_ms` and `idle_ms` are populated; TTFT and streaming splits are never fabricated from transcript timestamps.
 
@@ -106,7 +107,7 @@ Every observatory subsystem obeys the invariants of TokenBadger's [Charter](../c
      - When no `resource_samples` exist for the window, `resource_coverage` is `false` and `local_compute_ms` / `local_wait_ms` are `null` (`null` in JSON, `—` in text).
 
 4. **Degenerate Inputs:**
-   - Zero events in window: `sessions: 0`, `active_ms: 0`, `idle_ms: 0`, all percentage fields `null` (rendered as `—`, never `NaN` or `0.0%`).
+   - Zero events in window: `sessions: 0`, `active_ms: 0`, `idle_ms: 0`, active-time percentage fields `null` (rendered as `—`, never `NaN` or `0.0%`).
    - Single-event session: `local_exec_ms = 0`, `idle_ms = 0`, `active_ms = ttft_ms + streaming_ms + retry_ms`.
    - Undated facts (`at_ms IS NULL`): excluded from the timeline and counted in `undated_excluded`.
 
@@ -114,6 +115,7 @@ Every observatory subsystem obeys the invariants of TokenBadger's [Charter](../c
 
 - `tokenbadger ledger efficiency [--days N] [--agent NAME] [--provider NAME] [--session ID] [--idle-threshold DURATION] [--json]` (defaults: `--days 7`, `--idle-threshold 15m`; `internal/activitycli/ledger_efficiency.go`).
 - `tokenbadger performance --section breakdown [--since RFC3339] [--as-of RFC3339] [--provider NAME] [--format text|json]` (`cmd/tokenbadger/performance.go`). Included in `--section all` only when the ledger exists and has `>= 1` session in the window.
+- `wire_coverage_pct` is the percentage of selected dated transcript facts with an in-window wire match. When `transcript_facts` is zero, even for a wire-only session, text displays `—` and JSON retains numeric `0` for compatibility.
 - Output discloses `timing_source` (`wire_enriched` vs. `facts_only`), `wire_coverage_pct`, `resource_coverage`, `sessions`, `active_ms`, `idle_ms`, and the four active-time percentages (`ttft_pct`, `streaming_pct`, `retry_pct`, `local_exec_pct`, summing to `100%` when `active_ms > 0`).
 
 ---

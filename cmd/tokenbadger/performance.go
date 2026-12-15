@@ -366,8 +366,8 @@ func loadEfficiencyBreakdown(since, asOf time.Time, providerFilter string) *ledg
 
 func renderEfficiencyBreakdownText(w io.Writer, bd ledger.SessionTimeBreakdownReport) {
 	fmt.Fprintln(w, "\n## Session wall-clock breakdown")
-	fmt.Fprintf(w, "timing_source=%s wire_coverage=%.1f%% resource_coverage=%t sessions=%d events=%d\n",
-		bd.TimingSource, bd.WireCoveragePct, bd.ResourceCoverage, bd.Sessions, bd.Events)
+	fmt.Fprintf(w, "timing_source=%s wire_coverage=%s resource_coverage=%t sessions=%d events=%d\n",
+		bd.TimingSource, perfPct(bd.MeasuredWireCoveragePct()), bd.ResourceCoverage, bd.Sessions, bd.Events)
 	if bd.Sessions == 0 {
 		fmt.Fprintln(w, "no sessions in window (percentages: —)")
 		return

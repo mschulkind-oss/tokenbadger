@@ -260,3 +260,85 @@ func TestEfficiencyAbsorbRetriesSyntheticAndResources(t *testing.T) {
 		t.Fatalf("fallback session_id = %q, want wire:curl:pid-30#1", rep.BySession[2].SessionID)
 	}
 }
+
+func TestEfficiencyRequestedProviderCoverage(t *testing.T) {
+	ctx := context.Background()
+	s := openAt(t, stateDir(t), testCatalog(t, "r1", "1"))
+	defer s.Close()
+	k := event.RunKey{Harness: event.Pi, Session: "p"}
+	c := fileCursor(t, s, event.Pi, "/q/p.jsonl", "ws", "p", "", false)
+	response := func(id, provider string, offset time.Duration) event.Line {
+		r := rsp{run: k, id: id, model: "gpt-5", at: t0.Add(offset), out: ip(10), terminal: true, firstParty: true}.ev()
+		r.OtherProvider = provider
+		return rl(r)
+	}
+	apply(t, s, c, event.Line{Header: &event.Header{Session: "p"}},
+		response("matched", "openai-codex", 0), response("unmatched", "openai-codex", time.Second),
+		response("api", "openai", 2*time.Second), response("other", "github-copilot", 3*time.Second))
+	var id int64
+	if err := s.db.QueryRowContext(ctx, `SELECT id FROM facts WHERE response_id='matched'`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	insertTestWireEvent(t, s, "w", t0.UnixMilli(), "openai", "gpt-5", i64p(30), i64p(100), 200, "pi", "ws", "pi", 1, &id)
+	insertTestWireEvent(t, s, "synthetic", t0.UnixMilli(), "anthropic", "claude", i64p(10), i64p(50), 200, "claude", "other", "claude", 2, nil)
+	for _, tc := range []struct {
+		provider      string
+		events, facts int
+		coverage      float64
+		ttft          int64
+		source        string
+	}{
+		{"OpenAI-Codex", 2, 2, 50, 30, "wire_enriched"},
+		{"openai", 1, 1, 0, 0, "facts_only"},
+		{"missing", 0, 0, 0, 0, "facts_only"},
+		{"anthropic", 1, 0, 0, 10, "wire_enriched"},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			rep, err := s.SessionTimeBreakdown(ctx, SessionTimeBreakdownOptions{Provider: tc.provider})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rep.TranscriptFacts != tc.facts || rep.Events != tc.events || rep.WireCoveragePct != tc.coverage || rep.TTFTMS != tc.ttft || rep.TimingSource != tc.source {
+				t.Fatalf("facts=%d events=%d coverage=%v ttft=%d source=%s", rep.TranscriptFacts, rep.Events, rep.WireCoveragePct, rep.TTFTMS, rep.TimingSource)
+			}
+		})
+	}
+}
+
+func TestEfficiencyMatchedWireWindow(t *testing.T) {
+	ctx := context.Background()
+	s := openAt(t, stateDir(t), testCatalog(t, "r1", "1"))
+	defer s.Close()
+	c := fileCursor(t, s, event.Claude, "/p/a.jsonl", "/ws", "s1", "", false)
+	apply(t, s, c, rl(rsp{run: claudeKey("s1", ""), id: "m1", model: "claude", at: t0, firstParty: true, out: ip(10), terminal: true}.ev()))
+	var id int64
+	if err := s.db.QueryRowContext(ctx, `SELECT id FROM facts`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	base := t0.UnixMilli()
+	insertTestWireEvent(t, s, "w", base+1, "anthropic", "claude", i64p(10), i64p(50), 200, "claude", "/ws", "claude", 1, &id)
+	check := func() {
+		t.Helper()
+		rep, err := s.SessionTimeBreakdown(ctx, SessionTimeBreakdownOptions{SinceMS: base, UntilMS: base + 1, Provider: "anthropic"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.TranscriptFacts != 1 || rep.Events != 1 || rep.WireCoveragePct != 0 || rep.ActiveMS != 0 || rep.TimingSource != "facts_only" {
+			t.Fatalf("out-of-window wire changed breakdown: %+v", rep)
+		}
+	}
+	check()
+	insertTestWireEvent(t, s, "other", base, "openai", "gpt-5", i64p(10), i64p(50), 200, "pi", "other", "pi", 2, nil)
+	check()
+	if _, err := s.db.ExecContext(ctx, `UPDATE wire_events SET at_ms = ? WHERE event_id = 'w'`, base-1); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	rep, err := s.SessionTimeBreakdown(ctx, SessionTimeBreakdownOptions{SinceMS: base - 1, UntilMS: base + 1, Provider: "anthropic"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.TranscriptFacts != 1 || rep.WireCoveragePct != 100 || rep.ActiveMS != 50 || rep.TimingSource != "wire_enriched" {
+		t.Fatalf("wire at inclusive start should count: %+v", rep)
+	}
+}

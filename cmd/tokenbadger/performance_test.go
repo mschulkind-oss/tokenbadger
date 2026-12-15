@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger"
 	"github.com/mschulkind-oss/tokenbadger/internal/provider"
 	"os"
 	"path/filepath"
@@ -85,5 +86,15 @@ func TestPerformancePiDiscoveryPrecedence(t *testing.T) {
 		t.Setenv("PI_API_PERFORMANCE_DIR", filepath.Join(home, "missing"))
 		check(2)
 		check(0, "--performance-dir", auto)
+	}
+}
+
+func TestPerformanceEfficiencyWireCoverage(t *testing.T) {
+	for facts, want := range []string{"wire_coverage=—", "wire_coverage=0.0%"} {
+		var out bytes.Buffer
+		renderEfficiencyBreakdownText(&out, ledger.SessionTimeBreakdownReport{TranscriptFacts: facts, Sessions: 1})
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("want %s for %d facts: %s", want, facts, out.String())
+		}
 	}
 }

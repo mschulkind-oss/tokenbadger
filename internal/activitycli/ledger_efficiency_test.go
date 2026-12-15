@@ -37,7 +37,7 @@ func TestLedgerEfficiencyMissingAndFlags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("efficiency table on missing ledger failed: %v", err)
 	}
-	if !strings.Contains(out.String(), "no sessions observed") || strings.Contains(out.String(), "NaN") {
+	if !strings.Contains(out.String(), "no sessions observed") || !strings.Contains(out.String(), "wire_coverage=—") || strings.Contains(out.String(), "NaN") {
 		t.Fatalf("unexpected table output: %s", out.String())
 	}
 
@@ -112,7 +112,14 @@ func TestLedgerEfficiencyWithDataAndFilters(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
 		t.Fatalf("decode json: %v (%s)", err, out.String())
 	}
-	if rep.Sessions != 1 || rep.LocalExecMS != 30_000 || rep.IdleMS != 300_000 {
+	if rep.TranscriptFacts != 3 || rep.Sessions != 1 || rep.LocalExecMS != 30_000 || rep.IdleMS != 300_000 {
 		t.Fatalf("unexpected filtered breakdown: %+v", rep)
+	}
+	out.Reset()
+	if err := renderEfficiencyTable(&out, rep, 1); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "wire_coverage=0.0%") {
+		t.Fatalf("missing measured zero: %s", out.String())
 	}
 }
