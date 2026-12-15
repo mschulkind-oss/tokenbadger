@@ -3,12 +3,12 @@ title: "DeepSeek 1214 provider evidence"
 date: 2026-12-15
 status: in-review
 tags: [deepseek, openrouter, pricing]
-summary: "Personal billing shows provider reliability differences hidden by platform uptime; cache-hit rate is not a quality ranking. Two dated snapshots: 19:00 UTC and 20:04:28 UTC."
+summary: "Personal billing shows provider reliability differences hidden by platform uptime; cache-hit rate is not a quality ranking. Three dated snapshots: 19:00 UTC, 20:04:28 UTC, and 20:38:59 UTC."
 ---
 
 # DeepSeek 1214 provider evidence
 
-Two dated snapshots, never pooled: the original **2026-12-15 19:00 UTC** snapshot in the sections below, and a **Round 2** snapshot through **2026-12-15 20:04:28 UTC** (personal analytics frozen 20:04:28Z; platform snapshot 20:05:18Z; public cards 20:05:53Z) added after it. Personal account analytics, local transport/session metadata, OpenRouter endpoint snapshots/events and public endpoint metadata are kept separate. No inference calls were made; 1017 is historical comparison only.
+Three dated snapshots, never pooled: the original **2026-12-15 19:00 UTC** snapshot in the sections below, a **Round 2** snapshot through **2026-12-15 20:04:28 UTC** (personal analytics frozen 20:04:28Z; platform snapshot 20:05:18Z; public cards 20:05:53Z), and a **Round 3** snapshot through **2026-12-15 20:38:59 UTC** (personal analytics frozen 20:38:59Z; platform snapshot 20:28:28Z; public cards 20:39:02Z). Personal account analytics, local transport/session metadata, OpenRouter endpoint snapshots/events and public endpoint metadata are kept separate. No inference calls were made; 1017 is historical comparison only.
 
 ## Personal requests and reliability
 
@@ -120,3 +120,80 @@ Platform latency is lower than personal TTFT across the board (different boundar
 - **Morph:** clean with the largest sample (1,158 successes, 1 inferred failure) but mostly non-worker traffic, so it stays the incumbent baseline rather than a worker-validated ranking.
 - **Reliability flags:** DeepInfra (33.7% inferred fail) and Tenstorrent (85.1%) are not clean floors today; Parasail showed bursty explicit 429s at 20:01–20:03Z; Featherless returned HTTP 404 route-unavailable.
 - **Cohere/Inferact/Crusoe:** Cohere clean but mid-speed/mid-priced; Inferact clean and fast but quantization/price-stability still unverified; Crusoe clean but expensive ($0.2117 prompt).
+
+## Round 3 — snapshot through 2026-12-15 20:38:59 UTC
+
+This snapshot extends the 19:00 and 20:04:28 UTC sections above without replacing them. Personal account analytics are frozen at `2026-12-15T00:00:00Z–20:38:59Z`; platform health is the 20:28:28Z cross-account snapshot (public cards at 20:39 omit platform latency/throughput); local evidence is the Round-3 single-worker runs started after 20:04:28Z plus the post-20:04 tail of the earlier batch. No inference calls were made for this update; 1017 is unchanged and remains historical only.
+
+### Account totals and provider table
+
+**3,963 successes / 4,265 attempts => 302 inferred failures (7.1%)**, $4.644776, 491.70M prompt (475.04M cached, 96.6%), 3.175M output. Day inferred-failure totals drift across refreshes by composition (Parasail 5→3, Morph 1→2, Crusoe 0→4, InferenceNet 2→0), so window counts are noisy and non-additive; the metric is still an anomaly signal, not a proven error rate or 429 counter.
+
+| Provider | Success | Attempts | Inferred fail | Cost USD | p50 TTFT | p50 tok/s | p50 gen ms |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Morph | 1,487 | 1,489 | 2 (0.1%) | 1.914696 | 793 ms | 132.3 | 2,581 |
+| DeepInfra | 539 | 757 | **218 (28.8%)** | 0.519761 | 2,456 ms | 46.1 | 7,331 |
+| Cohere | 501 | 501 | 0 | 0.500530 | 879 ms | 196.5 | 2,333 |
+| Inferact vLLM | 342 | 342 | 0 | 0.287934 | 502 ms | 226.9 | 1,280 |
+| StepFun | 230 | 230 | 0 (see note) | 0.173815 | 641 ms | 195.2 | 2,692 |
+| InferenceNet | 217 | 217 | 0 | 0.428296 | 422 ms | 185.0 | 2,767 |
+| CoreWeave | 177 | 177 | 0 | 0.226595 | 634 ms | 244.1 | 2,248 |
+| Pareto Inference | 142 | 142 | 0 | 0.108178 | 1,526.5 ms | 87.7 | 8,307 |
+| Crusoe | 138 | 142 | **4 (2.8%)** | 0.248316 | 496.5 ms | 162.4 | 2,985.5 |
+| Parasail | 104 | 107 | 3 (2.8%) | 0.142111 | 625.5 ms | 160.6 | 2,606 |
+| Makora | 69 | 69 | 0 | 0.083134 | 389 ms | 401.5 | 1,092 |
+| Tenstorrent | 10 | 67 | **57 (85.1%)** | 0.007138 | 1,134 ms | 68.0 | 3,104 |
+| Relace | 4 | 4 | 0 | 0.001686 | 792.5 ms | 27.2 | 809 |
+| PrimaLabs | 3 | 3 | 0 | 0.002586 | 528 ms | 40.7 | 565 |
+| *(unattributed)* | 0 | 18 | 18 (100%) | 0 | — | — | — |
+
+StepFun day rollup shows 230/230 while the post-20:04 window shows 146/147: that single inferred failure is an observed attempt/success metric-lag inconsistency with no matching local error and is not from our worker runs. Keep it as a watch flag, not a disqualifier. In the post-20:04 window (20:04:28–20:38:59Z) all 7 inferred failures concentrate in Crusoe 4, Morph 1, StepFun 1, Parasail 1; DeepInfra was 110/110 clean there despite its 28.8% day flag.
+
+### Local worker traffic after 20:04Z
+
+After 20:04:28Z our single-worker traffic was **547 turns** (541 joined successes + 2 still-running + 4 errors), $0.599053, 30.13M prompt (28.16M cached), 444,529 output — 541/1,012 (53.5%) of post-window account successes. The new Round-3 wave was 27 runs: 481 successful turns + 4 explicit 429s (Crusoe), 2 running turns not yet in the account join.
+
+| Provider (post-20:04 local turns) | Turns | Errors / 429 | Cost USD | Prompt (cached) / output | Local TTFT p50 / p90 | Local tok/s p50 | Account TTFT / tok/s p50 |
+| :--- | ---: | ---: | ---: | :--- | ---: | ---: | ---: |
+| StepFun | 48 | 0 / 0 | 0.031822 | 1.88M (1.67M) / 46,414 | 714 / 1,115 ms | 310.5 | 549 ms / 200.2 |
+| Makora | 68 | 0 / 0 | 0.071004 | 3.62M (3.32M) / 50,769 | 509 / 884 ms | 605.2 | 386 ms / 392.6 |
+| CoreWeave | 91 | 0 / 0 | 0.092760 | 5.93M (5.66M) / 59,617 | 668 / 1,126 ms | 367.0 | 542 ms / 238.9 |
+| InferenceNet | 37 | 0 / 0 | 0.024634 | 1.01M (0.91M) / 22,297 | 477 / 806 ms | 251.4 | 326 ms / 195.0 |
+| Morph | 68 | 0 / 0 | 0.055630 | 3.16M (2.90M) / 54,288 | 531 / 1,516 ms | 169.4 | 413 ms / 144.1 |
+| Cohere | 27 | 0 / 0 | 0.017007 | 0.80M (0.73M) / 16,973 | 795 / 1,173 ms | 361.0 | 637 ms / 224.5 |
+| Pareto Inference | 37 | 0 / 0 | 0.025451 | 2.04M (1.92M) / 46,515 | 1,177 / 1,623 ms | 126.6 | 1,112 ms / 105.6 |
+| Parasail | 61 | 0 / 0 | 0.093878 | 5.01M (4.67M) / 46,791 | 715 / 1,425 ms | 247.0 | 634 ms / 165.5 |
+| Crusoe | 104 (+4 errors) | **4 / 4** | 0.186866 | 6.69M (6.38M) / 100,865 | 608 / 914 ms | 210.1 | 449 ms / 161.4 |
+
+Local transport confirms **no 429 after 20:04:28Z except Crusoe's four** (20:37:06–20:37:21Z, message `temporarily rate-limited upstream`, worker paused at 20:37:22Z) and **no local StepFun 429/error at any point**. The 2 running turns are excluded from the joined counts; several other workers were still running at the cutoff.
+
+### Fixed-basket quotes and platform comparison (20:28:28Z, not pooled)
+
+Fixed basket unchanged: **3,454,210 fresh input, 72,516,600 cached input, 709,578 output tokens**. The only 1214 price change since Round 2 is Tenstorrent at 20:21:08Z reverting `$0.15/$0.0025/$0.50` to `$0.10/$0.002/$0.39` (basket $1.054 → $0.767). All other active 1214 quotes matched between 20:28:28Z and 20:39:02Z. Tuesday 20:28–20:39 UTC is **off-peak** (peak is Mon–Fri 01:00–04:00 and 06:00–10:00 UTC, 2×); no peak boundary occurred in this refresh, so StepFun's observed Round-1 schedule immunity is not re-confirmed here and should be repriced live at the next boundary. Fireworks `fireworks/spot` also quotes $0.581 but has unknown quantization and no local worker evidence.
+
+| Provider / tag | Basket USD | Prompt / cache / completion $/M | Quant | Platform lat p50 | Platform tok/s p50 | Post-20:04 local turns / errors |
+| :--- | ---: | :--- | :--- | ---: | ---: | :--- |
+| StepFun `stepfun/fp8` | **0.581** | 0.075 / 0.0015 / 0.30 | fp8 | **397 ms** | 202 | 48 / 0 |
+| Pareto `pareto-inference/fp8` | **0.581** | 0.075 / 0.0015 / 0.30 | fp8 | 1,064 ms | 86 | 37 / 0 |
+| DeepInfra `deepinfra/fp8` | 0.760 | 0.098 / 0.00294 / 0.294 | fp8 | 669.5 ms | 80 | 0 (110 non-worker clean) |
+| Tenstorrent `tenstorrent/fp8` | 0.767 | 0.10 / 0.002 / 0.39 | fp8 | 206 ms | 110 | 0 |
+| Morph `morph/fp8` | 0.847 | 0.10 / 0.003 / 0.40 | fp8 | 616 ms | 155 | 68 / 0 |
+| Cohere `cohere/fp8` | 0.881 | 0.10 / 0.0025 / 0.50 | fp8 | 1,364 ms | 179 | 27 / 0 |
+| Makora `makora/fp8` | 0.989 | 0.10 / 0.003 / 0.60 | fp8 | 750 ms | 153 | 68 / 0 |
+| Inferact `inferact-vllm` | 1.062 | 0.049 / 0.008 / 0.44 | unknown | 539 ms | 218 | 0 |
+| InferenceNet `inference-net/fp8[/us]` | 1.104 | 0.07 / 0.007 / 0.50 | fp8 | 321 (us) / 534 ms | 165 | 37 / 0 |
+| CoreWeave `coreweave/fp8` | 1.161 | 0.15 / 0.003 / 0.60 | fp8 | 685 ms | 223 | 91 / 0 |
+| Parasail `parasail/fp8` | 1.161 | 0.15 / 0.003 / 0.60 | fp8 | 678 ms | 145 | 61 / 0 (3 earlier 429s) |
+| Crusoe `crusoe/fp8` | 1.723 | 0.2117 / 0.00511 / 0.876 | fp8 | 465 ms | 154 | 104 / **4** |
+
+Platform uptime_30m was `100` for all 38 active 1214 endpoints, again hiding account inferred failures. No cache-hit-rate ranking is made: cached share is cost shape only, and the cold-start proof requirements above are unchanged.
+
+### Round 3 recommendation
+
+**StepFun remains the provisional new floor**, chosen while gathering more data: tied cheapest known-FP8 basket ($0.581 with Pareto), fastest platform latency (~397 ms p50), clean 48/48 worker turns after 20:04Z with 0 local 429s, and ~200 tok/s account throughput. The single post-20:04 inferred failure (147 attempts / 146 successes, not from our worker runs) is a watch flag to recheck, not a disqualifier.
+
+- **Makora is the speed leader** (~386 ms account TTFT, ~392 tok/s account) and clean on 68/68 turns, but $0.989 on the fixed basket (~70% more than StepFun); use as a speed alternate, not the floor.
+- **Pareto** shares the cheapest basket ($0.581) but is consistently slow (personal TTFT ~1.1–1.5s p50; platform 1,064 ms) and doubles at peak if it follows the schedule; keep only as an off-peak price twin.
+- **CoreWeave** remains the high-throughput alternate (~239–367 tok/s) but costs $1.161; **InferenceNet** is fast and clean but cache-expensive ($1.104); **Morph** remains the incumbent baseline with mostly non-worker volume and $0.847.
+- **Crusoe is now flagged:** 4 explicit 429s at 20:37:06–20:37:21Z paused its worker and match 4 inferred account failures; do not promote. **Parasail** remains bursty (3 explicit 429s at 20:01–20:03Z). **DeepInfra (28.8%)** and **Tenstorrent (85.1%)** stay excluded despite clean post-20:04 non-worker DeepInfra traffic and Tenstorrent's price revert; both need a success-rate gate and explicit 429 telemetry.
+- **Caveats unchanged:** task-mixed, small-sample worker runs (19–155 turns per provider), local > account timing boundaries, no 429 account metric, and no cache-hit-rate ranking. Treat all ordering as directional until matched-work comparisons land.

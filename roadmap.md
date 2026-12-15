@@ -122,13 +122,16 @@ Obsolete and superseded design docs (`quota-web-frontend.md`, `quota-web-fronten
    unexpected cold starts; unknowns stay unknown. Current scope is the newer
    DeepSeek release (1214), FP8 only; older releases are historical benchmarks,
    not production candidates. The 11 routes await Dotfiles staging; DeepInfra and
-   Tenstorrent are benched for the shared-pool 429 burst and their Dec 15 20:04Z
-   inferred-failure flags (33.7% and 85.1%), and Parasail shows bursty 429s.
-   StepFun is the best balanced challenger to Morph on matched productive work;
-   Pareto is cheap but slow, InferenceNet fast but expensive on cached input,
-   and CoreWeave fast but expensive. Do not rank providers by aggregate cache-hit
-   share; shared-pool and task-mixed evidence stays directional until matched-work
-   comparisons land.
+   Tenstorrent are benched for the shared-pool 429 burst and their Dec 15 20:38Z
+   inferred-failure flags (28.8% and 85.1%), and Parasail shows bursty 429s.
+   Crusoe is now flagged too: four explicit 429s at 20:37Z paused its worker.
+   StepFun is the provisional new floor while more data is gathered (ties Pareto
+   at $0.581 known-FP8, fastest platform latency, 48/48 clean post-20:04 worker
+   turns, one inferred non-worker failure to watch); Makora is the speed leader
+   but costs ~$0.989, Pareto is cheap but slow and peak-doubles, InferenceNet is
+   fast but expensive on cached input, and CoreWeave is fast but expensive.
+   Do not rank providers by aggregate cache-hit share; shared-pool and task-mixed
+   evidence stays directional until matched-work comparisons land.
 7. Repair recent-only Codex subscription calibration after the accounting work:
    remove fabricated confidence statistics, use the $100 monthly fee and current
    model identities, validate unseen-window predictions and report unavailable
