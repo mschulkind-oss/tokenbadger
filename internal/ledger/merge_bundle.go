@@ -321,7 +321,7 @@ func (s *Store) MergeBundle(ctx context.Context, r io.Reader, opts MergeOptions)
 			&old.sel.tier, &old.sel.terminal, &mat, &old.bedrock, &old.terminal, &tok[tIn], &tok[tOut], &tok[tCR], &tok[tW5],
 			&tok[tW1], &tok[tUn], &old.priced, &old.cost, &old.reason, &old.rateID, &old.revision, &old.route, &old.routeAssumed,
 			&old.inferred, &old.longContext, &old.unknown, &old.claims, &old.channel, &old.otherProvider, &old.sel.inferred,
-			&oldReqNamed)
+			&old.responseKind, &oldReqNamed)
 		exists := err == nil
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return stats, writeErr(err)
@@ -409,6 +409,7 @@ func (s *Store) MergeBundle(ctx context.Context, r io.Reader, opts MergeOptions)
 				terminal:      bf.Terminal,
 				bedrock:       bf.Bedrock,
 				otherProvider: inProvider,
+				responseKind:  bf.ResponseKind,
 			}
 		} else {
 			for i := range nf.tok {
@@ -419,6 +420,9 @@ func (s *Store) MergeBundle(ctx context.Context, r io.Reader, opts MergeOptions)
 			nf.sel, pv = pick(nf.sel, provider{nf.bedrock, nf.otherProvider}, inSel, provider{bf.Bedrock, inProvider})
 			nf.bedrock, nf.otherProvider = pv.bedrock, pv.other
 			nf.at = minN(nf.at, inAt)
+			if nf.responseKind == "" {
+				nf.responseKind = bf.ResponseKind
+			}
 		}
 		nf.runID, nf.workspace, nf.role = owner.id, owner.workspace, owner.role
 		nf.claims = int64(len(claims))

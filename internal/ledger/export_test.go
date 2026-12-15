@@ -3,6 +3,8 @@ package ledger
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -279,5 +281,89 @@ func TestExportSinceFilter(t *testing.T) {
 	out := buf.String()
 	if strings.Contains(out, "old-resp") || !strings.Contains(out, "new-resp") {
 		t.Fatalf("since filter did not isolate new-resp: %s", out)
+	}
+}
+
+// Reader.Export works against a genuine schema 13 ledger whose facts table predates response_kind:
+// its facts export with no kind, while a schema 14 ledger keeps each fact's kind.
+func TestExportSchemaV13WithoutResponseKind(t *testing.T) {
+	ctx := context.Background()
+	cat := embedded(t)
+	dir := stateDir(t)
+	s := openAt(t, dir, cat)
+	c := fileCursor(t, s, event.Pi, "/p/s1.jsonl", "/ws", "s1", "", false)
+	apply(t, s, c,
+		rl(event.Response{
+			Run:      event.RunKey{Harness: event.Pi, Session: "s1"},
+			ID:       "s1:m1",
+			At:       t0,
+			HasTime:  true,
+			Model:    "claude-sonnet-4-5-20250929",
+			Bedrock:  true,
+			Terminal: true,
+			Kind:     event.ResponseKindAssistant,
+			Tokens:   price.Tokens{Input: ip(1000), Output: ip(100)},
+		}),
+		rl(event.Response{
+			Run:      event.RunKey{Harness: event.Pi, Session: "s1"},
+			ID:       "s1:f1",
+			At:       t0.Add(time.Minute),
+			HasTime:  true,
+			Model:    "claude-sonnet-4-5-20250929",
+			Bedrock:  true,
+			Terminal: true,
+			Kind:     event.ResponseKindCompactionFailed,
+			Tokens:   price.Tokens{Input: ip(2000), Output: ip(200)},
+		}),
+	)
+
+	exportKinds := func(t *testing.T) map[string]*string {
+		t.Helper()
+		r, err := OpenReadOnly(ctx, dir, cat)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		var buf bytes.Buffer
+		if _, err := r.Export(ctx, &buf, ExportOptions{Now: func() time.Time { return t0 }}); err != nil {
+			t.Fatalf("Export: %v", err)
+		}
+		kinds := map[string]*string{}
+		for _, raw := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+			var line struct {
+				Kind         string  `json:"kind"`
+				ResponseID   string  `json:"responseId"`
+				ResponseKind *string `json:"responseKind"`
+			}
+			if err := json.Unmarshal([]byte(raw), &line); err != nil {
+				t.Fatalf("decode export line %q: %v", raw, err)
+			}
+			if line.Kind == "fact" {
+				kinds[line.ResponseID] = line.ResponseKind
+			}
+		}
+		return kinds
+	}
+
+	// Positive control: the schema 14 export carries the stored kinds.
+	kinds14 := exportKinds(t)
+	if len(kinds14) != 2 || kinds14["s1:m1"] == nil || *kinds14["s1:m1"] != event.ResponseKindAssistant ||
+		kinds14["s1:f1"] == nil || *kinds14["s1:f1"] != event.ResponseKindCompactionFailed {
+		t.Fatalf("v%d exported kinds = %v", SchemaVersion, kinds14)
+	}
+
+	s.Close()
+	path := filepath.Join(dir, FileName)
+	// Genuine schema 13 shape: the column is absent, not just the version number lowered.
+	rawDB(t, path, `ALTER TABLE facts DROP COLUMN response_kind`, `PRAGMA user_version = 13`)
+
+	kinds13 := exportKinds(t)
+	if len(kinds13) != 2 {
+		t.Fatalf("v13 exported %d facts, want 2", len(kinds13))
+	}
+	for id, kind := range kinds13 {
+		if kind != nil {
+			t.Errorf("v13 fact %s exported responseKind %q, want none", id, *kind)
+		}
 	}
 }

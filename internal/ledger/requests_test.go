@@ -25,6 +25,7 @@ func dropV6() []string {
 		`DROP TABLE IF EXISTS verdicts`,
 		`DROP TABLE IF EXISTS reconciliation_findings`,
 		`DROP TABLE IF EXISTS fact_price_history`,
+		`ALTER TABLE facts DROP COLUMN response_kind`,
 	}
 	for _, table := range []string{"minute_usage", "run_totals"} {
 		for _, col := range strings.Fields(strings.ReplaceAll(subPriceCols, ",", "")) {

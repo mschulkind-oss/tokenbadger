@@ -15,6 +15,17 @@ const (
 	Pi     Harness = "pi"     // pi agent sessions
 )
 
+// ResponseKind names what kind of model operation a response records. It keeps
+// ordinary assistant responses distinct from pi compaction, branch-summary and
+// other usage rows, and keeps completed compaction separate from a failed one.
+const (
+	ResponseKindAssistant        = "assistant"
+	ResponseKindCompaction       = "compaction"
+	ResponseKindCompactionFailed = "compaction_failed"
+	ResponseKindBranchSummary    = "branch_summary"
+	ResponseKindUsage            = "usage"
+)
+
 // RunKey identifies a run: harness, session id, agent id ("" for the main thread).
 type RunKey struct {
 	Harness Harness
@@ -81,6 +92,11 @@ type Response struct {
 	// ModelInferred is set when the line recorded no model and Model is the file's carried model (see
 	// Carried); Bedrock and OtherProvider then come from the carried model too unless the line recorded a provider.
 	ModelInferred bool
+
+	// Kind is the response's operation kind: ResponseKindAssistant for an ordinary pi message row,
+	// ResponseKindCompaction or ResponseKindCompactionFailed for pi compaction rows, ResponseKindBranchSummary,
+	// ResponseKindUsage, or the pi row's recorded kind for a usage row. Empty for Claude responses.
+	Kind string
 }
 
 // Record is one cloud-usage collector.api_request record: one API call, observed outside the transcript.

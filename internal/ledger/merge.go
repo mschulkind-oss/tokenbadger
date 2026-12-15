@@ -187,6 +187,7 @@ type fact struct {
 	claims                 int64
 	channel                string
 	otherProvider          string // a provider other than Bedrock the harness recorded; "" none
+	responseKind           string // assistant | compaction | compaction_failed | ...
 }
 
 // Billing channels: how a response is paid for, as far as the history shows.
@@ -277,6 +278,15 @@ func (f *fact) unknownCounter() bool {
 func (f *fact) reprice(cat *price.Catalog) {
 	f.channel = channelOf(f.harness, f.bedrock, f.otherProvider)
 	f.revision = cat.Revision()
+	if f.responseKind == event.ResponseKindCompactionFailed {
+		// A failed compaction's recorded usage is not proof of billing; keep its tokens but never invent a price.
+		f.priced, f.cost, f.reason, f.rateID, f.route = false, 0, "", "", ""
+		if f.channel == chanMetered {
+			f.reason = "failed-attempt"
+		}
+		f.routeAssumed, f.inferred, f.longContext = false, false, false
+		return
+	}
 	route, perToken := perTokenProviders[f.otherProvider]
 	if f.channel == chanSubscription && !perToken {
 		f.priced, f.cost, f.reason, f.rateID, f.route = false, 0, "", "", ""
@@ -316,7 +326,7 @@ func (f *fact) pricedSubscription() bool {
 const factCols = `id, harness, response_id, run_id, workspace, role, at_ms, model, wire_model, tier, model_terminal,
  model_at_ms, bedrock, terminal, input, output, cache_read, cw5m, cw1h, cw_unsplit, priced, cost_pico,
  coalesce(reason, ''), coalesce(rate_id, ''), catalog_revision, route, route_assumed, duration_inferred,
- long_context, unknown_counter, claims, channel, other_provider, model_inferred`
+ long_context, unknown_counter, claims, channel, other_provider, model_inferred, response_kind`
 
 func scanFact(r scanner) (fact, error) {
 	var f fact
@@ -325,7 +335,7 @@ func scanFact(r scanner) (fact, error) {
 	err := r.Scan(&f.id, &f.harness, &f.responseID, &f.runID, &f.workspace, &f.role, &at, &f.sel.model, &f.sel.wire,
 		&f.sel.tier, &f.sel.terminal, &mat, &f.bedrock, &f.terminal, &tok[tIn], &tok[tOut], &tok[tCR], &tok[tW5],
 		&tok[tW1], &tok[tUn], &f.priced, &f.cost, &f.reason, &f.rateID, &f.revision, &f.route, &f.routeAssumed,
-		&f.inferred, &f.longContext, &f.unknown, &f.claims, &f.channel, &f.otherProvider, &f.sel.inferred)
+		&f.inferred, &f.longContext, &f.unknown, &f.claims, &f.channel, &f.otherProvider, &f.sel.inferred, &f.responseKind)
 	f.at, f.sel.at = fromNull(at), fromNull(mat)
 	for i := range tok {
 		f.tok[i] = fromNull(tok[i])
@@ -338,17 +348,17 @@ func (f *fact) args() []any {
 		b2i(f.sel.terminal), f.sel.at.arg(), b2i(f.bedrock), b2i(f.terminal), f.tok[tIn].arg(), f.tok[tOut].arg(),
 		f.tok[tCR].arg(), f.tok[tW5].arg(), f.tok[tW1].arg(), f.tok[tUn].arg(), b2i(f.priced), f.cost,
 		nullStr(f.reason), nullStr(f.rateID), f.revision, f.route, b2i(f.routeAssumed), b2i(f.inferred),
-		b2i(f.longContext), b2i(f.unknown), f.claims, f.channel, f.otherProvider, b2i(f.sel.inferred)}
+		b2i(f.longContext), b2i(f.unknown), f.claims, f.channel, f.otherProvider, b2i(f.sel.inferred), f.responseKind}
 }
 
 const factValueCols = `harness, response_id, run_id, workspace, role, at_ms, model, wire_model, tier, model_terminal,
  model_at_ms, bedrock, terminal, input, output, cache_read, cw5m, cw1h, cw_unsplit, priced, cost_pico, reason,
  rate_id, catalog_revision, route, route_assumed, duration_inferred, long_context, unknown_counter, claims, channel,
- other_provider, model_inferred`
+ other_provider, model_inferred, response_kind`
 
 var (
-	insertFactQ = `INSERT INTO facts (` + factValueCols + `) VALUES (` + strings.TrimSuffix(strings.Repeat("?, ", 33), ", ") + `) RETURNING id`
-	updateFactQ = `UPDATE facts SET (` + factValueCols + `) = (` + strings.TrimSuffix(strings.Repeat("?, ", 33), ", ") + `) WHERE id = ?`
+	insertFactQ = `INSERT INTO facts (` + factValueCols + `) VALUES (` + strings.TrimSuffix(strings.Repeat("?, ", 34), ", ") + `) RETURNING id`
+	updateFactQ = `UPDATE facts SET (` + factValueCols + `) = (` + strings.TrimSuffix(strings.Repeat("?, ", 34), ", ") + `) WHERE id = ?`
 )
 
 const upsertPriceHistoryQ = `INSERT INTO fact_price_history (
@@ -493,6 +503,7 @@ type obs struct {
 	claims        map[int64]nint // run id -> earliest timestamp from that run
 	runOrder      []int64
 	requestID     string // first provider request id a line named; "" none
+	responseKind  string // first non-empty response kind a line recorded; "" none
 }
 
 // applier holds one transaction's state: run cache, pending rollup deltas, runs to relink.
@@ -659,7 +670,7 @@ func (a *applier) mergeObs(o *obs) error {
 	nf := old
 	if !exists {
 		nf = fact{harness: string(o.harness), responseID: o.id, at: o.at, sel: o.sel, tok: o.tok, terminal: o.terminal, bedrock: o.bedrock,
-			otherProvider: o.otherProvider}
+			otherProvider: o.otherProvider, responseKind: o.responseKind}
 	} else {
 		for i := range nf.tok {
 			nf.tok[i] = maxN(nf.tok[i], o.tok[i])
@@ -669,6 +680,9 @@ func (a *applier) mergeObs(o *obs) error {
 		nf.sel, pv = pick(nf.sel, provider{nf.bedrock, nf.otherProvider}, o.sel, provider{o.bedrock, o.otherProvider})
 		nf.bedrock, nf.otherProvider = pv.bedrock, pv.other
 		nf.at = minN(nf.at, o.at)
+		if nf.responseKind == "" {
+			nf.responseKind = o.responseKind
+		}
 	}
 
 	// Claims: stored ones merged with this batch's, then the owner chosen among them.
@@ -956,7 +970,8 @@ func (a *applier) apply(b Batch) (int, error) {
 			sel := modelSel{resp.Terminal, at, resp.Model, resp.WireModel, resp.Tier, resp.ModelInferred}
 			if o == nil {
 				o = &obs{harness: resp.Run.Harness, id: resp.ID, tok: tok, terminal: resp.Terminal, bedrock: resp.Bedrock,
-					at: at, sel: sel, claims: map[int64]nint{r.id: at}, runOrder: []int64{r.id}, requestID: resp.RequestID}
+					at: at, sel: sel, claims: map[int64]nint{r.id: at}, runOrder: []int64{r.id}, requestID: resp.RequestID,
+					responseKind: resp.Kind}
 				o.otherProvider = boundProvider(resp.OtherProvider)
 				pending[key] = o
 				order = append(order, o)
@@ -972,6 +987,9 @@ func (a *applier) apply(b Batch) (int, error) {
 			o.at = minN(o.at, at)
 			if o.requestID == "" {
 				o.requestID = resp.RequestID
+			}
+			if o.responseKind == "" {
+				o.responseKind = resp.Kind
 			}
 			if prev, ok := o.claims[r.id]; ok {
 				o.claims[r.id] = minN(prev, at)

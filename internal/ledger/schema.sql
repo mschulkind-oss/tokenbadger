@@ -1,5 +1,5 @@
 PRAGMA application_id = 1279543122; -- 0x4C444752
-PRAGMA user_version = 13;
+PRAGMA user_version = 14;
 
 CREATE TABLE meta (
   key   TEXT PRIMARY KEY,   -- generation, catalog_revision, last_commit_ms, created_ms, catalog_models:<revision>, backup_v<N>
@@ -127,6 +127,7 @@ CREATE TABLE facts (
   request_named     INTEGER NOT NULL DEFAULT 0, -- a transcript line named this response's request id
   other_provider    TEXT NOT NULL DEFAULT '' CHECK (length(other_provider) <= 64), -- schema 4: a recorded non-Bedrock provider id, '?' unnamed
   model_inferred    INTEGER NOT NULL DEFAULT 0, -- schema 5: the model is the pi session's carried model, not recorded on the response
+  response_kind     TEXT NOT NULL DEFAULT '', -- schema 14: assistant | compaction | compaction_failed | ...
   UNIQUE (harness, response_id)
 ) STRICT;
 CREATE INDEX facts_run_time ON facts (run_id, at_ms, model, priced, cost_pico,

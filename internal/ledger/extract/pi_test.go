@@ -260,3 +260,32 @@ func TestPiProviderResponseRequestID(t *testing.T) {
 		t.Fatalf("case-insensitive RequestID = %+v, want req_abc123", l2.Responses)
 	}
 }
+
+// A current-Codex session's compaction rows are distinct operations: the completed compaction row
+// (type=compaction) and the failed usage row (type=usage, kind=compaction_failed) each carry the
+// session's carried model and provider while staying distinguishable from each other and from assistant replies.
+func TestPiCodexCompactionKindsAndCarry(t *testing.T) {
+	carry := &event.Carried{}
+	ctx := piCtx
+	ctx.Carry = carry
+	lines := []struct {
+		line []byte
+		kind string
+		inf  bool
+	}{
+		{piMessage("m1", "gpt-6.3-astra", "openai-codex"), event.ResponseKindAssistant, false},
+		{[]byte(`{"type":"compaction","id":"c1","timestamp":"2026-11-06T12:00:01.000Z","usage":{"input":218697,"output":15620,"cacheRead":0,"cacheWrite":0}}`), event.ResponseKindCompaction, true},
+		{[]byte(`{"type":"usage","id":"f1","kind":"compaction_failed","timestamp":"2026-11-06T12:00:02.000Z","usage":{"input":200358,"output":15478,"cacheRead":0,"cacheWrite":0}}`), event.ResponseKindCompactionFailed, true},
+		{[]byte(`{"type":"usage","id":"u1","kind":"cache_warm","timestamp":"2026-11-06T12:00:03.000Z","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":10}}`), "cache_warm", true},
+	}
+	for i, tc := range lines {
+		l := PiLine(ctx, tc.line)
+		if len(l.Responses) != 1 {
+			t.Fatalf("line %d: %+v", i, l)
+		}
+		r := l.Responses[0]
+		if r.Kind != tc.kind || r.Model != "gpt-6.3-astra" || r.ModelInferred != tc.inf || r.OtherProvider != "openai-codex" || r.Bedrock || !r.Terminal {
+			t.Errorf("line %d: %+v", i, r)
+		}
+	}
+}

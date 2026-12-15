@@ -243,29 +243,30 @@ func TestMigrateV12ToV13(t *testing.T) {
 	g := gen(t, s)
 	s.Close()
 
-	// Downgrade to schema 12 by dropping verdict_tags and setting user_version = 12.
 	path := filepath.Join(dir, FileName)
-	rawDB(t, path,
-		`DROP TABLE verdict_tags`,
-		`PRAGMA user_version = 12`,
-	)
-
-	// Reader at SchemaVersion-1 (v12) should still read verdicts without error.
+	// Reader at SchemaVersion-1 should still read verdicts without error.
+	rawDB(t, path, fmt.Sprintf(`PRAGMA user_version = %d`, SchemaVersion-1))
 	r12, err := OpenReadOnly(ctx, dir, cat)
 	if err != nil {
-		t.Fatalf("OpenReadOnly(v12): %v", err)
+		t.Fatalf("OpenReadOnly(v%d): %v", SchemaVersion-1, err)
 	}
 	vs12, err := r12.ListVerdicts(ctx, VerdictFilter{})
 	if err != nil || len(vs12) != 1 || vs12[0].Tags != nil {
 		r12.Close()
-		t.Fatalf("ListVerdicts(v12) = %+v, err = %v", vs12, err)
+		t.Fatalf("ListVerdicts(v%d) = %+v, err = %v", SchemaVersion-1, vs12, err)
 	}
 	filtered12, err := r12.ListVerdicts(ctx, VerdictFilter{Tags: map[string]string{"seat": "build"}})
 	if err != nil || len(filtered12) != 0 {
 		r12.Close()
-		t.Fatalf("ListVerdicts(v12, tag) = %+v, err = %v", filtered12, err)
+		t.Fatalf("ListVerdicts(v%d, tag) = %+v, err = %v", SchemaVersion-1, filtered12, err)
 	}
 	r12.Close()
+
+	// Downgrade to schema 12 by dropping verdict_tags and setting user_version = 12.
+	rawDB(t, path,
+		`DROP TABLE verdict_tags`,
+		`PRAGMA user_version = 12`,
+	)
 
 	// Reopening read-write migrates v12 -> SchemaVersion.
 	s = openAt(t, dir, cat)

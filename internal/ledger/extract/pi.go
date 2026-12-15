@@ -2,6 +2,7 @@ package extract
 
 import (
 	"bytes"
+	"regexp"
 	"strings"
 	"time"
 
@@ -57,9 +58,12 @@ func piRequestID(pr *piProviderResponse) string {
 	return ""
 }
 
+var piKindPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+
 type piRow struct {
 	Type          string   `json:"type"`
 	ID            string   `json:"id"`
+	Kind          string   `json:"kind"` // usage rows: e.g. compaction_failed
 	Timestamp     string   `json:"timestamp"`
 	Cwd           string   `json:"cwd"`
 	ParentSession string   `json:"parentSession"`
@@ -109,6 +113,7 @@ func PiLine(ctx event.FileContext, line []byte) event.Line {
 		provider  = row.Provider
 		requestID string
 		terminal  bool
+		kind      string
 		at        time.Time
 		hasTime   bool
 	)
@@ -119,6 +124,7 @@ func PiLine(ctx event.FileContext, line []byte) event.Line {
 			return event.Line{}
 		}
 		u, model, terminal = m.Usage, m.Model, m.StopReason != ""
+		kind = event.ResponseKindAssistant
 		requestID = piRequestID(m.ProviderResponse)
 		if strings.TrimSpace(provider) == "" {
 			provider = m.Provider
@@ -136,6 +142,17 @@ func PiLine(ctx event.FileContext, line []byte) event.Line {
 			return event.Line{}
 		}
 		u, model, terminal = row.Usage, row.Model, true
+		switch row.Type {
+		case piTypeCompaction:
+			kind = event.ResponseKindCompaction
+		case piTypeBranchSummary:
+			kind = event.ResponseKindBranchSummary
+		default:
+			kind = event.ResponseKindUsage
+			if k := strings.TrimSpace(row.Kind); piKindPattern.MatchString(k) {
+				kind = k
+			}
+		}
 		at, hasTime = parseTime(row.Timestamp)
 	default:
 		return event.Line{}
@@ -175,6 +192,7 @@ func PiLine(ctx event.FileContext, line []byte) event.Line {
 		Tokens:        piTokens(u, model),
 		ModelInferred: inferred,
 		RequestID:     requestID,
+		Kind:          kind,
 	}}}
 }
 

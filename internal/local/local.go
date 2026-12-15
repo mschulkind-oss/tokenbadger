@@ -58,6 +58,7 @@ type Observation struct {
 	IdentityKey string    `json:"identity_key"`
 	Disposition string    `json:"disposition"`
 	SourceKind  string    `json:"source_kind"`
+	Kind        string    `json:"kind,omitempty"` // "" for ordinary assistant responses; compaction or compaction_failed for pi summary rows
 	Grain       string    `json:"grain"`
 	Agent       string    `json:"agent"`
 	Repo        string    `json:"repo"`

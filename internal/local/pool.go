@@ -117,6 +117,17 @@ func runSessionFile(o Options, t sessionTask) sessionOutcome {
 	session := ""
 	model := "unknown"
 	provider := "unknown"
+	piModel, piProvider := "", ""
+	artifactSession := ""
+	if t.agent == "pi" {
+		relSlash := filepath.ToSlash(t.rel)
+		if base := filepath.Base(t.path); strings.HasSuffix(base, "_transcript.jsonl") &&
+			(strings.Contains(relSlash, "subagent-artifacts/") || strings.Contains(relSlash, "subagents/artifacts/")) {
+			prefix := strings.TrimSuffix(base, "_transcript.jsonl")
+			prefix = strings.TrimSuffix(prefix, "_worker")
+			artifactSession = ProtectedIdentity(prefix)
+		}
+	}
 	rollout := strings.TrimSuffix(filepath.Base(t.path), ".jsonl")
 	if t.agent == "copilot" {
 		session = strings.Split(t.rel, string(filepath.Separator))[0]
@@ -197,30 +208,87 @@ func runSessionFile(o Options, t sessionTask) sessionOutcome {
 				}
 				return
 			}
-			if typ != "message" {
+			if typ == "model_change" {
+				if s := strings.TrimSpace(str(m, "modelId")); s != "" {
+					piModel, piProvider = str(m, "modelId"), str(m, "provider")
+				}
 				return
 			}
-			msg := obj(m["message"])
-			if str(msg, "role") != "assistant" {
+			rowKind := ""
+			var u map[string]json.RawMessage
+			var msg map[string]json.RawMessage
+			switch typ {
+			case "message":
+				msg = obj(m["message"])
+				if str(msg, "role") != "assistant" {
+					return
+				}
+				u = obj(msg["usage"])
+				if len(u) == 0 {
+					rej("unsupported_format")
+					return
+				}
+			case "compaction":
+				if len(obj(m["usage"])) == 0 {
+					return
+				}
+				u = obj(m["usage"])
+				rowKind = "compaction"
+			case "usage":
+				if str(m, "kind") != "compaction_failed" {
+					return
+				}
+				if len(obj(m["usage"])) == 0 {
+					return
+				}
+				u = obj(m["usage"])
+				rowKind = "compaction_failed"
+			default:
 				return
 			}
-			u := obj(msg["usage"])
-			if len(u) == 0 {
-				rej("unsupported_format")
-				return
+			id := ""
+			rowModel, rowProvider := str(m, "model"), str(m, "provider")
+			if typ == "message" {
+				id = str(msg, "responseId")
+				rowModel, rowProvider = str(msg, "model"), str(msg, "provider")
+				if s := strings.TrimSpace(rowModel); s != "" {
+					piModel, piProvider = rowModel, rowProvider
+				}
+			} else {
+				if s := strings.TrimSpace(rowModel); s != "" {
+					piModel = rowModel
+					if strings.TrimSpace(rowProvider) != "" {
+						piProvider = rowProvider
+					} else {
+						piProvider = ""
+					}
+				} else if piModel != "" {
+					rowModel = piModel
+					if strings.TrimSpace(rowProvider) == "" {
+						rowProvider = piProvider
+					}
+				}
 			}
-			id := str(msg, "responseId")
+			rowSession := session
+			if rowSession == "" && typ != "message" {
+				rowSession = artifactSession
+			}
 			if id == "" {
-				if session == "" || str(m, "id") == "" {
+				if rowSession == "" || str(m, "id") == "" {
 					rej("missing_identity")
 					return
 				}
-				id = session + "/" + str(m, "id")
+				id = rowSession + "/" + str(m, "id")
 			}
-			x = Observation{Agent: "pi", ID: id, Session: session, Time: stamp(str(m, "timestamp")), Model: label(str(msg, "model")), Provider: label(str(msg, "provider"))}
-			x.Performance = parsePerformance(msg["tokRate"])
-			x.TokStats = parseTokStats(msg["tokStats"], msg, m)
-			x.RequestedSettings, x.MessageRequestedThinkingLevel = tree.settings(m)
+			if rowSession == "" {
+				rowSession = session
+			}
+			x = Observation{Agent: "pi", ID: id, Session: rowSession, Kind: rowKind, Time: stamp(str(m, "timestamp")), Model: label(rowModel), Provider: label(rowProvider)}
+			if typ == "message" {
+				x.Performance = parsePerformance(msg["tokRate"])
+				x.TokStats = parseTokStats(msg["tokStats"], msg, m)
+				x.RequestedSettings, x.MessageRequestedThinkingLevel = tree.settings(m)
+			}
 			x.Tokens = Tokens{Input: observed(field(u, "input")), Output: observed(field(u, "output")), CacheRead: observed(field(u, "cacheRead")), CacheWrite: observed(field(u, "cacheWrite")), Reasoning: observed(field(u, "reasoning"))}
 			x.Tokens.Total = total(x.Tokens.Input, x.Tokens.Output, x.Tokens.CacheRead, x.Tokens.CacheWrite)
 			x.ActualUSD = extractActualUSD(u)

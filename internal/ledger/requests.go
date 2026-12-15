@@ -153,7 +153,8 @@ func foldRecord(nf *fact, q *request) {
 func (a *applier) writeFact(old *fact, exists bool, nf *fact) error {
 	nf.unknown = nf.unknownCounter()
 	repriced := !exists || nf.sel.model != old.sel.model || nf.sel.wire != old.sel.wire || nf.sel.tier != old.sel.tier ||
-		nf.tok != old.tok || nf.at != old.at || channelOf(nf.harness, nf.bedrock, nf.otherProvider) != old.channel
+		nf.tok != old.tok || nf.at != old.at || channelOf(nf.harness, nf.bedrock, nf.otherProvider) != old.channel ||
+		nf.responseKind != old.responseKind
 	if repriced {
 		nf.reprice(a.cat)
 	}

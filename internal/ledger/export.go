@@ -112,6 +112,7 @@ type BundleFact struct {
 	RequestNamed     bool          `json:"requestNamed,omitempty"`
 	OtherProvider    string        `json:"otherProvider,omitempty"`
 	ModelInferred    bool          `json:"modelInferred,omitempty"`
+	ResponseKind     string        `json:"responseKind,omitempty"`
 	ResponseClaims   []BundleClaim `json:"responseClaims,omitempty"`
 }
 
@@ -262,11 +263,20 @@ func exportDB(ctx context.Context, db *sql.DB, w io.Writer, opts ExportOptions) 
 		return stats, err
 	}
 
-	// Query facts (filtered by sinceMs if set).
+	// Query facts (filtered by sinceMs if set). A schema 13 ledger has no response_kind column and is
+	// still readable; export its facts with an empty kind, matching what its stored rows mean.
+	hasResponseKind, err := tableHasColumn(ctx, tx, "facts", "response_kind")
+	if err != nil {
+		return stats, err
+	}
+	responseKindCol := "''"
+	if hasResponseKind {
+		responseKindCol = "response_kind"
+	}
 	factQuery := `SELECT id, harness, response_id, run_id, workspace, role, at_ms, model, wire_model, tier,
 	  model_terminal, model_at_ms, bedrock, terminal, input, output, cache_read, cw5m, cw1h, cw_unsplit,
 	  priced, cost_pico, reason, rate_id, catalog_revision, route, route_assumed, duration_inferred,
-	  long_context, unknown_counter, claims, channel, request_named, other_provider, model_inferred
+	  long_context, unknown_counter, claims, channel, request_named, other_provider, model_inferred, ` + responseKindCol + `
 	  FROM facts`
 	var factArgs []any
 	if hasSince {
@@ -300,7 +310,7 @@ func exportDB(ctx context.Context, db *sql.DB, w io.Writer, opts ExportOptions) 
 			&in, &out, &cr, &cw5, &cw1, &cwUn, &bf.Priced, &bf.CostPico, &reason, &rateID,
 			&bf.CatalogRevision, &bf.Route, &bf.RouteAssumed, &bf.DurationInferred, &bf.LongContext,
 			&bf.UnknownCounter, &bf.Claims, &bf.Channel, &bf.RequestNamed, &bf.OtherProvider,
-			&bf.ModelInferred); err != nil {
+			&bf.ModelInferred, &bf.ResponseKind); err != nil {
 			frs.Close()
 			return stats, err
 		}

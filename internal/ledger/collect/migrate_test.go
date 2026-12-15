@@ -25,7 +25,7 @@ const (
 
 // dropV6 turns a fresh ledger's tables back into schema 5's.
 func dropV6() []string {
-	var q []string
+	q := []string{`ALTER TABLE facts DROP COLUMN response_kind`}
 	for _, table := range []string{"minute_usage", "run_totals"} {
 		for _, col := range []string{"sub_cost_pico", "sub_priced", "sub_unpriced"} {
 			q = append(q, `ALTER TABLE `+table+` DROP COLUMN `+col)
@@ -85,7 +85,10 @@ func TestMigrateV3RereadsPiProviders(t *testing.T) {
 	if got := ledgerRows(t, dir, factsQ); !reflect.DeepEqual(got, metered) {
 		t.Fatalf("as schema 3 read them %v", got)
 	}
-	goneFact := ledgerRows(t, dir, `SELECT * FROM facts WHERE response_id = ?`, goneSess+":r1")
+	goneFact := ledgerRows(t, dir, `SELECT id, harness, response_id, run_id, workspace, role, at_ms, model, wire_model, tier,
+	  model_terminal, model_at_ms, bedrock, terminal, input, output, cache_read, cw5m, cw1h, cw_unsplit, priced,
+	  cost_pico, reason, rate_id, catalog_revision, route, route_assumed, duration_inferred, long_context,
+	  unknown_counter, claims, channel, other_provider, model_inferred FROM facts WHERE response_id = ?`, goneSess+":r1")
 
 	// The live file now records its provider, in place; a plain sync does not re-read it, the gone one is gone.
 	b, err := os.ReadFile(live)
@@ -126,7 +129,10 @@ func TestMigrateV3RereadsPiProviders(t *testing.T) {
 	if got := ledgerRows(t, dir, factsQ); !reflect.DeepEqual(got, want) {
 		t.Errorf("after migration and sync %v", got)
 	}
-	if got := ledgerRows(t, dir, `SELECT * FROM facts WHERE response_id = ?`, goneSess+":r1"); !reflect.DeepEqual(got, goneFact) {
+	if got := ledgerRows(t, dir, `SELECT id, harness, response_id, run_id, workspace, role, at_ms, model, wire_model, tier,
+	  model_terminal, model_at_ms, bedrock, terminal, input, output, cache_read, cw5m, cw1h, cw_unsplit, priced,
+	  cost_pico, reason, rate_id, catalog_revision, route, route_assumed, duration_inferred, long_context,
+	  unknown_counter, claims, channel, other_provider, model_inferred FROM facts WHERE response_id = ?`, goneSess+":r1"); !reflect.DeepEqual(got, goneFact) {
 		t.Errorf("gone file's fact changed:\n%v\n%v", got, goneFact)
 	}
 	if got := ledgerRows(t, dir, `SELECT sum(responses), sum(sub_responses), sum(sub_output), sum(output), sum(unpriced), sum(sub_priced), sum(sub_unpriced) FROM run_totals`); !reflect.DeepEqual(got,

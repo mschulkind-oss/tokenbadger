@@ -143,7 +143,7 @@ func TestSessionCacheV8RoundTrip(t *testing.T) {
 	path := cacheFile(t, dir)
 	b, _ := os.ReadFile(path)
 	h, _, ok := splitHeader(b)
-	if !ok || h.Version != 9 || h.Count != len(want) || h.Stamp == "" {
+	if !ok || h.Version != 10 || h.Count != len(want) || h.Stamp == "" {
 		t.Fatalf("not v8 NDJSON: ok=%v header=%+v", ok, h)
 	}
 
@@ -185,7 +185,7 @@ func TestSessionCacheStampMismatchFallsBack(t *testing.T) {
 		t.Fatalf("re-parse content mismatch: %q", log.raw)
 	}
 	b, _ := os.ReadFile(cacheFile(t, dir))
-	if h, _, ok := splitHeader(b); !ok || h.Version != 9 || h.Count != len(want) {
+	if h, _, ok := splitHeader(b); !ok || h.Version != 10 || h.Count != len(want) {
 		t.Fatalf("cache not rewritten as v8: ok=%v header=%+v", ok, h)
 	}
 }
@@ -197,7 +197,7 @@ func TestSessionCacheCorruptV8FallsBack(t *testing.T) {
 	dir := t.TempDir()
 	st, _ := os.Stat(src)
 	// Hand-craft a truncated body: the header claims 5 lines, one follows.
-	hb, _ := json.Marshal(cacheHeader{Version: 9, Stamp: fingerprint(st), Count: 5})
+	hb, _ := json.Marshal(cacheHeader{Version: 10, Stamp: fingerprint(st), Count: 5})
 	truncated := append(append(hb, '\n'), append(want[0], '\n')...)
 	atomicWriteFile(filepath.Join(dir, hashKey(src)+".json"), truncated)
 

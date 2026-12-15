@@ -39,6 +39,7 @@ type Summary struct {
 	Repo            string     `json:"repo"`
 	Day             string     `json:"day"`
 	Model           string     `json:"model"`
+	Kind            string     `json:"kind,omitempty"`
 	Units           int        `json:"units"`
 	Input           Field      `json:"input"`
 	Output          Field      `json:"output"`
@@ -426,10 +427,10 @@ func Summarize(observations []local.Observation) []Summary {
 		if o.Agent == "copilot" {
 			grain = "model_segment"
 		}
-		key := o.Provider + "\x00" + grain + "\x00" + o.Agent + "\x00" + o.Repo + "\x00" + day + "\x00" + o.Model
+		key := o.Provider + "\x00" + grain + "\x00" + o.Agent + "\x00" + o.Repo + "\x00" + day + "\x00" + o.Model + "\x00" + o.Kind
 		s := grouped[key]
 		if s == nil {
-			s = &Summary{Provider: o.Provider, Grain: grain, Agent: o.Agent, Repo: o.Repo, Day: day, Model: o.Model}
+			s = &Summary{Provider: o.Provider, Grain: grain, Agent: o.Agent, Repo: o.Repo, Day: day, Model: o.Model, Kind: o.Kind}
 			grouped[key] = s
 		}
 		if o.Disposition == "ambiguous_identity" {

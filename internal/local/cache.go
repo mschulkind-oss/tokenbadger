@@ -42,7 +42,7 @@ type fileCache struct {
 // cache hits never re-parse a whole-file JSON envelope. v7 (a single
 // JSON document) is still readable; misses rewrite as v8.
 const (
-	sessionCacheVersion   = 9
+	sessionCacheVersion   = 10
 	sessionCacheVersionV7 = 7
 )
 
@@ -169,6 +169,21 @@ func consumeNDJSON(body []byte, h cacheHeader, stats *Collection, cacheBytes int
 	}
 	return true
 }
+
+// safeRowKind keeps a bounded lowercase identifier (e.g. compaction_failed) and rejects free text.
+func safeRowKind(k string) bool {
+	if k == "" || len(k) > 64 || k[0] < 'a' || k[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(k); i++ {
+		c := k[i]
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
 func selectFields(m map[string]json.RawMessage, keys ...string) map[string]json.RawMessage {
 	v := map[string]json.RawMessage{}
 	for _, k := range keys {
@@ -225,7 +240,7 @@ func projectMap(m map[string]json.RawMessage) (json.RawMessage, map[string]json.
 		}
 	}
 	switch typ {
-	case "session", "session_meta", "turn_context", "token_usage_record", "assistant", "session.shutdown", "event_msg", "session.start", "session.model_change", "assistant.message", "session.compaction_complete":
+	case "session", "session_meta", "turn_context", "token_usage_record", "assistant", "session.shutdown", "event_msg", "session.start", "session.model_change", "assistant.message", "session.compaction_complete", "compaction", "branch_summary", "usage", "model_change":
 	case "message", "thinking_level_change":
 	default:
 		if str(m, "id") == "" {
@@ -235,7 +250,7 @@ func projectMap(m map[string]json.RawMessage) (json.RawMessage, map[string]json.
 	v := map[string]json.RawMessage{}
 	safeType := typ
 	switch safeType {
-	case "session", "session_meta", "turn_context", "token_usage_record", "assistant", "session.shutdown", "event_msg", "message", "thinking_level_change", "custom", "tool", "user", "session.start", "session.model_change", "assistant.message", "session.compaction_complete":
+	case "session", "session_meta", "turn_context", "token_usage_record", "assistant", "session.shutdown", "event_msg", "message", "thinking_level_change", "custom", "tool", "user", "session.start", "session.model_change", "assistant.message", "session.compaction_complete", "compaction", "branch_summary", "usage", "model_change":
 	default:
 		safeType = "ancestry_entry"
 	}
@@ -313,6 +328,25 @@ func projectMap(m map[string]json.RawMessage) (json.RawMessage, map[string]json.
 		if len(q) > 0 {
 			v["data"], _ = jsonMarshal(map[string]any{"compactionTokensUsed": q})
 		}
+	}
+	// Pi accounting rows carry usage and model context only; project the bounded fields, never text bodies.
+	if typ == "compaction" || typ == "branch_summary" || typ == "usage" || typ == "model_change" {
+		for _, k := range []string{"model", "provider", "modelId"} {
+			if s := str(m, k); s != "" {
+				v[k], _ = jsonMarshal(s)
+			}
+		}
+		if k := str(m, "kind"); k != "" && safeRowKind(k) {
+			v["kind"], _ = jsonMarshal(k)
+		}
+		if len(m["usage"]) > 0 {
+			u := selectFields(obj(m["usage"]), "input", "output", "cacheRead", "cacheWrite", "cacheWrite1h", "reasoning", "cost")
+			if len(u) > 0 {
+				v["usage"], _ = jsonMarshal(u)
+			}
+		}
+		out, _ := jsonMarshal(v)
+		return out, v
 	}
 	// Non-assistant Pi entries supply ancestry only, never their payloads.
 	if typ == "thinking_level_change" || (typ == "message" && str(obj(m["message"]), "role") != "assistant") || (typ != "session" && typ != "session_meta" && typ != "turn_context" && typ != "token_usage_record" && typ != "assistant" && typ != "session.shutdown" && typ != "event_msg" && typ != "message") {

@@ -64,6 +64,7 @@ type storedObservation struct {
 	ID                            string             `json:"id"`
 	Session                       string             `json:"session,omitempty"`
 	Agent                         string             `json:"agent"`
+	Kind                          string             `json:"kind,omitempty"`
 	Model                         string             `json:"model"`
 	Provider                      string             `json:"provider"`
 	Time                          time.Time          `json:"time"`
@@ -101,6 +102,7 @@ func freezeObservation(x Observation) storedObservation {
 		ID:                            x.ID,
 		Session:                       x.Session,
 		Agent:                         x.Agent,
+		Kind:                          x.Kind,
 		Model:                         x.Model,
 		Provider:                      x.Provider,
 		Time:                          x.Time,
@@ -121,6 +123,7 @@ func thawObservation(s storedObservation) Observation {
 		ID:                            s.ID,
 		Session:                       s.Session,
 		Agent:                         s.Agent,
+		Kind:                          s.Kind,
 		Model:                         s.Model,
 		Provider:                      s.Provider,
 		Time:                          s.Time,

@@ -547,6 +547,65 @@ func (s *Store) migrateVerdictTags(ctx context.Context) error {
 	})
 }
 
+// migrateResponseKinds upgrades schema 13 to 14 in one transaction: it adds facts.response_kind and sends
+// every pi transcript that still exists back to byte 0, so stored compaction, failed-compaction and assistant
+// rows learn their kind on the re-read. Re-reading folds into the same facts by response id, so nothing is
+// counted twice. A gone file's row and facts are left exactly as they were.
+func (s *Store) migrateResponseKinds(ctx context.Context) error {
+	return s.write(ctx, func(tx *sql.Tx) (bool, error) {
+		var version int64
+		if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+			return false, err
+		}
+		if version != 13 {
+			return false, nil
+		}
+		exists, err := tableHasColumn(ctx, tx, "facts", "response_kind")
+		if err != nil {
+			return false, err
+		}
+		var stmts []string
+		if !exists {
+			stmts = append(stmts, `ALTER TABLE facts ADD COLUMN response_kind TEXT NOT NULL DEFAULT ''`)
+		}
+		stmts = append(stmts,
+			`UPDATE files SET consumed = 0, head_hash = NULL, head_len = 0, skip_synthetic = 0, skip_api_error = 0,
+			  skip_malformed = 0, skip_oversize = 0, skip_incomplete = 0, skip_other = 0,
+			  state = CASE WHEN state = 'current' THEN 'behind' ELSE state END
+			  WHERE kind = 'transcript' AND harness = 'pi' AND state != 'gone'`,
+			`PRAGMA user_version = 14`)
+		for _, q := range stmts {
+			if _, err := tx.ExecContext(ctx, q); err != nil {
+				return false, err
+			}
+		}
+		_, err = bumpGeneration(ctx, tx)
+		return true, err
+	})
+}
+
+// tableHasColumn reports whether table already has column; it keeps a guard around ALTER for downgraded copies.
+func tableHasColumn(ctx context.Context, tx *sql.Tx, table, column string) (bool, error) {
+	rows, err := tx.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notNull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
 const (
 	requestsDDL     = "-- One provider request:"
 	priceHistoryDDL = "-- Append-only derived price history"
