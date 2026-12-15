@@ -552,6 +552,194 @@ func TestSessionReconciliationMatchingAndBackfill(t *testing.T) {
 	}
 }
 
+func TestReconcileSessionsClassifiesNormalExactIDMatch(t *testing.T) {
+	t0 := time.Date(2026, 10, 10, 15, 0, 0, 0, time.UTC)
+	prompt, completion := int64(1000), int64(100)
+	gens := []*UpstreamGeneration{{
+		GenerationID: "gen-normal",
+		Model:        "deepseek/deepseek-v4.1-flash:floor",
+		Provider:     "StreamLake",
+		Cost:         0.0020,
+		CreatedAt:    t0,
+	}}
+	obs := []local.Observation{{
+		ID:        "gen-normal",
+		Time:      t0,
+		ActualUSD: strPtr("0.0020"),
+		Tokens: local.Tokens{
+			Input:  local.Token{Value: &prompt},
+			Output: local.Token{Value: &completion},
+		},
+	}}
+
+	recon, err := ReconcileSessions(gens, obs)
+	if err != nil {
+		t.Fatalf("ReconcileSessions failed: %v", err)
+	}
+	if recon.MatchedTurns != 1 || recon.NormalMatchedTurns != 1 {
+		t.Errorf("expected 1 total and 1 normal match, got matched=%d normal=%d", recon.MatchedTurns, recon.NormalMatchedTurns)
+	}
+	if recon.ZeroLocalUsageMatches != 0 || recon.ZeroLocalUsageMatchCostUSD != 0 {
+		t.Errorf("expected no zero-local-usage matches, got count=%d cost=%f", recon.ZeroLocalUsageMatches, recon.ZeroLocalUsageMatchCostUSD)
+	}
+	if recon.UnmatchedUpstream != 0 || recon.ProviderOnlyUnmatched != 0 {
+		t.Errorf("expected no unmatched rows, got unmatched=%d provider_only=%d", recon.UnmatchedUpstream, recon.ProviderOnlyUnmatched)
+	}
+
+	data, err := json.Marshal(recon)
+	if err != nil {
+		t.Fatalf("marshal reconciliation: %v", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(data, &payload); err != nil {
+		t.Fatalf("unmarshal reconciliation: %v", err)
+	}
+	if payload["normal_matched_turns"] != float64(1) {
+		t.Errorf("expected normal_matched_turns=1 in JSON, got %v", payload["normal_matched_turns"])
+	}
+	if _, ok := payload["zero_local_usage_matches"]; ok {
+		t.Errorf("expected zero_local_usage_matches omitted, got %v", payload["zero_local_usage_matches"])
+	}
+	if _, ok := payload["provider_only_unmatched"]; ok {
+		t.Errorf("expected provider_only_unmatched omitted, got %v", payload["provider_only_unmatched"])
+	}
+}
+
+func TestReconcileSessionsClassifiesExactIDZeroLocalUsageAbort(t *testing.T) {
+	t0 := time.Date(2026, 10, 10, 15, 0, 0, 0, time.UTC)
+	zero := int64(0)
+	gens := []*UpstreamGeneration{{
+		GenerationID: "gen-abort",
+		Model:        "deepseek/deepseek-v4.1-flash:floor",
+		Provider:     "DeepInfra",
+		Cost:         0.001340,
+		CreatedAt:    t0,
+	}}
+	obs := []local.Observation{{
+		ID:        "gen-abort",
+		Time:      t0,
+		ActualUSD: strPtr("0"),
+		Tokens: local.Tokens{
+			Input:     local.Token{Value: &zero},
+			Output:    local.Token{Value: &zero},
+			CacheRead: local.Token{Value: &zero},
+		},
+	}}
+
+	recon, err := ReconcileSessions(gens, obs)
+	if err != nil {
+		t.Fatalf("ReconcileSessions failed: %v", err)
+	}
+	if recon.MatchedTurns != 1 {
+		t.Errorf("expected abort to remain an exact-ID match, got %d matched turns", recon.MatchedTurns)
+	}
+	if recon.NormalMatchedTurns != 0 || recon.ZeroLocalUsageMatches != 1 {
+		t.Errorf("expected normal=0 zero-local=1, got normal=%d zero-local=%d", recon.NormalMatchedTurns, recon.ZeroLocalUsageMatches)
+	}
+	if diff := recon.ZeroLocalUsageMatchCostUSD - 0.001340; diff < -1e-9 || diff > 1e-9 {
+		t.Errorf("expected zero-local-usage match cost 0.001340, got %f", recon.ZeroLocalUsageMatchCostUSD)
+	}
+	if recon.TotalLocalEstimatedCost != 0 || recon.UnmatchedUpstream != 0 || recon.ProviderOnlyUnmatched != 0 {
+		t.Errorf("unexpected totals: local=%f unmatched=%d provider_only=%d", recon.TotalLocalEstimatedCost, recon.UnmatchedUpstream, recon.ProviderOnlyUnmatched)
+	}
+
+	data, err := json.Marshal(recon)
+	if err != nil {
+		t.Fatalf("marshal reconciliation: %v", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(data, &payload); err != nil {
+		t.Fatalf("unmarshal reconciliation: %v", err)
+	}
+	if payload["zero_local_usage_matches"] != float64(1) {
+		t.Errorf("expected zero_local_usage_matches=1 in JSON, got %v", payload["zero_local_usage_matches"])
+	}
+	if payload["zero_local_usage_match_cost_usd"] != 0.001340 {
+		t.Errorf("expected zero_local_usage_match_cost_usd=0.001340 in JSON, got %v", payload["zero_local_usage_match_cost_usd"])
+	}
+}
+
+func TestReconcileSessionsZeroCostWithLocalUsageIsNormalMatch(t *testing.T) {
+	t0 := time.Date(2026, 10, 10, 15, 0, 0, 0, time.UTC)
+	prompt := int64(50)
+	gens := []*UpstreamGeneration{{
+		GenerationID: "gen-free",
+		Model:        "deepseek/deepseek-v4.1-flash:floor",
+		Provider:     "StreamLake",
+		Cost:         0.0,
+		CreatedAt:    t0,
+	}}
+	obs := []local.Observation{{
+		ID:        "gen-free",
+		Time:      t0,
+		ActualUSD: strPtr("0"),
+		Tokens:    local.Tokens{Input: local.Token{Value: &prompt}},
+	}}
+
+	recon, err := ReconcileSessions(gens, obs)
+	if err != nil {
+		t.Fatalf("ReconcileSessions failed: %v", err)
+	}
+	if recon.NormalMatchedTurns != 1 || recon.ZeroLocalUsageMatches != 0 {
+		t.Errorf("expected zero-cost match with local usage to stay normal, got normal=%d zero-local=%d", recon.NormalMatchedTurns, recon.ZeroLocalUsageMatches)
+	}
+}
+
+func TestReconcileSessionsClassifiesProviderOnlyUnmatched(t *testing.T) {
+	t0 := time.Date(2026, 10, 10, 15, 0, 0, 0, time.UTC)
+	gens := []*UpstreamGeneration{{
+		GenerationID: "gen-provider-only",
+		Model:        "deepseek/deepseek-v4.1-flash:floor",
+		Provider:     "StreamLake",
+		Cost:         0.0020,
+		CreatedAt:    t0,
+	}}
+	obs := []local.Observation{{
+		ID:        "gen-unrelated-local",
+		Time:      t0,
+		ActualUSD: strPtr("0.0020"),
+	}}
+
+	recon, err := ReconcileSessions(gens, obs)
+	if err != nil {
+		t.Fatalf("ReconcileSessions failed: %v", err)
+	}
+	if recon.MatchedTurns != 0 || recon.NormalMatchedTurns != 0 || recon.ZeroLocalUsageMatches != 0 {
+		t.Errorf("expected no matches, got matched=%d normal=%d zero-local=%d", recon.MatchedTurns, recon.NormalMatchedTurns, recon.ZeroLocalUsageMatches)
+	}
+	if recon.UnmatchedUpstream != 1 || recon.ProviderOnlyUnmatched != 1 {
+		t.Errorf("expected 1 provider-only unmatched, got unmatched=%d provider_only=%d", recon.UnmatchedUpstream, recon.ProviderOnlyUnmatched)
+	}
+
+	data, err := json.Marshal(recon)
+	if err != nil {
+		t.Fatalf("marshal reconciliation: %v", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(data, &payload); err != nil {
+		t.Fatalf("unmarshal reconciliation: %v", err)
+	}
+	if payload["provider_only_unmatched"] != float64(1) || payload["unmatched_upstream"] != float64(1) {
+		t.Errorf("expected provider-only unmatched in JSON, got provider_only=%v unmatched=%v", payload["provider_only_unmatched"], payload["unmatched_upstream"])
+	}
+}
+
+func TestReconcileSessionsEmptyResultOmitsClassificationFields(t *testing.T) {
+	recon, err := ReconcileSessions(nil, nil)
+	if err != nil {
+		t.Fatalf("ReconcileSessions failed: %v", err)
+	}
+	data, err := json.Marshal(recon)
+	if err != nil {
+		t.Fatalf("marshal reconciliation: %v", err)
+	}
+	for _, field := range []string{"normal_matched_turns", "zero_local_usage_matches", "zero_local_usage_match_cost_usd", "provider_only_unmatched"} {
+		if strings.Contains(string(data), field) {
+			t.Errorf("empty reconciliation JSON should omit %s: %s", field, data)
+		}
+	}
+}
+
 func TestProviderAdherenceDetection(t *testing.T) {
 	gens := []*UpstreamGeneration{
 		{

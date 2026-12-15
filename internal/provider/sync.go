@@ -116,16 +116,29 @@ type TurnReconciliation struct {
 
 // ReconciliationResult provides overall comparison and backfill metrics.
 type ReconciliationResult struct {
-	TotalUpstreamGenerations int                  `json:"total_upstream_generations"`
-	MatchedTurns             int                  `json:"matched_turns"`
-	UnmatchedUpstream        int                  `json:"unmatched_upstream"`
-	BackfilledTurns          int                  `json:"backfilled_turns"`
-	TotalLocalEstimatedCost  float64              `json:"total_local_estimated_cost"`
-	TotalUpstreamBilledCost  float64              `json:"total_upstream_billed_cost"`
-	CostVarianceUSD          float64              `json:"cost_variance_usd"`
-	CostVariancePercent      float64              `json:"cost_variance_percent"`
-	AdherenceStats           ProviderAdherence    `json:"adherence_stats"`
-	Details                  []TurnReconciliation `json:"details,omitempty"`
+	TotalUpstreamGenerations int `json:"total_upstream_generations"`
+	MatchedTurns             int `json:"matched_turns"`
+	// NormalMatchedTurns counts exact generation-ID matches whose local
+	// observation carries nonzero usage or cost.
+	NormalMatchedTurns int `json:"normal_matched_turns,omitempty"`
+	// ZeroLocalUsageMatches counts exact generation-ID matches whose local
+	// observation reports zero usage and zero cost (for example, a provider-
+	// billed abort recorded locally without usage).
+	ZeroLocalUsageMatches int `json:"zero_local_usage_matches,omitempty"`
+	// ZeroLocalUsageMatchCostUSD is the upstream billed cost of those
+	// zero-local-usage matches.
+	ZeroLocalUsageMatchCostUSD float64 `json:"zero_local_usage_match_cost_usd,omitempty"`
+	// ProviderOnlyUnmatched mirrors UnmatchedUpstream with an explicit
+	// provider-only classification for consumers.
+	ProviderOnlyUnmatched   int                  `json:"provider_only_unmatched,omitempty"`
+	UnmatchedUpstream       int                  `json:"unmatched_upstream"`
+	BackfilledTurns         int                  `json:"backfilled_turns"`
+	TotalLocalEstimatedCost float64              `json:"total_local_estimated_cost"`
+	TotalUpstreamBilledCost float64              `json:"total_upstream_billed_cost"`
+	CostVarianceUSD         float64              `json:"cost_variance_usd"`
+	CostVariancePercent     float64              `json:"cost_variance_percent"`
+	AdherenceStats          ProviderAdherence    `json:"adherence_stats"`
+	Details                 []TurnReconciliation `json:"details,omitempty"`
 }
 
 // AnalyticsQueryMetadata records the completeness fields for one
@@ -988,6 +1001,18 @@ func obsLocalCost(o local.Observation) float64 {
 	return v
 }
 
+func obsLocalUsageZero(o local.Observation) bool {
+	for _, tok := range []local.Token{
+		o.Tokens.Input, o.Tokens.Output, o.Tokens.CacheRead,
+		o.Tokens.CacheWrite, o.Tokens.Reasoning, o.Tokens.Total,
+	} {
+		if tok.Value != nil && *tok.Value != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // ReconcileSessions reconciles upstream generation records with local.Scan observations.
 func ReconcileSessions(gens []*UpstreamGeneration, obs []local.Observation) (*ReconciliationResult, error) {
 	matchedLocal := make([]bool, len(obs))
@@ -1012,6 +1037,12 @@ func ReconcileSessions(gens []*UpstreamGeneration, obs []local.Observation) (*Re
 				matchedGens[gen.GenerationID] = true
 				res.MatchedTurns++
 				localCost := obsLocalCost(o)
+				if localCost == 0 && obsLocalUsageZero(o) {
+					res.ZeroLocalUsageMatches++
+					res.ZeroLocalUsageMatchCostUSD += gen.Cost
+				} else {
+					res.NormalMatchedTurns++
+				}
 				res.TotalLocalEstimatedCost += localCost
 				res.TotalUpstreamBilledCost += gen.Cost
 
@@ -1042,6 +1073,7 @@ func ReconcileSessions(gens []*UpstreamGeneration, obs []local.Observation) (*Re
 		}
 
 		res.UnmatchedUpstream++
+		res.ProviderOnlyUnmatched++
 		res.TotalUpstreamBilledCost += gen.Cost
 
 		adherent := isProviderAdherent(gen)
