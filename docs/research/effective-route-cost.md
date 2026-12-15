@@ -26,6 +26,8 @@ OpenRouter account analytics through 17:25:37 UTC reported 945 Flash 1214 reques
 
 StepFun and Pareto quoted $0.581 on either release. Pareto 1017 repeatedly doubled and halved around the published boundaries; StepFun 1017 did not follow those changes on December 14–15. Inferact 1214 changed six times from 09:44 to 16:56 UTC, including five changes after the peak ended. At 17:28 its basket cost $1.062 versus Morph's $0.847. Check live prices before acting.
 
+See [the December 15 DeepSeek provider audit](./deepseek-floor-evidence.md) for personal reliability, peak pricing and verified-cold-cache limitations.
+
 ## September 2026 evidence
 
 The older [provider cost comparison](./provider-cost-comparison.md) contains historical cards and conclusions.

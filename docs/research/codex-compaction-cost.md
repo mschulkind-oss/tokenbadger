@@ -3,26 +3,23 @@ title: "Codex context compaction usage"
 date: 2026-12-15
 status: in-review
 tags: [codex, compaction, accounting]
-summary: "Recent session metadata shows small observed compaction token volume; failed summaries cost 20% of that volume."
+summary: "All known Pi homes roughly double prior compaction coverage; compaction remains under 0.5% of current-era tokens but is not priced separately."
 ---
 
 # Codex context compaction usage
 
-Metadata-only scan of mounted Pi session records for the current Codex subscription window, 2026-12-14T23:21:45.307068557Z through 2026-12-15T18:24Z. This starts at the observed weekly reset, not an established resubscription date. Counts use stored usage fields; they do not establish provider billing or quota weight. Session artifacts were deduplicated by path identity; response records by their stored identity or timestamp/model/token tuple, and compaction records by entry identity and timestamp. Two failed records one millisecond apart cannot be treated as two proven physical calls.
+Metadata-only scan of mounted Pi session and workflow records for the current Codex subscription window, 2026-12-14T23:21:45.307068557Z through 2026-12-15T18:24Z. This starts at the observed weekly reset, not an established resubscription date. The earlier version of this note omitted `/ctx/.dotfiles/.yolo/unified-home/.pi`; that home adds 1,623 assistant responses, 285.1M assistant tokens, and five completed compactions. `audit.py`'s original scan remains reproducible for its narrower scope only.
 
-| Outcome | Records | Fallback model | Input (uncached) | Cache read | Output | Total |
-|---|---:|---|---:|---:|---:|---:|
-| Completed compaction | 18 | Astra 15, Sol 6.1 3 | 4,185,944 | 0 | 360,472 | 4,546,416 |
-| Failed compaction | 5 | Astra 5 | 813,085 | 206,080 | 91,411 | 1,110,576 |
-| Total reported | 23 | | 4,999,029 | 206,080 | 451,883 | 5,656,992 |
-
-Comparable positive assistant records in the same scan: 17,674 calls, 1,285,531,471 tokens (49,613,966 uncached input, 1,231,497,111 cache read, 4,420,394 output). Compaction records therefore account for 0.35% of combined completed-assistant plus completed-compaction tokens and 0.10% of calls. Including failed usage gives 0.44%. A completed compaction averages 252,578 tokens versus 72,738 for an assistant record. Successful entries have no reported cached reads, making their full prompt fresh input.
-
-| Completed model | Records | Tokens |
+| Outcome | Records | Reported tokens |
 |---|---:|---:|
-| gpt-6.3-astra | 15 | 3,680,367 |
-| gpt-6.1-sol | 3 | 866,049 |
+| Completed compaction | 23 | 5,672,695 |
+| Failed compaction | 5 | 1,110,576 |
+| Total reported | 28 | 6,783,271 |
 
-Limits: Codex supplies quota percentages, not itemized dollar bills. Token share is not a dollar cost, and converting these totals to quota points would require a validated workload model. The session model field identifies the fallback used; per-request gateway routing, retry attempt counts, aborted calls' billing and hidden telemetry are not established here. The failed records may contain retry-accounted usage; unknown is not zero. No prompts or raw response bodies were inspected. This is a point-in-time retained scan, not proof that no eligible records were pruned.
+Failed records break down into 813,085 uncached input, 206,080 cache reads and 91,411 output tokens.
 
-Next stop: verify TokenBadger report and ledger accounting includes these usage rows exactly once, keeps failed totals and unknown attempts distinct, and attributes them to the session's selected model without confusing them with assistant responses. Re-measure after a full quota window and compare with recent-only aggregate quota regression before attributing dollars or quota points.
+The completed rows comprise Astra 15 records / 3,680,367 tokens and Sol 6.1 8 records / 1,992,328 tokens. The five failed records identify Astra fallback. Record counts are stored entries: failed records include two one millisecond apart (07:26:30.720Z and .721Z, 449,384 combined), so physical attempt count is uncertain. Failed usage may reflect provider-reported retry accounting; it is not proof of billing.
+
+Comparable positive assistant records total **19,297 responses and 1,570,583,050 tokens**. Completed compactions are **0.36%** of assistant-plus-compaction tokens; including failed records gives **0.43%**. Completed compactions average 246,639 tokens each versus 81,390 for assistant records. Successful entries report no cached reads, so their prompt was reported as fresh input.
+
+Limits: Codex supplies quota percentages, not itemized dollar bills. Token share is not a dollar cost. Converting to quota points requires a workload model that this single partial window cannot validate. Per-request gateway routing, retry count, failed-call billing and unrecorded traffic remain unknown. This is a point-in-time retained scan, not proof of complete historical capture. See [the historical evidence audit](./codex-history-quality.md) for discovery, quota regression and transport limitations.
