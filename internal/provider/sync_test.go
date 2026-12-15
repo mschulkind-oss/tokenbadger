@@ -1988,6 +1988,86 @@ func TestSyncOpenRouterDiscardsStaleProgressForDifferentWindow(t *testing.T) {
 	}
 }
 
+func TestSyncOpenRouterDiscardsStaleProgressForPartialOverlap(t *testing.T) {
+	now := time.Now().UTC()
+	staleRows := `{"generation_id":"gen-old","model":"m","provider":"p","session_id":"s","tokens_prompt":1,"tokens_completion":1,"cached_tokens":0,"total_usage":0.001,"created_at":"` + now.Add(-30*24*time.Hour).Format(time.RFC3339) + `"}` + "\n"
+	tmpDir := t.TempDir()
+	// Saved progress covers [now-60d, now-10d); the requested since (now-20d)
+	// starts inside that window, so the saved rows include pre-since records.
+	if err := os.WriteFile(filepath.Join(tmpDir, syncProgressFilename), []byte(fmt.Sprintf(
+		`{"window_start":%q,"cursor":%q}`, now.Add(-60*24*time.Hour).Format(time.RFC3339), now.Add(-10*24*time.Hour).Format(time.RFC3339))), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, syncProgressRowsFilename), []byte(staleRows), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var firstQueryStart string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/key":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"usage": 1.0}})
+		case "/api/v1/activity":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
+		case "/api/v1/analytics/query":
+			var req struct {
+				TimeRange struct {
+					Start string `json:"start"`
+				} `json:"time_range"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			if firstQueryStart == "" {
+				firstQueryStart = req.TimeRange.Start
+			}
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+				"metadata": map[string]any{"truncated": false, "row_count": 1},
+				"data": []any{map[string]any{
+					"generation_id": "gen-new", "model": "m", "provider": "p", "session_id": "s",
+					"tokens_prompt": 100, "tokens_completion": 10, "cached_tokens": 50,
+					"total_usage": 0.001, "created_at": now.Add(-time.Hour).Format(time.RFC3339),
+				}},
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	since := now.Add(-20 * 24 * time.Hour)
+	summary, err := SyncOpenRouter(context.Background(), SyncOptions{
+		Since:         since,
+		DurableDir:    tmpDir,
+		OpenRouterURL: ts.URL,
+		APIKey:        "test-key",
+		ManagementKey: "test-mgmt-key",
+		Client:        ts.Client(),
+	})
+	if err != nil {
+		t.Fatalf("sync failed: %v", err)
+	}
+	mu.Lock()
+	gotStart := firstQueryStart
+	mu.Unlock()
+	if gotStart != since.UTC().Format(time.RFC3339) {
+		t.Fatalf("first query start = %s, want requested since %s (stale progress must not resume)", gotStart, since.UTC().Format(time.RFC3339))
+	}
+	if summary.GenerationsCount != 1 {
+		t.Fatalf("generations count = %d, want 1 (pre-since progress rows must not mix in)", summary.GenerationsCount)
+	}
+	gens := readExistingGenerations(filepath.Join(tmpDir, generationsFilename))
+	if len(gens) != 1 || gens[0].GenerationID != "gen-new" {
+		t.Fatalf("generations = %+v, want only gen-new", gens)
+	}
+	for _, name := range []string{syncProgressFilename, syncProgressRowsFilename} {
+		if _, err := os.Stat(filepath.Join(tmpDir, name)); !os.IsNotExist(err) {
+			t.Fatalf("stale progress file %s not cleared: %v", name, err)
+		}
+	}
+}
+
 func TestAutoSyncerUsesConfiguredTimeout(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {

@@ -1480,15 +1480,17 @@ func SyncOpenRouter(ctx context.Context, opts SyncOptions) (*SyncSummary, error)
 			WindowComplete: &complete,
 		}
 	} else {
-		// Resume an interrupted historical backfill only when the saved rows
-		// cover the requested start and the cursor still precedes the new end.
-		// A different window discards stale progress rather than mixing it in.
+		// Resume an interrupted historical backfill only when the saved window
+		// start matches the requested start and the cursor still precedes the
+		// new end. A later (narrower) since may fall inside the saved window;
+		// resuming then would seed rows that predate the requested start, so
+		// any mismatched window discards stale progress instead of mixing it in.
 		seed := make(map[string]*UpstreamGeneration)
 		fetchSince := since
 		progressStart := since.UTC()
 		if progress := readSyncProgress(opts.DurableDir); progress != nil {
 			rows := readExistingGenerations(filepath.Join(opts.DurableDir, syncProgressRowsFilename))
-			if !since.Before(progress.WindowStart) && since.Before(progress.Cursor) &&
+			if since.Equal(progress.WindowStart) && since.Before(progress.Cursor) &&
 				progress.Cursor.Before(now) && len(rows) > 0 {
 				for _, g := range rows {
 					if g != nil && g.GenerationID != "" {
