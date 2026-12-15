@@ -90,6 +90,10 @@ func runRequests(args []string, out, diag io.Writer, sources bool) int {
 		fmt.Fprintln(diag, "since is after as-of")
 		return 1
 	}
+	filter := *agent
+	if filter == "all" {
+		filter = ""
+	}
 	hs := sourceHomes(roots, *noDefaults, *repo)
 	if sources {
 		type source struct {
@@ -107,7 +111,7 @@ func runRequests(args []string, out, diag io.Writer, sources bool) int {
 			}
 		}
 		failedCore := false
-		for _, s := range local.DiscoverCore(local.Options{PerformanceDirs: selectedPerformanceDirs(performanceDirs), PerformanceRepo: *performanceRepo, Repo: *repo, Homes: hs}) {
+		for _, s := range local.DiscoverCore(local.Options{PerformanceDirs: selectedPerformanceDirs(performanceDirs), PerformanceRepo: *performanceRepo, Repo: *repo, Homes: hs, Agent: filter}) {
 			rows = append(rows, source{s.Repo, s.Key, []string{s.Kind}, "standalone_core_terminal_evidence", s.Status, s.Attribution})
 			if s.Status != "available" {
 				failedCore = true
@@ -122,10 +126,6 @@ func runRequests(args []string, out, diag io.Writer, sources bool) int {
 			return 2
 		}
 		return 0
-	}
-	filter := *agent
-	if filter == "all" {
-		filter = ""
 	}
 	r := local.Scan(local.Options{PerformanceDirs: selectedPerformanceDirs(performanceDirs), PerformanceRepo: *performanceRepo, Repo: *repo, CacheDir: *cache, Revalidate: *full, Homes: hs, NoDefaults: true, Agent: filter, Since: start, AsOf: now})
 	type request struct {

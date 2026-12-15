@@ -152,13 +152,18 @@ or OpenRouter upstream attribution. Collection does not enable capture, deploy
 packages, inspect authentication/configuration files, or make provider calls.
 
 `collect`, `requests`, `report`, and `sources` accept repeatable
-`--performance-dir ABSOLUTE_PRIVATE_DIRECTORY`. With no explicit directories,
-only the public `PI_API_PERFORMANCE_DIR` environment variable is used as a path
-hint. Explicit directories override it; unset it to disable that discovery.
-There is no automatic fixed-home performance directory convention and no recursive
-search for arbitrary configured directories. The collector environment need not
-match the environment of a jail/workflow process; an absent hint proves nothing
-about capture elsewhere.
+`--performance-dir ABSOLUTE_PRIVATE_DIRECTORY`. Explicit directories override
+`PI_API_PERFORMANCE_DIR`. If neither is set, TokenBadger checks selected Pi
+stores (`.pi` or `pi`) for `agent/work-control/<slug>/transport-attempts` and
+`.yolo-sessions/<session>/agent/work-control/<slug>/transport-attempts`.
+The selected home supplies the workspace label, not the slug or session ID.
+
+For YOLO workspace homes and explicit `--home` selections, TokenBadger also
+checks `agent/transport-attempts` under the Pi store. This supports the proposed
+persistent workspace jail path `$HOME/.pi/agent/transport-attempts`; it does not
+imply that jails have enabled it. Default native profiles do not use this direct
+path. Discovery does not follow symlinks or search recursively. A missing source
+does not rule out capture elsewhere.
 
 For a directory outside recognized selected homes, supply `--performance-repo
 example-repo` alongside `--repo example-repo`. This is **caller-assigned
@@ -234,7 +239,7 @@ all path components must be nonsymlink. Bounds are 4,096 directory entries/files
 8 MiB per file, 256 KiB per line, 64 MiB total source bytes and 20,000 records per
 collection/file. Exceeding bounds yields partial exit-2 evidence. Complete
 newline records only are consumed; mutation detected by before/after file-stat
-fingerprints fails closed. Dedicated private `-core.json` cache version 1 contains
+fingerprints fails closed. Dedicated private `-core.json` cache version 2 contains
 only normalized projections, not raw lines, and rechecks source metadata on reuse.
 Cold/warm/revalidate exports are equivalent; transcript v6/workflow v7 caches
 remain separate. Internal identity hashing and public session-key projection are
@@ -286,7 +291,7 @@ Paid benchmark runners and historical snapshots are not changed by this slice.
 
 Comparison JSON is now **schema 2**; collect/report retain schema 3 with additive
 `comparison_readiness` (the transcript cache migration began at v6 and is now v9; normalized core
-cache v1). Complete legacy schema-3 exports remain descriptive inputs: absent
+cache v2 preserves `recap`, `session_name`, and `unspecified` request purposes). Complete legacy schema-3 exports remain descriptive inputs: absent
 requested metadata is `collector_omitted_existing_metadata`, not proof of a
 producer omission. Recollect original sources to recover it. Old workflow options
 and exact logical-ID links remain producer-absent; do not synthesize them.

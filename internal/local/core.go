@@ -143,6 +143,9 @@ func coreRawUsage(m map[string]json.RawMessage, depth int) CoreRecord {
 	}
 	return out
 }
+
+const corePurposes = "assistant|compaction|branch_summary|bug_report_summary|cache_warm|auxiliary|recap|session_name|unspecified|unknown"
+
 func decodeCore(b []byte) (CoreRecord, string) {
 	m := obj(b)
 	if m == nil {
@@ -155,7 +158,7 @@ func decodeCore(b []byte) (CoreRecord, string) {
 	if kind != "api_attempt" && kind != "coverage_gap" {
 		return nil, "core_invalid_record"
 	}
-	x := CoreRecord{"source_format": "pi_core_performance_v1", "disposition": "nonadditive_evidence", "process_run_key": coreID(m, "processRunId"), "operation_key": coreID(m, "operationId"), "logical_request_key": coreID(m, "logicalRequestId"), "purpose": coreEnum(m, "purpose", "assistant|compaction|branch_summary|bug_report_summary|cache_warm|auxiliary|unknown"), "api": coreEnum(m, "api", "openai-completions|openai-responses|azure-openai-responses|pi-messages|openai-codex-responses|bedrock-converse-stream|google-generative-ai|google-vertex|anthropic-messages|mistral-conversations|openrouter-images|llama-cpp-classify|typesafe-system-one|cloudflare-workers-ai-system-one|deferred_operation|custom_or_auxiliary"), "sdk_core_join": "unavailable"}
+	x := CoreRecord{"source_format": "pi_core_performance_v1", "disposition": "nonadditive_evidence", "process_run_key": coreID(m, "processRunId"), "operation_key": coreID(m, "operationId"), "logical_request_key": coreID(m, "logicalRequestId"), "purpose": coreEnum(m, "purpose", corePurposes), "api": coreEnum(m, "api", "openai-completions|openai-responses|azure-openai-responses|pi-messages|openai-codex-responses|bedrock-converse-stream|google-generative-ai|google-vertex|anthropic-messages|mistral-conversations|openrouter-images|llama-cpp-classify|typesafe-system-one|cloudflare-workers-ai-system-one|deferred_operation|custom_or_auxiliary"), "sdk_core_join": "unavailable"}
 	if s := coreID(m, "sessionId"); s != "" {
 		x["session_key"] = SessionKey(s)
 	} else {
@@ -323,16 +326,37 @@ func corePrivate(path string, dir bool) bool {
 	return true
 }
 func DiscoverCore(o Options) []CoreSource {
+	rows, _ := discoverCore(o)
+	return rows
+}
+
+// Keep paths out of public source metadata, including discovery diagnostics.
+func discoverCore(o Options) ([]CoreSource, map[string]string) {
 	rows := []CoreSource{}
-	seen := map[string]bool{}
+	paths := map[string]string{}
+	var dirs []coreDirectory
 	for _, d := range o.PerformanceDirs {
+		dirs = append(dirs, coreDirectory{path: d})
+	}
+	if len(dirs) == 0 {
+		var bounded bool
+		dirs, bounded = piCoreDirectories(o)
+		if bounded {
+			rows = append(rows, CoreSource{hashKey("pi_work_control_discovery"), "pi_core_performance_v1", "discovery_bound", "unknown", "unknown"})
+		}
+	}
+	for _, dir := range dirs {
+		d := dir.path
 		key := hashKey(d)
-		if seen[key] {
+		if _, ok := paths[key]; ok {
 			continue
 		}
-		seen[key] = true
+		paths[key] = d
 		s := CoreSource{key, "pi_core_performance_v1", "available", "unknown", "unknown"}
-		if o.PerformanceRepo != "" && coreLabel.MatchString(o.PerformanceRepo) {
+		if dir.repo != "" {
+			s.Repo = dir.repo
+			s.Attribution = "recognized_home_scope"
+		} else if o.PerformanceRepo != "" && coreLabel.MatchString(o.PerformanceRepo) {
 			s.Repo = o.PerformanceRepo
 			s.Attribution = "caller_assigned_scope"
 		} else {
@@ -376,7 +400,7 @@ func DiscoverCore(o Options) []CoreSource {
 		}
 		rows = append(rows, s)
 	}
-	return rows
+	return rows, paths
 }
 
 type coreCache struct {
@@ -387,7 +411,7 @@ type coreCache struct {
 }
 
 func readCoreFile(path string, o Options, stats *Collection, budget int64) (coreCache, string) {
-	c := coreCache{Version: 1, Records: []CoreRecord{}}
+	c := coreCache{Version: 2, Records: []CoreRecord{}}
 	if !corePrivate(path, false) {
 		return c, "core_source_failure"
 	}
@@ -415,7 +439,7 @@ func readCoreFile(path string, o Options, stats *Collection, budget int64) (core
 	if o.CacheDir != "" && !o.Revalidate {
 		if b, cacheSt, e := readBoundedWithStat(cp, 16<<20); e == nil {
 			var old coreCache
-			if jsonUnmarshal(b, &old) == nil && old.Version == 1 && old.Stamp == c.Stamp {
+			if jsonUnmarshal(b, &old) == nil && old.Version == c.Version && old.Stamp == c.Stamp {
 				after, e := os.Lstat(path)
 				if e == nil && fingerprint(after) == c.Stamp {
 					stats.Reused++
@@ -486,7 +510,8 @@ func readCoreStream(reader io.Reader, c coreCache, stats *Collection, budget int
 	return c, ""
 }
 func scanCore(r *Result, o Options, warn func(string, string)) {
-	r.CoreEvidence = CoreEvidence{Attempts: []CoreRecord{}, Gaps: []CoreRecord{}, Sources: DiscoverCore(o), Join: "unavailable"}
+	sources, paths := discoverCore(o)
+	r.CoreEvidence = CoreEvidence{Attempts: []CoreRecord{}, Gaps: []CoreRecord{}, Sources: sources, Join: "unavailable"}
 	seen := map[string]int{}
 	conflict := map[string]bool{}
 	intersects := map[string]time.Time{}
@@ -503,14 +528,7 @@ sourcesLoop:
 			warn("core_"+s.Status, s.Key)
 			continue
 		}
-		// Resolve by hashed key, rather than expose directory names in source metadata.
-		d := ""
-		for _, p := range o.PerformanceDirs {
-			if hashKey(p) == s.Key {
-				d = p
-				break
-			}
-		}
+		d := paths[s.Key]
 		f, e := coreOpen(d)
 		if e != nil {
 			warn("core_source_failure", s.Key)
@@ -655,7 +673,7 @@ sourcesLoop:
 	}
 	r.CoreEvidence.MatchedAttempts = len(r.CoreEvidence.Attempts)
 	r.CoreEvidence.MatchedGaps = len(r.CoreEvidence.Gaps)
-	if len(o.PerformanceDirs) > 0 {
+	if len(sources) > 0 {
 		r.Evidence.Transport = "standalone_core_terminal_evidence; completeness_unattested; exact_sdk_join_unavailable"
 	}
 }
@@ -683,6 +701,10 @@ func (c CoreEvidence) Capped(limit int) CoreEvidence {
 }
 
 func coreOpen(path string) (*os.File, error) {
+	return coreOpenFlags(path, 0)
+}
+
+func coreOpenFlags(path string, terminalFlags int) (*os.File, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return nil, syscall.EINVAL
 	}
@@ -696,6 +718,8 @@ func coreOpen(path string) (*os.File, error) {
 		flags := unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_NONBLOCK | unix.O_CLOEXEC
 		if i < len(parts)-1 {
 			flags |= unix.O_DIRECTORY
+		} else {
+			flags |= terminalFlags
 		}
 		next, err := unix.Openat(fd, part, flags, 0)
 		_ = unix.Close(fd)
@@ -733,7 +757,7 @@ func coreValidation(m map[string]json.RawMessage) []string {
 	if invalid {
 		codes = append(codes, "core_invalid_numeric_fields")
 	}
-	if coreEnum(m, "purpose", "assistant|compaction|branch_summary|bug_report_summary|cache_warm|auxiliary|unknown") == nil {
+	if coreEnum(m, "purpose", corePurposes) == nil {
 		codes = append(codes, "core_unknown_purpose")
 	}
 	if coreEnum(m, "api", "openai-completions|openai-responses|azure-openai-responses|pi-messages|openai-codex-responses|bedrock-converse-stream|google-generative-ai|google-vertex|anthropic-messages|mistral-conversations|openrouter-images|llama-cpp-classify|typesafe-system-one|cloudflare-workers-ai-system-one|deferred_operation|custom_or_auxiliary") == nil {

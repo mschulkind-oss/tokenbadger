@@ -511,6 +511,9 @@ func Scan(o Options) Result {
 	})
 	reconcileWorkflows(&r, warn, o)
 	reconcileSDK(&r, o, warn)
+	if len(o.PerformanceDirs) == 0 {
+		o.Homes = homes
+	}
 	scanCore(&r, o, warn)
 	sort.Slice(r.WorkflowAgents, func(i, j int) bool { return r.WorkflowAgents[i].AgentKey < r.WorkflowAgents[j].AgentKey })
 	sort.Slice(r.Coverage, func(i, j int) bool { a, b := r.Coverage[i], r.Coverage[j]; return a.Root+a.Agent < b.Root+b.Agent })

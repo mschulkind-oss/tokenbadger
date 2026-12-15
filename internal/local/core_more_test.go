@@ -223,7 +223,7 @@ func TestCoreMixedCacheDedupAndBudgets(t *testing.T) {
 	}
 	cp := filepath.Join(cache, hashKey(p)+"-core.json")
 	b, _ := os.ReadFile(cp)
-	b = []byte(strings.Replace(string(b), `"Version":1`, `"Version":0`, 1))
+	b = []byte(strings.Replace(string(b), `"Version":2`, `"Version":1`, 1))
 	os.WriteFile(cp, b, 0600)
 	if Scan(o).Collection.Parsed != 1 {
 		t.Fatal("obsolete core cache reused")

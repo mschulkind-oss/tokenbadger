@@ -10,12 +10,13 @@ import (
 	"testing"
 )
 
+const piAttemptFixture = `{"schemaVersion":1,"recordKind":"api_attempt","processRunId":"run-canary","attemptId":"attempt-canary","sessionId":"session-canary","attemptKind":"generation","api":"openai-completions","purpose":"assistant","timing":{"startedAtUtc":"2026-10-03T12:00:00Z"},"outcome":"success"}`
+
 func TestPerformanceCommandsSeparateEvidence(t *testing.T) {
 	t.Setenv("PI_API_PERFORMANCE_DIR", "")
 	d := t.TempDir()
 	os.Chmod(d, 0700)
-	raw := `{"schemaVersion":1,"recordKind":"api_attempt","processRunId":"run-canary","attemptId":"attempt-canary","sessionId":"session-canary","attemptKind":"generation","api":"openai-completions","purpose":"assistant","timing":{"startedAtUtc":"2026-10-03T12:00:00Z"},"outcome":"success"}`
-	os.WriteFile(filepath.Join(d, "attempts-1-12345678-1234-1234-1234-123456789abc-000001.jsonl"), []byte(raw+"\n"), 0600)
+	os.WriteFile(filepath.Join(d, "attempts-1-12345678-1234-1234-1234-123456789abc-000001.jsonl"), []byte(piAttemptFixture+"\n"), 0600)
 	flags := []string{"--no-default-homes", "--performance-dir", d, "--performance-repo", "music", "--repo", "music", "--since", "2026-10-03T00:00:00Z", "--as-of", "2026-10-03T23:59:59Z"}
 	for _, command := range []string{"collect", "requests", "report", "sources"} {
 		t.Run(command, func(t *testing.T) {
@@ -50,5 +51,39 @@ func TestPerformanceMissingSourceExitAndScope(t *testing.T) {
 		if code != 2 || !strings.Contains(out.String(), "source_failure") {
 			t.Fatalf("%s missing source hidden: %d %s", command, code, out)
 		}
+	}
+}
+
+func TestPerformancePiDiscoveryPrecedence(t *testing.T) {
+	home := t.TempDir()
+	auto := filepath.Join(home, ".pi", ".yolo-sessions", "session-canary", "agent", "work-control", "--slug--", "transport-attempts")
+	if err := os.MkdirAll(auto, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(auto, "attempts-1-12345678-1234-1234-1234-123456789abc-000001.jsonl"), []byte(piAttemptFixture+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"collect", "requests", "sources"} {
+		args := []string{command, "--home", home, "--since", "2026-10-03T00:00:00Z", "--as-of", "2026-10-03T23:59:59Z"}
+		check := func(want int, extra ...string) {
+			t.Helper()
+			var out, diag bytes.Buffer
+			code := run(append(args, extra...), &out, &diag, provider.Reader{})
+			body := out.String()
+			if code != want || !strings.Contains(body, "pi_core_performance_v1") || strings.Contains(body, "session-canary") {
+				t.Fatalf("%s: exit %d %s %s", command, code, diag.String(), body)
+			}
+			if command == "sources" && strings.Count(body, "pi_core_performance_v1") != 1 {
+				t.Fatalf("expected exactly one core source: %s", body)
+			}
+			if command != "sources" && strings.Contains(body, "transport_generation_attempt") != (want == 0) {
+				t.Fatalf("%s: exit %d %s %s", command, code, diag.String(), out.String())
+			}
+		}
+		t.Setenv("PI_API_PERFORMANCE_DIR", "")
+		check(0)
+		t.Setenv("PI_API_PERFORMANCE_DIR", filepath.Join(home, "missing"))
+		check(2)
+		check(0, "--performance-dir", auto)
 	}
 }
