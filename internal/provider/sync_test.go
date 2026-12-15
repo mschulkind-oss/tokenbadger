@@ -107,13 +107,19 @@ func TestOpenRouterFetchActivity(t *testing.T) {
 }
 
 func TestOpenRouterFetchAnalyticsGenerations(t *testing.T) {
+	var requests atomic.Int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/analytics/query" {
 			http.NotFound(w, r)
 			return
 		}
+		requests.Add(1)
 		var req map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&req)
+		if dims, _ := req["dimensions"].([]any); len(dims) > 3 {
+			http.Error(w, "too many dimensions", http.StatusBadRequest)
+			return
+		}
 
 		resp := map[string]any{
 			"data": map[string]any{
@@ -149,6 +155,9 @@ func TestOpenRouterFetchAnalyticsGenerations(t *testing.T) {
 
 	if len(gens) != 1 {
 		t.Fatalf("expected 1 generation, got %d", len(gens))
+	}
+	if requests.Load() != 3 {
+		t.Fatalf("expected three pairwise queries, got %d", requests.Load())
 	}
 	g := gens[0]
 	if g.GenerationID != "gen-test-1" || g.Provider != "StreamLake" || g.TokensPrompt != 1500 || g.CachedTokens != 1200 {
@@ -396,6 +405,37 @@ func TestSyncSummaryTotalTokensPromptUnknownNotZero(t *testing.T) {
 
 func strPtr(s string) *string { return &s }
 
+func TestFetchAnalyticsPairwiseRejectsMetricMismatch(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		dims, _ := req["dimensions"].([]any)
+		dim, _ := dims[1].(string)
+		row := map[string]any{
+			"generation_id": "gen-conflict", "model": "m", "provider": "p", "session_id": "s",
+			"tokens_prompt": 100, "tokens_completion": 10, "cached_tokens": 50, "total_usage": 0.001,
+		}
+		if dim == "model" {
+			row["tokens_completion"] = 11
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+			"metadata": map[string]any{"truncated": false, "row_count": 1},
+			"data":     []any{row},
+		}})
+	}))
+	defer ts.Close()
+
+	budget := &analyticsFetchBudget{remaining: 3}
+	_, truncated, err := requestAnalyticsPairwise(context.Background(), ts.Client(), ts.URL, "key",
+		map[string]string{"start": "2026-10-10T00:00:00Z", "end": "2026-10-11T00:00:00Z"}, budget)
+	if err != nil {
+		t.Fatalf("requestAnalyticsPairwise failed: %v", err)
+	}
+	if !truncated {
+		t.Fatal("expected metric conflict to be rejected as incomplete, not silently joined")
+	}
+}
+
 func TestSessionReconciliationMatchingAndBackfill(t *testing.T) {
 	sessTime := time.Date(2026, 10, 10, 15, 0, 0, 0, time.UTC)
 	obs := []local.Observation{
@@ -484,18 +524,15 @@ func TestSessionReconciliationMatchingAndBackfill(t *testing.T) {
 	if recon.TotalUpstreamGenerations != 4 {
 		t.Errorf("expected 4 total generations, got %d", recon.TotalUpstreamGenerations)
 	}
-	if recon.MatchedTurns != 3 {
-		t.Errorf("expected 3 matched turns, got %d", recon.MatchedTurns)
+	if recon.MatchedTurns != 1 {
+		t.Errorf("expected only the exact-ID match, got %d matched turns", recon.MatchedTurns)
 	}
-	if recon.UnmatchedUpstream != 1 {
-		t.Errorf("expected 1 unmatched upstream, got %d", recon.UnmatchedUpstream)
+	if recon.UnmatchedUpstream != 3 {
+		t.Errorf("expected 3 unmatched upstream generations without heuristic pairing, got %d", recon.UnmatchedUpstream)
 	}
 
-	// Cost variance check
-	// Local costs: 0.0010 + 0.0006 + 0.0007 = 0.0023
-	// Upstream costs: 0.0011 + 0.0006 + 0.0007 + 0.0020 = 0.0044
-	// CostVarianceUSD = 0.0023 - 0.0044 = -0.0021
-	expectedVariance := 0.0023 - 0.0044
+	// Cost variance uses only the exact-ID match.
+	expectedVariance := 0.0010 - 0.0044
 	diff := recon.CostVarianceUSD - expectedVariance
 	if diff < -0.00001 || diff > 0.00001 {
 		t.Errorf("expected cost variance ~%f, got %f", expectedVariance, recon.CostVarianceUSD)
@@ -1013,7 +1050,8 @@ func TestFetchAnalyticsGenerationsSplitsOversizeDateRange(t *testing.T) {
 			http.Error(w, `{"error":{"message":"time_range exceeds maximum of 31 days"}}`, http.StatusBadRequest)
 			return
 		}
-		id := fmt.Sprintf("gen-%d", n)
+		_ = n
+		id := fmt.Sprintf("gen-%d", start.Unix())
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
 			"metadata": map[string]any{"truncated": false, "row_count": 1},
 			"data": []any{map[string]any{

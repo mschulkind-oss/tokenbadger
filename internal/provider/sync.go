@@ -596,18 +596,9 @@ func fetchAnalyticsRange(ctx context.Context, client HTTPClient, targetURL, key 
 		"end":   until.UTC().Format(time.RFC3339),
 	}
 
-	gens, truncated, err := requestAnalyticsMultiDim(ctx, client, targetURL, key, timeRange, budget)
-	if err != nil && errors.Is(err, ErrAnalyticsTruncated) {
-		return err
-	}
-	if err != nil || (!truncated && len(gens) == 0) {
-		// Pairwise fallback if multi-dimension query is unsupported by the endpoint.
-		pgens, ptruncated, perr := requestAnalyticsPairwise(ctx, client, targetURL, key, timeRange, budget)
-		if perr != nil {
-			return perr
-		}
-		gens, truncated, err = pgens, ptruncated, nil
-	}
+	// The API accepts at most three dimensions. Fetch generation_id paired with
+	// each of provider/model/session_id and join only when all three agree.
+	gens, truncated, err := requestAnalyticsPairwise(ctx, client, targetURL, key, timeRange, budget)
 	if err != nil {
 		return err
 	}
@@ -633,96 +624,25 @@ func fetchAnalyticsRange(ctx context.Context, client HTTPClient, targetURL, key 
 	return fetchAnalyticsRange(ctx, client, targetURL, key, mid, until, depth+1, budget, out)
 }
 
-func requestAnalyticsMultiDim(ctx context.Context, client HTTPClient, targetURL, key string, timeRange map[string]string, budget *analyticsFetchBudget) ([]*UpstreamGeneration, bool, error) {
-	if !budget.take() {
-		return nil, false, fmt.Errorf("%w: request budget exhausted", ErrAnalyticsTruncated)
-	}
-	reqBody := map[string]any{
-		"metrics":     []string{"request_count", "total_usage", "tokens_prompt", "tokens_completion", "cached_tokens"},
-		"dimensions":  []string{"generation_id", "model", "provider", "session_id"},
-		"granularity": "day",
-		"limit":       analyticsQueryLimit,
-		"time_range":  timeRange,
-	}
-	b, _ := json.Marshal(reqBody)
-	var response map[string]any
-	if err := makeHTTPRequest(ctx, client, "POST", targetURL, key, b, &response); err != nil {
-		return nil, false, err
-	}
-	return parseAnalyticsMultiDimResponse(response)
-}
-
-func parseAnalyticsMultiDimResponse(response map[string]any) ([]*UpstreamGeneration, bool, error) {
-	data, ok := response["data"].(map[string]any)
-	if !ok {
-		return nil, false, errors.New("missing data in response")
-	}
-	rows, ok := data["data"].([]any)
-	if !ok {
-		return nil, false, errors.New("missing data rows")
-	}
-	truncated := analyticsResponseTruncated(data, len(rows))
-
-	var gens []*UpstreamGeneration
-	for _, raw := range rows {
-		row, ok := raw.(map[string]any)
-		if !ok {
+func analyticsMetricsAgree(a, b map[string]any) bool {
+	for _, key := range []string{"request_count", "total_usage", "tokens_prompt", "tokens_completion", "cached_tokens"} {
+		av, aok := a[key]
+		bv, bok := b[key]
+		if aok != bok {
+			return false
+		}
+		if !aok {
 			continue
 		}
-		genID, _ := row["generation_id"].(string)
-		if genID == "" {
-			continue
-		}
-		model, _ := row["model"].(string)
-		provider, _ := row["provider"].(string)
-		sessionID, _ := row["session_id"].(string)
-
-		prompt, promptOK := parseIntMetricPresent(row["tokens_prompt"])
-		comp := parseIntMetric(row["tokens_completion"])
-		cached, cachedOK := parseIntMetricPresent(row["cached_tokens"])
-		cost := parseFloatMetric(row["total_usage"])
-
-		var createdAt time.Time
-		if stamp, ok := row["created_at"].(string); ok && stamp != "" {
-			if t, err := time.Parse(time.RFC3339Nano, stamp); err == nil {
-				createdAt = t.UTC()
-			} else if t, err := time.Parse(time.RFC3339, stamp); err == nil {
-				createdAt = t.UTC()
+		if key == "total_usage" {
+			if math.Abs(parseFloatMetric(av)-parseFloatMetric(bv)) > 1e-12 {
+				return false
 			}
+		} else if parseIntMetric(av) != parseIntMetric(bv) {
+			return false
 		}
-		if createdAt.IsZero() {
-			if dayStamp, ok := row["created_at__day"].(string); ok && dayStamp != "" {
-				if t, err := time.Parse("2006-01-02", activityDate(dayStamp)); err == nil {
-					createdAt = t.UTC()
-				}
-			}
-		}
-		if createdAt.IsZero() {
-			if dayStamp, ok := row["date__day"].(string); ok && dayStamp != "" {
-				if t, err := time.Parse("2006-01-02", activityDate(dayStamp)); err == nil {
-					createdAt = t.UTC()
-				}
-			}
-		}
-
-		gens = append(gens, &UpstreamGeneration{
-			GenerationID:        genID,
-			Model:               model,
-			Provider:            provider,
-			SessionID:           sessionID,
-			TokensPrompt:        prompt,
-			TokensCompletion:    comp,
-			CachedTokens:        cached,
-			TotalTokens:         prompt + comp,
-			Cost:                cost,
-			CreatedAt:           createdAt,
-			CacheCountsKnown:    promptOK && cachedOK,
-			CacheCountsReported: promptOK && cachedOK,
-			tokensPromptAbsent:  !promptOK,
-			cachedTokensAbsent:  !cachedOK,
-		})
 	}
-	return gens, truncated, nil
+	return true
 }
 
 func requestAnalyticsPairwise(ctx context.Context, client HTTPClient, targetURL, key string, timeRange map[string]string, budget *analyticsFetchBudget) ([]*UpstreamGeneration, bool, error) {
@@ -790,7 +710,7 @@ func requestAnalyticsPairwise(ctx context.Context, client HTTPClient, targetURL,
 	for id, p := range sets[0] {
 		m, okM := sets[1][id]
 		s, okS := sets[2][id]
-		if !okM || !okS {
+		if !okM || !okS || !analyticsMetricsAgree(p, m) || !analyticsMetricsAgree(p, s) {
 			return nil, true, nil
 		}
 
@@ -943,118 +863,7 @@ func ReconcileSessions(gens []*UpstreamGeneration, obs []local.Observation) (*Re
 		}
 	}
 
-	// Step 2: Match by Session ID (closest observation timestamp within matching session)
-	for _, gen := range gens {
-		if matchedGens[gen.GenerationID] || gen.SessionID == "" {
-			continue
-		}
-
-		bestIdx := -1
-		var bestDelta time.Duration = time.Duration(math.MaxInt64)
-
-		for idx, o := range obs {
-			if matchedLocal[idx] {
-				continue
-			}
-			sessID := o.Session
-			if sessID == "" {
-				sessID = ExtractSessionID(o.Source)
-			}
-			if sessID == gen.SessionID || strings.Contains(o.Source, gen.SessionID) {
-				if ModelMatches(o.Model, gen.Model) {
-					delta := o.Time.Sub(gen.CreatedAt)
-					if delta < 0 {
-						delta = -delta
-					}
-					if delta < bestDelta {
-						bestDelta = delta
-						bestIdx = idx
-					}
-				}
-			}
-		}
-
-		if bestIdx >= 0 {
-			bestObs := obs[bestIdx]
-			matchedLocal[bestIdx] = true
-			matchedGens[gen.GenerationID] = true
-			res.MatchedTurns++
-			localCost := obsLocalCost(bestObs)
-			res.TotalLocalEstimatedCost += localCost
-			res.TotalUpstreamBilledCost += gen.Cost
-
-			adherent := isProviderAdherent(gen)
-			recordAdherence(&res.AdherenceStats, gen, adherent)
-
-			res.Details = append(res.Details, TurnReconciliation{
-				GenerationID: gen.GenerationID,
-				SessionID:    gen.SessionID,
-				Model:        gen.Model,
-				Provider:     gen.Provider,
-				MatchMethod:  "session_id",
-				LocalCost:    localCost,
-				UpstreamCost: gen.Cost,
-				CostVariance: localCost - gen.Cost,
-				Timestamp:    gen.CreatedAt,
-				Adherent:     adherent,
-			})
-		}
-	}
-
-	// Step 3: Match by Timestamp Window (within 2 minutes with matching model)
-	const window = 2 * time.Minute
-	for _, gen := range gens {
-		if matchedGens[gen.GenerationID] || gen.CreatedAt.IsZero() {
-			continue
-		}
-
-		bestIdx := -1
-		var bestDelta time.Duration = time.Duration(math.MaxInt64)
-
-		for idx, o := range obs {
-			if matchedLocal[idx] {
-				continue
-			}
-			if ModelMatches(o.Model, gen.Model) {
-				delta := o.Time.Sub(gen.CreatedAt)
-				if delta < 0 {
-					delta = -delta
-				}
-				if delta <= window && delta < bestDelta {
-					bestDelta = delta
-					bestIdx = idx
-				}
-			}
-		}
-
-		if bestIdx >= 0 {
-			bestObs := obs[bestIdx]
-			matchedLocal[bestIdx] = true
-			matchedGens[gen.GenerationID] = true
-			res.MatchedTurns++
-			localCost := obsLocalCost(bestObs)
-			res.TotalLocalEstimatedCost += localCost
-			res.TotalUpstreamBilledCost += gen.Cost
-
-			adherent := isProviderAdherent(gen)
-			recordAdherence(&res.AdherenceStats, gen, adherent)
-
-			res.Details = append(res.Details, TurnReconciliation{
-				GenerationID: gen.GenerationID,
-				SessionID:    gen.SessionID,
-				Model:        gen.Model,
-				Provider:     gen.Provider,
-				MatchMethod:  "timestamp_window",
-				LocalCost:    localCost,
-				UpstreamCost: gen.Cost,
-				CostVariance: localCost - gen.Cost,
-				Timestamp:    gen.CreatedAt,
-				Adherent:     adherent,
-			})
-		}
-	}
-
-	// Step 4: Record Unmatched Generations (no local session cache mutation)
+	// Record unmatched generations without heuristic pairing (no local cache mutation).
 	for _, gen := range gens {
 		if matchedGens[gen.GenerationID] {
 			continue
