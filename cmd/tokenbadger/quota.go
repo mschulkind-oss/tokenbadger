@@ -73,7 +73,7 @@ func runQuota(args []string, out, diag io.Writer) int {
 			autoSyncer.SyncAsync(ctx, false)
 		})
 
-		// Also register periodic endpoint monitoring for deepseek-v4.1-flash-1017
+		// Poll both DeepSeek Flash releases on the existing OpenRouter schedule.
 		endpointsDir := reg.DurableDir()
 		if envDir := os.Getenv("YOLO_DURABLE_DIR"); envDir != "" {
 			endpointsDir = envDir
@@ -81,7 +81,9 @@ func runQuota(args []string, out, diag io.Writer) int {
 		tracker.RegisterPeriodicTask("openrouter_endpoints", interval, func(ctx context.Context) {
 			apiKey, _ := provider.ResolveOpenRouterKeys(os.Getenv)
 			client := &http.Client{Timeout: 20 * time.Second}
-			_, _, _ = provider.PollAndRecordEndpoints(ctx, client, "https://openrouter.ai", "deepseek/deepseek-v4.1-flash-1017", apiKey, endpointsDir)
+			if err := provider.PollDeepSeekEndpoints(ctx, client, "https://openrouter.ai", apiKey, endpointsDir); err != nil {
+				fmt.Fprintln(diag, "OpenRouter endpoint monitoring incomplete; check model snapshot timestamps")
+			}
 		})
 	}
 

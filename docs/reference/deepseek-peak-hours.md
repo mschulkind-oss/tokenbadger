@@ -11,6 +11,18 @@ vantage:
 
 **Status:** CURRENT. Verified 2026-09-22 by deriving from DeepSeek's published UTC rule with `America/New_York` zone data; re-derive with [`scripts/peak-hours.py`](../../scripts/peak-hours.py) rather than trusting this table.
 
+## Checking OpenRouter prices
+
+When OpenRouter auto-sync is enabled, the quota service checks DeepSeek V4.1
+Flash 1017 and 1214 on the sync schedule (default: 15 minutes). Each release
+has its own latest snapshot: `openrouter_endpoints_latest.json` for 1017 and
+`openrouter_endpoints_1214_latest.json` for 1214. The first successful poll
+establishes a baseline. Later polls append changes to the shared
+`openrouter_endpoint_events.jsonl` without comparing different releases.
+Run `tokenbadger openrouter endpoints --events --json` to see recent changes
+by model. Check both snapshots' `fetched_at` times for freshness: no change
+events alone cannot distinguish steady prices from a stalled poller.
+
 ## 1. The published rule
 
 Verbatim from [DeepSeek's pricing page](https://api-docs.deepseek.com/quick_start/pricing/) (checked 2026-09-21):

@@ -18,7 +18,7 @@ import (
 
 func runOpenRouterEndpoints(args []string, out, diag io.Writer, reader provider.Reader) int {
 	fs := flag.NewFlagSet("openrouter endpoints", flag.ContinueOnError)
-	modelFlag := fs.String("model", "deepseek/deepseek-v4.1-flash-1017", "OpenRouter model ID to monitor")
+	modelFlag := fs.String("model", provider.DefaultEndpointModel, "OpenRouter model ID to monitor")
 	onceFlag := fs.Bool("once", false, "poll once, log any transition events, display status, and exit")
 	intervalFlag := fs.Duration("interval", 60*time.Second, "polling interval when running in watch mode")
 	eventsFlag := fs.Bool("events", false, "display recent endpoint transition events from log")
@@ -50,15 +50,15 @@ func runOpenRouterEndpoints(args []string, out, diag io.Writer, reader provider.
 		}
 
 		fmt.Fprintf(out, "OpenRouter Endpoint Lifecycle Events (last %d, newest last):\n", len(events))
-		fmt.Fprintf(out, "%-20s | %-15s | %-15s | %-20s | %s\n", "TIMESTAMP (UTC)", "EVENT", "PROVIDER", "TAG", "SUMMARY")
+		fmt.Fprintf(out, "%-20s | %-33s | %-15s | %-15s | %-20s | %s\n", "TIMESTAMP (UTC)", "MODEL", "EVENT", "PROVIDER", "TAG", "SUMMARY")
 		fmt.Fprintln(out, strings.Repeat("-", 100))
 		if len(events) == 0 {
 			fmt.Fprintln(out, "No endpoint transition events recorded yet.")
 			return 0
 		}
 		for _, ev := range events {
-			fmt.Fprintf(out, "%-20s | %-15s | %-15s | %-20s | %s\n",
-				ev.Timestamp.Format("2006-01-02 15:04:05"),
+			fmt.Fprintf(out, "%-20s | %-33s | %-15s | %-15s | %-20s | %s\n",
+				ev.Timestamp.Format("2006-01-02 15:04:05"), ev.Model,
 				strings.ToUpper(ev.EventType),
 				ev.ProviderName,
 				ev.Tag,

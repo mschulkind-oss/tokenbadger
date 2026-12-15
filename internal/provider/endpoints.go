@@ -3,7 +3,9 @@ package provider
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -154,7 +156,7 @@ func FetchEndpoints(ctx context.Context, client HTTPClient, openRouterURL, model
 		openRouterURL = "https://openrouter.ai"
 	}
 	if model == "" {
-		model = "deepseek/deepseek-v4.1-flash-1017"
+		model = DefaultEndpointModel
 	}
 	url := fmt.Sprintf("%s/api/v1/models/%s/endpoints", strings.TrimRight(openRouterURL, "/"), model)
 
@@ -205,6 +207,9 @@ func FetchEndpoints(ctx context.Context, client HTTPClient, openRouterURL, model
 		return nil, fmt.Errorf("decode endpoints json: %w", err)
 	}
 
+	if raw.Data.Endpoints == nil {
+		return nil, errors.New("OpenRouter response missing endpoint list")
+	}
 	var results []EndpointInfo
 	for _, ep := range raw.Data.Endpoints {
 		promptToken := parsePriceFloat(ep.Pricing["prompt"])
@@ -353,6 +358,32 @@ func DetectEndpointEvents(model string, prev, curr []EndpointInfo, now time.Time
 	return events
 }
 
+const DefaultEndpointModel = "deepseek/deepseek-v4.1-flash-1017"
+const flash1214 = "deepseek/deepseek-v4.1-flash-1214"
+
+// PollDeepSeekEndpoints keeps the two release baselines independent. A failed
+// fetch must not prevent observation of the other model on the same tick.
+func PollDeepSeekEndpoints(ctx context.Context, client HTTPClient, base, apiKey, dir string) error {
+	var failures []error
+	for _, model := range []string{DefaultEndpointModel, flash1214} {
+		if _, _, err := PollAndRecordEndpoints(ctx, client, base, model, apiKey, dir); err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", model, err))
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func modelSnapshotPath(dir, model string) string {
+	switch model {
+	case "", DefaultEndpointModel:
+		return SnapshotFilePath(dir)
+	case flash1214:
+		return filepath.Join(dir, "openrouter_endpoints_1214_latest.json")
+	default:
+		return filepath.Join(dir, fmt.Sprintf("openrouter_endpoints_%x_latest.json", sha256.Sum256([]byte(model))))
+	}
+}
+
 // SnapshotFilePath returns the path to openrouter_endpoints_latest.json.
 func SnapshotFilePath(durableDir string) string {
 	return filepath.Join(durableDir, "openrouter_endpoints_latest.json")
@@ -363,10 +394,13 @@ func EventsFilePath(durableDir string) string {
 	return filepath.Join(durableDir, "openrouter_endpoint_events.jsonl")
 }
 
-// LoadEndpointsSnapshot loads the last saved snapshot from durableDir.
+// LoadEndpointsSnapshot reads the default model's legacy snapshot.
 func LoadEndpointsSnapshot(durableDir string) (*EndpointsSnapshot, error) {
-	path := SnapshotFilePath(durableDir)
-	b, err := os.ReadFile(path)
+	return loadModelSnapshot(durableDir, DefaultEndpointModel)
+}
+
+func loadModelSnapshot(durableDir, model string) (*EndpointsSnapshot, error) {
+	b, err := os.ReadFile(modelSnapshotPath(durableDir, model))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -380,21 +414,9 @@ func LoadEndpointsSnapshot(durableDir string) (*EndpointsSnapshot, error) {
 	return &snap, nil
 }
 
-// SaveEndpointsSnapshot atomically saves a snapshot to durableDir.
+// SaveEndpointsSnapshot atomically replaces only the selected model's snapshot.
 func SaveEndpointsSnapshot(durableDir string, snap EndpointsSnapshot) error {
-	if err := os.MkdirAll(durableDir, 0755); err != nil {
-		return err
-	}
-	path := SnapshotFilePath(durableDir)
-	tmpPath := path + ".tmp"
-	b, err := json.MarshalIndent(snap, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(tmpPath, b, 0644); err != nil {
-		return err
-	}
-	return os.Rename(tmpPath, path)
+	return atomicWriteJSON(durableDir, filepath.Base(modelSnapshotPath(durableDir, snap.Model)), snap)
 }
 
 // AppendEndpointEvents appends transition events to openrouter_endpoint_events.jsonl.
@@ -406,23 +428,38 @@ func AppendEndpointEvents(durableDir string, events []EndpointEvent) error {
 		return err
 	}
 	path := EventsFilePath(durableDir)
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_RDWR, 0644)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 
-	w := bufio.NewWriter(f)
+	// Preserve an interrupted tail but never concatenate it with the next event.
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	var prefix []byte
+	if st.Size() > 0 {
+		var last [1]byte
+		if _, err := f.ReadAt(last[:], st.Size()-1); err != nil {
+			return err
+		}
+		if last[0] != '\n' {
+			prefix = []byte{'\n'}
+		}
+	}
 	for _, ev := range events {
 		b, err := json.Marshal(ev)
 		if err != nil {
-			continue
-		}
-		if _, err := w.Write(append(b, '\n')); err != nil {
 			return err
 		}
+		if _, err := f.Write(append(append(prefix, b...), '\n')); err != nil {
+			return err
+		}
+		prefix = nil
 	}
-	return w.Flush()
+	return nil
 }
 
 // ReadEndpointEvents reads the recorded events from openrouter_endpoint_events.jsonl.
@@ -462,10 +499,12 @@ func ReadEndpointEvents(durableDir string, limit int) ([]EndpointEvent, error) {
 // PollAndRecordEndpoints performs one endpoints fetch, detects lifecycle events against the previous snapshot,
 // appends any transition events to openrouter_endpoint_events.jsonl, and saves the new snapshot.
 func PollAndRecordEndpoints(ctx context.Context, client HTTPClient, openRouterURL, model, apiKey, durableDir string) ([]EndpointInfo, []EndpointEvent, error) {
-	prevSnap, _ := LoadEndpointsSnapshot(durableDir)
-	var prevEndpoints []EndpointInfo
-	if prevSnap != nil && prevSnap.Model == model {
-		prevEndpoints = prevSnap.Endpoints
+	if model == "" {
+		model = DefaultEndpointModel
+	}
+	prevSnap, err := loadModelSnapshot(durableDir, model)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	currEndpoints, err := FetchEndpoints(ctx, client, openRouterURL, model, apiKey)
@@ -475,10 +514,12 @@ func PollAndRecordEndpoints(ctx context.Context, client HTTPClient, openRouterUR
 
 	now := time.Now().UTC()
 	var events []EndpointEvent
-	if len(prevEndpoints) > 0 {
-		events = DetectEndpointEvents(model, prevEndpoints, currEndpoints, now)
+	if prevSnap != nil && prevSnap.Model == model {
+		events = DetectEndpointEvents(model, prevSnap.Endpoints, currEndpoints, now)
 		if len(events) > 0 {
-			_ = AppendEndpointEvents(durableDir, events)
+			if err := AppendEndpointEvents(durableDir, events); err != nil {
+				return nil, nil, err
+			}
 		}
 	}
 
@@ -488,7 +529,9 @@ func PollAndRecordEndpoints(ctx context.Context, client HTTPClient, openRouterUR
 		EndpointCount: len(currEndpoints),
 		Endpoints:     currEndpoints,
 	}
-	_ = SaveEndpointsSnapshot(durableDir, currSnap)
+	if err := SaveEndpointsSnapshot(durableDir, currSnap); err != nil {
+		return nil, nil, err
+	}
 
 	return currEndpoints, events, nil
 }

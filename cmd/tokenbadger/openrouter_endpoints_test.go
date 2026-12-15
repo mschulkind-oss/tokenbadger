@@ -48,6 +48,9 @@ func TestRunOpenRouterEndpointsEvents(t *testing.T) {
 	if !strings.Contains(out.String(), "ionstream/flex") {
 		t.Errorf("expected output to contain 'ionstream/flex', got:\n%s", out.String())
 	}
+	if !strings.Contains(out.String(), events[0].Model) {
+		t.Fatal("event table missing model identity")
+	}
 	if !strings.Contains(out.String(), "VANISHED") {
 		t.Errorf("expected output to contain 'VANISHED', got:\n%s", out.String())
 	}
