@@ -123,7 +123,7 @@ Platform latency is lower than personal TTFT across the board (different boundar
 
 ## Round 3 — snapshot through 2026-12-15 20:38:59 UTC
 
-This snapshot extends the 19:00 and 20:04:28 UTC sections above without replacing them. Personal account analytics are frozen at `2026-12-15T00:00:00Z–20:38:59Z`; platform health is the 20:28:28Z cross-account snapshot (public cards at 20:39 omit platform latency/throughput); local evidence is the Round-3 single-worker runs started after 20:04:28Z plus the post-20:04 tail of the earlier batch. No inference calls were made for this update; 1017 is unchanged and remains historical only.
+This snapshot extends the 19:00 and 20:04:28 UTC sections above without replacing them. Personal account analytics are frozen at `2026-12-15T00:00:00Z–20:38:59Z`; platform health is the 20:28:28Z cross-account snapshot (public cards at 20:39 omit platform latency/throughput); local evidence is the Round-3 single-worker runs started after 20:04:28Z plus the post-20:04 tail of the earlier 19:59–20:11Z batch-C runs. No inference calls were made for this update; 1017 is unchanged and remains historical only.
 
 ### Account totals and provider table
 
@@ -165,7 +165,7 @@ After 20:04:28Z our single-worker traffic was **547 turns** (541 joined successe
 | Parasail | 61 | 0 / 0 | 0.093878 | 5.01M (4.67M) / 46,791 | 715 / 1,425 ms | 247.0 | 634 ms / 165.5 |
 | Crusoe | 104 (+4 errors) | **4 / 4** | 0.186866 | 6.69M (6.38M) / 100,865 | 608 / 914 ms | 210.1 | 449 ms / 161.4 |
 
-Local transport confirms **no 429 after 20:04:28Z except Crusoe's four** (20:37:06–20:37:21Z, message `temporarily rate-limited upstream`, worker paused at 20:37:22Z) and **no local StepFun 429/error at any point**. The 2 running turns are excluded from the joined counts; several other workers were still running at the cutoff.
+Local transport confirms **no 429 after 20:04:28Z except Crusoe's four** (20:37:06–20:37:21Z, message `temporarily rate-limited upstream`, worker paused at 20:37:22Z), one transport abort at 20:20:12Z (an abort category, not a provider error), and **no local StepFun 429/error at any point**. The 2 running turns are excluded from the joined counts; several other workers were still running at the cutoff.
 
 ### Fixed-basket quotes and platform comparison (20:28:28Z, not pooled)
 
@@ -186,13 +186,13 @@ Fixed basket unchanged: **3,454,210 fresh input, 72,516,600 cached input, 709,57
 | Parasail `parasail/fp8` | 1.161 | 0.15 / 0.003 / 0.60 | fp8 | 678 ms | 145 | 61 / 0 (3 earlier 429s) |
 | Crusoe `crusoe/fp8` | 1.723 | 0.2117 / 0.00511 / 0.876 | fp8 | 465 ms | 154 | 104 / **4** |
 
-Platform uptime_30m was `100` for all 38 active 1214 endpoints, again hiding account inferred failures. No cache-hit-rate ranking is made: cached share is cost shape only, and the cold-start proof requirements above are unchanged.
+All 12 listed platform-table endpoints reported `uptime_30m=100` (37 of 38 active endpoints overall; `chutes/fp8` reported no 30-minute uptime), again hiding account inferred failures. No cache-hit-rate ranking is made: cached share is cost shape only, and the cold-start proof requirements above are unchanged.
 
 ### Round 3 recommendation
 
-**StepFun remains the provisional new floor**, chosen while gathering more data: tied cheapest known-FP8 basket ($0.581 with Pareto), fastest platform latency (~397 ms p50), clean 48/48 worker turns after 20:04Z with 0 local 429s, and ~200 tok/s account throughput. The single post-20:04 inferred failure (147 attempts / 146 successes, not from our worker runs) is a watch flag to recheck, not a disqualifier.
+**StepFun remains the provisional new floor**, chosen while gathering more data: tied cheapest known-FP8 basket ($0.581 with Pareto), fastest platform latency among the two cheapest FP8 routes (~397 ms p50 vs ~1,064 ms for Pareto; Tenstorrent's 206 ms is benched and InferenceNet US 321 ms costs $1.104), clean 48/48 worker turns after 20:04Z with 0 local 429s, and ~200 tok/s account throughput. The single post-20:04 inferred failure (147 attempts / 146 successes, not from our worker runs) is a watch flag to recheck, not a disqualifier.
 
-- **Makora is the speed leader** (~386 ms account TTFT, ~392 tok/s account) and clean on 68/68 turns, but $0.989 on the fixed basket (~70% more than StepFun); use as a speed alternate, not the floor.
+- **Makora is the throughput leader** (~392–402 tok/s account, ~605 tok/s local; InferenceNet's 326 ms account TTFT is lower) and clean on 68/68 turns, but $0.989 on the fixed basket (~70% more than StepFun); use as a speed alternate, not the floor.
 - **Pareto** shares the cheapest basket ($0.581) but is consistently slow (personal TTFT ~1.1–1.5s p50; platform 1,064 ms) and doubles at peak if it follows the schedule; keep only as an off-peak price twin.
 - **CoreWeave** remains the high-throughput alternate (~239–367 tok/s) but costs $1.161; **InferenceNet** is fast and clean but cache-expensive ($1.104); **Morph** remains the incumbent baseline with mostly non-worker volume and $0.847.
 - **Crusoe is now flagged:** 4 explicit 429s at 20:37:06–20:37:21Z paused its worker and match 4 inferred account failures; do not promote. **Parasail** remains bursty (3 explicit 429s at 20:01–20:03Z). **DeepInfra (28.8%)** and **Tenstorrent (85.1%)** stay excluded despite clean post-20:04 non-worker DeepInfra traffic and Tenstorrent's price revert; both need a success-rate gate and explicit 429 telemetry.
