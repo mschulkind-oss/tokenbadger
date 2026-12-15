@@ -3,12 +3,12 @@ title: "DeepSeek 1214 provider evidence"
 date: 2026-12-15
 status: in-review
 tags: [deepseek, openrouter, pricing]
-summary: "Personal billing shows provider reliability differences hidden by platform uptime; cache-hit rate is not a quality ranking."
+summary: "Personal billing shows provider reliability differences hidden by platform uptime; cache-hit rate is not a quality ranking. Two dated snapshots: 19:00 UTC and 20:04:28 UTC."
 ---
 
 # DeepSeek 1214 provider evidence
 
-Snapshot through 2026-12-15 19:00 UTC. Personal account analytics, the 19-file local transport snapshot, OpenRouter endpoint snapshots/events and public endpoint metadata are kept separate. No inference calls were made; 1017 is historical comparison only.
+Two dated snapshots, never pooled: the original **2026-12-15 19:00 UTC** snapshot in the sections below, and a **Round 2** snapshot through **2026-12-15 20:04:28 UTC** (personal analytics frozen 20:04:28Z; platform snapshot 20:05:18Z; public cards 20:05:53Z) added after it. Personal account analytics, local transport/session metadata, OpenRouter endpoint snapshots/events and public endpoint metadata are kept separate. No inference calls were made; 1017 is historical comparison only.
 
 ## Personal requests and reliability
 
@@ -47,3 +47,76 @@ On 151 joined transport successes, only 140 had a preceding success within 600 s
 For known-FP8 1214 routes, test **StepFun** and **Pareto** against **Morph** on matched productive work. StepFun has stable $0.581 pricing and higher platform throughput; Pareto is cheapest off-peak but slower on the platform and doubles at peak. Morph has the strongest personal history (970 successes, one inferred excess attempt) and $0.847 fixed-basket cost. DeepInfra and Tenstorrent require a success-rate gate before reconsideration. Inferact remains a speed observation, not a durable FP8 price favorite until quantization and price stability are verified.
 
 See [the floor comparison process](./effective-route-cost.md#repeatable-floor-comparison).
+
+## Round 2 — snapshot through 2026-12-15 20:04:28 UTC
+
+This snapshot extends the 19:00 UTC sections above without replacing them. Personal account analytics are frozen at `2026-12-15T00:00:00Z–20:04:28Z`; platform health is the 20:05:18Z cross-account snapshot; four-worker batch rows are the parent workflow launched 19:49:48Z and completed 19:50:51–20:02:23Z. No inference calls were made for this update; the four workers were the normal productive workload.
+
+### Account totals and provider table
+
+**2,948 successes / 3,247 attempts => 299 inferred failures (9.2%)**, $3.347452, 339.57M prompt (327.48M cached, 11.90M fresh), 2.419M output. Inferred failures remain `max(0, attempts − successes)` from the undocumented `total_request_count` metric: they are an anomaly signal, not proof of provider error and not a 429 counter (account analytics exposes `provider_5xx`/`gateway_5xx` but no 429 metric). Only one `provider_5xx` (DeepInfra) and zero `gateway_5xx` account-wide. Platform `uptime_30m` was `100` for all 38 active 1214 endpoints, including DeepInfra and Tenstorrent, so platform uptime again hides this account's inferred-failure concentration.
+
+| Provider | Success | Attempts | Inferred fail | Cost USD | Prompt (cached) | Output | p50 TTFT | p90 TTFT | p50 tok/s |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Morph | 1,158 | 1,159 | 1 (0.1%) | 1.411635 | 175.15M (169.40M) | 819,989 | 816 ms | 1,954 ms | 136.3 |
+| Cohere | 474 | 474 | 0 | 0.483523 | 39.53M (38.04M) | 479,110 | 909 ms | 1,536 ms | 195.1 |
+| DeepInfra | 428 | 646 | **218 (33.7%)** | 0.356608 | 37.44M (35.74M) | 289,721 | 2,847 ms | 4,375 ms | 44.1 |
+| Inferact vLLM | 342 | 342 | 0 | 0.287934 | 22.19M (20.92M) | 232,349 | 502 ms | 730 ms | 226.9 |
+| InferenceNet | 180 | 180 | 0 | 0.403661 | 34.02M (33.53M) | 190,173 | 443 ms | 809 ms | 183.0 |
+| Pareto Inference | 105 | 105 | 0 | 0.082726 | 11.15M (10.77M) | 127,937 | 2,059 ms | 3,849 ms | 81.5 |
+| CoreWeave | 86 | 86 | 0 | 0.133836 | 8.57M (8.28M) | 108,696 | 732 ms | 1,315 ms | 244.8 |
+| StepFun | 84 | 84 | 0 | 0.069826 | 7.60M (7.28M) | 117,644 | 612 ms | 846 ms | 210.8 |
+| Parasail | 40 | 45 | 5 (11.1%) | 0.044843 | 1.65M (1.45M) | 19,329 | 609 ms | 889 ms | 159.8 |
+| Crusoe | 34 | 34 | 0 | 0.061451 | 2.03M (1.92M) | 30,736 | 698 ms | 1,660 ms | 166.7 |
+| Tenstorrent | 10 | 67 | **57 (85.1%)** | 0.007138 | 0.16M (0.10M) | 3,150 | 1,134 ms | 1,567 ms | 68.0 |
+| Relace | 4 | 4 | 0 | 0.001686 | 37,293 (17,664) | 98 | 793 ms | 973 ms | 27.2 |
+| PrimaLabs | 3 | 3 | 0 | 0.002586 | 28,143 (9,472) | 73 | 528 ms | 660 ms | 40.7 |
+| *(unattributed)* | 0 | 18 | 18 (100%) | 0 | — | — | — | — | — |
+
+Personal-table highlights: Morph dominates volume (1,158 successes) but almost all of it is non-worker traffic and only 29 turns came from our workers; Cohere, Inferact and the four-worker providers are clean; **DeepInfra (33.7% inferred fail) and Tenstorrent (85.1%) are reliability flags today**, with Tenstorrent's earlier 57/67 pattern unchanged; **Parasail shows bursty failures** (5 inferred failures day-wide, 4 of them in the 20:00–20:04:28 tail, where local transport metadata records 3 explicit HTTP 429s all followed by successful retry). The 19:00–19:59Z hour was clean (652/652, 0 explicit 429s); the combined 19:00–20:04:28Z window was 769/773 with 4 inferred failures, all Parasail. Featherless was absent because a pinned worker failed at 18:57:05Z with HTTP 404 route-unavailable.
+
+### Four-worker batch and worker evidence
+
+The four-worker productive batch (one worker each pinned to CoreWeave, Pareto, StepFun and InferenceNet) produced **194 assistant turns, 194/194 successes, 0 errors, 0 explicit 429s, 100% responseId join to account generations, $0.307994**, 31.49M prompt (30.86M cached, 98.0%), 164,474 output. Local client-observed latency was TTFT p50 720ms / p90 2888ms, total p50 3422ms, streaming output p50 227.9 tok/s; account generation rows for the same turns show p50 TTFT 583ms, p50 tok/s 168.8. Cost reconciled per turn to $0.000000 (both sides use provider-reported cost).
+
+| Provider (four-worker batch) | Turns / tools | Cost USD | Prompt (cached) / output | Local TTFT p50 / p90 | Local tok/s p50 | Account TTFT / tok/s p50 |
+| :--- | ---: | ---: | :--- | ---: | ---: | ---: |
+| CoreWeave | 20 / 35 | 0.020849 | 0.94M (0.87M) / 13,128 | 633 / 1,326 ms | 342.2 | 548 ms / 231.5 |
+| InferenceNet | 105 / 176 | 0.239730 | 26.03M (25.70M) / 72,927 | 692 / 1,109 ms | 218.7 | 534 ms / 166.1 |
+| Pareto Inference | 33 / 42 | 0.018342 | 2.00M (1.90M) / 28,448 | 2,994 / 5,902 ms | 127.4 | 2,779 ms / 62.1 |
+| StepFun | 36 / 51 | 0.029073 | 2.52M (2.38M) / 49,971 | 694 / 1,474 ms | 250.0 | 577 ms / 223.0 |
+| **Total** | **194 / 304** | **0.307994** | **31.49M (30.86M) / 164,474** | **720 / 2,888 ms** | **227.9** | **583 ms / 168.8** |
+
+Across all 13 completed single-worker runs in 18:55–20:04Z: 623 successes / 2 errors (both Parasail 429s), $0.918819, 81.41M prompt (97.3% cached), 758,527 output, 100% responseId match. Every Dec-15 1214 success for InferenceNet (180/180), CoreWeave (86/86), StepFun (84/84) and Pareto (105/105, including 10 still-running turns) is explained by our worker runs; each is clean on worker and account data. Morph worker evidence is marginal (29 of 1,158 turns, 2.5%); Cohere (127 turns) and Crusoe (34 turns) add clean non-batch evidence; Parasail's workers show the bursty 429s rather than a clean sample. Our workers sent zero requests to DeepInfra, Tenstorrent and Inferact, so their rows are unchanged and add no new worker evidence.
+
+**Task-confounding caveat:** workers were provider-pinned by model suffix and each provider received a different real task, prompt size and turn count (20 vs 105 turns; 0.94M vs 26.0M prompt tokens). Per-turn cost and mean latency are task-confounded; do not treat this as a randomized benchmark or rank cache quality. Latency/throughput direction is useful only because it repeats across two independent worker batches (18:57 and 19:49) and agrees with platform ordering.
+
+### Platform comparison (20:05:18Z, not pooled)
+
+Public cards at Tuesday 20:05 UTC are off-peak; the round-1 peak-schedule caveat still applies. All listed endpoints report `uptime_30m=100`.
+
+| Provider / tag | Card prompt / cache / completion $/M | Platform p50 latency | Platform p50 tok/s | Personal day TTFT p50 | Personal day tok/s p50 |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| StepFun `stepfun/fp8` | 0.075 / 0.0015 / 0.30 | 419 ms | 199 | 612 ms | 210.8 |
+| Pareto `pareto-inference/fp8` | 0.075 / 0.0015 / 0.30 | 1,329 ms | 67.5 | 2,059 ms | 81.5 |
+| InferenceNet `inference-net/fp8[/us]` | 0.070 / 0.0070 / 0.50 | 471 (us) / 614 ms | 144 (us) / 157 | 443 ms | 183.0 |
+| CoreWeave `coreweave/fp8` | 0.150 / 0.0030 / 0.60 | 622 ms | 224 | 732 ms | 244.8 |
+| Morph `morph/fp8` | 0.100 / 0.0030 / 0.40 | 593 ms | 176 | 816 ms | 136.3 |
+| Cohere `cohere/fp8` | 0.100 / 0.0025 / 0.50 | 1,223 ms | 183 | 909 ms | 195.1 |
+| Parasail `parasail/fp8` | 0.150 / 0.0030 / 0.60 | 645 ms | 153 | 609 ms | 159.8 |
+| Crusoe `crusoe/fp8` | 0.2117 / 0.00511 / 0.876 | 596 ms | 151 | 698 ms | 166.7 |
+| DeepInfra `deepinfra/fp8` | 0.098 / 0.00294 / 0.294 | 977 ms | 60 | 2,847 ms | 44.1 |
+| Tenstorrent `tenstorrent/fp8` | 0.150 / 0.0025 / 0.50 | 380 ms | 73 | 1,134 ms | 68.0 |
+| Inferact `inferact-vllm` | 0.049 / 0.0080 / 0.44 | 549 ms | 219 | 502 ms | 226.9 |
+
+Platform latency is lower than personal TTFT across the board (different boundary and population), but ordering agrees: StepFun is fastest of the cheap pair, Pareto is consistently slowest, CoreWeave and InferenceNet are fast, and DeepInfra/Tenstorrent look healthy on platform latency while carrying poor account inferred-failure rates. For this cached-heavy workload (97.3% cached prompt across completed workers), the cache-read price is decisive: StepFun = Pareto $0.0015 < Cohere $0.0025 < CoreWeave = Morph $0.0030 < InferenceNet $0.0070; completion is StepFun = Pareto $0.30 < Morph $0.40 < Cohere = InferenceNet $0.50 < CoreWeave $0.60; fresh prompt is InferenceNet $0.07 < StepFun = Pareto $0.075 < Cohere = Morph $0.10 < CoreWeave $0.15. No aggregate cache-hit-rate ranking is made: the 95.5–98% cached share is workload shape, not provider quality, and the same cold-start proof requirements from the cache section above still apply.
+
+### Round 2 recommendation
+
+- **StepFun is the best balanced candidate:** clean reliability (84/84 successes, 0 inferred failures, 0 explicit 429s), fastest on platform (419ms p50), ~0.6s personal TTFT, ~211–223 tok/s account throughput, and cheapest cache-read ($0.0015) and completion ($0.30) pricing. It remains a challenger to Morph pending matched productive work.
+- **Pareto is cheap but slow:** shares StepFun's cheap card and is clean, but consistently slowest (personal TTFT ~2.1–2.8s p50, ~62–82 tok/s). Best for price-sensitive, latency-tolerant work; off-peak pricing only.
+- **InferenceNet is fast but cache-price expensive:** clean and among the fastest (443–534ms TTFT), cheap fresh prompt ($0.07), but its $0.007/M cache-read price made it the most expensive of the four on our cached-heavy 105-turn worker (78% of batch-B cost).
+- **CoreWeave is fast but expensive:** clean, highest throughput (~232–245 tok/s account), but 2× cache-read ($0.0030) and prompt ($0.15) cost relative to StepFun/Pareto, and completion $0.60.
+- **Morph:** clean with the largest sample (1,158 successes, 1 inferred failure) but mostly non-worker traffic, so it stays the incumbent baseline rather than a worker-validated ranking.
+- **Reliability flags:** DeepInfra (33.7% inferred fail) and Tenstorrent (85.1%) are not clean floors today; Parasail showed bursty explicit 429s at 20:01–20:03Z; Featherless returned HTTP 404 route-unavailable.
+- **Cohere/Inferact/Crusoe:** Cohere clean but mid-speed/mid-priced; Inferact clean and fast but quantization/price-stability still unverified; Crusoe clean but expensive ($0.2117 prompt).
