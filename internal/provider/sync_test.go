@@ -216,6 +216,7 @@ func TestOpenRouterSyncAtomicFiles(t *testing.T) {
 		DurableDir:    tmpDir,
 		OpenRouterURL: ts.URL,
 		APIKey:        "mock-key",
+		ManagementKey: "mock-mgmt-key",
 		Client:        ts.Client(),
 	}
 
@@ -291,6 +292,7 @@ func syncSummaryFields(t *testing.T, seeded []string) map[string]json.RawMessage
 		DurableDir:    tmpDir,
 		OpenRouterURL: ts.URL,
 		APIKey:        "mock-key",
+		ManagementKey: "mock-mgmt-key",
 		Client:        ts.Client(),
 	}); err != nil {
 		t.Fatalf("SyncOpenRouter failed: %v", err)
@@ -674,11 +676,21 @@ func TestResolveOpenRouterKeysEnvOnlyIgnoresFiles(t *testing.T) {
 		t.Errorf("expected empty keys when env vars are unset (files must not be scraped), got apiKey=%q mgmtKey=%q", apiKey, mgmtKey)
 	}
 
-	// Setting OPENROUTER_API_KEY in env resolves both apiKey and mgmtKey fallback.
+	// Setting OPENROUTER_API_KEY in env resolves apiKey only: a management
+	// slot must not be inferred from an ordinary key.
 	t.Setenv("OPENROUTER_API_KEY", "sk-or-env-only")
 	apiKey, mgmtKey = ResolveOpenRouterKeys(nil)
-	if apiKey != "sk-or-env-only" || mgmtKey != "sk-or-env-only" {
-		t.Errorf("expected env key sk-or-env-only, got apiKey=%q mgmtKey=%q", apiKey, mgmtKey)
+	if apiKey != "sk-or-env-only" || mgmtKey != "" {
+		t.Errorf("expected env API key only, got apiKey=%q mgmtKey=%q", apiKey, mgmtKey)
+	}
+
+	// Setting only OPENROUTER_MANAGEMENT_KEY still fills apiKey so key-compatible
+	// CLI surfaces keep working.
+	t.Setenv("OPENROUTER_API_KEY", "")
+	t.Setenv("OPENROUTER_MANAGEMENT_KEY", "sk-or-mgmt-only")
+	apiKey, mgmtKey = ResolveOpenRouterKeys(nil)
+	if apiKey != "sk-or-mgmt-only" || mgmtKey != "sk-or-mgmt-only" {
+		t.Errorf("expected env management key fallback for apiKey, got apiKey=%q mgmtKey=%q", apiKey, mgmtKey)
 	}
 }
 
@@ -817,6 +829,7 @@ func TestSyncOpenRouterFailurePersistsHealthPreservesDataAndRecovers(t *testing.
 		DurableDir:    tmpDir,
 		OpenRouterURL: ts.URL,
 		APIKey:        "super-secret-key",
+		ManagementKey: "super-secret-key",
 		Client:        ts.Client(),
 	}
 	first, err := SyncOpenRouter(context.Background(), opts)
@@ -841,6 +854,12 @@ func TestSyncOpenRouterFailurePersistsHealthPreservesDataAndRecovers(t *testing.
 	}
 	if failed == nil || failed.Status != "error" || failed.LastErrorCategory != SyncErrorHTTPStatus || failed.LastErrorComponent != SyncComponentAnalytics {
 		t.Fatalf("unexpected failure summary: %+v err=%v", failed, err)
+	}
+	if len(failed.ComponentErrors) != 3 ||
+		failed.ComponentErrors[0].Component != SyncComponentKey || failed.ComponentErrors[0].Category != SyncErrorHTTPStatus ||
+		failed.ComponentErrors[1].Component != SyncComponentActivity || failed.ComponentErrors[1].Category != SyncErrorHTTPStatus ||
+		failed.ComponentErrors[2].Component != SyncComponentAnalytics || failed.ComponentErrors[2].Category != SyncErrorHTTPStatus {
+		t.Fatalf("all component failures not preserved: %+v", failed.ComponentErrors)
 	}
 	if failed.LastSuccessAt == nil || !failed.LastSuccessAt.Equal(firstSuccess) {
 		t.Fatalf("failure must preserve last success %v, got %v", firstSuccess, failed.LastSuccessAt)
@@ -881,6 +900,12 @@ func TestSyncOpenRouterFailurePersistsHealthPreservesDataAndRecovers(t *testing.
 		persisted.ConsecutiveFailures != 1 || persisted.GenerationsCount != 1 {
 		t.Fatalf("persisted failure health mismatch: %+v", persisted)
 	}
+	if len(persisted.ComponentErrors) != 3 ||
+		persisted.ComponentErrors[0].Component != SyncComponentKey ||
+		persisted.ComponentErrors[1].Component != SyncComponentActivity ||
+		persisted.ComponentErrors[2].Component != SyncComponentAnalytics {
+		t.Fatalf("persisted component failures not preserved: %+v", persisted.ComponentErrors)
+	}
 
 	time.Sleep(2 * time.Millisecond)
 	mode.Store(2)
@@ -888,7 +913,7 @@ func TestSyncOpenRouterFailurePersistsHealthPreservesDataAndRecovers(t *testing.
 	if err != nil {
 		t.Fatalf("recovery sync failed: %v", err)
 	}
-	if recovered.Status != "success" || recovered.LastErrorCategory != "" || recovered.LastErrorComponent != "" {
+	if recovered.Status != "success" || recovered.LastErrorCategory != "" || recovered.LastErrorComponent != "" || len(recovered.ComponentErrors) != 0 {
 		t.Fatalf("recovery did not clear error health: %+v", recovered)
 	}
 	if recovered.ConsecutiveFailures != 0 {
@@ -949,6 +974,7 @@ func TestSyncOpenRouterPartialKeyFailureSurfacesAndPreservesPriorKey(t *testing.
 		DurableDir:    tmpDir,
 		OpenRouterURL: ts.URL,
 		APIKey:        "test-key",
+		ManagementKey: "test-mgmt-key",
 		Client:        ts.Client(),
 	}
 	if _, err := SyncOpenRouter(context.Background(), opts); err != nil {
@@ -1021,7 +1047,7 @@ func TestFetchAnalyticsGenerationsSplitsTruncatedRange(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	gens, err := FetchAnalyticsGenerations(context.Background(), ts.Client(), ts.URL, "mgmt-key", since, until)
+	gens, meta, err := FetchAnalyticsGenerationsWithMetadata(context.Background(), ts.Client(), ts.URL, "mgmt-key", since, until)
 	if err != nil {
 		t.Fatalf("FetchAnalyticsGenerations failed: %v", err)
 	}
@@ -1030,6 +1056,30 @@ func TestFetchAnalyticsGenerationsSplitsTruncatedRange(t *testing.T) {
 	}
 	if got := requests.Load(); got < 3 {
 		t.Fatalf("expected range split requests >= 3, got %d", got)
+	}
+	if meta == nil || meta.WindowComplete == nil || !*meta.WindowComplete || meta.TotalFetched != 2 {
+		t.Fatalf("split metadata not complete: %+v", meta)
+	}
+	var sawTruncated, sawCompleteLeaf bool
+	for _, q := range meta.Queries {
+		if q.RowCount == nil || q.QueryTimeMS == nil {
+			t.Fatalf("query metadata missing row count or time: %+v", q)
+		}
+		if q.Truncated != nil && *q.Truncated {
+			sawTruncated = true
+			if q.IDSetMatch != nil {
+				t.Fatalf("truncated query must not claim ID-set match: %+v", q)
+			}
+		}
+		if q.Truncated != nil && !*q.Truncated {
+			sawCompleteLeaf = true
+			if q.IDSetMatch == nil || !*q.IDSetMatch {
+				t.Fatalf("complete leaf query must record ID-set match: %+v", q)
+			}
+		}
+	}
+	if !sawTruncated || !sawCompleteLeaf {
+		t.Fatalf("expected both truncated outer and complete leaf query metadata: %+v", meta.Queries)
 	}
 }
 
@@ -1112,6 +1162,7 @@ func TestSyncOpenRouterUnresolvedTruncationIsIncompleteAndPreservesPrior(t *test
 		DurableDir:    tmpDir,
 		OpenRouterURL: ts.URL,
 		APIKey:        "test-key",
+		ManagementKey: "test-mgmt-key",
 		Client:        ts.Client(),
 	}
 	first, err := SyncOpenRouter(context.Background(), opts)
@@ -1146,6 +1197,22 @@ func TestSyncOpenRouterUnresolvedTruncationIsIncompleteAndPreservesPrior(t *test
 	raw, _ := os.ReadFile(filepath.Join(tmpDir, "openrouter_sync.json"))
 	if !strings.Contains(string(raw), `"incomplete": true`) || !strings.Contains(string(raw), `"truncated": true`) {
 		t.Fatalf("incomplete state not persisted: %s", raw)
+	}
+	am := incomplete.AnalyticsMetadata
+	if am == nil || am.WindowComplete == nil || *am.WindowComplete {
+		t.Fatalf("incomplete analytics metadata missing or claimed complete: %+v", am)
+	}
+	if am.TotalFetched != 0 || len(am.Queries) == 0 {
+		t.Fatalf("incomplete analytics metadata mismatch: %+v", am)
+	}
+	if am.Queries[0].Truncated == nil || !*am.Queries[0].Truncated || am.Queries[0].RowCount == nil || *am.Queries[0].RowCount != 1 {
+		t.Fatalf("incomplete query metadata mismatch: %+v", am.Queries[0])
+	}
+	if !strings.Contains(string(raw), `"analytics_metadata"`) || !strings.Contains(string(raw), `"window_complete": false`) {
+		t.Fatalf("analytics metadata not persisted on incomplete sync: %s", raw)
+	}
+	if strings.Contains(string(raw), "gen-partial") || strings.Contains(string(raw), "test-key") {
+		t.Fatalf("incomplete summary leaked IDs or key: %s", raw)
 	}
 }
 
@@ -1211,6 +1278,7 @@ func TestAutoSyncerHealthPersistenceFailureAndRecovery(t *testing.T) {
 		DurableDir:    tmpDir,
 		OpenRouterURL: ts.URL,
 		APIKey:        "test-key",
+		ManagementKey: "test-mgmt-key",
 		Client:        ts.Client(),
 		Observations:  []local.Observation{},
 	}
@@ -1296,5 +1364,412 @@ func TestAutoSyncerHealthPersistenceFailureAndRecovery(t *testing.T) {
 	}
 	if gens := readExistingGenerations(filepath.Join(tmpDir, "openrouter_generations.jsonl")); len(gens) != 2 {
 		t.Fatalf("recovery did not preserve/add generations: got %d", len(gens))
+	}
+}
+
+func TestSyncOpenRouterPersistsAnalyticsMetadataComplete(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/key":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"usage": 2.0}})
+		case "/api/v1/activity":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
+		case "/api/v1/analytics/query":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+				"metadata": map[string]any{"truncated": false, "row_count": 1},
+				"data": []any{map[string]any{
+					"generation_id": "gen-meta-complete", "model": "m", "provider": "p",
+					"session_id": "s", "tokens_prompt": 100, "tokens_completion": 10,
+					"cached_tokens": 50, "total_usage": 0.001, "created_at": "2026-10-10T02:00:00Z",
+				}},
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	tmpDir := t.TempDir()
+	since := time.Now().UTC().Add(-24 * time.Hour)
+	summary, err := SyncOpenRouter(context.Background(), SyncOptions{
+		Since:         since,
+		DurableDir:    tmpDir,
+		OpenRouterURL: ts.URL,
+		APIKey:        "super-secret-key",
+		Client:        ts.Client(),
+	})
+	if err != nil {
+		t.Fatalf("sync failed: %v", err)
+	}
+	am := summary.AnalyticsMetadata
+	if am == nil || am.WindowComplete == nil || !*am.WindowComplete {
+		t.Fatalf("complete analytics metadata missing: %+v", am)
+	}
+	if !am.WindowStart.Equal(since) || !am.WindowEnd.After(since) {
+		t.Fatalf("requested window mismatch: %+v", am)
+	}
+	if am.TotalFetched != 1 || len(am.Queries) != 3 {
+		t.Fatalf("fetched/query metadata mismatch: %+v", am)
+	}
+	wantDims := []string{"provider", "model", "session_id"}
+	for i, q := range am.Queries {
+		if q.Dimension != wantDims[i] {
+			t.Fatalf("query %d dimension = %q, want %q", i, q.Dimension, wantDims[i])
+		}
+		if q.RowCount == nil || *q.RowCount != 1 {
+			t.Fatalf("query %d row count = %v, want 1", i, q.RowCount)
+		}
+		if q.Truncated == nil || *q.Truncated {
+			t.Fatalf("query %d truncated = %v, want false", i, q.Truncated)
+		}
+		if q.IDSetMatch == nil || !*q.IDSetMatch {
+			t.Fatalf("query %d id_set_match = %v, want true", i, q.IDSetMatch)
+		}
+		if q.QueryTimeMS == nil || *q.QueryTimeMS < 0 {
+			t.Fatalf("query %d query_time_ms = %v, want recorded", i, q.QueryTimeMS)
+		}
+		if q.Start.IsZero() || q.End.IsZero() {
+			t.Fatalf("query %d missing requested range: %+v", i, q)
+		}
+	}
+
+	raw, err := os.ReadFile(filepath.Join(tmpDir, "openrouter_sync.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "gen-meta-complete") || strings.Contains(string(raw), "super-secret-key") {
+		t.Fatalf("sync summary leaked generation ID or key: %s", raw)
+	}
+	var persisted SyncSummary
+	if err := json.Unmarshal(raw, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if persisted.AnalyticsMetadata == nil || persisted.AnalyticsMetadata.WindowComplete == nil ||
+		!*persisted.AnalyticsMetadata.WindowComplete || persisted.AnalyticsMetadata.TotalFetched != 1 ||
+		len(persisted.AnalyticsMetadata.Queries) != 3 {
+		t.Fatalf("persisted analytics metadata mismatch: %+v", persisted.AnalyticsMetadata)
+	}
+}
+
+func TestReadLegacySyncSummaryWithoutAnalyticsMetadata(t *testing.T) {
+	tmpDir := t.TempDir()
+	legacy := `{
+  "synced_at": "2026-10-10T00:00:00Z",
+  "since": "2026-10-08T00:00:00Z",
+  "status": "success",
+  "generations_count": 3,
+  "total_cost_usd": 0.02,
+  "generations_file": "/tmp/old/openrouter_generations.jsonl"
+}`
+	if err := os.WriteFile(filepath.Join(tmpDir, "openrouter_sync.json"), []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	summary := readSyncSummaryFile(tmpDir)
+	if summary == nil {
+		t.Fatal("legacy summary did not load")
+	}
+	if summary.Status != "success" || summary.GenerationsCount != 3 {
+		t.Fatalf("legacy summary fields not preserved: %+v", summary)
+	}
+	if summary.LastSuccessAt == nil || !summary.LastSuccessAt.Equal(summary.SyncedAt) {
+		t.Fatalf("legacy summary last-success compatibility broken: %+v", summary)
+	}
+	if summary.AnalyticsMetadata != nil {
+		t.Fatalf("legacy summary must not invent analytics metadata: %+v", summary.AnalyticsMetadata)
+	}
+}
+
+func checkComponentFailures(t *testing.T, label string, got []SyncComponentFailure, want []SyncComponentFailure) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("%s: component failures = %+v, want %+v", label, got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("%s: component failure[%d] = %+v, want %+v", label, i, got[i], want[i])
+		}
+	}
+}
+
+func TestSyncOpenRouterPreservesAllComponentFailureCategories(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/key":
+			http.Error(w, "forbidden", http.StatusForbidden)
+		case "/api/v1/activity":
+			http.Error(w, "slow down", http.StatusTooManyRequests)
+		case "/api/v1/analytics/query":
+			http.Error(w, "upstream failure", http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	tmpDir := t.TempDir()
+	summary, err := SyncOpenRouter(context.Background(), SyncOptions{
+		Since:         time.Date(2026, 10, 8, 0, 0, 0, 0, time.UTC),
+		DurableDir:    tmpDir,
+		OpenRouterURL: ts.URL,
+		APIKey:        "api-key",
+		ManagementKey: "mgmt-key",
+		Client:        ts.Client(),
+	})
+	if err == nil {
+		t.Fatal("expected analytics failure")
+	}
+	if summary == nil || summary.Status != "error" ||
+		summary.LastErrorCategory != SyncErrorHTTPStatus || summary.LastErrorComponent != SyncComponentAnalytics {
+		t.Fatalf("deterministic primary failure not set: %+v", summary)
+	}
+	want := []SyncComponentFailure{
+		{Component: SyncComponentKey, Category: SyncErrorAuth},
+		{Component: SyncComponentActivity, Category: SyncErrorRateLimited},
+		{Component: SyncComponentAnalytics, Category: SyncErrorHTTPStatus},
+	}
+	checkComponentFailures(t, "summary", summary.ComponentErrors, want)
+
+	raw, err := os.ReadFile(filepath.Join(tmpDir, "openrouter_sync.json"))
+	if err != nil {
+		t.Fatalf("failed reading persisted summary: %v", err)
+	}
+	var persisted SyncSummary
+	if err := json.Unmarshal(raw, &persisted); err != nil {
+		t.Fatalf("bad persisted summary: %v", err)
+	}
+	checkComponentFailures(t, "persisted", persisted.ComponentErrors, want)
+	if persisted.LastErrorCategory != SyncErrorHTTPStatus || persisted.LastErrorComponent != SyncComponentAnalytics {
+		t.Fatalf("persisted primary failure mismatch: %+v", persisted)
+	}
+}
+
+func TestSyncOpenRouterPartialErrorPreservesBothNonFatalComponents(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/key":
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		case "/api/v1/activity":
+			http.Error(w, "rate limited", http.StatusTooManyRequests)
+		case "/api/v1/analytics/query":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+				"metadata": map[string]any{"truncated": false, "row_count": 1},
+				"data": []any{map[string]any{
+					"generation_id": "gen-partial-components", "model": "m", "provider": "p", "session_id": "s",
+					"tokens_prompt": 10, "tokens_completion": 1, "cached_tokens": 0,
+					"total_usage": 0.001, "created_at": "2026-10-10T12:00:00Z",
+				}},
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	tmpDir := t.TempDir()
+	summary, err := SyncOpenRouter(context.Background(), SyncOptions{
+		Since:         time.Date(2026, 10, 8, 0, 0, 0, 0, time.UTC),
+		DurableDir:    tmpDir,
+		OpenRouterURL: ts.URL,
+		APIKey:        "api-key",
+		ManagementKey: "mgmt-key",
+		Client:        ts.Client(),
+	})
+	if err != nil {
+		t.Fatalf("non-fatal component failure should not fail sync: %v", err)
+	}
+	if summary.Status != "partial_error" ||
+		summary.LastErrorCategory != SyncErrorAuth || summary.LastErrorComponent != SyncComponentKey {
+		t.Fatalf("partial error primary mismatch: %+v", summary)
+	}
+	checkComponentFailures(t, "summary", summary.ComponentErrors, []SyncComponentFailure{
+		{Component: SyncComponentKey, Category: SyncErrorAuth},
+		{Component: SyncComponentActivity, Category: SyncErrorRateLimited},
+	})
+
+	raw, err := os.ReadFile(filepath.Join(tmpDir, "openrouter_sync.json"))
+	if err != nil {
+		t.Fatalf("failed reading persisted summary: %v", err)
+	}
+	var persisted SyncSummary
+	if err := json.Unmarshal(raw, &persisted); err != nil {
+		t.Fatalf("bad persisted summary: %v", err)
+	}
+	checkComponentFailures(t, "persisted", persisted.ComponentErrors, []SyncComponentFailure{
+		{Component: SyncComponentKey, Category: SyncErrorAuth},
+		{Component: SyncComponentActivity, Category: SyncErrorRateLimited},
+	})
+}
+
+func TestSyncOpenRouterMissingManagementKeyClassifiesMissingKey(t *testing.T) {
+	var activityCalls atomic.Int32
+	var analyticsCalls atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/key":
+			if got := r.Header.Get("Authorization"); got != "Bearer api-only-secret" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"label": "api-key-label", "usage": 1.0}})
+		case "/api/v1/activity":
+			activityCalls.Add(1)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		case "/api/v1/analytics/query":
+			analyticsCalls.Add(1)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	tmpDir := t.TempDir()
+	summary, err := SyncOpenRouter(context.Background(), SyncOptions{
+		Since:         time.Date(2026, 10, 8, 0, 0, 0, 0, time.UTC),
+		DurableDir:    tmpDir,
+		OpenRouterURL: ts.URL,
+		APIKey:        "api-only-secret",
+		Lookup:        func(string) string { return "" },
+		Client:        ts.Client(),
+	})
+	if err == nil {
+		t.Fatal("expected missing management key failure")
+	}
+	if !errors.Is(err, errMissingManagementKey) {
+		t.Fatalf("expected errMissingManagementKey, got %v", err)
+	}
+	if activityCalls.Load() != 0 || analyticsCalls.Load() != 0 {
+		t.Fatalf("management-only endpoints called with API key alone: activity=%d analytics=%d",
+			activityCalls.Load(), analyticsCalls.Load())
+	}
+	if summary == nil || summary.Status != "error" ||
+		summary.LastErrorCategory != SyncErrorMissingKey || summary.LastErrorComponent != SyncComponentAnalytics {
+		t.Fatalf("missing management key not classified as missing_key: %+v", summary)
+	}
+	if summary.KeyInfo == nil || summary.KeyInfo.Label != "api-key-label" {
+		t.Fatalf("key-info fetch with API key should still work: %+v", summary.KeyInfo)
+	}
+	checkComponentFailures(t, "summary", summary.ComponentErrors, []SyncComponentFailure{
+		{Component: SyncComponentActivity, Category: SyncErrorMissingKey},
+		{Component: SyncComponentAnalytics, Category: SyncErrorMissingKey},
+	})
+
+	raw, err := os.ReadFile(filepath.Join(tmpDir, "openrouter_sync.json"))
+	if err != nil {
+		t.Fatalf("failed reading persisted summary: %v", err)
+	}
+	if strings.Contains(string(raw), "api-only-secret") {
+		t.Fatalf("persisted health leaked credential: %s", raw)
+	}
+	var persisted SyncSummary
+	if err := json.Unmarshal(raw, &persisted); err != nil {
+		t.Fatalf("bad persisted summary: %v", err)
+	}
+	checkComponentFailures(t, "persisted", persisted.ComponentErrors, []SyncComponentFailure{
+		{Component: SyncComponentActivity, Category: SyncErrorMissingKey},
+		{Component: SyncComponentAnalytics, Category: SyncErrorMissingKey},
+	})
+}
+
+func TestAutoSyncerRespectsReconcileOption(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/key":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"usage": 1.0}})
+		case "/api/v1/activity":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
+		case "/api/v1/analytics/query":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+				"metadata": map[string]any{"truncated": false, "row_count": 1},
+				"data": []any{map[string]any{
+					"generation_id": "gen-auto-reconcile", "model": "m", "provider": "p", "session_id": "s",
+					"tokens_prompt": 10, "tokens_completion": 1, "cached_tokens": 0,
+					"total_usage": 0.001, "created_at": "2026-10-10T12:00:00Z",
+				}},
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	for _, tc := range []struct {
+		name      string
+		reconcile bool
+	}{
+		{name: "disabled", reconcile: false},
+		{name: "enabled", reconcile: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			syncer := NewAutoSyncer(SyncOptions{
+				Since:         time.Date(2026, 10, 8, 0, 0, 0, 0, time.UTC),
+				DurableDir:    t.TempDir(),
+				OpenRouterURL: ts.URL,
+				APIKey:        "api-key",
+				ManagementKey: "mgmt-key",
+				Reconcile:     tc.reconcile,
+				Observations:  []local.Observation{},
+				Client:        ts.Client(),
+			}, time.Hour)
+			if !syncer.SyncAsync(context.Background(), true) {
+				t.Fatal("expected forced sync to trigger")
+			}
+			waitAutoSyncerIdle(t, syncer)
+			res := syncer.LastResult()
+			if res == nil || res.Status != "success" {
+				t.Fatalf("auto sync did not succeed: %+v", res)
+			}
+			if gotReconciled := res.Reconciliation != nil; gotReconciled != tc.reconcile {
+				t.Fatalf("reconciliation=%t, want configured reconcile=%t", gotReconciled, tc.reconcile)
+			}
+		})
+	}
+}
+
+func TestAutoSyncerSyncAsyncRespectsCallerContext(t *testing.T) {
+	started := make(chan struct{})
+	var startOnce sync.Once
+	canceled := make(chan struct{})
+	var cancelOnce sync.Once
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		startOnce.Do(func() { close(started) })
+		select {
+		case <-r.Context().Done():
+			cancelOnce.Do(func() { close(canceled) })
+		case <-time.After(time.Second):
+			http.Error(w, "request was not canceled", http.StatusInternalServerError)
+		}
+	}))
+	defer ts.Close()
+
+	syncer := NewAutoSyncer(SyncOptions{
+		Since:         time.Date(2026, 10, 8, 0, 0, 0, 0, time.UTC),
+		DurableDir:    t.TempDir(),
+		OpenRouterURL: ts.URL,
+		APIKey:        "api-key",
+		ManagementKey: "mgmt-key",
+		Client:        ts.Client(),
+	}, time.Hour)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	if !syncer.SyncAsync(ctx, true) {
+		t.Fatal("expected forced sync to trigger")
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		cancel()
+		t.Fatal("sync request did not start")
+	}
+	cancel()
+	waitAutoSyncerIdle(t, syncer)
+	select {
+	case <-canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("caller context cancellation did not abort the in-flight request")
+	}
+
+	if syncer.SyncAsync(ctx, true) {
+		t.Fatal("expected already-canceled context not to trigger sync")
 	}
 }

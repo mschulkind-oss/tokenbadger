@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/provider"
@@ -111,11 +112,13 @@ func runOpenRouterFetch(args []string, out, diag io.Writer, reader provider.Read
 		fmt.Fprintf(diag, "warning: fetch key failed: %v\n", err)
 	}
 
-	actAuth := mgmtKey
-	if actAuth == "" {
-		actAuth = apiKey
+	var activity []provider.ActivityDay
+	var actErr error
+	if mgmtKey == "" {
+		actErr = errors.New("no OpenRouter management key found; skipping activity (set OPENROUTER_MANAGEMENT_KEY)")
+	} else {
+		activity, actErr = provider.FetchActivity(ctx, client, targetURL, mgmtKey, since)
 	}
-	activity, actErr := provider.FetchActivity(ctx, client, targetURL, actAuth, since)
 	if actErr != nil {
 		fmt.Fprintf(diag, "warning: fetch activity failed: %v\n", actErr)
 	}
@@ -294,6 +297,38 @@ func runOpenRouterSync(args []string, out, diag io.Writer, reader provider.Reade
 	if summary.Incomplete {
 		fmt.Fprintf(out, "  Incomplete:          true (truncated=%t; prior successful data preserved)\n", summary.Truncated)
 	}
+	if am := summary.AnalyticsMetadata; am != nil {
+		fmt.Fprintf(out, "  Analytics Window:    %s .. %s (complete=%s)\n",
+			am.WindowStart.Format("2006-01-02 15:04:05 UTC"),
+			am.WindowEnd.Format("2006-01-02 15:04:05 UTC"),
+			formatOptionalBool(am.WindowComplete))
+		fmt.Fprintf(out, "  Analytics Fetched:   %d\n", am.TotalFetched)
+		fmt.Fprintf(out, "  Analytics Queries:   %d\n", len(am.Queries))
+		for _, q := range am.Queries {
+			dim := q.Dimension
+			if dim == "" {
+				dim = "unknown"
+			}
+			rows := "unknown"
+			if q.RowCount != nil {
+				rows = strconv.Itoa(*q.RowCount)
+			}
+			queryTime := "n/a"
+			if q.QueryTimeMS != nil {
+				queryTime = fmt.Sprintf("%dms", *q.QueryTimeMS)
+			}
+			fmt.Fprintf(out, "    - %s [%s .. %s] rows=%s truncated=%s id_set_match=%s query_time=%s\n",
+				dim,
+				q.Start.Format("2006-01-02 15:04:05 UTC"),
+				q.End.Format("2006-01-02 15:04:05 UTC"),
+				rows,
+				formatOptionalBool(q.Truncated),
+				formatOptionalBool(q.IDSetMatch),
+				queryTime)
+		}
+	} else {
+		fmt.Fprintln(out, "  Analytics Window:    unavailable (summary has no analytics metadata)")
+	}
 
 	if summary.Reconciliation != nil {
 		rec := summary.Reconciliation
@@ -329,6 +364,16 @@ func runOpenRouterSync(args []string, out, diag io.Writer, reader provider.Reade
 		return 1
 	}
 	return 0
+}
+
+func formatOptionalBool(v *bool) string {
+	if v == nil {
+		return "unknown"
+	}
+	if *v {
+		return "true"
+	}
+	return "false"
 }
 
 func runOpenRouterTiming(args []string, out, diag io.Writer, reader provider.Reader) int {

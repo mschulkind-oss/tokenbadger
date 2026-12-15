@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,6 +46,7 @@ func mockOpenRouterServer(t *testing.T) *httptest.Server {
 		case "/api/v1/analytics/query":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"data": map[string]any{
+					"metadata": map[string]any{"truncated": false, "row_count": 1},
 					"data": []any{
 						map[string]any{
 							"generation_id":     "gen-test-cli-1",
@@ -164,6 +166,15 @@ func TestOpenRouterCLISync(t *testing.T) {
 		if !strings.Contains(outStr, "Synced Generations:  1") {
 			t.Fatalf("unexpected sync output: %s", outStr)
 		}
+	}
+	if !strings.Contains(outStr, "Analytics Window:") || !strings.Contains(outStr, "complete=true") {
+		t.Fatalf("sync output missing analytics completeness: %s", outStr)
+	}
+	if !strings.Contains(outStr, "Analytics Fetched:   1") || !strings.Contains(outStr, "Analytics Queries:") {
+		t.Fatalf("sync output missing analytics query summary: %s", outStr)
+	}
+	if !strings.Contains(outStr, "rows=1 truncated=false id_set_match=true") || !strings.Contains(outStr, "query_time=") {
+		t.Fatalf("sync output missing per-query metadata: %s", outStr)
 	}
 
 	// Verify durable files created
@@ -357,5 +368,141 @@ func TestOpenRouterCLISyncFailureExposesSanitizedHealth(t *testing.T) {
 	}
 	if strings.Contains(string(raw), "secret-test-key") {
 		t.Fatalf("persisted health leaked credential: %s", raw)
+	}
+}
+
+func TestOpenRouterCLISyncJSONIncludesAnalyticsMetadata(t *testing.T) {
+	ts := mockOpenRouterServer(t)
+	defer ts.Close()
+
+	tmpDir := t.TempDir()
+	var out, diag bytes.Buffer
+	reader := provider.Reader{
+		OpenRouterURL: ts.URL,
+		Client:        ts.Client(),
+		Lookup:        func(k string) string { return "dummy-secret-key" },
+	}
+	code := run([]string{
+		"openrouter", "sync",
+		"--since", "2026-10-08T00:00:00Z",
+		"--durable-dir", tmpDir,
+		"--json",
+	}, &out, &diag, reader)
+	if code != 0 {
+		t.Fatalf("openrouter sync --json failed with code %d: %s", code, diag.String())
+	}
+	if strings.Contains(out.String(), "gen-test-cli-1") || strings.Contains(out.String(), "dummy-secret-key") {
+		t.Fatalf("json output leaked generation ID or key: %s", out.String())
+	}
+	var parsed struct {
+		AnalyticsMetadata *provider.AnalyticsSyncMetadata `json:"analytics_metadata"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &parsed); err != nil {
+		t.Fatalf("invalid json output: %v; raw: %s", err, out.String())
+	}
+	am := parsed.AnalyticsMetadata
+	if am == nil || am.WindowComplete == nil || !*am.WindowComplete || am.TotalFetched != 1 || len(am.Queries) == 0 {
+		t.Fatalf("json analytics metadata missing or malformed: %+v", am)
+	}
+	for _, q := range am.Queries {
+		if q.RowCount == nil || *q.RowCount != 1 || q.Truncated == nil || *q.Truncated ||
+			q.IDSetMatch == nil || !*q.IDSetMatch || q.QueryTimeMS == nil {
+			t.Fatalf("json query metadata malformed: %+v", q)
+		}
+	}
+}
+
+func TestOpenRouterCLIFetchAPIKeyOnlySkipsManagementActivity(t *testing.T) {
+	var activityCalls atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/key":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"label": "api-only-label", "usage": 1.5}})
+		case "/api/v1/activity":
+			activityCalls.Add(1)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	var out, diag bytes.Buffer
+	reader := provider.Reader{
+		OpenRouterURL: ts.URL,
+		Client:        ts.Client(),
+		Lookup: func(k string) string {
+			if k == "OPENROUTER_API_KEY" {
+				return "api-only-secret"
+			}
+			return ""
+		},
+	}
+	code := run([]string{"openrouter", "fetch", "--json"}, &out, &diag, reader)
+	if code != 0 {
+		t.Fatalf("fetch with API key only failed with code %d: %s", code, diag.String())
+	}
+	if activityCalls.Load() != 0 {
+		t.Fatalf("activity endpoint called with ordinary API key %d times", activityCalls.Load())
+	}
+	if !strings.Contains(diag.String(), "management key") {
+		t.Fatalf("expected missing management key warning, got: %s", diag.String())
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(out.Bytes(), &parsed); err != nil {
+		t.Fatalf("invalid json output: %v; raw: %s", err, out.String())
+	}
+	if _, ok := parsed["key_info"]; !ok {
+		t.Fatalf("missing key_info in json output: %s", out.String())
+	}
+	if strings.Contains(out.String()+diag.String(), "api-only-secret") {
+		t.Fatalf("CLI output leaked credential: out=%s diag=%s", out.String(), diag.String())
+	}
+}
+
+func TestOpenRouterCLISyncAPIKeyOnlyReportsMissingKey(t *testing.T) {
+	var managementCalls atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/key":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"label": "api-only-label", "usage": 1.5}})
+		case "/api/v1/activity", "/api/v1/analytics/query":
+			managementCalls.Add(1)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	tmpDir := t.TempDir()
+	var out, diag bytes.Buffer
+	reader := provider.Reader{
+		OpenRouterURL: ts.URL,
+		Client:        ts.Client(),
+		Lookup: func(k string) string {
+			if k == "OPENROUTER_API_KEY" {
+				return "api-only-secret"
+			}
+			return ""
+		},
+	}
+	code := run([]string{
+		"openrouter", "sync",
+		"--since", "2026-10-08T00:00:00Z",
+		"--durable-dir", tmpDir,
+	}, &out, &diag, reader)
+	if code != 1 {
+		t.Fatalf("sync with API key only exit code = %d, want 1; out=%s diag=%s", code, out.String(), diag.String())
+	}
+	if managementCalls.Load() != 0 {
+		t.Fatalf("management-only endpoints called with ordinary API key %d times", managementCalls.Load())
+	}
+	outStr := out.String()
+	if !strings.Contains(outStr, "Sync Failed") || !strings.Contains(outStr, "Last Error:          missing_key (component=analytics") {
+		t.Fatalf("missing management key not surfaced as missing_key: %s", outStr)
+	}
+	if strings.Contains(outStr+diag.String(), "api-only-secret") {
+		t.Fatalf("CLI output leaked credential: out=%s diag=%s", outStr, diag.String())
 	}
 }

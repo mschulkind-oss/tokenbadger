@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -291,6 +292,32 @@ func TestSyncUpstreamTimingNoAuth(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "not_fetched") || !strings.Contains(err.Error(), "tokenbadger openrouter timing --days 3") {
 		t.Fatalf("typed error must carry not_fetched + exact command, got: %v", err)
+	}
+}
+
+func TestSyncUpstreamTimingRequiresManagementKey(t *testing.T) {
+	var called atomic.Bool
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called.Store(true)
+		http.Error(w, "unexpected", http.StatusUnauthorized)
+	}))
+	defer ts.Close()
+
+	_, err := SyncUpstreamTiming(context.Background(), TimingSyncOptions{
+		Days: 3, DurableDir: t.TempDir(), OpenRouterURL: ts.URL, Client: ts.Client(),
+		Lookup: func(k string) string {
+			if k == "OPENROUTER_API_KEY" {
+				return "api-key-only"
+			}
+			return ""
+		},
+	})
+	var noAuth *NoUpstreamKeyError
+	if !errors.As(err, &noAuth) {
+		t.Fatalf("expected *NoUpstreamKeyError without management key, got %v", err)
+	}
+	if called.Load() {
+		t.Fatal("management-only analytics endpoint called with an ordinary API key")
 	}
 }
 

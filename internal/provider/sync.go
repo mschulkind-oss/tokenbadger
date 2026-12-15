@@ -128,6 +128,32 @@ type ReconciliationResult struct {
 	Details                  []TurnReconciliation `json:"details,omitempty"`
 }
 
+// AnalyticsQueryMetadata records the completeness fields for one
+// POST /api/v1/analytics/query request. Optional fields stay nil when the
+// upstream response did not report them, so an absent value is never rendered
+// as a reassuring false or zero.
+type AnalyticsQueryMetadata struct {
+	Start       time.Time `json:"start"`
+	End         time.Time `json:"end"`
+	Dimension   string    `json:"dimension,omitempty"`
+	RowCount    *int      `json:"row_count,omitempty"`
+	Truncated   *bool     `json:"truncated,omitempty"`
+	IDSetMatch  *bool     `json:"id_set_match,omitempty"`
+	QueryTimeMS *int64    `json:"query_time_ms,omitempty"`
+}
+
+// AnalyticsSyncMetadata records the requested analytics window and per-query
+// completeness for one sync attempt. WindowComplete is nil on summaries
+// written before this metadata existed and false when the analytics fetch
+// failed or was incomplete.
+type AnalyticsSyncMetadata struct {
+	WindowStart    time.Time                `json:"window_start"`
+	WindowEnd      time.Time                `json:"window_end"`
+	Queries        []AnalyticsQueryMetadata `json:"queries,omitempty"`
+	TotalFetched   int                      `json:"total_fetched"`
+	WindowComplete *bool                    `json:"window_complete,omitempty"`
+}
+
 // SyncSummary aggregates the complete upstream fetch, sync, and reconciliation state.
 type SyncSummary struct {
 	// SyncedAt is the timestamp of the last successful data sync. A failed
@@ -172,13 +198,23 @@ type SyncSummary struct {
 	// LastAttemptAt advances on every attempt; LastSuccessAt only advances when
 	// analytics data was fetched completely. LastErrorCategory/Component hold a
 	// stable enum, never raw error text, credentials, or response IDs.
-	LastAttemptAt       time.Time  `json:"last_attempt_at,omitempty"`
-	LastSuccessAt       *time.Time `json:"last_success_at,omitempty"`
-	LastErrorCategory   string     `json:"last_error_category,omitempty"`
-	LastErrorComponent  string     `json:"last_error_component,omitempty"`
-	ConsecutiveFailures int        `json:"consecutive_failures,omitempty"`
-	Incomplete          bool       `json:"incomplete,omitempty"`
-	Truncated           bool       `json:"truncated,omitempty"`
+	// ComponentErrors preserves every failed component of the attempt, sorted
+	// deterministically; LastErrorCategory/Component name the primary failure.
+	LastAttemptAt       time.Time              `json:"last_attempt_at,omitempty"`
+	LastSuccessAt       *time.Time             `json:"last_success_at,omitempty"`
+	LastErrorCategory   string                 `json:"last_error_category,omitempty"`
+	LastErrorComponent  string                 `json:"last_error_component,omitempty"`
+	ComponentErrors     []SyncComponentFailure `json:"component_errors,omitempty"`
+	ConsecutiveFailures int                    `json:"consecutive_failures,omitempty"`
+	Incomplete          bool                   `json:"incomplete,omitempty"`
+	Truncated           bool                   `json:"truncated,omitempty"`
+
+	// AnalyticsMetadata records the requested analytics window, per-query row
+	// counts/truncation/ID-set match/query time, and total generations fetched
+	// by this sync attempt. It is omitted on summaries written before the
+	// metadata existed; readers must treat that absence as unknown coverage,
+	// not as a complete window.
+	AnalyticsMetadata *AnalyticsSyncMetadata `json:"analytics_metadata,omitempty"`
 }
 
 // SyncOptions configures the sync engine.
@@ -227,6 +263,11 @@ func ParseDotEnv(path string) (map[string]string, error) {
 }
 
 // ResolveOpenRouterKeys resolves OpenRouter credentials from the process environment lookup only.
+// apiKey falls back to a management key (management keys are accepted where an
+// ordinary key is), but mgmtKey never falls back to OPENROUTER_API_KEY: the
+// activity and analytics endpoints require an explicit management key, and
+// inferring one from an ordinary key would turn a missing capability into an
+// auth error.
 func ResolveOpenRouterKeys(lookup func(string) string, _ ...string) (apiKey, mgmtKey string) {
 	if lookup == nil {
 		lookup = os.Getenv
@@ -236,9 +277,6 @@ func ResolveOpenRouterKeys(lookup func(string) string, _ ...string) (apiKey, mgm
 
 	if apiKey == "" {
 		apiKey = mgmtKey
-	}
-	if mgmtKey == "" {
-		mgmtKey = apiKey
 	}
 	return apiKey, mgmtKey
 }
@@ -327,7 +365,15 @@ const (
 	SyncComponentKey       = "key"
 	SyncComponentActivity  = "activity"
 	SyncComponentAnalytics = "analytics"
+	SyncComponentStorage   = "storage"
 )
+
+// SyncComponentFailure is one sanitized failed component of an account-sync
+// attempt. It never carries raw error text, credentials, or response IDs.
+type SyncComponentFailure struct {
+	Component string `json:"component"`
+	Category  string `json:"category"`
+}
 
 // HTTPStatusError carries the HTTP status code of a failed upstream request.
 type HTTPStatusError struct {
@@ -342,6 +388,12 @@ func (e *HTTPStatusError) Error() string {
 // bounded range splitting could not produce a complete result. Callers must
 // treat the sync as incomplete rather than complete.
 var ErrAnalyticsTruncated = errors.New("analytics response truncated")
+
+// errMissingManagementKey reports that a management-only endpoint was not
+// called because OPENROUTER_MANAGEMENT_KEY is unset. It classifies as
+// missing_key rather than auth so a missing capability is not reported as a
+// rejected credential.
+var errMissingManagementKey = errors.New("no OpenRouter management key found; set OPENROUTER_MANAGEMENT_KEY")
 
 // ClassifySyncError maps an error to a stable sanitized category.
 func ClassifySyncError(err error) string {
@@ -367,6 +419,9 @@ func ClassifySyncError(err error) string {
 	}
 	if errors.Is(err, ErrAnalyticsTruncated) {
 		return SyncErrorTruncated
+	}
+	if errors.Is(err, errMissingManagementKey) {
+		return SyncErrorMissingKey
 	}
 	msg := err.Error()
 	switch {
@@ -564,11 +619,25 @@ func analyticsResponseTruncated(data map[string]any, rowCount int) bool {
 // returns an error wrapping ErrAnalyticsTruncated so callers expose an
 // explicit incomplete state instead of persisting a partial snapshot.
 func FetchAnalyticsGenerations(ctx context.Context, client HTTPClient, baseURL, key string, since, until time.Time) ([]*UpstreamGeneration, error) {
+	gens, _, err := FetchAnalyticsGenerationsWithMetadata(ctx, client, baseURL, key, since, until)
+	return gens, err
+}
+
+// FetchAnalyticsGenerationsWithMetadata is FetchAnalyticsGenerations plus the
+// query completeness metadata for the attempt. Metadata is returned even on
+// error so callers can persist what was requested and how far the fetch got.
+func FetchAnalyticsGenerationsWithMetadata(ctx context.Context, client HTTPClient, baseURL, key string, since, until time.Time) ([]*UpstreamGeneration, *AnalyticsSyncMetadata, error) {
 	u := strings.TrimRight(baseURL, "/") + "/api/v1/analytics/query"
 	budget := &analyticsFetchBudget{remaining: maxAnalyticsRequests}
 	byID := make(map[string]*UpstreamGeneration)
-	if err := fetchAnalyticsRange(ctx, client, u, key, since, until, 0, budget, byID); err != nil {
-		return nil, err
+	meta := &AnalyticsSyncMetadata{
+		WindowStart: since.UTC(),
+		WindowEnd:   until.UTC(),
+	}
+	if err := fetchAnalyticsRange(ctx, client, u, key, since, until, 0, budget, byID, meta); err != nil {
+		complete := false
+		meta.WindowComplete = &complete
+		return nil, meta, err
 	}
 	gens := make([]*UpstreamGeneration, 0, len(byID))
 	for _, g := range byID {
@@ -577,28 +646,27 @@ func FetchAnalyticsGenerations(ctx context.Context, client HTTPClient, baseURL, 
 	sort.Slice(gens, func(i, j int) bool {
 		return gens[i].GenerationID < gens[j].GenerationID
 	})
-	return gens, nil
+	complete := true
+	meta.WindowComplete = &complete
+	meta.TotalFetched = len(gens)
+	return gens, meta, nil
 }
 
-func fetchAnalyticsRange(ctx context.Context, client HTTPClient, targetURL, key string, since, until time.Time, depth int, budget *analyticsFetchBudget, out map[string]*UpstreamGeneration) error {
+func fetchAnalyticsRange(ctx context.Context, client HTTPClient, targetURL, key string, since, until time.Time, depth int, budget *analyticsFetchBudget, out map[string]*UpstreamGeneration, meta *AnalyticsSyncMetadata) error {
 	// Generation queries reject ranges longer than 31 days outright. Split
 	// those before asking so historical backfill never depends on a server
 	// error to make progress.
 	if until.Sub(since) > maxAnalyticsQueryWindow {
 		mid := since.Add(until.Sub(since) / 2)
-		if err := fetchAnalyticsRange(ctx, client, targetURL, key, since, mid, depth+1, budget, out); err != nil {
+		if err := fetchAnalyticsRange(ctx, client, targetURL, key, since, mid, depth+1, budget, out, meta); err != nil {
 			return err
 		}
-		return fetchAnalyticsRange(ctx, client, targetURL, key, mid, until, depth+1, budget, out)
-	}
-	timeRange := map[string]string{
-		"start": since.UTC().Format(time.RFC3339),
-		"end":   until.UTC().Format(time.RFC3339),
+		return fetchAnalyticsRange(ctx, client, targetURL, key, mid, until, depth+1, budget, out, meta)
 	}
 
 	// The API accepts at most three dimensions. Fetch generation_id paired with
 	// each of provider/model/session_id and join only when all three agree.
-	gens, truncated, err := requestAnalyticsPairwise(ctx, client, targetURL, key, timeRange, budget)
+	gens, truncated, err := requestAnalyticsPairwiseTracked(ctx, client, targetURL, key, since, until, budget, meta)
 	if err != nil {
 		return err
 	}
@@ -608,6 +676,7 @@ func fetchAnalyticsRange(ctx context.Context, client HTTPClient, targetURL, key 
 				out[g.GenerationID] = g
 			}
 		}
+		meta.TotalFetched = len(out)
 		return nil
 	}
 
@@ -618,10 +687,10 @@ func fetchAnalyticsRange(ctx context.Context, client HTTPClient, targetURL, key 
 	if !mid.After(since) || !mid.Before(until) {
 		return fmt.Errorf("%w: range cannot be split further", ErrAnalyticsTruncated)
 	}
-	if err := fetchAnalyticsRange(ctx, client, targetURL, key, since, mid, depth+1, budget, out); err != nil {
+	if err := fetchAnalyticsRange(ctx, client, targetURL, key, since, mid, depth+1, budget, out, meta); err != nil {
 		return err
 	}
-	return fetchAnalyticsRange(ctx, client, targetURL, key, mid, until, depth+1, budget, out)
+	return fetchAnalyticsRange(ctx, client, targetURL, key, mid, until, depth+1, budget, out, meta)
 }
 
 func analyticsMetricsAgree(a, b map[string]any) bool {
@@ -645,9 +714,61 @@ func analyticsMetricsAgree(a, b map[string]any) bool {
 	return true
 }
 
+// analyticsQueryCompleteness extracts the upstream completeness fields for one
+// query. RowCount is the rows actually returned; Truncated is nil when the
+// response carries neither an explicit truncated flag nor a row_count check.
+func analyticsQueryCompleteness(data map[string]any, rowCount int) (rows *int, truncated *bool) {
+	rc := rowCount
+	rows = &rc
+	meta, ok := data["metadata"].(map[string]any)
+	if !ok {
+		if rowCount >= analyticsQueryLimit {
+			t := true
+			return rows, &t
+		}
+		return rows, nil
+	}
+	known := false
+	t := false
+	if v, exists := meta["truncated"]; exists {
+		known = true
+		b, ok := v.(bool)
+		if !ok || b {
+			t = true
+		}
+	}
+	if v, exists := meta["row_count"]; exists {
+		known = true
+		if parseIntMetric(v) != int64(rowCount) {
+			t = true
+		}
+	}
+	if rowCount >= analyticsQueryLimit {
+		known = true
+		t = true
+	}
+	if !known {
+		return rows, nil
+	}
+	return rows, &t
+}
+
+// requestAnalyticsPairwise preserves the original internal helper signature for
+// callers that only need rows and completeness.
 func requestAnalyticsPairwise(ctx context.Context, client HTTPClient, targetURL, key string, timeRange map[string]string, budget *analyticsFetchBudget) ([]*UpstreamGeneration, bool, error) {
+	since, _ := time.Parse(time.RFC3339, timeRange["start"])
+	until, _ := time.Parse(time.RFC3339, timeRange["end"])
+	return requestAnalyticsPairwiseTracked(ctx, client, targetURL, key, since, until, budget, &AnalyticsSyncMetadata{WindowStart: since, WindowEnd: until})
+}
+
+func requestAnalyticsPairwiseTracked(ctx context.Context, client HTTPClient, targetURL, key string, since, until time.Time, budget *analyticsFetchBudget, tracker *AnalyticsSyncMetadata) ([]*UpstreamGeneration, bool, error) {
 	dims := []string{"provider", "model", "session_id"}
 	sets := make([]map[string]map[string]any, 3)
+	timeRange := map[string]string{
+		"start": since.UTC().Format(time.RFC3339),
+		"end":   until.UTC().Format(time.RFC3339),
+	}
+	firstQueryIdx := len(tracker.Queries)
 
 	for n, dim := range dims {
 		if !budget.take() {
@@ -661,8 +782,18 @@ func requestAnalyticsPairwise(ctx context.Context, client HTTPClient, targetURL,
 			"time_range":  timeRange,
 		}
 		b, _ := json.Marshal(reqBody)
+		tracker.Queries = append(tracker.Queries, AnalyticsQueryMetadata{
+			Start:     since.UTC(),
+			End:       until.UTC(),
+			Dimension: dim,
+		})
+		entryIdx := len(tracker.Queries) - 1
 		var resp map[string]any
-		if err := makeHTTPRequest(ctx, client, "POST", targetURL, key, b, &resp); err != nil {
+		queryStarted := time.Now()
+		err := makeHTTPRequest(ctx, client, "POST", targetURL, key, b, &resp)
+		queryMS := time.Since(queryStarted).Milliseconds()
+		tracker.Queries[entryIdx].QueryTimeMS = &queryMS
+		if err != nil {
 			return nil, false, err
 		}
 
@@ -674,6 +805,9 @@ func requestAnalyticsPairwise(ctx context.Context, client HTTPClient, targetURL,
 		if !ok {
 			return nil, false, errors.New("incomplete analytics rows")
 		}
+		rowCount, truncatedFlag := analyticsQueryCompleteness(data, len(rows))
+		tracker.Queries[entryIdx].RowCount = rowCount
+		tracker.Queries[entryIdx].Truncated = truncatedFlag
 		if analyticsResponseTruncated(data, len(rows)) {
 			return nil, true, nil
 		}
@@ -694,15 +828,24 @@ func requestAnalyticsPairwise(ctx context.Context, client HTTPClient, targetURL,
 
 	// Pairwise dimensions must describe the same generation set. A mismatch is
 	// incomplete data, never a silent drop.
+	idSetsMatch := true
 	for id := range sets[0] {
 		if _, okM := sets[1][id]; !okM {
-			return nil, true, nil
+			idSetsMatch = false
+			break
 		}
 		if _, okS := sets[2][id]; !okS {
-			return nil, true, nil
+			idSetsMatch = false
+			break
 		}
 	}
-	if len(sets[0]) != len(sets[1]) || len(sets[0]) != len(sets[2]) {
+	if idSetsMatch && (len(sets[0]) != len(sets[1]) || len(sets[0]) != len(sets[2])) {
+		idSetsMatch = false
+	}
+	for i := firstQueryIdx; i < firstQueryIdx+len(dims) && i < len(tracker.Queries); i++ {
+		tracker.Queries[i].IDSetMatch = &idSetsMatch
+	}
+	if !idSetsMatch {
 		return nil, true, nil
 	}
 
@@ -1012,12 +1155,16 @@ func preservePriorSyncData(dst, prior *SyncSummary) {
 
 // persistSyncFailure writes a sanitized failure/incomplete health summary
 // while preserving the prior successful data snapshot, and returns the summary
-// with the sanitized cause.
-func persistSyncFailure(dir string, summary, prior *SyncSummary, started time.Time, category, component, status string, incomplete bool, cause error) (*SyncSummary, error) {
+// with the sanitized cause. Every component failure of the attempt is retained
+// in ComponentErrors; the deterministic primary one fills
+// LastErrorCategory/Component.
+func persistSyncFailure(dir string, summary, prior *SyncSummary, started time.Time, failures []syncComponentError, status string, incomplete bool, cause error) (*SyncSummary, error) {
+	category, component := primaryComponentFailure(failures)
 	summary.Status = status
 	summary.LastAttemptAt = started
 	summary.LastErrorCategory = category
 	summary.LastErrorComponent = component
+	summary.ComponentErrors = componentFailureList(failures)
 	summary.Incomplete = incomplete
 	summary.Truncated = incomplete && category == SyncErrorTruncated
 	summary.LastSuccessAt = priorSuccessTime(prior)
@@ -1059,6 +1206,74 @@ func (e syncComponentError) Unwrap() error {
 	return e.err
 }
 
+func syncComponentOrder(component string) int {
+	switch component {
+	case SyncComponentKey:
+		return 0
+	case SyncComponentActivity:
+		return 1
+	case SyncComponentAnalytics:
+		return 2
+	case SyncComponentStorage:
+		return 3
+	default:
+		return 4
+	}
+}
+
+func syncComponentPrimaryRank(component string) int {
+	switch component {
+	case SyncComponentAnalytics, SyncComponentStorage:
+		return 0
+	case SyncComponentKey:
+		return 1
+	case SyncComponentActivity:
+		return 2
+	default:
+		return 3
+	}
+}
+
+// componentFailureList returns the sanitized, deterministically ordered list of
+// component failures for persistence and health reporting.
+func componentFailureList(failures []syncComponentError) []SyncComponentFailure {
+	if len(failures) == 0 {
+		return nil
+	}
+	ordered := append([]syncComponentError(nil), failures...)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		iOrder, jOrder := syncComponentOrder(ordered[i].component), syncComponentOrder(ordered[j].component)
+		if iOrder != jOrder {
+			return iOrder < jOrder
+		}
+		if ordered[i].component != ordered[j].component {
+			return ordered[i].component < ordered[j].component
+		}
+		return ordered[i].category < ordered[j].category
+	})
+	out := make([]SyncComponentFailure, 0, len(ordered))
+	for _, failure := range ordered {
+		out = append(out, SyncComponentFailure{Component: failure.component, Category: failure.category})
+	}
+	return out
+}
+
+func primaryComponentFailure(failures []syncComponentError) (category, component string) {
+	if len(failures) == 0 {
+		return "", ""
+	}
+	primary := failures[0]
+	primaryRank := syncComponentPrimaryRank(primary.component)
+	for _, failure := range failures[1:] {
+		rank := syncComponentPrimaryRank(failure.component)
+		if rank < primaryRank || (rank == primaryRank && syncComponentOrder(failure.component) < syncComponentOrder(primary.component)) {
+			primary = failure
+			primaryRank = rank
+		}
+	}
+	return primary.category, primary.component
+}
+
 func SyncOpenRouter(ctx context.Context, opts SyncOptions) (*SyncSummary, error) {
 	if opts.Lookup == nil {
 		opts.Lookup = os.Getenv
@@ -1088,8 +1303,19 @@ func SyncOpenRouter(ctx context.Context, opts SyncOptions) (*SyncSummary, error)
 	}
 	if apiKey == "" && mgmtKey == "" {
 		err := errors.New("no OpenRouter API key found; please set OPENROUTER_MANAGEMENT_KEY or OPENROUTER_API_KEY in environment or .env")
-		summary := &SyncSummary{SyncedAt: now, Since: since, GenerationsFile: genFile}
-		return persistSyncFailure(opts.DurableDir, summary, prior, now, SyncErrorMissingKey, SyncComponentKey, "error", false, err)
+		complete := false
+		summary := &SyncSummary{
+			SyncedAt:        now,
+			Since:           since,
+			GenerationsFile: genFile,
+			AnalyticsMetadata: &AnalyticsSyncMetadata{
+				WindowStart:    since.UTC(),
+				WindowEnd:      now.UTC(),
+				WindowComplete: &complete,
+			},
+		}
+		failures := []syncComponentError{{component: SyncComponentKey, category: SyncErrorMissingKey, err: err}}
+		return persistSyncFailure(opts.DurableDir, summary, prior, now, failures, "error", false, err)
 	}
 
 	summary := &SyncSummary{
@@ -1126,12 +1352,13 @@ func SyncOpenRouter(ctx context.Context, opts SyncOptions) (*SyncSummary, error)
 		}
 	}
 
-	// 2. GET /api/v1/activity
-	actAuth := mgmtKey
-	if actAuth == "" {
-		actAuth = apiKey
-	}
-	if activity, err := FetchActivity(ctx, opts.Client, opts.OpenRouterURL, actAuth, since); err == nil {
+	// 2. GET /api/v1/activity (management key only)
+	if mgmtKey == "" {
+		recordComponentFailure(SyncComponentActivity, errMissingManagementKey)
+		if prior != nil {
+			summary.Activity = prior.Activity
+		}
+	} else if activity, err := FetchActivity(ctx, opts.Client, opts.OpenRouterURL, mgmtKey, since); err == nil {
 		summary.Activity = activity
 	} else {
 		recordComponentFailure(SyncComponentActivity, err)
@@ -1140,19 +1367,33 @@ func SyncOpenRouter(ctx context.Context, opts SyncOptions) (*SyncSummary, error)
 		}
 	}
 
-	// 3. POST /api/v1/analytics/query
-	gens, err := FetchAnalyticsGenerations(ctx, opts.Client, opts.OpenRouterURL, actAuth, since, now)
-	if err != nil {
-		category := ClassifySyncError(err)
+	// 3. POST /api/v1/analytics/query (management key only)
+	var gens []*UpstreamGeneration
+	var analyticsErr error
+	if mgmtKey == "" {
+		analyticsErr = errMissingManagementKey
+		complete := false
+		summary.AnalyticsMetadata = &AnalyticsSyncMetadata{
+			WindowStart:    since.UTC(),
+			WindowEnd:      now.UTC(),
+			WindowComplete: &complete,
+		}
+	} else {
+		var analyticsMeta *AnalyticsSyncMetadata
+		gens, analyticsMeta, analyticsErr = FetchAnalyticsGenerationsWithMetadata(ctx, opts.Client, opts.OpenRouterURL, mgmtKey, since, now)
+		summary.AnalyticsMetadata = analyticsMeta
+	}
+	if analyticsErr != nil {
+		recordComponentFailure(SyncComponentAnalytics, analyticsErr)
 		status := "error"
 		incomplete := false
-		cause := fmt.Errorf("analytics query failed: %w", err)
-		if errors.Is(err, ErrAnalyticsTruncated) {
+		cause := fmt.Errorf("analytics query failed: %w", analyticsErr)
+		if errors.Is(analyticsErr, ErrAnalyticsTruncated) {
 			status = "incomplete"
 			incomplete = true
-			cause = fmt.Errorf("analytics query incomplete: %w", err)
+			cause = fmt.Errorf("analytics query incomplete: %w", analyticsErr)
 		}
-		return persistSyncFailure(opts.DurableDir, summary, prior, now, category, SyncComponentAnalytics, status, incomplete, cause)
+		return persistSyncFailure(opts.DurableDir, summary, prior, now, componentFailures, status, incomplete, cause)
 	}
 
 	// Merge with any existing generations
@@ -1213,7 +1454,12 @@ func SyncOpenRouter(ctx context.Context, opts SyncOptions) (*SyncSummary, error)
 	// Atomically write openrouter_generations.jsonl
 	if err := atomicWriteJSONL(opts.DurableDir, generationsFilename, mergedGens); err != nil {
 		cause := fmt.Errorf("failed writing generations: %w", err)
-		return persistSyncFailure(opts.DurableDir, summary, prior, now, ClassifySyncError(cause), "storage", "error", false, cause)
+		componentFailures = append(componentFailures, syncComponentError{
+			component: SyncComponentStorage,
+			category:  ClassifySyncError(cause),
+			err:       cause,
+		})
+		return persistSyncFailure(opts.DurableDir, summary, prior, now, componentFailures, "error", false, cause)
 	}
 
 	// 4. Session Reconciliation if requested
@@ -1236,15 +1482,16 @@ func SyncOpenRouter(ctx context.Context, opts SyncOptions) (*SyncSummary, error)
 	summary.Truncated = false
 	if len(componentFailures) > 0 {
 		// Key/activity failures are non-fatal to the generations sync, as
-		// before, but are no longer silent: the sanitized category and partial
-		// status are persisted and surfaced.
+		// before, but are no longer silent: every sanitized component category
+		// is persisted and surfaced, with a deterministic primary failure.
 		summary.Status = "partial_error"
-		summary.LastErrorCategory = componentFailures[0].category
-		summary.LastErrorComponent = componentFailures[0].component
+		summary.LastErrorCategory, summary.LastErrorComponent = primaryComponentFailure(componentFailures)
+		summary.ComponentErrors = componentFailureList(componentFailures)
 	} else {
 		summary.Status = "success"
 		summary.LastErrorCategory = ""
 		summary.LastErrorComponent = ""
+		summary.ComponentErrors = nil
 	}
 
 	// Atomically write openrouter_sync.json
@@ -1349,13 +1596,14 @@ func atomicWriteJSON(dir, filename string, v any) error {
 // one of never, ok, stale, incomplete, or error. It never carries raw error
 // text, credentials, or response IDs.
 type SyncHealth struct {
-	Status              string     `json:"status"`
-	LastAttemptAt       *time.Time `json:"last_attempt_at,omitempty"`
-	LastSuccessAt       *time.Time `json:"last_success_at,omitempty"`
-	LastErrorCategory   string     `json:"last_error_category,omitempty"`
-	LastErrorComponent  string     `json:"last_error_component,omitempty"`
-	ConsecutiveFailures int        `json:"consecutive_failures,omitempty"`
-	Incomplete          bool       `json:"incomplete,omitempty"`
+	Status              string                 `json:"status"`
+	LastAttemptAt       *time.Time             `json:"last_attempt_at,omitempty"`
+	LastSuccessAt       *time.Time             `json:"last_success_at,omitempty"`
+	LastErrorCategory   string                 `json:"last_error_category,omitempty"`
+	LastErrorComponent  string                 `json:"last_error_component,omitempty"`
+	ComponentErrors     []SyncComponentFailure `json:"component_errors,omitempty"`
+	ConsecutiveFailures int                    `json:"consecutive_failures,omitempty"`
+	Incomplete          bool                   `json:"incomplete,omitempty"`
 }
 
 // AutoSyncer manages continuous, non-blocking upstream synchronization.
@@ -1367,6 +1615,7 @@ type AutoSyncer struct {
 	lastAttempt         time.Time
 	lastErrorCategory   string
 	lastErrorComponent  string
+	componentErrors     []SyncComponentFailure
 	consecutiveFailures int
 	incomplete          bool
 	syncing             bool
@@ -1418,6 +1667,7 @@ func (s *AutoSyncer) applySummaryLocked(summary *SyncSummary) {
 	}
 	s.lastErrorCategory = summary.LastErrorCategory
 	s.lastErrorComponent = summary.LastErrorComponent
+	s.componentErrors = append([]SyncComponentFailure(nil), summary.ComponentErrors...)
 	s.consecutiveFailures = summary.ConsecutiveFailures
 	s.incomplete = summary.Incomplete
 }
@@ -1454,6 +1704,7 @@ func (s *AutoSyncer) Health(now time.Time) SyncHealth {
 	h := SyncHealth{
 		LastErrorCategory:   s.lastErrorCategory,
 		LastErrorComponent:  s.lastErrorComponent,
+		ComponentErrors:     append([]SyncComponentFailure(nil), s.componentErrors...),
 		ConsecutiveFailures: s.consecutiveFailures,
 		Incomplete:          s.incomplete,
 	}
@@ -1483,8 +1734,15 @@ func (s *AutoSyncer) Health(now time.Time) SyncHealth {
 }
 
 // SyncAsync triggers an asynchronous background sync if not already running and if due (or force=true).
-// It returns immediately without blocking.
+// It returns immediately without blocking. The caller's context bounds the sync
+// (a three-minute cap still applies), so canceling it aborts in-flight requests.
 func (s *AutoSyncer) SyncAsync(ctx context.Context, force bool) bool {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return false
+	}
 	s.mu.Lock()
 	if s.syncing {
 		s.mu.Unlock()
@@ -1505,7 +1763,6 @@ func (s *AutoSyncer) SyncAsync(ctx context.Context, force bool) bool {
 		}()
 
 		opts := s.opts
-		opts.Reconcile = true
 
 		durableDir := resolveProviderDurableDir(opts.DurableDir)
 		if prev := readSyncSummaryFile(durableDir); prev != nil {
@@ -1514,7 +1771,7 @@ func (s *AutoSyncer) SyncAsync(ctx context.Context, force bool) bool {
 			}
 		}
 
-		syncCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		syncCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 		defer cancel()
 
 		res, err := SyncOpenRouter(syncCtx, opts)
