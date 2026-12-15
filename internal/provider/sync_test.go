@@ -1396,6 +1396,7 @@ func TestSyncOpenRouterPersistsAnalyticsMetadataComplete(t *testing.T) {
 		DurableDir:    tmpDir,
 		OpenRouterURL: ts.URL,
 		APIKey:        "super-secret-key",
+		ManagementKey: "super-secret-key",
 		Client:        ts.Client(),
 	})
 	if err != nil {
