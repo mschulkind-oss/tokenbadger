@@ -109,6 +109,10 @@ Obsolete and superseded design docs (`quota-web-frontend.md`, `quota-web-fronten
    separate when its subscription tier is unknown; do not label priors as a fit
    to recent activity.
 
+6. Apply the [floor comparison process](docs/research/effective-route-cost.md#repeatable-floor-comparison)
+   to metered routes. Establish which continuations should have reused a warm
+   prefix before comparing unexpected cold starts. Keep unknowns visible.
+
 ### P3 — Open Design Rulings & Extensions
 
 No P3 rulings remain open ([`OQ-R1`](docs/research/provider-billing-apis.md#OQ-R1) was settled on 2026-12-10):

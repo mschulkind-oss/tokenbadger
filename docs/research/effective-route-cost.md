@@ -10,7 +10,25 @@ vantage:
 
 # Effective cost of the same coding workload across routes
 
-**Status:** Updated 2026-09-23 with provider-reported **generation-level billing and cache data**. The same-workload price table below remains a counterfactual, distinct from measured OpenRouter spend. The older [provider cost comparison](./provider-cost-comparison.md) contains historical cards and conclusions.
+## Repeatable floor comparison
+
+The floor is the lowest-cost route that reliably completes routine work. **Never rank cache quality by aggregate cache-hit rate.** Long tasks that repeatedly send the same context can make a poor cache look good. Use cached volume to explain a bill, not to score a provider.
+
+1. Freeze the UTC window, release, served provider, endpoint tier, price timestamps and task mix. Verify routing independently of the requested alias. If analytics identifies only the provider, do not assign its traffic to Flex or standard. Keep historical bills separate from current quotes.
+2. Compare equivalent work: match task family, context and output size, reasoning settings and tools. Keep repeated turns from one session together. Report sample sizes, failures, retries, accepted tasks, cost per accepted task, median throughput, and median and 90th-percentile time to first token. Separate personal measurements from platform summaries.
+3. Count only **unexpected cold starts** against cache reliability. A continuation qualifies when a preceding successful request warmed a known reusable prefix on the same route and cache namespace, within its retention period and above the minimum length. Verify the unchanged portion using content-free evidence, allowing for cache block rounding. Count zero reads on that eligible prefix as cold; measure partial losses separately. Report cold events / eligible continuations, lost reusable tokens and extra cost. Separate first turns, expiry, edits, compaction, route switches and retries. Missing prefix, timing, route or meter evidence means unknown, never a miss or a hit. Report excluded and unknown counts. Do not collect prompts.
+4. Reprice one fixed basket on every card: fresh input, cache reads, writes by lifetime where applicable, and output. Test observed peak and off-peak cards separately. Compare changes against [the published schedule](../reference/deepseek-peak-hours.md) across multiple boundaries; do not infer a cycle from one change. Validate advertised rates against bills where possible.
+5. Test the cheapest credible challengers against the incumbent on matched work before promotion. Check tool correctness, routing, reliability and tail latency. If coverage is inadequate, name the missing evidence rather than declaring a winner.
+
+### December 15, 2026 snapshot
+
+OpenRouter account analytics through 17:25:37 UTC reported 945 Flash 1214 requests in the provider breakdown, costing $0.84449. The fixed basket was 3,454,210 fresh input, 72,516,600 cached input and 709,578 output tokens. These aggregates cannot establish unexpected cold starts. At 17:28 UTC, 28 endpoint tags were active on both releases. Replaying this basket on 1214 cost less on 10 tags, more on 5 and the same on 13. The median quote across those tags fell from $1.328 to $1.108, but the cheapest active quote across all tags rose from $0.468 to $0.581. Platform 30-minute median throughput across shared tags rose from 146 to 153.5 tokens/s while median latency rose from 594 to 764 ms. These are snapshots, not controlled comparisons.
+
+StepFun and Pareto quoted $0.581 on either release. Pareto 1017 repeatedly doubled and halved around the published boundaries; StepFun 1017 did not follow those changes on December 14–15. Inferact 1214 changed six times from 09:44 to 16:56 UTC, including five changes after the peak ended. At 17:28 its basket cost $1.062 versus Morph's $0.847. Check live prices before acting.
+
+## September 2026 evidence
+
+The older [provider cost comparison](./provider-cost-comparison.md) contains historical cards and conclusions.
 
 ## The missing OpenRouter account data is now available
 
