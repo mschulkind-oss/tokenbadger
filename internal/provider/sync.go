@@ -1033,11 +1033,19 @@ func obsLocalUsageZero(o *local.Observation) bool {
 	return true
 }
 
-// observationIndex maps an exact observation ID to the first not-yet-consumed
-// observation index, chaining duplicate IDs through next.
+// observationIndex maps an exact protected observation ID to the first
+// not-yet-consumed observation index, chaining duplicate IDs through next.
 type observationIndex struct {
-	head map[string]int // non-empty ID -> smallest observation index in chain
+	head map[string]int // non-empty protected ID -> smallest observation index in chain
 	next []int          // len(obs); -1 when no duplicate follows
+}
+
+// matchIdentity projects a local observation ID or raw upstream generation ID
+// into the same one-way identity space used by local.Scan. Both sides use this
+// key so raw upstream generation IDs match locally projected observations
+// without storing raw IDs in caches or reconciliation output.
+func matchIdentity(id string) string {
+	return local.ProtectedIdentity(id)
 }
 
 // buildObservationIndex indexes observations in reverse so that duplicate IDs
@@ -1048,7 +1056,7 @@ func buildObservationIndex(obs []local.Observation) *observationIndex {
 		next: make([]int, len(obs)),
 	}
 	for i := len(obs) - 1; i >= 0; i-- {
-		id := obs[i].ID
+		id := matchIdentity(obs[i].ID)
 		if id == "" {
 			idx.next[i] = -1
 			continue
@@ -1064,8 +1072,9 @@ func buildObservationIndex(obs []local.Observation) *observationIndex {
 }
 
 // take consumes and returns the first unmatched observation with the exact
-// non-empty ID, or nil when none remains.
+// non-empty projected ID, or nil when none remains.
 func (idx *observationIndex) take(obs []local.Observation, id string) *local.Observation {
+	id = matchIdentity(id)
 	i, ok := idx.head[id]
 	if !ok {
 		return nil
@@ -1097,7 +1106,7 @@ func ReconcileSessions(gens []*UpstreamGeneration, obs []local.Observation) (*Re
 		if o == nil {
 			continue
 		}
-		matchedGens[gen.GenerationID] = true
+		matchedGens[matchIdentity(gen.GenerationID)] = true
 		res.MatchedTurns++
 		localCost := obsLocalCost(o)
 		if localCost == 0 && obsLocalUsageZero(o) {
@@ -1128,7 +1137,7 @@ func ReconcileSessions(gens []*UpstreamGeneration, obs []local.Observation) (*Re
 
 	// Record unmatched generations without heuristic pairing (no local cache mutation).
 	for _, gen := range gens {
-		if matchedGens[gen.GenerationID] {
+		if matchedGens[matchIdentity(gen.GenerationID)] {
 			continue
 		}
 
