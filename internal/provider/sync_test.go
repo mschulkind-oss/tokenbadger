@@ -724,6 +724,177 @@ func TestReconcileSessionsClassifiesProviderOnlyUnmatched(t *testing.T) {
 	}
 }
 
+func TestReconcileSessionsAbsentOrUnavailableLocalCountersClassifyZeroLocalUsage(t *testing.T) {
+	t0 := time.Date(2026, 10, 10, 15, 0, 0, 0, time.UTC)
+	prompt := int64(10)
+	cases := []struct {
+		name       string
+		actualUSD  *string
+		tokens     local.Tokens
+		wantZero   int
+		wantNormal int
+	}{
+		{
+			name:       "absent tokens and absent cost",
+			wantZero:   1,
+			wantNormal: 0,
+		},
+		{
+			name:       "absent tokens and unparseable cost",
+			actualUSD:  strPtr("not-a-number"),
+			wantZero:   1,
+			wantNormal: 0,
+		},
+		{
+			name:       "nonzero usage with absent cost stays normal",
+			tokens:     local.Tokens{Input: local.Token{Value: &prompt}},
+			wantZero:   0,
+			wantNormal: 1,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gens := []*UpstreamGeneration{{
+				GenerationID: "gen-absent-counters",
+				Model:        "deepseek/deepseek-v4.1-flash:floor",
+				Provider:     "DeepInfra",
+				Cost:         0.001340,
+				CreatedAt:    t0,
+			}}
+			obs := []local.Observation{{
+				ID:        "gen-absent-counters",
+				Time:      t0,
+				ActualUSD: tc.actualUSD,
+				Tokens:    tc.tokens,
+			}}
+
+			recon, err := ReconcileSessions(gens, obs)
+			if err != nil {
+				t.Fatalf("ReconcileSessions failed: %v", err)
+			}
+			if recon.MatchedTurns != 1 || recon.NormalMatchedTurns != tc.wantNormal || recon.ZeroLocalUsageMatches != tc.wantZero {
+				t.Errorf("matched=%d normal=%d zero-local=%d, want matched=1 normal=%d zero-local=%d",
+					recon.MatchedTurns, recon.NormalMatchedTurns, recon.ZeroLocalUsageMatches, tc.wantNormal, tc.wantZero)
+			}
+			if tc.wantZero == 1 {
+				if diff := recon.ZeroLocalUsageMatchCostUSD - 0.001340; diff < -1e-9 || diff > 1e-9 {
+					t.Errorf("expected zero-local-usage match cost 0.001340, got %f", recon.ZeroLocalUsageMatchCostUSD)
+				}
+			}
+			if !recon.ClassificationConsistent() {
+				t.Errorf("classification counts are inconsistent: %+v", recon)
+			}
+		})
+	}
+}
+
+func TestReconcileSessionsMixedPartitionSumsZeroLocalUsageCost(t *testing.T) {
+	t0 := time.Date(2026, 10, 10, 15, 0, 0, 0, time.UTC)
+	prompt, completion, zero := int64(1000), int64(100), int64(0)
+	gens := []*UpstreamGeneration{
+		{GenerationID: "gen-normal-1", Model: "deepseek/deepseek-v4.1-flash:floor", Provider: "StreamLake", Cost: 0.0020, CreatedAt: t0},
+		{GenerationID: "gen-normal-2", Model: "deepseek/deepseek-v4.1-flash:floor", Provider: "StreamLake", Cost: 0.0030, CreatedAt: t0},
+		{GenerationID: "gen-abort-explicit", Model: "deepseek/deepseek-v4.1-flash:floor", Provider: "DeepInfra", Cost: 0.0010, CreatedAt: t0},
+		{GenerationID: "gen-abort-unavailable", Model: "deepseek/deepseek-v4.1-flash:floor", Provider: "Inferact", Cost: 0.0005, CreatedAt: t0},
+		{GenerationID: "gen-provider-only", Model: "deepseek/deepseek-v4.1-flash:floor", Provider: "StreamLake", Cost: 0.0040, CreatedAt: t0},
+	}
+	obs := []local.Observation{
+		{
+			ID:        "gen-normal-1",
+			Time:      t0,
+			ActualUSD: strPtr("0.0020"),
+			Tokens:    local.Tokens{Input: local.Token{Value: &prompt}, Output: local.Token{Value: &completion}},
+		},
+		{
+			ID:        "gen-normal-2",
+			Time:      t0,
+			ActualUSD: strPtr("0.0030"),
+			Tokens:    local.Tokens{Input: local.Token{Value: &prompt}},
+		},
+		{
+			ID:        "gen-abort-explicit",
+			Time:      t0,
+			ActualUSD: strPtr("0"),
+			Tokens:    local.Tokens{Input: local.Token{Value: &zero}, Output: local.Token{Value: &zero}, Total: local.Token{Value: &zero}},
+		},
+		{
+			ID:   "gen-abort-unavailable",
+			Time: t0,
+		},
+		{
+			ID:        "gen-local-only",
+			Time:      t0,
+			ActualUSD: strPtr("0.0100"),
+		},
+	}
+
+	recon, err := ReconcileSessions(gens, obs)
+	if err != nil {
+		t.Fatalf("ReconcileSessions failed: %v", err)
+	}
+	if recon.TotalUpstreamGenerations != 5 || recon.MatchedTurns != 4 || recon.NormalMatchedTurns != 2 || recon.ZeroLocalUsageMatches != 2 {
+		t.Errorf("unexpected partition: total=%d matched=%d normal=%d zero-local=%d",
+			recon.TotalUpstreamGenerations, recon.MatchedTurns, recon.NormalMatchedTurns, recon.ZeroLocalUsageMatches)
+	}
+	if diff := recon.ZeroLocalUsageMatchCostUSD - 0.0015; diff < -1e-9 || diff > 1e-9 {
+		t.Errorf("expected zero-local-usage match cost 0.0015, got %f", recon.ZeroLocalUsageMatchCostUSD)
+	}
+	if recon.UnmatchedUpstream != 1 || recon.ProviderOnlyUnmatched != 1 {
+		t.Errorf("expected 1 unmatched and 1 provider-only, got unmatched=%d provider_only=%d", recon.UnmatchedUpstream, recon.ProviderOnlyUnmatched)
+	}
+	if diff := recon.TotalLocalEstimatedCost - 0.0050; diff < -1e-9 || diff > 1e-9 {
+		t.Errorf("expected total local cost 0.0050, got %f", recon.TotalLocalEstimatedCost)
+	}
+	if diff := recon.TotalUpstreamBilledCost - 0.0105; diff < -1e-9 || diff > 1e-9 {
+		t.Errorf("expected total upstream cost 0.0105, got %f", recon.TotalUpstreamBilledCost)
+	}
+	if !recon.ClassificationConsistent() {
+		t.Errorf("classification counts are inconsistent: %+v", recon)
+	}
+}
+
+func TestReconciliationClassificationConsistent(t *testing.T) {
+	cases := []struct {
+		name   string
+		recon  *ReconciliationResult
+		wantOK bool
+	}{
+		{
+			name:   "new consistent summary",
+			recon:  &ReconciliationResult{TotalUpstreamGenerations: 3, MatchedTurns: 2, NormalMatchedTurns: 1, ZeroLocalUsageMatches: 1, UnmatchedUpstream: 1, ProviderOnlyUnmatched: 1},
+			wantOK: true,
+		},
+		{
+			name:   "new empty summary",
+			recon:  &ReconciliationResult{},
+			wantOK: true,
+		},
+		{
+			name:   "legacy summary with matches",
+			recon:  &ReconciliationResult{TotalUpstreamGenerations: 3, MatchedTurns: 2, UnmatchedUpstream: 1},
+			wantOK: false,
+		},
+		{
+			name:   "legacy summary with unmatched only",
+			recon:  &ReconciliationResult{TotalUpstreamGenerations: 1, UnmatchedUpstream: 1},
+			wantOK: false,
+		},
+		{
+			name:   "nil summary",
+			recon:  nil,
+			wantOK: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.recon.ClassificationConsistent(); got != tc.wantOK {
+				t.Errorf("ClassificationConsistent() = %t, want %t", got, tc.wantOK)
+			}
+		})
+	}
+}
+
 func TestReconcileSessionsEmptyResultOmitsClassificationFields(t *testing.T) {
 	recon, err := ReconcileSessions(nil, nil)
 	if err != nil {

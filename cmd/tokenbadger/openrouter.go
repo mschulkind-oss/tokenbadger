@@ -339,9 +339,13 @@ func runOpenRouterSync(args []string, out, diag io.Writer, reader provider.Reade
 		fmt.Fprintln(out, "Session Cache Reconciliation:")
 		fmt.Fprintf(out, "  Upstream Generations: %d\n", rec.TotalUpstreamGenerations)
 		fmt.Fprintf(out, "  Matched Turns:        %d\n", rec.MatchedTurns)
-		fmt.Fprintf(out, "  Normal Matches:       %d\n", rec.NormalMatchedTurns)
-		fmt.Fprintf(out, "  Zero-Local-Usage:     %d ($%0.6f provider billed)\n", rec.ZeroLocalUsageMatches, rec.ZeroLocalUsageMatchCostUSD)
-		fmt.Fprintf(out, "  Provider-Only Unmatched: %d\n", rec.ProviderOnlyUnmatched)
+		if rec.ClassificationConsistent() {
+			fmt.Fprintf(out, "  Normal Matches:       %d\n", rec.NormalMatchedTurns)
+			fmt.Fprintf(out, "  Zero-Local-Usage:     %d ($%0.6f provider billed)\n", rec.ZeroLocalUsageMatches, rec.ZeroLocalUsageMatchCostUSD)
+			fmt.Fprintf(out, "  Provider-Only:        %d\n", rec.ProviderOnlyUnmatched)
+		} else {
+			fmt.Fprintln(out, "  Match Classification: unavailable (summary predates classification counts)")
+		}
 		fmt.Fprintf(out, "  Backfilled Turns:     %d\n", rec.BackfilledTurns)
 		fmt.Fprintf(out, "  Local Estimated Cost: $%0.6f\n", rec.TotalLocalEstimatedCost)
 		fmt.Fprintf(out, "  Upstream Billed Cost: $%0.6f\n", rec.TotalUpstreamBilledCost)

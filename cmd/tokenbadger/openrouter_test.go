@@ -232,8 +232,61 @@ func TestOpenRouterCLISyncWithReconcile(t *testing.T) {
 	if !strings.Contains(outStr, "Matched Turns:        1") {
 		t.Fatalf("expected 1 matched turn in output: %s", outStr)
 	}
+	for _, want := range []string{
+		"  Normal Matches:       1\n",
+		"  Zero-Local-Usage:     0 ($0.000000 provider billed)\n",
+		"  Provider-Only:        0\n",
+	} {
+		if !strings.Contains(outStr, want) {
+			t.Fatalf("expected aligned classification line %q in output: %s", want, outStr)
+		}
+	}
 	if !strings.Contains(outStr, "Provider Endpoint Adherence") || !strings.Contains(outStr, "100.0%") {
 		t.Fatalf("expected 100.0%% adherence in output: %s", outStr)
+	}
+}
+
+func TestOpenRouterCLISyncLegacySummaryOmitsClassificationBreakdown(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "upstream failure", http.StatusUnauthorized)
+	}))
+	defer ts.Close()
+
+	tmpDir := t.TempDir()
+	// A pre-classification summary has matched/unmatched counts but none of
+	// the newer classification fields. Unmarshaling yields zero classification
+	// counts, so the text output must not present them as real zeros.
+	legacy := `{"synced_at":"2026-10-13T00:00:00Z","since":"2026-10-08T00:00:00Z","status":"success","generations_count":10915,"total_cost_usd":1.0,"generations_file":"/tmp/gens.jsonl","reconciliation":{"total_upstream_generations":10915,"matched_turns":10914,"unmatched_upstream":1,"backfilled_turns":0,"total_local_estimated_cost":0,"total_upstream_billed_cost":1.0,"cost_variance_usd":-1.0,"cost_variance_percent":-100,"adherence_stats":{"total_floor_requests":0,"streamlake_count":0,"unexpected_hops":0,"adherence_rate":null}}}`
+	if err := os.WriteFile(filepath.Join(tmpDir, "openrouter_sync.json"), []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, diag bytes.Buffer
+	reader := provider.Reader{
+		OpenRouterURL: ts.URL,
+		Client:        ts.Client(),
+		Lookup:        func(k string) string { return "dummy-key" },
+	}
+	code := run([]string{
+		"openrouter", "sync",
+		"--since", "2026-10-08T00:00:00Z",
+		"--durable-dir", tmpDir,
+	}, &out, &diag, reader)
+	if code != 1 {
+		t.Fatalf("failed sync exit code = %d, want 1; out=%s diag=%s", code, out.String(), diag.String())
+	}
+
+	outStr := out.String()
+	if !strings.Contains(outStr, "Matched Turns:        10914") {
+		t.Fatalf("expected preserved matched count in output: %s", outStr)
+	}
+	if !strings.Contains(outStr, "Match Classification: unavailable (summary predates classification counts)") {
+		t.Fatalf("expected unavailable classification notice in output: %s", outStr)
+	}
+	for _, forbidden := range []string{"Normal Matches:", "Zero-Local-Usage:", "Provider-Only:"} {
+		if strings.Contains(outStr, forbidden) {
+			t.Fatalf("legacy summary must not print invented zero %q in output: %s", forbidden, outStr)
+		}
 	}
 }
 

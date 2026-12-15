@@ -121,15 +121,18 @@ type ReconciliationResult struct {
 	// NormalMatchedTurns counts exact generation-ID matches whose local
 	// observation carries nonzero usage or cost.
 	NormalMatchedTurns int `json:"normal_matched_turns,omitempty"`
-	// ZeroLocalUsageMatches counts exact generation-ID matches whose local
-	// observation reports zero usage and zero cost (for example, a provider-
-	// billed abort recorded locally without usage).
+	// ZeroLocalUsageMatches counts exact generation-ID matches where no
+	// nonzero local usage or cost was observed, including observations whose
+	// counters or cost are absent/unavailable (for example, a provider-billed
+	// abort recorded locally without usage).
 	ZeroLocalUsageMatches int `json:"zero_local_usage_matches,omitempty"`
 	// ZeroLocalUsageMatchCostUSD is the upstream billed cost of those
 	// zero-local-usage matches.
 	ZeroLocalUsageMatchCostUSD float64 `json:"zero_local_usage_match_cost_usd,omitempty"`
 	// ProviderOnlyUnmatched mirrors UnmatchedUpstream with an explicit
-	// provider-only classification for consumers.
+	// provider-only classification for consumers. It must be incremented
+	// wherever UnmatchedUpstream is incremented; ClassificationConsistent
+	// verifies the duplicate.
 	ProviderOnlyUnmatched   int                  `json:"provider_only_unmatched,omitempty"`
 	UnmatchedUpstream       int                  `json:"unmatched_upstream"`
 	BackfilledTurns         int                  `json:"backfilled_turns"`
@@ -139,6 +142,19 @@ type ReconciliationResult struct {
 	CostVariancePercent     float64              `json:"cost_variance_percent"`
 	AdherenceStats          ProviderAdherence    `json:"adherence_stats"`
 	Details                 []TurnReconciliation `json:"details,omitempty"`
+}
+
+// ClassificationConsistent reports whether the classification counts agree
+// with the base match/unmatched counts. Summaries written before the
+// classification fields existed unmarshal with zeroed classification counts
+// and fail this check whenever any match or unmatched row exists, so text
+// output can omit the breakdown instead of printing invented zeros.
+func (r *ReconciliationResult) ClassificationConsistent() bool {
+	if r == nil {
+		return false
+	}
+	return r.NormalMatchedTurns+r.ZeroLocalUsageMatches == r.MatchedTurns &&
+		r.ProviderOnlyUnmatched == r.UnmatchedUpstream
 }
 
 // AnalyticsQueryMetadata records the completeness fields for one
@@ -1001,6 +1017,10 @@ func obsLocalCost(o local.Observation) float64 {
 	return v
 }
 
+// obsLocalUsageZero reports whether no nonzero local usage counter was
+// observed. Absent/unavailable counters are treated as unobserved rather than
+// as proven zero, so they do not disqualify a row whose local cost is also
+// zero or unavailable.
 func obsLocalUsageZero(o local.Observation) bool {
 	for _, tok := range []local.Token{
 		o.Tokens.Input, o.Tokens.Output, o.Tokens.CacheRead,
