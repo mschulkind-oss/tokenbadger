@@ -3,11 +3,14 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -671,4 +674,550 @@ func TestAutoSyncer(t *testing.T) {
 	defer cancel()
 	stop := syncer.StartAutoLoop(ctx)
 	stop()
+}
+
+func TestClassifySyncErrorCategories(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"auth 401", &HTTPStatusError{StatusCode: 401}, SyncErrorAuth},
+		{"auth 403", &HTTPStatusError{StatusCode: 403}, SyncErrorAuth},
+		{"rate limited", &HTTPStatusError{StatusCode: 429}, SyncErrorRateLimited},
+		{"http status", &HTTPStatusError{StatusCode: 500}, SyncErrorHTTPStatus},
+		{"timeout", context.DeadlineExceeded, SyncErrorTimeout},
+		{"truncated", ErrAnalyticsTruncated, SyncErrorTruncated},
+		{"missing key", errors.New("no OpenRouter API key found; please set OPENROUTER_MANAGEMENT_KEY or OPENROUTER_API_KEY in environment or .env"), SyncErrorMissingKey},
+		{"invalid response", errors.New("invalid key response format"), SyncErrorInvalidResponse},
+		{"write error", errors.New("failed writing sync summary: disk full"), SyncErrorWrite},
+		{"unknown", errors.New("something else"), SyncErrorUnknown},
+	}
+	for _, tc := range cases {
+		if got := ClassifySyncError(tc.err); got != tc.want {
+			t.Errorf("%s: ClassifySyncError = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	if got := ClassifySyncError(nil); got != "" {
+		t.Errorf("nil error category = %q, want empty", got)
+	}
+}
+
+func TestAnalyticsTruncationDetection(t *testing.T) {
+	cases := []struct {
+		name     string
+		data     map[string]any
+		rowCount int
+		want     bool
+	}{
+		{"metadata truncated", map[string]any{"metadata": map[string]any{"truncated": true, "row_count": 1}}, 1, true},
+		{"row_count mismatch", map[string]any{"metadata": map[string]any{"truncated": false, "row_count": 5}}, 1, true},
+		{"malformed truncated", map[string]any{"metadata": map[string]any{"truncated": "yes"}}, 1, true},
+		{"row limit without metadata", map[string]any{}, analyticsQueryLimit, true},
+		{"complete metadata", map[string]any{"metadata": map[string]any{"truncated": false, "row_count": 1}}, 1, false},
+		{"legacy missing metadata small page", map[string]any{}, 3, false},
+	}
+	for _, tc := range cases {
+		if got := analyticsResponseTruncated(tc.data, tc.rowCount); got != tc.want {
+			t.Errorf("%s: analyticsResponseTruncated = %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestSyncOpenRouterFailurePersistsHealthPreservesDataAndRecovers(t *testing.T) {
+	var mode atomic.Int32 // 0 = gen-1 success, 1 = all endpoints 500, 2 = gen-2 success
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/key":
+			if mode.Load() == 1 {
+				http.Error(w, "upstream failure", http.StatusInternalServerError)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+				"label": "test-label", "usage": 5.0, "limit_remaining": 45.0,
+			}})
+		case "/api/v1/activity":
+			if mode.Load() == 1 {
+				http.Error(w, "upstream failure", http.StatusInternalServerError)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{
+				map[string]any{"date": "2026-10-10", "model": "deepseek/deepseek-v4.1-flash:floor", "usage": 0.05, "requests": 10},
+			}})
+		case "/api/v1/analytics/query":
+			m := mode.Load()
+			if m == 1 {
+				http.Error(w, "upstream failure", http.StatusInternalServerError)
+				return
+			}
+			id := "gen-1"
+			cost := 0.001
+			stamp := "2026-10-10T12:00:00Z"
+			if m == 2 {
+				id = "gen-2"
+				cost = 0.002
+				stamp = "2026-10-11T12:00:00Z"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+				"metadata": map[string]any{"truncated": false, "row_count": 1},
+				"data": []any{map[string]any{
+					"generation_id": id, "model": "deepseek/deepseek-v4.1-flash:floor",
+					"provider": "StreamLake", "session_id": "session-1",
+					"tokens_prompt": 1000, "tokens_completion": 100, "cached_tokens": 800,
+					"total_usage": cost, "created_at": stamp,
+				}},
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	tmpDir := t.TempDir()
+	opts := SyncOptions{
+		Since:         time.Date(2026, 10, 8, 0, 0, 0, 0, time.UTC),
+		DurableDir:    tmpDir,
+		OpenRouterURL: ts.URL,
+		APIKey:        "super-secret-key",
+		Client:        ts.Client(),
+	}
+	first, err := SyncOpenRouter(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("first sync failed: %v", err)
+	}
+	if first.Status != "success" || first.GenerationsCount != 1 || first.LastSuccessAt == nil {
+		t.Fatalf("unexpected first summary: %+v", first)
+	}
+	genFile := filepath.Join(tmpDir, "openrouter_generations.jsonl")
+	genBefore, err := os.ReadFile(genFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstSuccess := *first.LastSuccessAt
+	time.Sleep(2 * time.Millisecond)
+
+	mode.Store(1)
+	failed, err := SyncOpenRouter(context.Background(), opts)
+	if err == nil {
+		t.Fatal("expected failure on upstream 500")
+	}
+	if failed == nil || failed.Status != "error" || failed.LastErrorCategory != SyncErrorHTTPStatus || failed.LastErrorComponent != SyncComponentAnalytics {
+		t.Fatalf("unexpected failure summary: %+v err=%v", failed, err)
+	}
+	if failed.LastSuccessAt == nil || !failed.LastSuccessAt.Equal(firstSuccess) {
+		t.Fatalf("failure must preserve last success %v, got %v", firstSuccess, failed.LastSuccessAt)
+	}
+	if !failed.LastAttemptAt.After(firstSuccess) {
+		t.Fatalf("failure must advance last attempt, got %v vs first success %v", failed.LastAttemptAt, firstSuccess)
+	}
+	if failed.ConsecutiveFailures != 1 {
+		t.Fatalf("consecutive failures = %d, want 1", failed.ConsecutiveFailures)
+	}
+	if failed.GenerationsCount != first.GenerationsCount || failed.TotalCostUSD != first.TotalCostUSD {
+		t.Fatalf("prior aggregate data not preserved: first=%+v failed=%+v", first, failed)
+	}
+	if failed.KeyInfo == nil || failed.KeyInfo.Label != first.KeyInfo.Label || len(failed.Activity) != len(first.Activity) {
+		t.Fatalf("prior key/activity data not preserved: %+v", failed)
+	}
+	genAfterFail, err := os.ReadFile(genFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(genAfterFail) != string(genBefore) {
+		t.Fatalf("failed sync modified generations file:\nbefore=%s\nafter=%s", genBefore, genAfterFail)
+	}
+	syncFile := filepath.Join(tmpDir, "openrouter_sync.json")
+	raw, err := os.ReadFile(syncFile)
+	if err != nil {
+		t.Fatalf("failure health not persisted: %v", err)
+	}
+	if strings.Contains(string(raw), "super-secret-key") || strings.Contains(string(raw), "gen-1") {
+		t.Fatalf("persisted health leaked credential or raw generation ID: %s", raw)
+	}
+	var persisted SyncSummary
+	if err := json.Unmarshal(raw, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Status != "error" || persisted.LastErrorCategory != SyncErrorHTTPStatus ||
+		persisted.LastSuccessAt == nil || !persisted.LastSuccessAt.Equal(firstSuccess) ||
+		persisted.ConsecutiveFailures != 1 || persisted.GenerationsCount != 1 {
+		t.Fatalf("persisted failure health mismatch: %+v", persisted)
+	}
+
+	time.Sleep(2 * time.Millisecond)
+	mode.Store(2)
+	recovered, err := SyncOpenRouter(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("recovery sync failed: %v", err)
+	}
+	if recovered.Status != "success" || recovered.LastErrorCategory != "" || recovered.LastErrorComponent != "" {
+		t.Fatalf("recovery did not clear error health: %+v", recovered)
+	}
+	if recovered.ConsecutiveFailures != 0 {
+		t.Fatalf("recovery consecutive failures = %d, want 0", recovered.ConsecutiveFailures)
+	}
+	if recovered.LastSuccessAt == nil || !recovered.LastSuccessAt.After(firstSuccess) {
+		t.Fatalf("recovery did not advance last success: %v", recovered.LastSuccessAt)
+	}
+	if recovered.GenerationsCount != 2 || len(readExistingGenerations(genFile)) != 2 {
+		t.Fatalf("recovery did not preserve existing generations and add new: %+v", recovered)
+	}
+}
+
+func TestSyncOpenRouterPartialKeyFailureSurfacesAndPreservesPriorKey(t *testing.T) {
+	var mode atomic.Int32 // 0 success, 1 key 500, 2 success again
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/key":
+			if mode.Load() == 1 {
+				http.Error(w, "key endpoint unavailable", http.StatusInternalServerError)
+				return
+			}
+			label := "label-one"
+			if mode.Load() == 2 {
+				label = "label-two"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"label": label, "usage": 5.0}})
+		case "/api/v1/activity":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{
+				map[string]any{"date": "2026-10-10", "model": "deepseek/deepseek-v4.1-flash:floor", "usage": 0.01, "requests": 2},
+			}})
+		case "/api/v1/analytics/query":
+			n := mode.Load()
+			id := "gen-p1"
+			if n == 1 {
+				id = "gen-p2"
+			} else if n == 2 {
+				id = "gen-p3"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+				"metadata": map[string]any{"truncated": false, "row_count": 1},
+				"data": []any{map[string]any{
+					"generation_id": id, "model": "deepseek/deepseek-v4.1-flash:floor",
+					"provider": "StreamLake", "session_id": "session-1",
+					"tokens_prompt": 100, "tokens_completion": 10, "cached_tokens": 50,
+					"total_usage": 0.001, "created_at": "2026-10-10T12:00:00Z",
+				}},
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	tmpDir := t.TempDir()
+	opts := SyncOptions{
+		Since:         time.Date(2026, 10, 8, 0, 0, 0, 0, time.UTC),
+		DurableDir:    tmpDir,
+		OpenRouterURL: ts.URL,
+		APIKey:        "test-key",
+		Client:        ts.Client(),
+	}
+	if _, err := SyncOpenRouter(context.Background(), opts); err != nil {
+		t.Fatalf("initial sync failed: %v", err)
+	}
+	mode.Store(1)
+	partial, err := SyncOpenRouter(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("key-only failure must stay non-fatal for generations sync: %v", err)
+	}
+	if partial.Status != "partial_error" || partial.LastErrorCategory != SyncErrorHTTPStatus || partial.LastErrorComponent != SyncComponentKey {
+		t.Fatalf("partial error not surfaced: %+v", partial)
+	}
+	if partial.KeyInfo == nil || partial.KeyInfo.Label != "label-one" {
+		t.Fatalf("prior key info not preserved: %+v", partial.KeyInfo)
+	}
+	if partial.GenerationsCount != 2 {
+		t.Fatalf("new generations not merged on partial error: %+v", partial)
+	}
+	mode.Store(2)
+	recovered, err := SyncOpenRouter(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("recovery failed: %v", err)
+	}
+	if recovered.Status != "success" || recovered.LastErrorCategory != "" || recovered.LastErrorComponent != "" {
+		t.Fatalf("recovery did not clear partial error: %+v", recovered)
+	}
+	if recovered.KeyInfo == nil || recovered.KeyInfo.Label != "label-two" {
+		t.Fatalf("recovered key info not refreshed: %+v", recovered.KeyInfo)
+	}
+}
+
+func TestFetchAnalyticsGenerationsSplitsTruncatedRange(t *testing.T) {
+	var requests atomic.Int32
+	since := time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC)
+	until := since.Add(24 * time.Hour)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		var req map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		tr, _ := req["time_range"].(map[string]any)
+		start, _ := time.Parse(time.RFC3339, tr["start"].(string))
+		end, _ := time.Parse(time.RFC3339, tr["end"].(string))
+		if end.Sub(start) > 12*time.Hour {
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+				"metadata": map[string]any{"truncated": true, "row_count": 1},
+				"data": []any{map[string]any{
+					"generation_id": "gen-truncated-outer", "model": "m", "provider": "p",
+					"session_id": "s", "tokens_prompt": 1, "tokens_completion": 1,
+					"cached_tokens": 0, "total_usage": 0.001, "created_at": start.Format(time.RFC3339),
+				}},
+			}})
+			return
+		}
+		id := "gen-b"
+		created := start.Add(time.Hour)
+		if start.Equal(since) {
+			id = "gen-a"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+			"metadata": map[string]any{"truncated": false, "row_count": 1},
+			"data": []any{map[string]any{
+				"generation_id": id, "model": "m", "provider": "p", "session_id": "s",
+				"tokens_prompt": 100, "tokens_completion": 10, "cached_tokens": 50,
+				"total_usage": 0.001, "created_at": created.Format(time.RFC3339),
+			}},
+		}})
+	}))
+	defer ts.Close()
+
+	gens, err := FetchAnalyticsGenerations(context.Background(), ts.Client(), ts.URL, "mgmt-key", since, until)
+	if err != nil {
+		t.Fatalf("FetchAnalyticsGenerations failed: %v", err)
+	}
+	if len(gens) != 2 || gens[0].GenerationID != "gen-a" || gens[1].GenerationID != "gen-b" {
+		t.Fatalf("expected complete split leaves gen-a/gen-b, got %+v", gens)
+	}
+	if got := requests.Load(); got < 3 {
+		t.Fatalf("expected range split requests >= 3, got %d", got)
+	}
+}
+
+func TestSyncOpenRouterUnresolvedTruncationIsIncompleteAndPreservesPrior(t *testing.T) {
+	var truncated atomic.Bool
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/key":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"usage": 1.0}})
+		case "/api/v1/activity":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
+		case "/api/v1/analytics/query":
+			if truncated.Load() {
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+					"metadata": map[string]any{"truncated": true, "row_count": 1},
+					"data": []any{map[string]any{
+						"generation_id": "gen-partial", "model": "m", "provider": "p",
+						"session_id": "s", "tokens_prompt": 1, "tokens_completion": 1,
+						"cached_tokens": 0, "total_usage": 0.001, "created_at": "2026-10-10T01:00:00Z",
+					}},
+				}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+				"metadata": map[string]any{"truncated": false, "row_count": 1},
+				"data": []any{map[string]any{
+					"generation_id": "gen-complete", "model": "m", "provider": "p",
+					"session_id": "s", "tokens_prompt": 100, "tokens_completion": 10,
+					"cached_tokens": 50, "total_usage": 0.001, "created_at": "2026-10-10T01:00:00Z",
+				}},
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	tmpDir := t.TempDir()
+	opts := SyncOptions{
+		Since:         time.Date(2026, 10, 8, 0, 0, 0, 0, time.UTC),
+		DurableDir:    tmpDir,
+		OpenRouterURL: ts.URL,
+		APIKey:        "test-key",
+		Client:        ts.Client(),
+	}
+	first, err := SyncOpenRouter(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("initial sync failed: %v", err)
+	}
+	genFile := filepath.Join(tmpDir, "openrouter_generations.jsonl")
+	genBefore, _ := os.ReadFile(genFile)
+
+	truncated.Store(true)
+	// A 30-second window is below the minimum split size, so truncation cannot
+	// converge and must surface as an explicit incomplete state.
+	opts.Since = time.Now().UTC().Add(-30 * time.Second)
+	incomplete, err := SyncOpenRouter(context.Background(), opts)
+	if !errors.Is(err, ErrAnalyticsTruncated) {
+		t.Fatalf("expected ErrAnalyticsTruncated, got %v", err)
+	}
+	if incomplete.Status != "incomplete" || !incomplete.Incomplete || !incomplete.Truncated ||
+		incomplete.LastErrorCategory != SyncErrorTruncated || incomplete.LastErrorComponent != SyncComponentAnalytics {
+		t.Fatalf("unexpected incomplete summary: %+v", incomplete)
+	}
+	if incomplete.LastSuccessAt == nil || first.LastSuccessAt == nil || !incomplete.LastSuccessAt.Equal(*first.LastSuccessAt) {
+		t.Fatalf("incomplete attempt must preserve last success: %+v", incomplete)
+	}
+	if incomplete.GenerationsCount != 1 || incomplete.TotalCostUSD != first.TotalCostUSD {
+		t.Fatalf("incomplete attempt must preserve prior aggregates: %+v", incomplete)
+	}
+	genAfter, _ := os.ReadFile(genFile)
+	if string(genAfter) != string(genBefore) {
+		t.Fatalf("incomplete truncated attempt modified generations file")
+	}
+	raw, _ := os.ReadFile(filepath.Join(tmpDir, "openrouter_sync.json"))
+	if !strings.Contains(string(raw), `"incomplete": true`) || !strings.Contains(string(raw), `"truncated": true`) {
+		t.Fatalf("incomplete state not persisted: %s", raw)
+	}
+}
+
+func waitAutoSyncerIdle(t *testing.T, s *AutoSyncer) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		s.mu.Lock()
+		idle := !s.syncing
+		s.mu.Unlock()
+		if idle {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("AutoSyncer did not become idle")
+}
+
+func TestAutoSyncerHealthPersistenceFailureAndRecovery(t *testing.T) {
+	var mode atomic.Int32 // 0 success gen-a, 1 all 500, 2 success gen-b
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/key":
+			if mode.Load() == 1 {
+				http.Error(w, "fail", http.StatusInternalServerError)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"usage": 1.0}})
+		case "/api/v1/activity":
+			if mode.Load() == 1 {
+				http.Error(w, "fail", http.StatusInternalServerError)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
+		case "/api/v1/analytics/query":
+			if mode.Load() == 1 {
+				http.Error(w, "fail", http.StatusInternalServerError)
+				return
+			}
+			id := "gen-auto-a"
+			stamp := "2026-10-10T12:00:00Z"
+			if mode.Load() == 2 {
+				id = "gen-auto-b"
+				stamp = "2026-10-11T12:00:00Z"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+				"metadata": map[string]any{"truncated": false, "row_count": 1},
+				"data": []any{map[string]any{
+					"generation_id": id, "model": "m", "provider": "p", "session_id": "s",
+					"tokens_prompt": 100, "tokens_completion": 10, "cached_tokens": 50,
+					"total_usage": 0.001, "created_at": stamp,
+				}},
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	tmpDir := t.TempDir()
+	opts := SyncOptions{
+		Since:         time.Date(2026, 10, 8, 0, 0, 0, 0, time.UTC),
+		DurableDir:    tmpDir,
+		OpenRouterURL: ts.URL,
+		APIKey:        "test-key",
+		Client:        ts.Client(),
+		Observations:  []local.Observation{},
+	}
+	syncer := NewAutoSyncer(opts, 10*time.Minute)
+	var mu sync.Mutex
+	var seen []string
+	syncer.SetResultHandler(func(sum *SyncSummary, err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if sum != nil {
+			seen = append(seen, sum.Status+":"+sum.LastErrorCategory)
+		}
+	})
+	if !syncer.SyncAsync(context.Background(), true) {
+		t.Fatal("expected forced sync to trigger")
+	}
+	waitAutoSyncerIdle(t, syncer)
+	if got := syncer.Health(time.Now()).Status; got != "ok" {
+		t.Fatalf("health after success = %q, want ok", got)
+	}
+	if got := syncer.Health(time.Now().Add(3 * time.Hour)).Status; got != "stale" {
+		t.Fatalf("health after age = %q, want stale", got)
+	}
+	prevSuccess := syncer.LastSyncTime()
+	if prevSuccess.IsZero() {
+		t.Fatal("last sync time not updated")
+	}
+
+	mode.Store(1)
+	time.Sleep(2 * time.Millisecond)
+	if !syncer.SyncAsync(context.Background(), true) {
+		t.Fatal("expected forced failure sync to trigger")
+	}
+	waitAutoSyncerIdle(t, syncer)
+	res := syncer.LastResult()
+	if res == nil || res.Status != "error" || res.LastErrorCategory != SyncErrorHTTPStatus {
+		t.Fatalf("failure result not exposed: %+v", res)
+	}
+	if !syncer.LastSyncTime().Equal(prevSuccess) {
+		t.Fatalf("failure moved last success: got %v want %v", syncer.LastSyncTime(), prevSuccess)
+	}
+	health := syncer.Health(time.Now())
+	if health.Status != "error" || health.LastErrorCategory != SyncErrorHTTPStatus || health.ConsecutiveFailures != 1 {
+		t.Fatalf("unexpected failure health: %+v", health)
+	}
+	mu.Lock()
+	sawFailure := len(seen) >= 1 && strings.HasPrefix(seen[len(seen)-1], "error:")
+	mu.Unlock()
+	if !sawFailure {
+		t.Fatalf("result handler did not observe failure: %v", seen)
+	}
+
+	// A fresh AutoSyncer must expose the persisted health without syncing first.
+	restarted := NewAutoSyncer(opts, 10*time.Minute)
+	restartedHealth := restarted.Health(time.Now())
+	if restartedHealth.Status != "error" || restartedHealth.LastErrorCategory != SyncErrorHTTPStatus ||
+		restartedHealth.LastSuccessAt == nil || !restartedHealth.LastSuccessAt.Equal(prevSuccess) {
+		t.Fatalf("persisted health not loaded after restart: %+v", restartedHealth)
+	}
+	if lr := restarted.LastResult(); lr == nil || lr.Status != "error" {
+		t.Fatalf("persisted result not loaded after restart: %+v", lr)
+	}
+	if !restarted.LastSyncTime().Equal(prevSuccess) {
+		t.Fatalf("persisted last success not loaded: got %v want %v", restarted.LastSyncTime(), prevSuccess)
+	}
+
+	mode.Store(2)
+	time.Sleep(2 * time.Millisecond)
+	if !syncer.SyncAsync(context.Background(), true) {
+		t.Fatal("expected forced recovery sync to trigger")
+	}
+	waitAutoSyncerIdle(t, syncer)
+	recovered := syncer.LastResult()
+	if recovered == nil || recovered.Status != "success" || recovered.LastErrorCategory != "" {
+		t.Fatalf("recovery result not exposed: %+v", recovered)
+	}
+	if !syncer.LastSyncTime().After(prevSuccess) {
+		t.Fatalf("recovery did not advance last success: %v", syncer.LastSyncTime())
+	}
+	health = syncer.Health(time.Now())
+	if health.Status != "ok" || health.LastErrorCategory != "" || health.ConsecutiveFailures != 0 {
+		t.Fatalf("unexpected recovered health: %+v", health)
+	}
+	if gens := readExistingGenerations(filepath.Join(tmpDir, "openrouter_generations.jsonl")); len(gens) != 2 {
+		t.Fatalf("recovery did not preserve/add generations: got %d", len(gens))
+	}
 }

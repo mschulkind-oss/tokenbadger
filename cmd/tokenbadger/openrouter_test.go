@@ -316,3 +316,46 @@ func TestOpenRouterCLIMissingKey(t *testing.T) {
 		t.Fatalf("expected missing key error message, got: %s", diag.String())
 	}
 }
+
+func TestOpenRouterCLISyncFailureExposesSanitizedHealth(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "upstream failure", http.StatusInternalServerError)
+	}))
+	defer ts.Close()
+
+	tmpDir := t.TempDir()
+	var out, diag bytes.Buffer
+	reader := provider.Reader{
+		OpenRouterURL: ts.URL,
+		Client:        ts.Client(),
+		Lookup:        func(k string) string { return "secret-test-key" },
+	}
+	code := run([]string{
+		"openrouter", "sync",
+		"--since", "2026-10-08T00:00:00Z",
+		"--durable-dir", tmpDir,
+	}, &out, &diag, reader)
+	if code != 1 {
+		t.Fatalf("failed sync exit code = %d, want 1; out=%s diag=%s", code, out.String(), diag.String())
+	}
+	outStr := out.String()
+	if strings.Contains(outStr, "Sync Succeeded") {
+		t.Fatalf("failed sync must not claim success: %s", outStr)
+	}
+	for _, want := range []string{"Sync Failed", "Status:              error", "Last Success:        never", "Last Error:          http_status"} {
+		if !strings.Contains(outStr, want) {
+			t.Fatalf("missing %q in failure output: %s", want, outStr)
+		}
+	}
+	combined := outStr + diag.String()
+	if strings.Contains(combined, "secret-test-key") {
+		t.Fatalf("CLI output leaked credential: %s", combined)
+	}
+	raw, err := os.ReadFile(filepath.Join(tmpDir, "openrouter_sync.json"))
+	if err != nil {
+		t.Fatalf("failure health not persisted: %v", err)
+	}
+	if strings.Contains(string(raw), "secret-test-key") {
+		t.Fatalf("persisted health leaked credential: %s", raw)
+	}
+}

@@ -69,6 +69,34 @@ func runQuota(args []string, out, diag io.Writer) int {
 			DurableDir: reg.DurableDir(),
 			Reconcile:  userCfg.OpenRouter.ReconcileOnSync,
 		}, interval)
+		autoSyncer.SetResultHandler(func(sum *provider.SyncSummary, err error) {
+			if sum != nil && sum.Status == "success" {
+				return
+			}
+			status := "error"
+			category := ""
+			component := ""
+			lastSuccess := "never"
+			if sum != nil {
+				if sum.Status != "" {
+					status = sum.Status
+				}
+				category = sum.LastErrorCategory
+				component = sum.LastErrorComponent
+				if sum.LastSuccessAt != nil {
+					age := time.Since(*sum.LastSuccessAt)
+					if age < 0 {
+						age = 0
+					}
+					lastSuccess = age.Round(time.Second).String() + " ago"
+				}
+			}
+			if category == "" && err != nil {
+				category = provider.ClassifySyncError(err)
+			}
+			fmt.Fprintf(diag, "OpenRouter auto-sync %s (category=%s component=%s last_success=%s)\n",
+				status, category, component, lastSuccess)
+		})
 		tracker.RegisterPeriodicTask("openrouter_sync", interval, func(ctx context.Context) {
 			autoSyncer.SyncAsync(ctx, false)
 		})

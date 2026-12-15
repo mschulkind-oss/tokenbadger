@@ -235,7 +235,17 @@ func runOpenRouterSync(args []string, out, diag io.Writer, reader provider.Reade
 		return 0
 	}
 
-	fmt.Fprintln(out, "✓ OpenRouter Upstream Sync Succeeded:")
+	switch summary.Status {
+	case "success":
+		fmt.Fprintln(out, "✓ OpenRouter Upstream Sync Succeeded:")
+	case "partial_error":
+		fmt.Fprintln(out, "⚠ OpenRouter Upstream Sync Partial:")
+	case "incomplete":
+		fmt.Fprintln(out, "⚠ OpenRouter Upstream Sync Incomplete:")
+	default:
+		fmt.Fprintln(out, "✗ OpenRouter Upstream Sync Failed:")
+	}
+	fmt.Fprintf(out, "  Status:              %s\n", summary.Status)
 	fmt.Fprintf(out, "  Synced At:           %s\n", summary.SyncedAt.Format("2006-01-02 15:04:05 UTC"))
 	fmt.Fprintf(out, "  Time Window Since:   %s\n", summary.Since.Format("2006-01-02 15:04:05 UTC"))
 	if summary.KeyInfo != nil {
@@ -264,6 +274,26 @@ func runOpenRouterSync(args []string, out, diag io.Writer, reader provider.Reade
 		fmt.Fprintln(out, "  Total Cached Tokens: unknown (no generation totals)")
 	}
 	fmt.Fprintf(out, "  Generations Log:     %s\n", summary.GenerationsFile)
+	if !summary.LastAttemptAt.IsZero() {
+		fmt.Fprintf(out, "  Last Attempt:        %s\n", summary.LastAttemptAt.Format("2006-01-02 15:04:05 UTC"))
+	}
+	if summary.LastSuccessAt != nil {
+		age := time.Since(*summary.LastSuccessAt)
+		if age < 0 {
+			age = 0
+		}
+		fmt.Fprintf(out, "  Last Success:        %s (%s ago)\n",
+			summary.LastSuccessAt.Format("2006-01-02 15:04:05 UTC"), age.Round(time.Second))
+	} else {
+		fmt.Fprintln(out, "  Last Success:        never")
+	}
+	if summary.LastErrorCategory != "" {
+		fmt.Fprintf(out, "  Last Error:          %s (component=%s, consecutive_failures=%d)\n",
+			summary.LastErrorCategory, summary.LastErrorComponent, summary.ConsecutiveFailures)
+	}
+	if summary.Incomplete {
+		fmt.Fprintf(out, "  Incomplete:          true (truncated=%t; prior successful data preserved)\n", summary.Truncated)
+	}
 
 	if summary.Reconciliation != nil {
 		rec := summary.Reconciliation

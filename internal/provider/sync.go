@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -129,6 +130,9 @@ type ReconciliationResult struct {
 
 // SyncSummary aggregates the complete upstream fetch, sync, and reconciliation state.
 type SyncSummary struct {
+	// SyncedAt is the timestamp of the last successful data sync. A failed
+	// attempt preserves the previous value so a retry window is never moved
+	// forward by a failure.
 	SyncedAt         time.Time     `json:"synced_at"`
 	Since            time.Time     `json:"since"`
 	Status           string        `json:"status"`
@@ -163,6 +167,18 @@ type SyncSummary struct {
 	PromptTokensUnknownRecords int                   `json:"prompt_tokens_unknown_records,omitempty"`
 	GenerationsFile            string                `json:"generations_file"`
 	Reconciliation             *ReconciliationResult `json:"reconciliation,omitempty"`
+
+	// Health is the sanitized account-sync health persisted beside the data.
+	// LastAttemptAt advances on every attempt; LastSuccessAt only advances when
+	// analytics data was fetched completely. LastErrorCategory/Component hold a
+	// stable enum, never raw error text, credentials, or response IDs.
+	LastAttemptAt       time.Time  `json:"last_attempt_at,omitempty"`
+	LastSuccessAt       *time.Time `json:"last_success_at,omitempty"`
+	LastErrorCategory   string     `json:"last_error_category,omitempty"`
+	LastErrorComponent  string     `json:"last_error_component,omitempty"`
+	ConsecutiveFailures int        `json:"consecutive_failures,omitempty"`
+	Incomplete          bool       `json:"incomplete,omitempty"`
+	Truncated           bool       `json:"truncated,omitempty"`
 }
 
 // SyncOptions configures the sync engine.
@@ -289,6 +305,90 @@ func parseFloatMetric(v any) float64 {
 	return 0
 }
 
+// Sync error categories are stable, sanitized classifications safe to persist
+// and print. They never embed raw error text, response bodies, credentials, or
+// response IDs.
+const (
+	SyncErrorMissingKey      = "missing_key"
+	SyncErrorAuth            = "auth"
+	SyncErrorRateLimited     = "rate_limited"
+	SyncErrorHTTPStatus      = "http_status"
+	SyncErrorTimeout         = "timeout"
+	SyncErrorNetwork         = "network"
+	SyncErrorInvalidResponse = "invalid_response"
+	SyncErrorTruncated       = "truncated"
+	SyncErrorInvalidRequest  = "invalid_request"
+	SyncErrorWrite           = "write_error"
+	SyncErrorUnknown         = "unknown"
+)
+
+// Sync error components identify which account-sync endpoint failed.
+const (
+	SyncComponentKey       = "key"
+	SyncComponentActivity  = "activity"
+	SyncComponentAnalytics = "analytics"
+)
+
+// HTTPStatusError carries the HTTP status code of a failed upstream request.
+type HTTPStatusError struct {
+	StatusCode int
+}
+
+func (e *HTTPStatusError) Error() string {
+	return fmt.Sprintf("http error: status %d", e.StatusCode)
+}
+
+// ErrAnalyticsTruncated reports that an analytics query hit the row limit and
+// bounded range splitting could not produce a complete result. Callers must
+// treat the sync as incomplete rather than complete.
+var ErrAnalyticsTruncated = errors.New("analytics response truncated")
+
+// ClassifySyncError maps an error to a stable sanitized category.
+func ClassifySyncError(err error) string {
+	if err == nil {
+		return ""
+	}
+	var statusErr *HTTPStatusError
+	if errors.As(err, &statusErr) {
+		if statusErr.StatusCode == http.StatusUnauthorized || statusErr.StatusCode == http.StatusForbidden {
+			return SyncErrorAuth
+		}
+		if statusErr.StatusCode == http.StatusTooManyRequests {
+			return SyncErrorRateLimited
+		}
+		return SyncErrorHTTPStatus
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return SyncErrorTimeout
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return SyncErrorTimeout
+	}
+	if errors.Is(err, ErrAnalyticsTruncated) {
+		return SyncErrorTruncated
+	}
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "no OpenRouter API key found"):
+		return SyncErrorMissingKey
+	case strings.HasPrefix(msg, "invalid request:"):
+		return SyncErrorInvalidRequest
+	case strings.HasPrefix(msg, "request failed:"):
+		return SyncErrorNetwork
+	case strings.Contains(msg, "invalid key response format"),
+		strings.Contains(msg, "invalid activity response format"),
+		strings.Contains(msg, "incomplete analytics"),
+		strings.Contains(msg, "missing data"),
+		strings.Contains(msg, "invalid json"),
+		strings.Contains(msg, "unexpected end of JSON"):
+		return SyncErrorInvalidResponse
+	case strings.Contains(msg, "failed writing"):
+		return SyncErrorWrite
+	}
+	return SyncErrorUnknown
+}
+
 func makeHTTPRequest(ctx context.Context, client HTTPClient, method, targetURL, key string, body []byte, dst any) error {
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
@@ -316,7 +416,7 @@ func makeHTTPRequest(ctx context.Context, client HTTPClient, method, targetURL, 
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("http error: status %d", resp.StatusCode)
+		return &HTTPStatusError{StatusCode: resp.StatusCode}
 	}
 
 	dec := json.NewDecoder(io.LimitReader(resp.Body, 16<<20))
@@ -411,46 +511,151 @@ func FetchActivity(ctx context.Context, client HTTPClient, baseURL, key string, 
 	return results, nil
 }
 
-// FetchAnalyticsGenerations queries POST /api/v1/analytics/query.
+const (
+	analyticsQueryLimit     = 10000
+	maxAnalyticsSplitDepth  = 8
+	maxAnalyticsRequests    = 128
+	minAnalyticsSplitWindow = time.Minute
+)
+
+type analyticsFetchBudget struct {
+	remaining int
+}
+
+func (b *analyticsFetchBudget) take() bool {
+	if b.remaining <= 0 {
+		return false
+	}
+	b.remaining--
+	return true
+}
+
+// analyticsResponseTruncated inspects the API metadata plus the row limit. A
+// response is incomplete when the endpoint says it truncated, when it returns
+// the 10,000-row page limit, or when metadata row_count disagrees with the
+// rows actually carried. Missing metadata is treated as compatible complete
+// data unless the row limit itself proves truncation.
+func analyticsResponseTruncated(data map[string]any, rowCount int) bool {
+	if rowCount >= analyticsQueryLimit {
+		return true
+	}
+	meta, ok := data["metadata"].(map[string]any)
+	if !ok {
+		return false
+	}
+	if v, exists := meta["truncated"]; exists {
+		truncated, ok := v.(bool)
+		if !ok || truncated {
+			return true
+		}
+	}
+	if v, exists := meta["row_count"]; exists {
+		if parseIntMetric(v) != int64(rowCount) {
+			return true
+		}
+	}
+	return false
+}
+
+// FetchAnalyticsGenerations queries POST /api/v1/analytics/query. When the
+// response is truncated at the API row limit it splits the time range into
+// bounded halves and unions the complete leaves; if that cannot converge it
+// returns an error wrapping ErrAnalyticsTruncated so callers expose an
+// explicit incomplete state instead of persisting a partial snapshot.
 func FetchAnalyticsGenerations(ctx context.Context, client HTTPClient, baseURL, key string, since, until time.Time) ([]*UpstreamGeneration, error) {
 	u := strings.TrimRight(baseURL, "/") + "/api/v1/analytics/query"
+	budget := &analyticsFetchBudget{remaining: maxAnalyticsRequests}
+	byID := make(map[string]*UpstreamGeneration)
+	if err := fetchAnalyticsRange(ctx, client, u, key, since, until, 0, budget, byID); err != nil {
+		return nil, err
+	}
+	gens := make([]*UpstreamGeneration, 0, len(byID))
+	for _, g := range byID {
+		gens = append(gens, g)
+	}
+	sort.Slice(gens, func(i, j int) bool {
+		return gens[i].GenerationID < gens[j].GenerationID
+	})
+	return gens, nil
+}
 
+func fetchAnalyticsRange(ctx context.Context, client HTTPClient, targetURL, key string, since, until time.Time, depth int, budget *analyticsFetchBudget, out map[string]*UpstreamGeneration) error {
 	timeRange := map[string]string{
 		"start": since.UTC().Format(time.RFC3339),
 		"end":   until.UTC().Format(time.RFC3339),
 	}
 
+	gens, truncated, err := requestAnalyticsMultiDim(ctx, client, targetURL, key, timeRange, budget)
+	if err != nil && errors.Is(err, ErrAnalyticsTruncated) {
+		return err
+	}
+	if err != nil || (!truncated && len(gens) == 0) {
+		// Pairwise fallback if multi-dimension query is unsupported by the endpoint.
+		pgens, ptruncated, perr := requestAnalyticsPairwise(ctx, client, targetURL, key, timeRange, budget)
+		if perr != nil {
+			return perr
+		}
+		gens, truncated, err = pgens, ptruncated, nil
+	}
+	if err != nil {
+		return err
+	}
+	if !truncated {
+		for _, g := range gens {
+			if g != nil && g.GenerationID != "" {
+				out[g.GenerationID] = g
+			}
+		}
+		return nil
+	}
+
+	if depth >= maxAnalyticsSplitDepth || until.Sub(since) < minAnalyticsSplitWindow {
+		return fmt.Errorf("%w: range split bound exhausted", ErrAnalyticsTruncated)
+	}
+	mid := since.Add(until.Sub(since) / 2)
+	if !mid.After(since) || !mid.Before(until) {
+		return fmt.Errorf("%w: range cannot be split further", ErrAnalyticsTruncated)
+	}
+	if err := fetchAnalyticsRange(ctx, client, targetURL, key, since, mid, depth+1, budget, out); err != nil {
+		return err
+	}
+	return fetchAnalyticsRange(ctx, client, targetURL, key, mid, until, depth+1, budget, out)
+}
+
+func requestAnalyticsMultiDim(ctx context.Context, client HTTPClient, targetURL, key string, timeRange map[string]string, budget *analyticsFetchBudget) ([]*UpstreamGeneration, bool, error) {
+	if !budget.take() {
+		return nil, false, fmt.Errorf("%w: request budget exhausted", ErrAnalyticsTruncated)
+	}
 	reqBody := map[string]any{
 		"metrics":     []string{"request_count", "total_usage", "tokens_prompt", "tokens_completion", "cached_tokens"},
 		"dimensions":  []string{"generation_id", "model", "provider", "session_id"},
 		"granularity": "day",
-		"limit":       10000,
+		"limit":       analyticsQueryLimit,
 		"time_range":  timeRange,
 	}
-
 	b, _ := json.Marshal(reqBody)
 	var response map[string]any
-	err := makeHTTPRequest(ctx, client, "POST", u, key, b, &response)
-	if err == nil {
-		gens, parseErr := parseAnalyticsMultiDim(response)
-		if parseErr == nil && len(gens) > 0 {
-			return gens, nil
-		}
+	if err := makeHTTPRequest(ctx, client, "POST", targetURL, key, b, &response); err != nil {
+		return nil, false, err
 	}
-
-	// Pairwise fallback if multi-dimension query is unsupported by endpoint
-	return fetchAnalyticsPairwise(ctx, client, u, key, timeRange)
+	return parseAnalyticsMultiDimResponse(response)
 }
 
 func parseAnalyticsMultiDim(response map[string]any) ([]*UpstreamGeneration, error) {
+	gens, _, err := parseAnalyticsMultiDimResponse(response)
+	return gens, err
+}
+
+func parseAnalyticsMultiDimResponse(response map[string]any) ([]*UpstreamGeneration, bool, error) {
 	data, ok := response["data"].(map[string]any)
 	if !ok {
-		return nil, errors.New("missing data in response")
+		return nil, false, errors.New("missing data in response")
 	}
 	rows, ok := data["data"].([]any)
 	if !ok {
-		return nil, errors.New("missing data rows")
+		return nil, false, errors.New("missing data rows")
 	}
+	truncated := analyticsResponseTruncated(data, len(rows))
 
 	var gens []*UpstreamGeneration
 	for _, raw := range rows {
@@ -511,34 +716,40 @@ func parseAnalyticsMultiDim(response map[string]any) ([]*UpstreamGeneration, err
 			cachedTokensAbsent:  !cachedOK,
 		})
 	}
-	return gens, nil
+	return gens, truncated, nil
 }
 
-func fetchAnalyticsPairwise(ctx context.Context, client HTTPClient, targetURL, key string, timeRange map[string]string) ([]*UpstreamGeneration, error) {
+func requestAnalyticsPairwise(ctx context.Context, client HTTPClient, targetURL, key string, timeRange map[string]string, budget *analyticsFetchBudget) ([]*UpstreamGeneration, bool, error) {
 	dims := []string{"provider", "model", "session_id"}
 	sets := make([]map[string]map[string]any, 3)
 
 	for n, dim := range dims {
+		if !budget.take() {
+			return nil, false, fmt.Errorf("%w: request budget exhausted", ErrAnalyticsTruncated)
+		}
 		reqBody := map[string]any{
 			"metrics":     []string{"request_count", "total_usage", "tokens_prompt", "tokens_completion", "cached_tokens"},
 			"dimensions":  []string{"generation_id", dim},
 			"granularity": "day",
-			"limit":       10000,
+			"limit":       analyticsQueryLimit,
 			"time_range":  timeRange,
 		}
 		b, _ := json.Marshal(reqBody)
 		var resp map[string]any
 		if err := makeHTTPRequest(ctx, client, "POST", targetURL, key, b, &resp); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 
 		data, ok := resp["data"].(map[string]any)
 		if !ok {
-			return nil, errors.New("incomplete analytics data")
+			return nil, false, errors.New("incomplete analytics data")
 		}
 		rows, ok := data["data"].([]any)
 		if !ok {
-			return nil, errors.New("incomplete analytics rows")
+			return nil, false, errors.New("incomplete analytics rows")
+		}
+		if analyticsResponseTruncated(data, len(rows)) {
+			return nil, true, nil
 		}
 
 		set := make(map[string]map[string]any)
@@ -555,12 +766,26 @@ func fetchAnalyticsPairwise(ctx context.Context, client HTTPClient, targetURL, k
 		sets[n] = set
 	}
 
+	// Pairwise dimensions must describe the same generation set. A mismatch is
+	// incomplete data, never a silent drop.
+	for id := range sets[0] {
+		if _, okM := sets[1][id]; !okM {
+			return nil, true, nil
+		}
+		if _, okS := sets[2][id]; !okS {
+			return nil, true, nil
+		}
+	}
+	if len(sets[0]) != len(sets[1]) || len(sets[0]) != len(sets[2]) {
+		return nil, true, nil
+	}
+
 	var gens []*UpstreamGeneration
 	for id, p := range sets[0] {
 		m, okM := sets[1][id]
 		s, okS := sets[2][id]
 		if !okM || !okS {
-			continue
+			return nil, true, nil
 		}
 
 		model, _ := m["model"].(string)
@@ -607,7 +832,7 @@ func fetchAnalyticsPairwise(ctx context.Context, client HTTPClient, targetURL, k
 	sort.Slice(gens, func(i, j int) bool {
 		return gens[i].GenerationID < gens[j].GenerationID
 	})
-	return gens, nil
+	return gens, false, nil
 }
 
 // ExtractSessionID retrieves the logical session UUID from a session trace path.
@@ -901,6 +1126,124 @@ func resolveProviderDurableDir(explicit string) string {
 	return dir
 }
 
+const (
+	syncSummaryFilename = "openrouter_sync.json"
+	generationsFilename = "openrouter_generations.jsonl"
+)
+
+func priorSuccessTime(prior *SyncSummary) *time.Time {
+	if prior == nil {
+		return nil
+	}
+	if prior.LastSuccessAt != nil {
+		t := *prior.LastSuccessAt
+		return &t
+	}
+	if !prior.SyncedAt.IsZero() && prior.Status != "error" && prior.Status != "incomplete" && prior.Status != "running" {
+		t := prior.SyncedAt
+		return &t
+	}
+	return nil
+}
+
+// readSyncSummaryFile loads the persisted sync summary, if present. Old
+// summaries without the split health fields derive last-success from the
+// timestamp they recorded on a successful write.
+func readSyncSummaryFile(dir string) *SyncSummary {
+	data, err := os.ReadFile(filepath.Join(dir, syncSummaryFilename))
+	if err != nil {
+		return nil
+	}
+	var summary SyncSummary
+	if err := json.Unmarshal(data, &summary); err != nil {
+		return nil
+	}
+	if summary.LastSuccessAt == nil {
+		summary.LastSuccessAt = priorSuccessTime(&summary)
+	}
+	return &summary
+}
+
+// preservePriorSyncData copies the previous successful data snapshot onto a
+// failed attempt so a failed refresh never erases the last good account data.
+func preservePriorSyncData(dst, prior *SyncSummary) {
+	if dst == nil || prior == nil {
+		return
+	}
+	if dst.KeyInfo == nil {
+		dst.KeyInfo = prior.KeyInfo
+	}
+	if dst.Activity == nil {
+		dst.Activity = prior.Activity
+	}
+	dst.GenerationsCount = prior.GenerationsCount
+	dst.TotalCostUSD = prior.TotalCostUSD
+	dst.TotalTokensPrompt = prior.TotalTokensPrompt
+	dst.TotalTokensComp = prior.TotalTokensComp
+	dst.TotalCachedTokens = prior.TotalCachedTokens
+	dst.CachedTokensUnknownRecords = prior.CachedTokensUnknownRecords
+	dst.PromptTokensUnknownRecords = prior.PromptTokensUnknownRecords
+	if dst.GenerationsFile == "" {
+		dst.GenerationsFile = prior.GenerationsFile
+	}
+	dst.Reconciliation = prior.Reconciliation
+	if !prior.Since.IsZero() {
+		dst.Since = prior.Since
+	}
+	if !prior.SyncedAt.IsZero() {
+		dst.SyncedAt = prior.SyncedAt
+	}
+}
+
+// persistSyncFailure writes a sanitized failure/incomplete health summary
+// while preserving the prior successful data snapshot, and returns the summary
+// with the sanitized cause.
+func persistSyncFailure(dir string, summary, prior *SyncSummary, started time.Time, category, component, status string, incomplete bool, cause error) (*SyncSummary, error) {
+	summary.Status = status
+	summary.LastAttemptAt = started
+	summary.LastErrorCategory = category
+	summary.LastErrorComponent = component
+	summary.Incomplete = incomplete
+	summary.Truncated = incomplete && category == SyncErrorTruncated
+	summary.LastSuccessAt = priorSuccessTime(prior)
+	if prior != nil {
+		summary.ConsecutiveFailures = prior.ConsecutiveFailures + 1
+		if !prior.SyncedAt.IsZero() {
+			summary.SyncedAt = prior.SyncedAt
+		} else {
+			summary.SyncedAt = started
+		}
+	} else {
+		summary.ConsecutiveFailures = 1
+		if summary.SyncedAt.IsZero() {
+			summary.SyncedAt = started
+		}
+	}
+	preservePriorSyncData(summary, prior)
+	if err := atomicWriteJSON(dir, syncSummaryFilename, summary); err != nil {
+		werr := fmt.Errorf("failed writing sync summary: %w", err)
+		if cause != nil {
+			return summary, errors.Join(cause, werr)
+		}
+		return summary, werr
+	}
+	return summary, cause
+}
+
+type syncComponentError struct {
+	component string
+	category  string
+	err       error
+}
+
+func (e syncComponentError) Error() string {
+	return fmt.Sprintf("%s fetch failed: %v", e.component, e.err)
+}
+
+func (e syncComponentError) Unwrap() error {
+	return e.err
+}
+
 func SyncOpenRouter(ctx context.Context, opts SyncOptions) (*SyncSummary, error) {
 	if opts.Lookup == nil {
 		opts.Lookup = os.Getenv
@@ -913,6 +1256,14 @@ func SyncOpenRouter(ctx context.Context, opts SyncOptions) (*SyncSummary, error)
 		opts.Client = &http.Client{Timeout: 30 * time.Second}
 	}
 
+	now := time.Now().UTC()
+	since := opts.Since
+	if since.IsZero() {
+		since = now.AddDate(0, 0, -30)
+	}
+	prior := readSyncSummaryFile(opts.DurableDir)
+	genFile := filepath.Join(opts.DurableDir, generationsFilename)
+
 	apiKey, mgmtKey := ResolveOpenRouterKeys(opts.Lookup, opts.DurableDir)
 	if opts.APIKey != "" {
 		apiKey = opts.APIKey
@@ -921,19 +1272,29 @@ func SyncOpenRouter(ctx context.Context, opts SyncOptions) (*SyncSummary, error)
 		mgmtKey = opts.ManagementKey
 	}
 	if apiKey == "" && mgmtKey == "" {
-		return nil, errors.New("no OpenRouter API key found; please set OPENROUTER_MANAGEMENT_KEY or OPENROUTER_API_KEY in environment or .env")
-	}
-
-	now := time.Now().UTC()
-	since := opts.Since
-	if since.IsZero() {
-		since = now.AddDate(0, 0, -30)
+		err := errors.New("no OpenRouter API key found; please set OPENROUTER_MANAGEMENT_KEY or OPENROUTER_API_KEY in environment or .env")
+		summary := &SyncSummary{SyncedAt: now, Since: since, GenerationsFile: genFile}
+		return persistSyncFailure(opts.DurableDir, summary, prior, now, SyncErrorMissingKey, SyncComponentKey, "error", false, err)
 	}
 
 	summary := &SyncSummary{
-		SyncedAt: now,
-		Since:    since,
-		Status:   "running",
+		SyncedAt:        now,
+		Since:           since,
+		Status:          "running",
+		LastAttemptAt:   now,
+		GenerationsFile: genFile,
+	}
+
+	var componentFailures []syncComponentError
+	recordComponentFailure := func(component string, err error) {
+		if err == nil {
+			return
+		}
+		componentFailures = append(componentFailures, syncComponentError{
+			component: component,
+			category:  ClassifySyncError(err),
+			err:       err,
+		})
 	}
 
 	// 1. GET /api/v1/key
@@ -943,6 +1304,11 @@ func SyncOpenRouter(ctx context.Context, opts SyncOptions) (*SyncSummary, error)
 	}
 	if keyInfo, err := FetchKeyInfo(ctx, opts.Client, opts.OpenRouterURL, keyAuth); err == nil {
 		summary.KeyInfo = keyInfo
+	} else {
+		recordComponentFailure(SyncComponentKey, err)
+		if prior != nil {
+			summary.KeyInfo = prior.KeyInfo
+		}
 	}
 
 	// 2. GET /api/v1/activity
@@ -952,17 +1318,29 @@ func SyncOpenRouter(ctx context.Context, opts SyncOptions) (*SyncSummary, error)
 	}
 	if activity, err := FetchActivity(ctx, opts.Client, opts.OpenRouterURL, actAuth, since); err == nil {
 		summary.Activity = activity
+	} else {
+		recordComponentFailure(SyncComponentActivity, err)
+		if prior != nil {
+			summary.Activity = prior.Activity
+		}
 	}
 
 	// 3. POST /api/v1/analytics/query
 	gens, err := FetchAnalyticsGenerations(ctx, opts.Client, opts.OpenRouterURL, actAuth, since, now)
 	if err != nil {
-		summary.Status = "partial_error"
-		return summary, fmt.Errorf("analytics query failed: %w", err)
+		category := ClassifySyncError(err)
+		status := "error"
+		incomplete := false
+		cause := fmt.Errorf("analytics query failed: %w", err)
+		if errors.Is(err, ErrAnalyticsTruncated) {
+			status = "incomplete"
+			incomplete = true
+			cause = fmt.Errorf("analytics query incomplete: %w", err)
+		}
+		return persistSyncFailure(opts.DurableDir, summary, prior, now, category, SyncComponentAnalytics, status, incomplete, cause)
 	}
 
 	// Merge with any existing generations
-	genFile := filepath.Join(opts.DurableDir, "openrouter_generations.jsonl")
 	summary.GenerationsFile = genFile
 	existingGens := readExistingGenerations(genFile)
 
@@ -1018,8 +1396,9 @@ func SyncOpenRouter(ctx context.Context, opts SyncOptions) (*SyncSummary, error)
 	summary.GenerationsCount = len(mergedGens)
 
 	// Atomically write openrouter_generations.jsonl
-	if err := atomicWriteJSONL(opts.DurableDir, "openrouter_generations.jsonl", mergedGens); err != nil {
-		return summary, fmt.Errorf("failed writing generations: %w", err)
+	if err := atomicWriteJSONL(opts.DurableDir, generationsFilename, mergedGens); err != nil {
+		cause := fmt.Errorf("failed writing generations: %w", err)
+		return persistSyncFailure(opts.DurableDir, summary, prior, now, ClassifySyncError(cause), "storage", "error", false, cause)
 	}
 
 	// 4. Session Reconciliation if requested
@@ -1034,10 +1413,27 @@ func SyncOpenRouter(ctx context.Context, opts SyncOptions) (*SyncSummary, error)
 		}
 	}
 
-	summary.Status = "success"
+	successAt := now
+	summary.LastAttemptAt = now
+	summary.LastSuccessAt = &successAt
+	summary.ConsecutiveFailures = 0
+	summary.Incomplete = false
+	summary.Truncated = false
+	if len(componentFailures) > 0 {
+		// Key/activity failures are non-fatal to the generations sync, as
+		// before, but are no longer silent: the sanitized category and partial
+		// status are persisted and surfaced.
+		summary.Status = "partial_error"
+		summary.LastErrorCategory = componentFailures[0].category
+		summary.LastErrorComponent = componentFailures[0].component
+	} else {
+		summary.Status = "success"
+		summary.LastErrorCategory = ""
+		summary.LastErrorComponent = ""
+	}
 
 	// Atomically write openrouter_sync.json
-	if err := atomicWriteJSON(opts.DurableDir, "openrouter_sync.json", summary); err != nil {
+	if err := atomicWriteJSON(opts.DurableDir, syncSummaryFilename, summary); err != nil {
 		return summary, fmt.Errorf("failed writing sync summary: %w", err)
 	}
 
@@ -1134,14 +1530,33 @@ func atomicWriteJSON(dir, filename string, v any) error {
 	return os.Rename(tmp.Name(), targetPath)
 }
 
+// SyncHealth is the sanitized health of background account sync. Status is
+// one of never, ok, stale, incomplete, or error. It never carries raw error
+// text, credentials, or response IDs.
+type SyncHealth struct {
+	Status              string     `json:"status"`
+	LastAttemptAt       *time.Time `json:"last_attempt_at,omitempty"`
+	LastSuccessAt       *time.Time `json:"last_success_at,omitempty"`
+	LastErrorCategory   string     `json:"last_error_category,omitempty"`
+	LastErrorComponent  string     `json:"last_error_component,omitempty"`
+	ConsecutiveFailures int        `json:"consecutive_failures,omitempty"`
+	Incomplete          bool       `json:"incomplete,omitempty"`
+}
+
 // AutoSyncer manages continuous, non-blocking upstream synchronization.
 type AutoSyncer struct {
-	mu         sync.Mutex
-	opts       SyncOptions
-	interval   time.Duration
-	lastSync   time.Time
-	syncing    bool
-	lastResult *SyncSummary
+	mu                  sync.Mutex
+	opts                SyncOptions
+	interval            time.Duration
+	lastSync            time.Time
+	lastAttempt         time.Time
+	lastErrorCategory   string
+	lastErrorComponent  string
+	consecutiveFailures int
+	incomplete          bool
+	syncing             bool
+	lastResult          *SyncSummary
+	resultHandler       func(*SyncSummary, error)
 }
 
 // NewAutoSyncer creates an AutoSyncer with the given options and cadence.
@@ -1155,18 +1570,101 @@ func NewAutoSyncer(opts SyncOptions, interval time.Duration) *AutoSyncer {
 	}
 }
 
-// LastSyncTime returns when the last successful sync occurred.
+// SetResultHandler registers an optional observer for sync outcomes. It is
+// called outside the auto-syncer lock with already-sanitized summary/error
+// values, so command wiring can surface non-success states in daemon logs.
+func (s *AutoSyncer) SetResultHandler(fn func(*SyncSummary, error)) {
+	s.mu.Lock()
+	s.resultHandler = fn
+	s.mu.Unlock()
+}
+
+func (s *AutoSyncer) loadPersistedHealthLocked() {
+	if !s.lastAttempt.IsZero() || !s.lastSync.IsZero() || s.lastResult != nil {
+		return
+	}
+	dir := resolveProviderDurableDir(s.opts.DurableDir)
+	if summary := readSyncSummaryFile(dir); summary != nil {
+		s.applySummaryLocked(summary)
+	}
+}
+
+func (s *AutoSyncer) applySummaryLocked(summary *SyncSummary) {
+	s.lastResult = summary
+	if !summary.LastAttemptAt.IsZero() {
+		s.lastAttempt = summary.LastAttemptAt
+	} else if !summary.SyncedAt.IsZero() {
+		s.lastAttempt = summary.SyncedAt
+	}
+	if summary.LastSuccessAt != nil {
+		s.lastSync = *summary.LastSuccessAt
+	} else if !summary.SyncedAt.IsZero() && summary.Status != "error" && summary.Status != "incomplete" {
+		s.lastSync = summary.SyncedAt
+	}
+	s.lastErrorCategory = summary.LastErrorCategory
+	s.lastErrorComponent = summary.LastErrorComponent
+	s.consecutiveFailures = summary.ConsecutiveFailures
+	s.incomplete = summary.Incomplete
+}
+
+// LastSyncTime returns when the last successful sync occurred. When this
+// process has not synced yet it reads the persisted summary so a restart does
+// not forget the last known good fresh instant.
 func (s *AutoSyncer) LastSyncTime() time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.loadPersistedHealthLocked()
 	return s.lastSync
 }
 
-// LastResult returns the most recent sync summary.
+// LastResult returns the most recent sync summary, including a failure summary
+// that records sanitized error health while preserving prior successful data.
 func (s *AutoSyncer) LastResult() *SyncSummary {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.loadPersistedHealthLocked()
 	return s.lastResult
+}
+
+// Health returns the current sanitized sync health. A failed attempt is
+// reported as error; a last success older than two intervals is reported as
+// stale instead of being silently treated as fresh.
+func (s *AutoSyncer) Health(now time.Time) SyncHealth {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.loadPersistedHealthLocked()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	h := SyncHealth{
+		LastErrorCategory:   s.lastErrorCategory,
+		LastErrorComponent:  s.lastErrorComponent,
+		ConsecutiveFailures: s.consecutiveFailures,
+		Incomplete:          s.incomplete,
+	}
+	if !s.lastAttempt.IsZero() {
+		t := s.lastAttempt
+		h.LastAttemptAt = &t
+	}
+	if !s.lastSync.IsZero() {
+		t := s.lastSync
+		h.LastSuccessAt = &t
+	}
+	switch {
+	case s.lastAttempt.IsZero() && s.lastSync.IsZero() && s.lastErrorCategory == "":
+		h.Status = "never"
+	case s.incomplete:
+		h.Status = "incomplete"
+	case s.lastErrorCategory != "":
+		h.Status = "error"
+	case s.lastSync.IsZero() || (!s.lastAttempt.IsZero() && s.lastAttempt.After(s.lastSync)):
+		h.Status = "error"
+	case now.Sub(s.lastSync) > 2*s.interval:
+		h.Status = "stale"
+	default:
+		h.Status = "ok"
+	}
+	return h
 }
 
 // SyncAsync triggers an asynchronous background sync if not already running and if due (or force=true).
@@ -1195,11 +1693,9 @@ func (s *AutoSyncer) SyncAsync(ctx context.Context, force bool) bool {
 		opts.Reconcile = true
 
 		durableDir := resolveProviderDurableDir(opts.DurableDir)
-		syncFile := filepath.Join(durableDir, "openrouter_sync.json")
-		if data, err := os.ReadFile(syncFile); err == nil {
-			var prev SyncSummary
-			if err := json.Unmarshal(data, &prev); err == nil && !prev.SyncedAt.IsZero() {
-				opts.Since = prev.SyncedAt.Add(-2 * time.Hour)
+		if prev := readSyncSummaryFile(durableDir); prev != nil {
+			if last := priorSuccessTime(prev); last != nil && !last.IsZero() {
+				opts.Since = last.Add(-2 * time.Hour)
 			}
 		}
 
@@ -1207,11 +1703,18 @@ func (s *AutoSyncer) SyncAsync(ctx context.Context, force bool) bool {
 		defer cancel()
 
 		res, err := SyncOpenRouter(syncCtx, opts)
-		if err == nil && res != nil {
-			s.mu.Lock()
-			s.lastSync = res.SyncedAt
-			s.lastResult = res
-			s.mu.Unlock()
+		s.mu.Lock()
+		if res != nil {
+			s.applySummaryLocked(res)
+		} else if err != nil {
+			s.lastAttempt = time.Now().UTC()
+			s.lastErrorCategory = ClassifySyncError(err)
+			s.consecutiveFailures++
+		}
+		handler := s.resultHandler
+		s.mu.Unlock()
+		if handler != nil && (err != nil || (res != nil && res.Status != "success")) {
+			handler(res, err)
 		}
 	}()
 
