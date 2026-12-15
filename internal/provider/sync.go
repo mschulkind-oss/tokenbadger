@@ -1006,7 +1006,7 @@ func ModelMatches(localModel, upstreamModel string) bool {
 	return false
 }
 
-func obsLocalCost(o local.Observation) float64 {
+func obsLocalCost(o *local.Observation) float64 {
 	if o.ActualUSD == nil {
 		return 0
 	}
@@ -1021,7 +1021,7 @@ func obsLocalCost(o local.Observation) float64 {
 // observed. Absent/unavailable counters are treated as unobserved rather than
 // as proven zero, so they do not disqualify a row whose local cost is also
 // zero or unavailable.
-func obsLocalUsageZero(o local.Observation) bool {
+func obsLocalUsageZero(o *local.Observation) bool {
 	for _, tok := range []local.Token{
 		o.Tokens.Input, o.Tokens.Output, o.Tokens.CacheRead,
 		o.Tokens.CacheWrite, o.Tokens.Reasoning, o.Tokens.Total,
@@ -1033,9 +1033,54 @@ func obsLocalUsageZero(o local.Observation) bool {
 	return true
 }
 
+// observationIndex maps an exact observation ID to the first not-yet-consumed
+// observation index, chaining duplicate IDs through next.
+type observationIndex struct {
+	head map[string]int // non-empty ID -> smallest observation index in chain
+	next []int          // len(obs); -1 when no duplicate follows
+}
+
+// buildObservationIndex indexes observations in reverse so that duplicate IDs
+// are consumed in ascending slice order, matching a forward linear scan.
+func buildObservationIndex(obs []local.Observation) *observationIndex {
+	idx := &observationIndex{
+		head: make(map[string]int, len(obs)),
+		next: make([]int, len(obs)),
+	}
+	for i := len(obs) - 1; i >= 0; i-- {
+		id := obs[i].ID
+		if id == "" {
+			idx.next[i] = -1
+			continue
+		}
+		if prev, ok := idx.head[id]; ok {
+			idx.next[i] = prev
+		} else {
+			idx.next[i] = -1
+		}
+		idx.head[id] = i
+	}
+	return idx
+}
+
+// take consumes and returns the first unmatched observation with the exact
+// non-empty ID, or nil when none remains.
+func (idx *observationIndex) take(obs []local.Observation, id string) *local.Observation {
+	i, ok := idx.head[id]
+	if !ok {
+		return nil
+	}
+	if next := idx.next[i]; next >= 0 {
+		idx.head[id] = next
+	} else {
+		delete(idx.head, id)
+	}
+	return &obs[i]
+}
+
 // ReconcileSessions reconciles upstream generation records with local.Scan observations.
 func ReconcileSessions(gens []*UpstreamGeneration, obs []local.Observation) (*ReconciliationResult, error) {
-	matchedLocal := make([]bool, len(obs))
+	idx := buildObservationIndex(obs)
 	matchedGens := make(map[string]bool)
 
 	res := &ReconciliationResult{
@@ -1048,42 +1093,37 @@ func ReconcileSessions(gens []*UpstreamGeneration, obs []local.Observation) (*Re
 		if gen.GenerationID == "" {
 			continue
 		}
-		for idx, o := range obs {
-			if matchedLocal[idx] {
-				continue
-			}
-			if o.ID != "" && o.ID == gen.GenerationID {
-				matchedLocal[idx] = true
-				matchedGens[gen.GenerationID] = true
-				res.MatchedTurns++
-				localCost := obsLocalCost(o)
-				if localCost == 0 && obsLocalUsageZero(o) {
-					res.ZeroLocalUsageMatches++
-					res.ZeroLocalUsageMatchCostUSD += gen.Cost
-				} else {
-					res.NormalMatchedTurns++
-				}
-				res.TotalLocalEstimatedCost += localCost
-				res.TotalUpstreamBilledCost += gen.Cost
-
-				adherent := isProviderAdherent(gen)
-				recordAdherence(&res.AdherenceStats, gen, adherent)
-
-				res.Details = append(res.Details, TurnReconciliation{
-					GenerationID: gen.GenerationID,
-					SessionID:    gen.SessionID,
-					Model:        gen.Model,
-					Provider:     gen.Provider,
-					MatchMethod:  "generation_id",
-					LocalCost:    localCost,
-					UpstreamCost: gen.Cost,
-					CostVariance: localCost - gen.Cost,
-					Timestamp:    gen.CreatedAt,
-					Adherent:     adherent,
-				})
-				break
-			}
+		o := idx.take(obs, gen.GenerationID)
+		if o == nil {
+			continue
 		}
+		matchedGens[gen.GenerationID] = true
+		res.MatchedTurns++
+		localCost := obsLocalCost(o)
+		if localCost == 0 && obsLocalUsageZero(o) {
+			res.ZeroLocalUsageMatches++
+			res.ZeroLocalUsageMatchCostUSD += gen.Cost
+		} else {
+			res.NormalMatchedTurns++
+		}
+		res.TotalLocalEstimatedCost += localCost
+		res.TotalUpstreamBilledCost += gen.Cost
+
+		adherent := isProviderAdherent(gen)
+		recordAdherence(&res.AdherenceStats, gen, adherent)
+
+		res.Details = append(res.Details, TurnReconciliation{
+			GenerationID: gen.GenerationID,
+			SessionID:    gen.SessionID,
+			Model:        gen.Model,
+			Provider:     gen.Provider,
+			MatchMethod:  "generation_id",
+			LocalCost:    localCost,
+			UpstreamCost: gen.Cost,
+			CostVariance: localCost - gen.Cost,
+			Timestamp:    gen.CreatedAt,
+			Adherent:     adherent,
+		})
 	}
 
 	// Record unmatched generations without heuristic pairing (no local cache mutation).
