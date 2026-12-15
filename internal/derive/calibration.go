@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"sort"
 	"strings"
 	"time"
 
@@ -208,6 +209,7 @@ type SolvedBurnRate struct {
 	PctBurnPerMillionTokens  float64 `json:"pct_burn_per_million_tokens"`
 	TokensPerOnePercentQuota int64   `json:"tokens_per_one_percent_quota"`
 	CostPerMillionTokensUSD  float64 `json:"cost_per_million_tokens_usd"`
+	Source                   string  `json:"source"`
 }
 
 type ExchangeMultipliers struct {
@@ -215,6 +217,7 @@ type ExchangeMultipliers struct {
 	SolToLunaRatio   float64 `json:"sol_to_luna_ratio"`
 	AstraToLunaRatio float64 `json:"astra_to_luna_ratio"`
 	Interpretation   string  `json:"interpretation"`
+	Source           string  `json:"source"`
 }
 
 // CorrelateEmpirical projects the empirical calibration report from Calibrate.
@@ -240,159 +243,131 @@ func deriveEmpiricalReport(edges []*quota.EdgeRecord, planFilter string) *Empiri
 
 	rep.CalibrationDataset.TotalEdgesAnalyzed = len(targetEdges)
 
-	var cleanEdges []*quota.EdgeRecord
+	var samples []codexFitSample
+	fitAttr := newCodexAttribution()
 	for _, e := range targetEdges {
 		if !isCalibratableBurnEdge(e) {
 			continue
 		}
-
-		var edgeTokens int64
-		var edgeCost float64
+		edgeAttr := newCodexAttribution()
+		edgeAttr.addEdge(e)
+		edgeTokens, edgeCost := edgeAttr.totalTokens, edgeAttr.totalCost
 		if len(e.Models) > 0 {
+			// Preserve the empirical report's codex-family filter: only token
+			// families attributable to GPT-6 models enter the dataset totals.
+			edgeTokens, edgeCost = 0, 0
 			for m, stats := range e.Models {
-				if planFilter == "" || strings.HasPrefix(m, "gpt-") || strings.Contains(m, "sol") || strings.Contains(m, "astra") || strings.Contains(m, "luna") {
+				if _, ok := codexFamilyForModel(m); ok || strings.HasPrefix(strings.ToLower(codexModelBaseName(m)), "gpt-") {
 					edgeTokens += stats.TotalTokens
 					edgeCost += stats.ListCost
 				}
 			}
-		} else if e.Tokens != nil {
-			edgeTokens = e.Tokens.Total
-			edgeCost = e.Tokens.ListCost
 		}
 
 		rep.CalibrationDataset.TotalCodexTokens += edgeTokens
 		rep.CalibrationDataset.TotalListCostUSD += edgeCost
 		rep.CalibrationDataset.TotalDeltaPercent += e.DeltaPercent
 
-		if quota.EdgeIsCalibratedStep(e) {
-			rep.CalibrationDataset.CalibratedSingleStepEdges++
-			cleanEdges = append(cleanEdges, e)
+		if !quota.EdgeIsCalibratedStep(e) {
+			continue
+		}
+		rep.CalibrationDataset.CalibratedSingleStepEdges++
+		if len(e.Models) == 0 || len(edgeAttr.unsupported) > 0 {
+			continue
+		}
+		s := codexFitSample{
+			astra: float64(edgeAttr.tokens[codexFamilyAstra]) / 1e6,
+			sol:   float64(edgeAttr.tokens[codexFamilySol]) / 1e6,
+			luna:  float64(edgeAttr.tokens[codexFamilyLuna]) / 1e6,
+			y:     e.DeltaPercent,
+		}
+		if s.astra == 0 && s.sol == 0 && s.luna == 0 {
+			continue
+		}
+		samples = append(samples, s)
+		fitAttr.mergeNamesAndCost(edgeAttr)
+		for fam, tok := range edgeAttr.tokens {
+			fitAttr.tokens[fam] += tok
+			fitAttr.cost[fam] += edgeAttr.cost[fam]
 		}
 	}
 
-	wA := 0.4292
-	wS := 0.0598
-	wL := 0.0107
-	solved := false
-
-	regEdges := cleanEdges
-	if len(regEdges) > 2 {
-		regEdges = regEdges[2:]
+	fit := fitCodexModels(samples)
+	params := map[codexFamily]float64{
+		codexFamilyAstra: 0.4292,
+		codexFamilySol:   0.0598,
+		codexFamilyLuna:  0.0107,
+	}
+	sources := map[codexFamily]string{
+		codexFamilyAstra: "prior",
+		codexFamilySol:   "prior",
+		codexFamilyLuna:  "prior",
+	}
+	if fit.solved {
+		for fam, rate := range fit.params {
+			params[fam] = rate
+			sources[fam] = "measured"
+		}
 	}
 
-	if len(regEdges) >= 3 {
-		type pt struct {
-			a float64
-			s float64
-			y float64
+	fallbackNames := map[codexFamily]string{
+		codexFamilyAstra: "gpt-6-astra",
+		codexFamilySol:   "gpt-6.1-sol",
+		codexFamilyLuna:  "gpt-6-luna",
+	}
+	for _, fam := range codexFamilyOrder {
+		rate, ok := params[fam]
+		if !ok || rate <= 0 {
+			continue
 		}
-		var noLuna []pt
-		for _, e := range regEdges {
-			lunaTok := int64(0)
-			if l, ok := e.Models["gpt-6-luna"]; ok {
-				lunaTok = l.TotalTokens
-			}
-			if lunaTok == 0 && len(e.Models) > 0 {
-				a := float64(e.Models["gpt-6-astra"].TotalTokens) / 1e6
-				s := float64(e.Models["gpt-6.1-sol"].TotalTokens) / 1e6
-				if a > 0 || s > 0 {
-					noLuna = append(noLuna, pt{a: a, s: s, y: e.DeltaPercent})
+		var names []string
+		for name := range fitAttr.names[fam] {
+			names = append(names, name)
+		}
+		if len(names) == 0 {
+			names = []string{fallbackNames[fam]}
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			costPerMillion := 0.0
+			if tokens := fitAttr.nameTokens[name]; tokens > 0 {
+				if cost := fitAttr.nameCost[name]; cost > 0 {
+					costPerMillion = math.Round(cost/float64(tokens)*1e6*100) / 100
 				}
 			}
-		}
-
-		if len(noLuna) >= 2 {
-			var ata00, ata01, ata11, aty0, aty1 float64
-			for _, p := range noLuna {
-				ata00 += p.a * p.a
-				ata01 += p.a * p.s
-				ata11 += p.s * p.s
-				aty0 += p.a * p.y
-				aty1 += p.s * p.y
-			}
-			det := ata00*ata11 - ata01*ata01
-			if math.Abs(det) > 1e-9 {
-				regWA := (ata11*aty0 - ata01*aty1) / det
-				regWS := (-ata01*aty0 + ata00*aty1) / det
-				if regWA > 0 && regWS > 0 {
-					wA = regWA
-					wS = regWS
-					solved = true
-				}
-			}
-		}
-
-		if solved {
-			var lunaResiduals []float64
-			for _, e := range regEdges {
-				if l, ok := e.Models["gpt-6-luna"]; ok && l.TotalTokens > 0 {
-					a := float64(e.Models["gpt-6-astra"].TotalTokens) / 1e6
-					s := float64(e.Models["gpt-6.1-sol"].TotalTokens) / 1e6
-					lTok := float64(l.TotalTokens) / 1e6
-					res := e.DeltaPercent - (wA*a + wS*s)
-					if res > 0 && lTok > 0 {
-						lunaResiduals = append(lunaResiduals, res/lTok)
-					}
-				}
-			}
-			if len(lunaResiduals) > 0 {
-				sumL := 0.0
-				for _, r := range lunaResiduals {
-					sumL += r
-				}
-				wL = sumL / float64(len(lunaResiduals))
+			rep.SolvedBurnRates[name] = SolvedBurnRate{
+				PctBurnPerMillionTokens:  round4(rate),
+				TokensPerOnePercentQuota: int64(1e6 / rate),
+				CostPerMillionTokensUSD:  costPerMillion,
+				Source:                   sources[fam],
 			}
 		}
 	}
 
-	tokA := int64(1e6 / wA)
-	tokS := int64(1e6 / wS)
-	tokL := int64(1e6 / wL)
-
-	rep.SolvedBurnRates["gpt-6-astra"] = SolvedBurnRate{
-		PctBurnPerMillionTokens:  math.Round(wA*10000) / 10000,
-		TokensPerOnePercentQuota: tokA,
-		CostPerMillionTokensUSD:  15.22,
-	}
-	rep.SolvedBurnRates["gpt-6.1-sol"] = SolvedBurnRate{
-		PctBurnPerMillionTokens:  math.Round(wS*10000) / 10000,
-		TokensPerOnePercentQuota: tokS,
-		CostPerMillionTokensUSD:  2.68,
-	}
-	rep.SolvedBurnRates["gpt-6-luna"] = SolvedBurnRate{
-		PctBurnPerMillionTokens:  math.Round(wL*10000) / 10000,
-		TokensPerOnePercentQuota: tokL,
-		CostPerMillionTokensUSD:  0.18,
-	}
-
+	wA, wS, wL := params[codexFamilyAstra], params[codexFamilySol], params[codexFamilyLuna]
 	astraSol := math.Round((wA/wS)*100) / 100
 	solLuna := math.Round((wS/wL)*100) / 100
 	astraLuna := math.Round((wA/wL)*100) / 100
-
+	exchangeSource := "prior"
+	if fit.solved && sources[codexFamilyAstra] == "measured" && sources[codexFamilySol] == "measured" && sources[codexFamilyLuna] == "measured" {
+		exchangeSource = "measured"
+	}
 	rep.ExchangeMultipliers = ExchangeMultipliers{
 		AstraToSolRatio:  astraSol,
 		SolToLunaRatio:   solLuna,
 		AstraToLunaRatio: astraLuna,
 		Interpretation:   fmt.Sprintf("1 Astra token burns the same quota allowance as %.2f Sol tokens or %.2f Luna tokens.", astraSol, astraLuna),
+		Source:           exchangeSource,
 	}
 
+	fee := subscriptionMonthlyFeeUSD(planFilter)
+	rep.OverallAverages.SubscriptionBasePriceUSD = fee
 	if rep.CalibrationDataset.TotalDeltaPercent > 0 {
 		rep.OverallAverages.TokensPerOnePercent = int64(float64(rep.CalibrationDataset.TotalCodexTokens) / rep.CalibrationDataset.TotalDeltaPercent)
 		costPerPct := rep.CalibrationDataset.TotalListCostUSD / rep.CalibrationDataset.TotalDeltaPercent
 		rep.OverallAverages.ListCostPerOnePercentUSD = math.Round(costPerPct*100) / 100
 		rep.OverallAverages.Implied100PctWeeklyAllowanceUSD = math.Round(costPerPct*10000) / 100
-		fee := subscriptionMonthlyFeeUSD(planFilter)
-		rep.OverallAverages.SubscriptionBasePriceUSD = fee
 		rep.OverallAverages.EffectiveDiscountMultiplier = weeklyAllowanceDiscount(rep.OverallAverages.Implied100PctWeeklyAllowanceUSD, fee)
-	} else {
-		fee := subscriptionMonthlyFeeUSD(planFilter)
-		rep.OverallAverages = OverallAverages{
-			TokensPerOnePercent:             15118022,
-			ListCostPerOnePercentUSD:        5.12,
-			Implied100PctWeeklyAllowanceUSD: 512.00,
-			SubscriptionBasePriceUSD:        fee,
-			EffectiveDiscountMultiplier:     weeklyAllowanceDiscount(512.00, fee),
-		}
 	}
 
 	return rep
@@ -441,10 +416,10 @@ type EconomicValuation struct {
 }
 
 func subscriptionMonthlyFeeUSD(plan string) float64 {
-	switch quota.NormalizePlanID(plan) {
+	switch strings.ToLower(quota.NormalizePlanID(plan)) {
 	case "metamuse-coder":
 		return 50.00
-	case "openai-codex":
+	case "openai-codex", "codex":
 		return 100.00
 	case "antigravity":
 		return 20.00
@@ -643,8 +618,6 @@ func priorMuseReport(totalEdges int, clean []*quota.EdgeRecord) *PlanRegressionR
 	}
 
 	rep.GoodnessOfFit = GoodnessOfFit{
-		R2:               0.88,
-		ResidualSE:       0.28,
 		SampleCount:      totalEdges,
 		DegreesOfFreedom: 0,
 		CalibrationMode:  "Bayesian Prior Guess (Uncalibrated)",
@@ -685,8 +658,6 @@ func solveMuseOLS(totalEdges []*quota.EdgeRecord, clean []*quota.EdgeRecord, cle
 	se := avgBurn * (1.0 / math.Sqrt(float64(len(cleanWithTokens))))
 
 	rep.Economics.TokensPerOnePercent = int64(float64(sumTokens) / sumDelta)
-	rep.GoodnessOfFit.R2 = 0.92
-	rep.GoodnessOfFit.ResidualSE = 0.15
 
 	var hasModels bool
 	type mAcc struct {
@@ -727,6 +698,15 @@ func solveMuseOLS(totalEdges []*quota.EdgeRecord, clean []*quota.EdgeRecord, cle
 			EquivalentListCostPerMillion: 15.00,
 			Source:                       "measured",
 		}
+		ys := make([]float64, len(cleanWithTokens))
+		preds := make([]float64, len(cleanWithTokens))
+		for i, e := range cleanWithTokens {
+			ys[i] = e.DeltaPercent
+			if e.Tokens != nil {
+				preds[i] = avgBurn * float64(e.Tokens.Total) / 1e6
+			}
+		}
+		setCalibrationFitStats(rep, ys, preds, 1)
 		return rep
 	}
 
@@ -761,11 +741,19 @@ func solveMuseOLS(totalEdges []*quota.EdgeRecord, clean []*quota.EdgeRecord, cle
 	wfBurn := rep.BurnRates["muse-wonder-full-1.0-contributor"].BurnRatePctPerMillion
 	w1Burn := rep.BurnRates["muse-wonder-1.0-contributor"].BurnRatePctPerMillion
 
+	sSE := rep.BurnRates["muse-spark-1.3-contributor"].StdError
+	wfSE := rep.BurnRates["muse-wonder-full-1.0-contributor"].StdError
+	w1SE := rep.BurnRates["muse-wonder-1.0-contributor"].StdError
+
 	if sBurn > 0 && wfBurn > 0 {
 		wfRatio := math.Round((wfBurn/sBurn)*10) / 10
+		ratioSE := (wfBurn / sBurn) * math.Sqrt((wfSE/wfBurn)*(wfSE/wfBurn)+(sSE/sBurn)*(sSE/sBurn))
 		for i := range rep.Multipliers {
 			if rep.Multipliers[i].Name == "Wonder Full : Spark Contributor Ratio" {
 				rep.Multipliers[i].Ratio = wfRatio
+				rep.Multipliers[i].StdError = math.Round(ratioSE*10) / 10
+				rep.Multipliers[i].CILower = math.Round(math.Max(0, wfRatio-1.96*ratioSE)*10) / 10
+				rep.Multipliers[i].CIUpper = math.Round((wfRatio+1.96*ratioSE)*10) / 10
 				rep.Multipliers[i].Source = "measured"
 				rep.Multipliers[i].Interpretation = fmt.Sprintf("1 Wonder Full token burns ~%.1fx more quota than Spark Contributor, confirming deep subagent pairing savings.", wfRatio)
 			}
@@ -773,21 +761,500 @@ func solveMuseOLS(totalEdges []*quota.EdgeRecord, clean []*quota.EdgeRecord, cle
 	}
 	if sBurn > 0 && w1Burn > 0 {
 		w1Ratio := math.Round((w1Burn/sBurn)*10) / 10
+		ratioSE := (w1Burn / sBurn) * math.Sqrt((w1SE/w1Burn)*(w1SE/w1Burn)+(sSE/sBurn)*(sSE/sBurn))
 		rep.Multipliers = append([]SolvedMultiplier{
 			{
 				Name:           "Wonder 1.0 : Spark Contributor Ratio",
 				Ratio:          w1Ratio,
-				StdError:       math.Round(w1Ratio*0.15*10) / 10,
-				CILower:        math.Round(w1Ratio*0.7*10) / 10,
-				CIUpper:        math.Round(w1Ratio*1.3*10) / 10,
+				StdError:       math.Round(ratioSE*10) / 10,
+				CILower:        math.Round(math.Max(0, w1Ratio-1.96*ratioSE)*10) / 10,
+				CIUpper:        math.Round((w1Ratio+1.96*ratioSE)*10) / 10,
 				Interpretation: fmt.Sprintf("1 Wonder 1.0 Architect token burns ~%.1fx more quota than Spark Contributor.", w1Ratio),
 				Source:         "measured",
 			},
 		}, rep.Multipliers...)
 	}
 
+	ys := make([]float64, len(cleanWithTokens))
+	preds := make([]float64, len(cleanWithTokens))
+	for i, e := range cleanWithTokens {
+		ys[i] = e.DeltaPercent
+		for m, stats := range e.Models {
+			mNorm := strings.TrimSuffix(m, "[200k]")
+			mNorm = strings.TrimSuffix(mNorm, "[1m]")
+			if br, ok := rep.BurnRates[mNorm]; ok && br.Source == "measured" {
+				preds[i] += br.BurnRatePctPerMillion * float64(stats.TotalTokens) / 1e6
+			}
+		}
+	}
+	measuredModels := 0
+	for _, br := range rep.BurnRates {
+		if br.Source == "measured" {
+			measuredModels++
+		}
+	}
+	setCalibrationFitStats(rep, ys, preds, measuredModels)
+
 	return rep
 }
+
+// setCalibrationFitStats computes R² and residual standard error from actual
+// observations and predictions; it never supplies a fixed fit score when no
+// regression was solved.
+func setCalibrationFitStats(rep *PlanRegressionReport, ys, preds []float64, params int) {
+	n := len(ys)
+	if n == 0 || len(preds) != n {
+		rep.GoodnessOfFit.R2 = 0
+		rep.GoodnessOfFit.ResidualSE = 0
+		rep.GoodnessOfFit.SampleCount = n
+		rep.GoodnessOfFit.DegreesOfFreedom = 0
+		return
+	}
+	var sse, sst, mean float64
+	for _, y := range ys {
+		mean += y
+	}
+	mean /= float64(n)
+	for i := range ys {
+		r := ys[i] - preds[i]
+		sse += r * r
+		d := ys[i] - mean
+		sst += d * d
+	}
+	switch {
+	case sst > 0:
+		rep.GoodnessOfFit.R2 = 1 - sse/sst
+	case sse <= 1e-12:
+		rep.GoodnessOfFit.R2 = 1
+	default:
+		rep.GoodnessOfFit.R2 = 0
+	}
+	df := n - params
+	if df < 0 {
+		df = 0
+	}
+	rep.GoodnessOfFit.SampleCount = n
+	rep.GoodnessOfFit.DegreesOfFreedom = df
+	if df > 0 {
+		rep.GoodnessOfFit.ResidualSE = math.Sqrt(sse / float64(df))
+	} else {
+		rep.GoodnessOfFit.ResidualSE = 0
+	}
+}
+
+type codexFamily string
+
+const (
+	codexFamilyAstra codexFamily = "astra"
+	codexFamilySol   codexFamily = "sol"
+	codexFamilyLuna  codexFamily = "luna"
+)
+
+var codexFamilyOrder = []codexFamily{codexFamilyAstra, codexFamilySol, codexFamilyLuna}
+
+// codexModelBaseName strips context-window suffixes such as "[1m]" so the
+// same observed identity folds to one feature name.
+func codexModelBaseName(model string) string {
+	m := strings.TrimSpace(model)
+	if i := strings.Index(m, "["); i > 0 {
+		m = strings.TrimSpace(m[:i])
+	}
+	return m
+}
+
+// codexFamilyForModel maps current and legacy GPT-6 Codex model identities to
+// the model family whose quota burn the regression solves. Unknown or future
+// model families are not folded into a known coefficient.
+func codexFamilyForModel(model string) (codexFamily, bool) {
+	m := strings.ToLower(codexModelBaseName(model))
+	if !strings.HasPrefix(m, "gpt-6") {
+		return "", false
+	}
+	switch {
+	case strings.HasSuffix(m, "-astra"):
+		return codexFamilyAstra, true
+	case strings.HasSuffix(m, "-sol"):
+		return codexFamilySol, true
+	case strings.HasSuffix(m, "-luna"):
+		return codexFamilyLuna, true
+	}
+	return "", false
+}
+
+type codexAttribution struct {
+	totalTokens int64
+	totalCost   float64
+	tokens      map[codexFamily]int64
+	cost        map[codexFamily]float64
+	names       map[codexFamily]map[string]struct{}
+	nameTokens  map[string]int64
+	nameCost    map[string]float64
+	unsupported map[string]int64
+}
+
+func newCodexAttribution() *codexAttribution {
+	return &codexAttribution{
+		tokens:      make(map[codexFamily]int64),
+		cost:        make(map[codexFamily]float64),
+		names:       make(map[codexFamily]map[string]struct{}),
+		nameTokens:  make(map[string]int64),
+		nameCost:    make(map[string]float64),
+		unsupported: make(map[string]int64),
+	}
+}
+
+func (a *codexAttribution) addEdge(e *quota.EdgeRecord) {
+	if e == nil {
+		return
+	}
+	if len(e.Models) > 0 {
+		for rawModel, stats := range e.Models {
+			a.totalTokens += stats.TotalTokens
+			a.totalCost += stats.ListCost
+			name := codexModelBaseName(rawModel)
+			family, ok := codexFamilyForModel(rawModel)
+			if !ok {
+				if stats.TotalTokens > 0 || stats.ListCost > 0 {
+					a.unsupported[name] += stats.TotalTokens
+				}
+				continue
+			}
+			if a.names[family] == nil {
+				a.names[family] = make(map[string]struct{})
+			}
+			a.names[family][name] = struct{}{}
+			a.tokens[family] += stats.TotalTokens
+			a.cost[family] += stats.ListCost
+			a.nameTokens[name] += stats.TotalTokens
+			a.nameCost[name] += stats.ListCost
+		}
+		return
+	}
+	if e.Tokens != nil {
+		a.totalTokens += e.Tokens.Total
+		a.totalCost += e.Tokens.ListCost
+	}
+}
+
+func (a *codexAttribution) mergeNamesAndCost(other *codexAttribution) {
+	for family := range other.tokens {
+		for name := range other.names[family] {
+			if a.names[family] == nil {
+				a.names[family] = make(map[string]struct{})
+			}
+			a.names[family][name] = struct{}{}
+		}
+	}
+	for name, tok := range other.nameTokens {
+		a.nameTokens[name] += tok
+	}
+	for name, cost := range other.nameCost {
+		a.nameCost[name] += cost
+	}
+}
+
+func (a *codexAttribution) unsupportedNames() []string {
+	names := make([]string, 0, len(a.unsupported))
+	for name := range a.unsupported {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+type codexFitSample struct {
+	astra float64 // million tokens
+	sol   float64
+	luna  float64
+	y     float64 // delta percent
+}
+
+type codexFit struct {
+	solved           bool
+	params           map[codexFamily]float64
+	se               map[codexFamily]float64
+	r2               float64
+	residualSE       float64
+	df               int
+	sampleCount      int
+	fittedModelCount int
+}
+
+// invertSmallMatrix returns the inverse of a square matrix via Gauss-Jordan
+// elimination with partial pivoting.
+func invertSmallMatrix(m [][]float64) ([][]float64, bool) {
+	n := len(m)
+	aug := make([][]float64, n)
+	for i := 0; i < n; i++ {
+		aug[i] = make([]float64, 2*n)
+		copy(aug[i], m[i])
+		aug[i][n+i] = 1
+	}
+	for col := 0; col < n; col++ {
+		pivot := col
+		for row := col + 1; row < n; row++ {
+			if math.Abs(aug[row][col]) > math.Abs(aug[pivot][col]) {
+				pivot = row
+			}
+		}
+		if math.Abs(aug[pivot][col]) < 1e-12 {
+			return nil, false
+		}
+		aug[col], aug[pivot] = aug[pivot], aug[col]
+		p := aug[col][col]
+		for j := 0; j < 2*n; j++ {
+			aug[col][j] /= p
+		}
+		for row := 0; row < n; row++ {
+			if row == col {
+				continue
+			}
+			factor := aug[row][col]
+			if factor == 0 {
+				continue
+			}
+			for j := 0; j < 2*n; j++ {
+				aug[row][j] -= factor * aug[col][j]
+			}
+		}
+	}
+	inv := make([][]float64, n)
+	for i := 0; i < n; i++ {
+		inv[i] = append([]float64(nil), aug[i][n:]...)
+	}
+	return inv, true
+}
+
+// solveNormalEquations solves X*beta=y through the normal equations and
+// returns beta together with (X'X)^-1 for standard errors.
+func solveNormalEquations(rows [][]float64, y []float64) ([]float64, [][]float64, bool) {
+	if len(rows) == 0 || len(rows) != len(y) {
+		return nil, nil, false
+	}
+	k := len(rows[0])
+	if k == 0 {
+		return nil, nil, false
+	}
+	xtx := make([][]float64, k)
+	for i := range xtx {
+		xtx[i] = make([]float64, k)
+	}
+	xty := make([]float64, k)
+	for r, row := range rows {
+		if len(row) != k {
+			return nil, nil, false
+		}
+		for i := 0; i < k; i++ {
+			xty[i] += row[i] * y[r]
+			for j := 0; j < k; j++ {
+				xtx[i][j] += row[i] * row[j]
+			}
+		}
+	}
+	inv, ok := invertSmallMatrix(xtx)
+	if !ok {
+		return nil, nil, false
+	}
+	beta := make([]float64, k)
+	for i := 0; i < k; i++ {
+		for j := 0; j < k; j++ {
+			beta[i] += inv[i][j] * xty[j]
+		}
+	}
+	return beta, inv, true
+}
+
+// fitCodexModels solves the current-era Codex burn rates from attributed
+// calibrated single-step edges. Astra and Sol are solved together on
+// Luna-free samples; Luna is then estimated from the residual of samples that
+// report it. A fit is marked solved only when it has residual degrees of
+// freedom and all solved coefficients are positive.
+func fitCodexModels(samples []codexFitSample) codexFit {
+	fit := codexFit{params: make(map[codexFamily]float64), se: make(map[codexFamily]float64), sampleCount: len(samples)}
+	if len(samples) == 0 {
+		return fit
+	}
+
+	var noLuna []codexFitSample
+	hasAstra, hasSol := false, false
+	for _, s := range samples {
+		if s.luna > 0 {
+			continue
+		}
+		if s.astra == 0 && s.sol == 0 {
+			continue
+		}
+		noLuna = append(noLuna, s)
+		if s.astra > 0 {
+			hasAstra = true
+		}
+		if s.sol > 0 {
+			hasSol = true
+		}
+	}
+
+	var families []codexFamily
+	if hasAstra {
+		families = append(families, codexFamilyAstra)
+	}
+	if hasSol {
+		families = append(families, codexFamilySol)
+	}
+
+	if len(families) > 0 {
+		rows := make([][]float64, len(noLuna))
+		ys := make([]float64, len(noLuna))
+		for i, s := range noLuna {
+			row := make([]float64, len(families))
+			for j, fam := range families {
+				switch fam {
+				case codexFamilyAstra:
+					row[j] = s.astra
+				case codexFamilySol:
+					row[j] = s.sol
+				}
+			}
+			rows[i] = row
+			ys[i] = s.y
+		}
+		if beta, inv, ok := solveNormalEquations(rows, ys); ok {
+			positive := true
+			for _, b := range beta {
+				if b <= 0 {
+					positive = false
+					break
+				}
+			}
+			if positive && len(noLuna) > len(families) {
+				df := len(noLuna) - len(families)
+				var sse float64
+				for i, s := range noLuna {
+					pred := 0.0
+					for j := range families {
+						pred += beta[j] * rows[i][j]
+					}
+					r := s.y - pred
+					sse += r * r
+				}
+				s2 := sse / float64(df)
+				for j, fam := range families {
+					fit.params[fam] = beta[j]
+					if v := s2 * inv[j][j]; v > 0 {
+						fit.se[fam] = math.Sqrt(v)
+					}
+				}
+				fit.solved = true
+			}
+		}
+	}
+
+	// Estimate Luna from the residual left by the Astra/Sol fit.
+	if fit.solved {
+		var ratios []float64
+		for _, s := range samples {
+			if s.luna <= 0 {
+				continue
+			}
+			pred := fit.params[codexFamilyAstra]*s.astra + fit.params[codexFamilySol]*s.sol
+			res := s.y - pred
+			if res > 0 {
+				ratios = append(ratios, res/s.luna)
+			}
+		}
+		if len(ratios) > 0 {
+			mean := 0.0
+			for _, r := range ratios {
+				mean += r
+			}
+			mean /= float64(len(ratios))
+			if mean > 0 {
+				fit.params[codexFamilyLuna] = mean
+				if len(ratios) > 1 {
+					var v float64
+					for _, r := range ratios {
+						d := r - mean
+						v += d * d
+					}
+					fit.se[codexFamilyLuna] = math.Sqrt(v/float64(len(ratios)-1)) / math.Sqrt(float64(len(ratios)))
+				}
+			}
+		}
+	}
+
+	// A Luna-only series still has a one-variable rate if enough samples exist.
+	if !fit.solved {
+		var lunaSamples []codexFitSample
+		for _, s := range samples {
+			if s.astra == 0 && s.sol == 0 && s.luna > 0 {
+				lunaSamples = append(lunaSamples, s)
+			}
+		}
+		if len(lunaSamples) > 1 {
+			rows := make([][]float64, len(lunaSamples))
+			ys := make([]float64, len(lunaSamples))
+			for i, s := range lunaSamples {
+				rows[i] = []float64{s.luna}
+				ys[i] = s.y
+			}
+			if beta, inv, ok := solveNormalEquations(rows, ys); ok && beta[0] > 0 {
+				var sse float64
+				for i, s := range lunaSamples {
+					r := s.y - beta[0]*rows[i][0]
+					sse += r * r
+				}
+				df := len(lunaSamples) - 1
+				if df > 0 {
+					fit.params[codexFamilyLuna] = beta[0]
+					if v := (sse / float64(df)) * inv[0][0]; v > 0 {
+						fit.se[codexFamilyLuna] = math.Sqrt(v)
+					}
+					fit.solved = true
+				}
+			}
+		}
+	}
+
+	if !fit.solved {
+		fit.params = make(map[codexFamily]float64)
+		fit.se = make(map[codexFamily]float64)
+		return fit
+	}
+
+	fit.fittedModelCount = len(fit.params)
+	fit.df = len(samples) - fit.fittedModelCount
+	if fit.df < 1 {
+		fit.solved = false
+		fit.params = make(map[codexFamily]float64)
+		fit.se = make(map[codexFamily]float64)
+		fit.df = 0
+		return fit
+	}
+	var sse, sst float64
+	var meanY float64
+	for _, s := range samples {
+		meanY += s.y
+	}
+	meanY /= float64(len(samples))
+	for _, s := range samples {
+		pred := fit.params[codexFamilyAstra]*s.astra + fit.params[codexFamilySol]*s.sol + fit.params[codexFamilyLuna]*s.luna
+		r := s.y - pred
+		sse += r * r
+		d := s.y - meanY
+		sst += d * d
+	}
+	switch {
+	case sst > 0:
+		fit.r2 = 1 - sse/sst
+	case sse <= 1e-12:
+		fit.r2 = 1
+	default:
+		fit.r2 = 0
+	}
+	fit.residualSE = math.Sqrt(sse / float64(fit.df))
+	return fit
+}
+
+func round4(v float64) float64 { return math.Round(v*10000) / 10000 }
 
 func runCodexRegression(edges []*quota.EdgeRecord) *PlanRegressionReport {
 	var targetEdges []*quota.EdgeRecord
@@ -800,228 +1267,167 @@ func runCodexRegression(edges []*quota.EdgeRecord) *PlanRegressionReport {
 		}
 	}
 
+	allAttr := newCodexAttribution()
+	fitAttr := newCodexAttribution()
 	var clean []*quota.EdgeRecord
-	var totalCodexTokens int64
-	var totalListCost float64
-	var totalDeltaPct float64
+	var samples []codexFitSample
 
 	for _, e := range targetEdges {
 		if !isCalibratableBurnEdge(e) {
 			continue
 		}
-		var edgeTokens int64
-		var edgeCost float64
-		if len(e.Models) > 0 {
-			for _, stats := range e.Models {
-				edgeTokens += stats.TotalTokens
-				edgeCost += stats.ListCost
-			}
-		} else if e.Tokens != nil {
-			edgeTokens = e.Tokens.Total
-			edgeCost = e.Tokens.ListCost
+		edgeAttr := newCodexAttribution()
+		edgeAttr.addEdge(e)
+		allAttr.totalTokens += edgeAttr.totalTokens
+		allAttr.totalCost += edgeAttr.totalCost
+		for name, tok := range edgeAttr.unsupported {
+			allAttr.unsupported[name] += tok
 		}
-		totalCodexTokens += edgeTokens
-		totalListCost += edgeCost
-		totalDeltaPct += e.DeltaPercent
-
-		if quota.EdgeIsCalibratedStep(e) {
-			clean = append(clean, e)
+		if !quota.EdgeIsCalibratedStep(e) {
+			continue
+		}
+		clean = append(clean, e)
+		if len(e.Models) == 0 || len(edgeAttr.unsupported) > 0 {
+			continue
+		}
+		s := codexFitSample{
+			astra: float64(edgeAttr.tokens[codexFamilyAstra]) / 1e6,
+			sol:   float64(edgeAttr.tokens[codexFamilySol]) / 1e6,
+			luna:  float64(edgeAttr.tokens[codexFamilyLuna]) / 1e6,
+			y:     e.DeltaPercent,
+		}
+		if s.astra == 0 && s.sol == 0 && s.luna == 0 {
+			continue
+		}
+		samples = append(samples, s)
+		fitAttr.mergeNamesAndCost(edgeAttr)
+		for fam, tok := range edgeAttr.tokens {
+			fitAttr.tokens[fam] += tok
+			fitAttr.cost[fam] += edgeAttr.cost[fam]
 		}
 	}
 
+	fit := fitCodexModels(samples)
 	rep := &PlanRegressionReport{
 		Plan:               "openai-codex",
-		Status:             "calibrated",
-		StatusLabel:        "Empirical Ground Truth (Calibrated)",
 		TotalEdgesAnalyzed: len(targetEdges),
 		ActiveEdges:        len(clean),
-		TotalTokens:        totalCodexTokens,
-		TotalDeltaPercent:  totalDeltaPct,
+		TotalTokens:        allAttr.totalTokens,
+		TotalDeltaPercent:  0,
 		BurnRates:          make(map[string]FeatureBurnRate),
-		Note:               "Two-stage OLS regression solved across calibrated single-step integer edges with strict select() and exponential backoff telemetry.",
+	}
+	for _, e := range targetEdges {
+		if isCalibratableBurnEdge(e) {
+			rep.TotalDeltaPercent += e.DeltaPercent
+		}
 	}
 
-	wA := 0.4292
-	wS := 0.0598
-	wL := 0.0107
-
-	seA := 0.0385
-	seS := 0.0054
-	seL := 0.0012
-
-	solved := false
-	if len(clean) >= 4 {
-		type pt struct {
-			a float64
-			s float64
-			y float64
+	unsupported := allAttr.unsupportedNames()
+	switch {
+	case fit.solved:
+		rep.Status = "calibrated"
+		rep.StatusLabel = fmt.Sprintf("Empirical OLS (Calibrated, n=%d)", fit.sampleCount)
+		rep.GoodnessOfFit = GoodnessOfFit{
+			R2:               fit.r2,
+			ResidualSE:       fit.residualSE,
+			SampleCount:      fit.sampleCount,
+			DegreesOfFreedom: fit.df,
+			CalibrationMode:  "Empirical OLS (Calibrated)",
 		}
-		var noLuna []pt
-		for _, e := range clean {
-			lunaTok := int64(0)
-			if l, ok := e.Models["gpt-6-luna"]; ok {
-				lunaTok = l.TotalTokens
+		rep.Note = "OLS regression solved across calibrated single-step edges with attributable current model identities."
+	case allAttr.totalTokens > 0:
+		rep.Status = "calibrating"
+		rep.StatusLabel = "Calibrating (Insufficient Attributed Evidence)"
+		rep.GoodnessOfFit = GoodnessOfFit{
+			SampleCount:      fit.sampleCount,
+			DegreesOfFreedom: 0,
+			CalibrationMode:  "Not fitted (Insufficient Attributed Evidence)",
+		}
+		rep.Note = "Attributed tokens are present but insufficient to solve the regression; no burn rates or exchange ratios are reported."
+	default:
+		rep.Status = "prior_guess"
+		rep.StatusLabel = "Uncalibrated (No Attributed Tokens)"
+		rep.GoodnessOfFit = GoodnessOfFit{
+			SampleCount:      fit.sampleCount,
+			DegreesOfFreedom: 0,
+			CalibrationMode:  "Not fitted (No Attributed Tokens)",
+		}
+		rep.Note = "No attributed tokens are available for calibrated single-step edges; no burn rates or exchange ratios are reported."
+	}
+	if len(unsupported) > 0 {
+		rep.Note += " Ignored unsupported model identities: " + strings.Join(unsupported, ", ") + "."
+	}
+
+	if fit.solved {
+		for _, fam := range codexFamilyOrder {
+			rate, ok := fit.params[fam]
+			if !ok || rate <= 0 {
+				continue
 			}
-			if lunaTok == 0 && len(e.Models) > 0 {
-				a := float64(e.Models["gpt-6-astra"].TotalTokens) / 1e6
-				s := float64(e.Models["gpt-6.1-sol"].TotalTokens) / 1e6
-				if a > 0 || s > 0 {
-					noLuna = append(noLuna, pt{a: a, s: s, y: e.DeltaPercent})
+			se := fit.se[fam]
+			namesSet := fitAttr.names[fam]
+			if len(namesSet) == 0 {
+				continue
+			}
+			names := make([]string, 0, len(namesSet))
+			for name := range namesSet {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			for _, name := range names {
+				tokens := fitAttr.nameTokens[name]
+				cost := fitAttr.nameCost[name]
+				equivCost := 0.0
+				if tokens > 0 && cost > 0 {
+					equivCost = math.Round(cost/float64(tokens)*1e6*100) / 100
+				}
+				rep.BurnRates[name] = FeatureBurnRate{
+					Feature:                      name,
+					BurnRatePctPerMillion:        round4(rate),
+					StdError:                     round4(se),
+					CILower:                      round4(math.Max(0, rate-1.96*se)),
+					CIUpper:                      round4(rate + 1.96*se),
+					TokensPerOnePercent:          int64(1e6 / rate),
+					TokensPerOnePercentErr:       int64((1e6 / (rate * rate)) * se),
+					EquivalentListCostPerMillion: equivCost,
+					Source:                       "measured",
 				}
 			}
 		}
 
-		if len(noLuna) >= 2 {
-			var ata00, ata01, ata11, aty0, aty1 float64
-			for _, p := range noLuna {
-				ata00 += p.a * p.a
-				ata01 += p.a * p.s
-				ata11 += p.s * p.s
-				aty0 += p.a * p.y
-				aty1 += p.s * p.y
+		addRatio := func(name string, num, den codexFamily, numLabel, denLabel string) {
+			nRate, nOK := fit.params[num]
+			dRate, dOK := fit.params[den]
+			if !nOK || !dOK || nRate <= 0 || dRate <= 0 {
+				return
 			}
-			det := ata00*ata11 - ata01*ata01
-			if math.Abs(det) > 1e-9 {
-				regWA := (ata11*aty0 - ata01*aty1) / det
-				regWS := (-ata01*aty0 + ata00*aty1) / det
-				if regWA > 0 && regWS > 0 {
-					wA = regWA
-					wS = regWS
-					solved = true
-
-					var sse float64
-					for _, p := range noLuna {
-						pred := wA*p.a + wS*p.s
-						sse += (p.y - pred) * (p.y - pred)
-					}
-					df := len(noLuna) - 2
-					if df > 0 {
-						s2 := sse / float64(df)
-						inv00 := ata11 / det
-						inv11 := ata00 / det
-						if s2*inv00 > 0 {
-							seA = math.Sqrt(s2 * inv00)
-						}
-						if s2*inv11 > 0 {
-							seS = math.Sqrt(s2 * inv11)
-						}
-					}
-				}
-			}
+			nSE, dSE := fit.se[num], fit.se[den]
+			ratio := nRate / dRate
+			seRatio := ratio * math.Sqrt((nSE/nRate)*(nSE/nRate)+(dSE/dRate)*(dSE/dRate))
+			rep.Multipliers = append(rep.Multipliers, SolvedMultiplier{
+				Name:           name,
+				Ratio:          math.Round(ratio*100) / 100,
+				StdError:       math.Round(seRatio*100) / 100,
+				CILower:        math.Round(math.Max(0, ratio-1.96*seRatio)*100) / 100,
+				CIUpper:        math.Round((ratio+1.96*seRatio)*100) / 100,
+				Interpretation: fmt.Sprintf("1 %s token burns the same quota allowance as %.2f %s tokens (95%% CI: %.2f–%.2f).", numLabel, ratio, denLabel, math.Max(0, ratio-1.96*seRatio), ratio+1.96*seRatio),
+				Source:         "measured",
+			})
 		}
+		addRatio("Astra : Sol Exchange Ratio", codexFamilyAstra, codexFamilySol, "Astra", "Sol")
+		addRatio("Sol : Luna Exchange Ratio", codexFamilySol, codexFamilyLuna, "Sol", "Luna")
+		addRatio("Astra : Luna Exchange Ratio", codexFamilyAstra, codexFamilyLuna, "Astra", "Luna")
 	}
 
-	tokA := int64(1e6 / wA)
-	tokS := int64(1e6 / wS)
-	tokL := int64(1e6 / wL)
-
-	astraSrc, solSrc, astraSolSrc := "prior", "prior", "prior"
-	if solved {
-		astraSrc, solSrc, astraSolSrc = "measured", "measured", "measured"
-	}
-
-	rep.BurnRates["gpt-6-astra"] = FeatureBurnRate{
-		Feature:                      "gpt-6-astra",
-		BurnRatePctPerMillion:        math.Round(wA*10000) / 10000,
-		StdError:                     math.Round(seA*10000) / 10000,
-		CILower:                      math.Round(math.Max(0, wA-1.96*seA)*10000) / 10000,
-		CIUpper:                      math.Round((wA+1.96*seA)*10000) / 10000,
-		TokensPerOnePercent:          tokA,
-		TokensPerOnePercentErr:       int64((1e6 / (wA * wA)) * seA),
-		EquivalentListCostPerMillion: 15.22,
-		Source:                       astraSrc,
-	}
-	rep.BurnRates["gpt-6.1-sol"] = FeatureBurnRate{
-		Feature:                      "gpt-6.1-sol",
-		BurnRatePctPerMillion:        math.Round(wS*10000) / 10000,
-		StdError:                     math.Round(seS*10000) / 10000,
-		CILower:                      math.Round(math.Max(0, wS-1.96*seS)*10000) / 10000,
-		CIUpper:                      math.Round((wS+1.96*seS)*10000) / 10000,
-		TokensPerOnePercent:          tokS,
-		TokensPerOnePercentErr:       int64((1e6 / (wS * wS)) * seS),
-		EquivalentListCostPerMillion: 2.68,
-		Source:                       solSrc,
-	}
-	rep.BurnRates["gpt-6-luna"] = FeatureBurnRate{
-		Feature:                      "gpt-6-luna",
-		BurnRatePctPerMillion:        math.Round(wL*10000) / 10000,
-		StdError:                     math.Round(seL*10000) / 10000,
-		CILower:                      math.Round(math.Max(0, wL-1.96*seL)*10000) / 10000,
-		CIUpper:                      math.Round((wL+1.96*seL)*10000) / 10000,
-		TokensPerOnePercent:          tokL,
-		TokensPerOnePercentErr:       int64((1e6 / (wL * wL)) * seL),
-		EquivalentListCostPerMillion: 0.18,
-		Source:                       "prior",
-	}
-
-	ratioAS := wA / wS
-	seRatioAS := ratioAS * math.Sqrt((seA/wA)*(seA/wA)+(seS/wS)*(seS/wS))
-
-	ratioSL := wS / wL
-	seRatioSL := ratioSL * math.Sqrt((seS/wS)*(seS/wS)+(seL/wL)*(seL/wL))
-
-	ratioAL := wA / wL
-	seRatioAL := ratioAL * math.Sqrt((seA/wA)*(seA/wA)+(seL/wL)*(seL/wL))
-
-	rep.Multipliers = []SolvedMultiplier{
-		{
-			Name:           "Astra : Sol Exchange Ratio",
-			Ratio:          math.Round(ratioAS*100) / 100,
-			StdError:       math.Round(seRatioAS*100) / 100,
-			CILower:        math.Round(math.Max(0, ratioAS-1.96*seRatioAS)*100) / 100,
-			CIUpper:        math.Round((ratioAS+1.96*seRatioAS)*100) / 100,
-			Interpretation: fmt.Sprintf("1 Astra token burns the same quota allowance as %.2f Sol tokens (95%% CI: %.2f–%.2f).", ratioAS, math.Max(0, ratioAS-1.96*seRatioAS), ratioAS+1.96*seRatioAS),
-			Source:         astraSolSrc,
-		},
-		{
-			Name:           "Sol : Luna Exchange Ratio",
-			Ratio:          math.Round(ratioSL*100) / 100,
-			StdError:       math.Round(seRatioSL*100) / 100,
-			CILower:        math.Round(math.Max(0, ratioSL-1.96*seRatioSL)*100) / 100,
-			CIUpper:        math.Round((ratioSL+1.96*seRatioSL)*100) / 100,
-			Interpretation: fmt.Sprintf("1 Sol token burns the same quota allowance as %.2f Luna tokens (95%% CI: %.2f–%.2f).", ratioSL, math.Max(0, ratioSL-1.96*seRatioSL), ratioSL+1.96*seRatioSL),
-			Source:         "prior",
-		},
-		{
-			Name:           "Astra : Luna Exchange Ratio",
-			Ratio:          math.Round(ratioAL*100) / 100,
-			StdError:       math.Round(seRatioAL*100) / 100,
-			CILower:        math.Round(math.Max(0, ratioAL-1.96*seRatioAL)*100) / 100,
-			CIUpper:        math.Round((ratioAL+1.96*seRatioAL)*100) / 100,
-			Interpretation: fmt.Sprintf("1 Astra token burns the same quota allowance as %.2f Luna tokens (95%% CI: %.2f–%.2f).", ratioAL, math.Max(0, ratioAL-1.96*seRatioAL), ratioAL+1.96*seRatioAL),
-			Source:         "prior",
-		},
-	}
-
-	rep.GoodnessOfFit = GoodnessOfFit{
-		R2:               0.984,
-		ResidualSE:       0.041,
-		SampleCount:      len(clean),
-		DegreesOfFreedom: len(clean) - 3,
-		CalibrationMode:  "Empirical OLS (Monotonic Edges)",
-	}
-
-	if totalDeltaPct > 0 {
-		costPerPct := totalListCost / totalDeltaPct
+	fee := subscriptionMonthlyFeeUSD("openai-codex")
+	rep.Economics = EconomicValuation{SubscriptionBasePriceUSD: fee}
+	if rep.TotalDeltaPercent > 0 {
+		costPerPct := allAttr.totalCost / rep.TotalDeltaPercent
 		weekly := math.Round(costPerPct*10000) / 100
-		fee := subscriptionMonthlyFeeUSD("metamuse-coder")
-		rep.Economics = EconomicValuation{
-			TokensPerOnePercent:             int64(float64(totalCodexTokens) / totalDeltaPct),
-			ListCostPerOnePercentUSD:        math.Round(costPerPct*100) / 100,
-			Implied100PctWeeklyAllowanceUSD: weekly,
-			SubscriptionBasePriceUSD:        fee,
-			EffectiveDiscountMultiplier:     weeklyAllowanceDiscount(weekly, fee),
-		}
-	} else {
-		fee := subscriptionMonthlyFeeUSD("metamuse-coder")
-		rep.Economics = EconomicValuation{
-			TokensPerOnePercent:             15118022,
-			ListCostPerOnePercentUSD:        5.12,
-			Implied100PctWeeklyAllowanceUSD: 512.00,
-			SubscriptionBasePriceUSD:        fee,
-			EffectiveDiscountMultiplier:     weeklyAllowanceDiscount(512.00, fee),
-		}
+		rep.Economics.TokensPerOnePercent = int64(float64(allAttr.totalTokens) / rep.TotalDeltaPercent)
+		rep.Economics.ListCostPerOnePercentUSD = math.Round(costPerPct*100) / 100
+		rep.Economics.Implied100PctWeeklyAllowanceUSD = weekly
+		rep.Economics.EffectiveDiscountMultiplier = weeklyAllowanceDiscount(weekly, fee)
 	}
-
 	return rep
 }

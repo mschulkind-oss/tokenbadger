@@ -272,3 +272,207 @@ func TestCorrelateEdgesByWindow_ErrorsWhenWindowExceeds100Percent(t *testing.T) 
 		}
 	})
 }
+
+func TestCodexRegression_NoAttributionIsNotCalibrated(t *testing.T) {
+	edges := []*quota.EdgeRecord{
+		{EdgeID: "e1", Plan: "openai-codex", DeltaPercent: 1.0},
+		{EdgeID: "e2", Plan: "openai-codex", DeltaPercent: 1.0},
+	}
+	reg := RunRegressionAnalysis(edges, "openai-codex")
+	if reg.Status == "calibrated" {
+		t.Fatalf("zero attributed tokens must not report calibrated status: %+v", reg)
+	}
+	if reg.Status != "prior_guess" {
+		t.Errorf("status = %q, want prior_guess", reg.Status)
+	}
+	if strings.Contains(reg.StatusLabel, "Ground Truth") {
+		t.Errorf("status label still claims ground truth: %q", reg.StatusLabel)
+	}
+	if len(reg.BurnRates) != 0 {
+		t.Errorf("zero attributed tokens must not report historical burn rates: %+v", reg.BurnRates)
+	}
+	if len(reg.Multipliers) != 0 {
+		t.Errorf("zero attributed tokens must not report exchange rates: %+v", reg.Multipliers)
+	}
+	if reg.GoodnessOfFit.R2 != 0 || reg.GoodnessOfFit.ResidualSE != 0 {
+		t.Errorf("unsolved regression must not carry fixed fit statistics: %+v", reg.GoodnessOfFit)
+	}
+	if reg.GoodnessOfFit.R2 == 0.984 || reg.GoodnessOfFit.ResidualSE == 0.041 {
+		t.Errorf("hard-coded fit statistics survived: %+v", reg.GoodnessOfFit)
+	}
+	if reg.Economics.SubscriptionBasePriceUSD != 100.00 {
+		t.Errorf("Codex subscription fee = %v, want 100", reg.Economics.SubscriptionBasePriceUSD)
+	}
+	if reg.Economics.TokensPerOnePercent != 0 || reg.Economics.Implied100PctWeeklyAllowanceUSD != 0 {
+		t.Errorf("absent attribution must not report historical economics: %+v", reg.Economics)
+	}
+}
+
+func codexFixtureEdge(id string, delta float64, models map[string]quota.EdgeModelStats, cost float64) *quota.EdgeRecord {
+	var tokens int64
+	for _, stats := range models {
+		tokens += stats.TotalTokens
+	}
+	return &quota.EdgeRecord{
+		EdgeID:       id,
+		Plan:         "openai-codex",
+		DeltaPercent: delta,
+		Tokens:       &quota.TokenBreakdown{Total: tokens, ListCost: cost},
+		Models:       models,
+	}
+}
+
+func TestCodexRegression_RecognizesGPT63AstraAndComputesFit(t *testing.T) {
+	edges := []*quota.EdgeRecord{
+		codexFixtureEdge("e1", 0.96, map[string]quota.EdgeModelStats{
+			"gpt-6.3-astra": {TotalTokens: 2_000_000, ListCost: 4.0, Calls: 1},
+			"gpt-6.1-sol":   {TotalTokens: 4_000_000, ListCost: 5.0, Calls: 1},
+		}, 9.0),
+		codexFixtureEdge("e2", 1.00, map[string]quota.EdgeModelStats{
+			"gpt-6.3-astra": {TotalTokens: 4_000_000, ListCost: 8.0, Calls: 1},
+			"gpt-6.1-sol":   {TotalTokens: 2_000_000, ListCost: 3.0, Calls: 1},
+		}, 11.0),
+		codexFixtureEdge("e3", 1.02, map[string]quota.EdgeModelStats{
+			"gpt-6.3-astra": {TotalTokens: 1_000_000, ListCost: 2.0, Calls: 1},
+			"gpt-6.1-sol":   {TotalTokens: 10_000_000, ListCost: 12.0, Calls: 1},
+		}, 14.0),
+		codexFixtureEdge("e4", 1.04, map[string]quota.EdgeModelStats{
+			"gpt-6.3-astra": {TotalTokens: 3_000_000, ListCost: 6.0, Calls: 1},
+			"gpt-6.1-sol":   {TotalTokens: 8_000_000, ListCost: 10.0, Calls: 1},
+		}, 16.0),
+	}
+
+	reg := RunRegressionAnalysis(edges, "openai-codex")
+	if reg.Status != "calibrated" {
+		t.Fatalf("status = %q, want calibrated: %+v", reg.Status, reg)
+	}
+	astra, ok := reg.BurnRates["gpt-6.3-astra"]
+	if !ok || astra.Source != "measured" || astra.BurnRatePctPerMillion <= 0 {
+		t.Fatalf("gpt-6.3-astra not solved as measured: %+v", reg.BurnRates)
+	}
+	sol, ok := reg.BurnRates["gpt-6.1-sol"]
+	if !ok || sol.Source != "measured" || sol.BurnRatePctPerMillion <= 0 {
+		t.Fatalf("gpt-6.1-sol not solved as measured: %+v", reg.BurnRates)
+	}
+	if _, old := reg.BurnRates["gpt-6-astra"]; old {
+		t.Errorf("old Astra identity reported when only gpt-6.3-astra was observed")
+	}
+	if len(reg.Multipliers) != 1 || reg.Multipliers[0].Name != "Astra : Sol Exchange Ratio" || reg.Multipliers[0].Source != "measured" {
+		t.Errorf("expected only the measured Astra:Sol exchange ratio, got %+v", reg.Multipliers)
+	}
+
+	gof := reg.GoodnessOfFit
+	if gof.SampleCount != 4 || gof.DegreesOfFreedom != 2 {
+		t.Errorf("fit sample/df = %+v, want 4 samples and 2 df", gof)
+	}
+	if (gof.R2 == 0.984 && gof.ResidualSE == 0.041) || gof.R2 == 0.984 || gof.ResidualSE == 0.041 {
+		t.Fatalf("fit statistics are still the hard-coded constants: %+v", gof)
+	}
+	// Recompute the fit statistics from the returned rates and observations.
+	var sse, sst, mean float64
+	for _, y := range []float64{0.96, 1.00, 1.02, 1.04} {
+		mean += y
+	}
+	mean /= 4
+	preds := []float64{
+		astra.BurnRatePctPerMillion*2 + sol.BurnRatePctPerMillion*4,
+		astra.BurnRatePctPerMillion*4 + sol.BurnRatePctPerMillion*2,
+		astra.BurnRatePctPerMillion*1 + sol.BurnRatePctPerMillion*10,
+		astra.BurnRatePctPerMillion*3 + sol.BurnRatePctPerMillion*8,
+	}
+	for i, y := range []float64{0.96, 1.00, 1.02, 1.04} {
+		r := y - preds[i]
+		sse += r * r
+		d := y - mean
+		sst += d * d
+	}
+	wantR2 := 1 - sse/sst
+	wantSE := math.Sqrt(sse / 2)
+	if math.Abs(gof.R2-wantR2) > 0.01 {
+		t.Errorf("R2 = %v, recomputed from returned rates %v", gof.R2, wantR2)
+	}
+	if math.Abs(gof.ResidualSE-wantSE) > 0.01 {
+		t.Errorf("ResidualSE = %v, recomputed from returned rates %v", gof.ResidualSE, wantSE)
+	}
+
+	if reg.Economics.SubscriptionBasePriceUSD != 100.00 {
+		t.Errorf("Codex subscription fee = %v, want 100", reg.Economics.SubscriptionBasePriceUSD)
+	}
+	if reg.Economics.Implied100PctWeeklyAllowanceUSD <= 0 || reg.Economics.EffectiveDiscountMultiplier <= 0 {
+		t.Errorf("computed Codex economics missing: %+v", reg.Economics)
+	}
+}
+
+func TestCodexRegression_SingleFamilyOmitsUnsupportedExchangeRatios(t *testing.T) {
+	edges := []*quota.EdgeRecord{
+		codexFixtureEdge("e1", 0.98, map[string]quota.EdgeModelStats{
+			"gpt-6.3-astra": {TotalTokens: 2_000_000, ListCost: 2.0},
+		}, 2.0),
+		codexFixtureEdge("e2", 1.02, map[string]quota.EdgeModelStats{
+			"gpt-6.3-astra": {TotalTokens: 4_000_000, ListCost: 4.0},
+		}, 4.0),
+	}
+	reg := RunRegressionAnalysis(edges, "openai-codex")
+	if reg.Status != "calibrated" {
+		t.Fatalf("status = %q, want calibrated: %+v", reg.Status, reg)
+	}
+	if br := reg.BurnRates["gpt-6.3-astra"]; br.Source != "measured" {
+		t.Errorf("gpt-6.3-astra source = %q, want measured", br.Source)
+	}
+	if len(reg.Multipliers) != 0 {
+		t.Errorf("single measured family must not emit exchange ratios for unobserved families: %+v", reg.Multipliers)
+	}
+}
+
+func TestCodexRegression_UnsupportedModelsAreNotMeasured(t *testing.T) {
+	edges := []*quota.EdgeRecord{
+		codexFixtureEdge("e1", 1.0, map[string]quota.EdgeModelStats{
+			"gpt-9-nova": {TotalTokens: 3_000_000, ListCost: 3.0},
+		}, 3.0),
+		codexFixtureEdge("e2", 1.0, map[string]quota.EdgeModelStats{
+			"gpt-9-nova": {TotalTokens: 5_000_000, ListCost: 5.0},
+		}, 5.0),
+	}
+	reg := RunRegressionAnalysis(edges, "openai-codex")
+	if reg.Status == "calibrated" {
+		t.Fatalf("unsupported model identities must not calibrate: %+v", reg)
+	}
+	if len(reg.BurnRates) != 0 || len(reg.Multipliers) != 0 {
+		t.Errorf("unsupported models must not emit measured rates: rates=%+v multipliers=%+v", reg.BurnRates, reg.Multipliers)
+	}
+	if !strings.Contains(reg.Note, "gpt-9-nova") {
+		t.Errorf("note should name ignored unsupported model: %q", reg.Note)
+	}
+}
+
+func TestEmpiricalReport_RecognizesGPT63AstraAndLabelsSource(t *testing.T) {
+	edges := []*quota.EdgeRecord{
+		codexFixtureEdge("e1", 0.96, map[string]quota.EdgeModelStats{
+			"gpt-6.3-astra": {TotalTokens: 2_000_000, ListCost: 4.0},
+			"gpt-6.1-sol":   {TotalTokens: 4_000_000, ListCost: 5.0},
+		}, 9.0),
+		codexFixtureEdge("e2", 1.00, map[string]quota.EdgeModelStats{
+			"gpt-6.3-astra": {TotalTokens: 4_000_000, ListCost: 8.0},
+			"gpt-6.1-sol":   {TotalTokens: 2_000_000, ListCost: 3.0},
+		}, 11.0),
+		codexFixtureEdge("e3", 1.02, map[string]quota.EdgeModelStats{
+			"gpt-6.3-astra": {TotalTokens: 1_000_000, ListCost: 2.0},
+			"gpt-6.1-sol":   {TotalTokens: 10_000_000, ListCost: 12.0},
+		}, 14.0),
+		codexFixtureEdge("e4", 1.04, map[string]quota.EdgeModelStats{
+			"gpt-6.3-astra": {TotalTokens: 3_000_000, ListCost: 6.0},
+			"gpt-6.1-sol":   {TotalTokens: 8_000_000, ListCost: 10.0},
+		}, 16.0),
+	}
+	emp := CorrelateEmpirical(edges, "openai-codex")
+	astra, ok := emp.SolvedBurnRates["gpt-6.3-astra"]
+	if !ok || astra.Source != "measured" {
+		t.Fatalf("gpt-6.3-astra empirical rate not measured: %+v", emp.SolvedBurnRates)
+	}
+	if emp.ExchangeMultipliers.Source != "prior" {
+		t.Errorf("exchange ratios including unmeasured Luna must stay prior, got %q", emp.ExchangeMultipliers.Source)
+	}
+	if emp.OverallAverages.SubscriptionBasePriceUSD != 100.00 {
+		t.Errorf("empirical Codex fee = %v, want 100", emp.OverallAverages.SubscriptionBasePriceUSD)
+	}
+}
