@@ -82,7 +82,7 @@ type Response struct {
 	Bedrock   bool         // provider evidence from the id, wire id or provider field
 	Terminal  bool         // the line has a non-null stop reason, or is a pi non-message usage row
 	Tokens    price.Tokens // nil pointer = counter absent on this line
-	RequestID string       // Claude provider request id; "" absent
+	RequestID string       // provider request id: Claude request id or pi allowlisted providerResponse header; "" absent
 
 	// OtherProvider is pi's recorded provider when it is not Amazon Bedrock: a lowercase identifier of at
 	// most 64 characters of [a-z0-9._-], or "?" when the recorded value is not one; "" when none is recorded

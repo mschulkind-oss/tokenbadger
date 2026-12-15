@@ -2,8 +2,8 @@
 title: "Local yeet.cx eBPF Wire-Usage Fallback Stack"
 status: accepted
 stage: CURRENT
-verified: 2026-12-08
-verified_commit: cc018c3
+verified: 2026-12-15
+verified_commit: 135d892
 covers:
   - internal/ledger/wire_events.go
   - internal/ledger/schema.sql
@@ -15,14 +15,17 @@ covers:
   - pack/yeet-tap/bpf/tls_common.h
   - pack/yeet-tap/bpf/tls_classic.bpf.c
   - pack/yeet-tap/bpf/tls_ex.bpf.c
+  - pack/yeet-tap/bpf/tls_rustls.bpf.c
   - pack/yeet-tap/bpf/loopback_tap.bpf.c
   - pack/yeet-tap/bpf/proc_tree.bpf.c
   - pack/yeet-tap/src/llm_parser.js
+  - pack/yeet-tap/src/http2.js
   - pack/yeet-tap/src/bridge.js
   - pack/yeet-tap/src/main.js
+  - pack/yeet-tap/scripts/discover-ssl-targets.sh
   - pack/yeet-tap/tokenbadger-yeet-tap.service.in
 tags: [reference, ebpf, yeet, ledger, fallback-source]
-summary: "As-built reference for TokenBadger's optional, 100% local Linux eBPF wire-usage fallback stack: signed-out yeetd TLS uprobe tap (pack/yeet-tap/), content-free JSONL contract, ledger.sqlite schema v9 wire_events with 1-to-1 deduplication, CLI/30s auto-ingest, and doctor wire-tap diagnostics."
+summary: "As-built reference for TokenBadger's optional, 100% local Linux eBPF wire-usage fallback stack: signed-out yeetd TLS uprobe tap (pack/yeet-tap/), content-free JSONL contract, ledger.sqlite schema v14 (wire_events introduced in schema 9) with 1-to-1 deduplication, CLI/30s auto-ingest, and doctor wire-tap diagnostics."
 vantage:
   status-chip: true
 ---
@@ -35,12 +38,12 @@ An optional, signed-out local `yeetd` eBPF tap observes unlogged LLM API calls o
 
 | Component | Lives in | Key symbols |
 | :--- | :--- | :--- |
-| Schema v9 (`wire_events`) & migration | `internal/ledger/store.go`, `schema.sql`, `migrate.go`, `open.go` | `SchemaVersion` (`9`), `migrateWireEvents` |
+| Schema v14 (current; `wire_events` introduced in v9) & migration | `internal/ledger/store.go`, `schema.sql`, `migrate.go`, `open.go` | `SchemaVersion` (`14`), `migrateWireEvents` |
 | Wire JSONL parser, ingest, pricing & 1-to-1 reconciliation | `internal/ledger/wire_events.go` | `MaxWireLineBytes`, `WireTimingGrain`, `ErrWireOversize`, `ErrWireForbidden`, `ErrWireMalformed`, `WireEvent`, `IngestResult`, `ReconcileWireResult`, `WireCoverageSummary`, `ParseWireEventLine`, `(*Store).IngestWireJSONL`, `(*Store).ReconcileWireEvents`, `(*Store).WireCoverageSummary`, `(*Reader).WireCoverageSummary` |
 | `ledger wire` CLI subcommands | `internal/activitycli/ledger.go`, `ledger_wire.go` | `runLedgerWire`, `runLedgerWireIngest`, `runLedgerWireStatus` |
 | 30s activity-service auto-ingest | `internal/activitycli/ledger_serve.go` | `startLedger` |
 | `doctor` `wire-tap` check | `cmd/tokenbadger/doctor.go` | `checkWireTap`, `checkWireTapWith` |
-| Optional Linux eBPF tap pack | `pack/yeet-tap/` | `bpf/tls_common.h`, `bpf/tls_classic.bpf.c`, `bpf/tls_ex.bpf.c`, `bpf/loopback_tap.bpf.c`, `bpf/proc_tree.bpf.c`, `src/llm_parser.js`, `src/bridge.js`, `src/main.js`, `tokenbadger-yeet-tap.service.in` |
+| Optional Linux eBPF tap pack | `pack/yeet-tap/` | `bpf/tls_common.h`, `bpf/tls_classic.bpf.c`, `bpf/tls_ex.bpf.c`, `bpf/tls_rustls.bpf.c`, `bpf/loopback_tap.bpf.c`, `bpf/proc_tree.bpf.c`, `src/llm_parser.js`, `src/http2.js`, `src/bridge.js`, `src/main.js`, `scripts/discover-ssl-targets.sh`, `tokenbadger-yeet-tap.service.in` |
 
 **Reads with:** [`../research/ebpf-wire-capture.md`](../research/ebpf-wire-capture.md) (eBPF and `yeet.cx` evaluation), [`../charter.md`](../charter.md) (non-interception and content-free boundaries), [`sqlite-usage-ledger.md`](sqlite-usage-ledger.md) (ledger one-writer and schema invariants), [`../../pack/yeet-tap/README.md`](../../pack/yeet-tap/README.md) (Linux installation and blind spots), and [`../../roadmap.md`](../../roadmap.md).
 
@@ -50,9 +53,9 @@ An optional, signed-out local `yeetd` eBPF tap observes unlogged LLM API calls o
 
 ```mermaid
 flowchart LR
-    P["Host LLM Processes<br/>(OpenSSL / BoringSSL)"] -->|"SSL_read / SSL_write<br/>uprobes (async ringbuf)"| T["pack/yeet-tap<br/>(signed-out yeetd +<br/>tls_tap.bpf.c + llm_parser.js)"]
+    P["Host LLM Processes<br/>(OpenSSL / BoringSSL / rustls)"] -->|"TLS uprobes + loopback kprobes<br/>(async ringbuf)"| T["pack/yeet-tap<br/>(signed-out yeetd +<br/>tls_classic/tls_ex/tls_rustls/loopback_tap<br/>+ llm_parser.js + http2.js)"]
     T -->|"append-only JSONL<br/>(mode 0600, content-free)"| J["<state_dir>/wire-usage.jsonl"]
-    J -->|"IngestWireJSONL<br/>(incremental offset)"| L["ledger.sqlite (schema v9)<br/>wire_events + meta cursor"]
+    J -->|"IngestWireJSONL<br/>(incremental offset)"| L["ledger.sqlite (schema v14;<br/>wire_events added in v9) + meta cursor"]
     F["Local Transcripts<br/>(facts + requests)"] --> R["ReconcileWireEvents<br/>(1-to-1 request_id -> heuristic)"]
     L --> R
     R --> Q["CLI: ledger wire status<br/>Service: 30s auto-ingest<br/>Doctor: wire-tap check"]
@@ -60,7 +63,7 @@ flowchart LR
 
 - **P1. 100% local, zero cloud, off the request path.** Runs entirely on the local Linux host using signed-out `yeetd` (no `yeet login`, no hosted web routes, no listening HTTP server). eBPF uprobes copy buffers asynchronously into a kernel ring buffer; if the tap or collector crashes, LLM calls continue unaffected.
 - **P2. Double-enforced content-free boundary.** `pack/yeet-tap/src/llm_parser.js` parses HTTP/SSE usage metadata in memory and discards all auth headers and prompt/completion bodies before writing JSONL. Go's `ParseWireEventLine` independently enforces an allowlist and rejects any record carrying forbidden content or credential keys without logging raw lines.
-- **P3. Strict grain separation and zero double-counting.** Wire-observed calls land exclusively in `wire_events` (schema v9), never mutating `facts`, `minute_usage`, or `run_totals`. Wire TTFT carries its own `ebpf_wire` timing grain (`CHECK (timing_grain = 'ebpf_wire')`) and is never pooled with `sdk`, `tokstats`, `legacy_tokrate`, `core`, or `or-upstream`.
+- **P3. Strict grain separation and zero double-counting.** Wire-observed calls land exclusively in `wire_events` (introduced in ledger schema v9; current schema v14), never mutating `facts`, `minute_usage`, or `run_totals`. Wire TTFT carries its own `ebpf_wire` timing grain (`CHECK (timing_grain = 'ebpf_wire')`) and is never pooled with `sdk`, `tokstats`, `legacy_tokrate`, `core`, or `or-upstream`.
 - **P4. One writer, cross-platform core.** Only the process holding `config.HoldWriter` writes `wire_events` and wire ingestion cursors in `ledger.sqlite`. The `tokenbadger` Go binary remains unprivileged and pure-Go (no `cilium/ebpf`, no CGO) across Linux and macOS; only the optional `pack/yeet-tap/` helper requires Linux eBPF and `yeetd`.
 - **P5. Measure both directions.** Report how many wire records match transcripts and how many transcript requests match wire records. If either source is unavailable, report that limitation instead of inferring coverage.
 
@@ -86,9 +89,9 @@ flowchart LR
 | `schema_version` | `int` | no | `1` | Reject if `> 1` or `< 1` (when present) |
 | `event_id` | `string` | no | derived (see below) | Max 128 chars; trimmed |
 | `at_ms` | `int64` | **yes** | Unix epoch ms | Must be `> 0` |
-| `provider` | `string` | **yes** | lowercase | Normalized to `anthropic`, `openai`, `bedrock`, `gemini`, `openrouter`, `deepseek`, `metamuse`, or `unknown` |
+| `provider` | `string` | **yes** | lowercase | Normalized to `anthropic`, `openai`, `bedrock`, `gemini`, `openrouter`, `deepseek`, `metamuse`, `github-copilot`, or `unknown` |
 | `model` | `string` | **yes** | — | Non-empty, max 128 chars |
-| `request_id` | `string` | no | `""` | Provider header (`request-id`, `x-request-id`, `x-amzn-requestid`), max 128 chars |
+| `request_id` | `string` | no | `""` | Provider response-header allowlist (`request-id`, `x-request-id`, `x-amzn-requestid`, `x-goog-request-id`, `x-openrouter-request-id`), max 128 chars; current code does not read a response-body generation id |
 | `input_tokens` | `int64` | no | `0` | Must be `>= 0` |
 | `output_tokens` | `int64` | no | `0` | Must be `>= 0` |
 | `cache_read_tokens` | `int64` | no | `0` | Must be `>= 0` |
@@ -115,9 +118,11 @@ flowchart LR
 
 ---
 
-## Ledger Schema v9 (`wire_events`) and Incremental Ingestion
+<a id="ledger-schema-v9-wire_events-and-incremental-ingestion"></a>
 
-`SchemaVersion` is `9` (`PRAGMA user_version = 9`). `Open()` upgrades v1–v8 ledgers forward via `migrateWireEvents` in a single transaction after `backupBefore` without touching existing transcript tables.
+## Ledger Schema v14 (`wire_events` introduced in v9) and Incremental Ingestion
+
+`SchemaVersion` is `14` (`PRAGMA user_version = 14`). `wire_events` was introduced by `migrateWireEvents` at schema 9; `Open()` upgrades older ledgers forward through v14 with ordered migrations after `backupBefore`, without touching existing transcript tables.
 
 ### Schema (`internal/ledger/schema.sql`)
 
@@ -150,6 +155,7 @@ CREATE TABLE IF NOT EXISTS wire_events (
   rate_id            TEXT NOT NULL DEFAULT '',
   matched_fact_id    INTEGER REFERENCES facts (id) ON DELETE SET NULL,
   match_method       TEXT NOT NULL DEFAULT '' CHECK (match_method IN ('','request_id','heuristic')),
+  reconcile_checked  INTEGER NOT NULL DEFAULT 0,
   ingested_at_ms     INTEGER NOT NULL
 ) STRICT;
 
@@ -159,6 +165,10 @@ CREATE INDEX IF NOT EXISTS wire_events_matched ON wire_events (matched_fact_id);
 CREATE UNIQUE INDEX IF NOT EXISTS wire_events_matched_unique
   ON wire_events (matched_fact_id) WHERE matched_fact_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS wire_events_agent_at ON wire_events (agent, at_ms);
+CREATE INDEX IF NOT EXISTS wire_events_unmatched
+  ON wire_events (at_ms, event_id) WHERE matched_fact_id IS NULL;
+CREATE INDEX IF NOT EXISTS wire_events_unchecked
+  ON wire_events (at_ms, event_id) WHERE matched_fact_id IS NULL AND reconcile_checked = 0;
 ```
 
 ### Incremental Ingestion (`Store.IngestWireJSONL`)
@@ -167,20 +177,23 @@ CREATE INDEX IF NOT EXISTS wire_events_agent_at ON wire_events (agent, at_ms);
 2. **Per-path cursor in `meta`:** Stored under `wire_cursor:<sha256_prefix_16(clean_path)>` as `{"dev":D,"ino":I,"offset":N}` so manual `--file` imports never overwrite the default `<state_dir>/wire-usage.jsonl` cursor.
 3. **Rotation / truncation reset:** If `(dev, ino)` changes OR current file size `< stored offset`, `offset` resets to `0`.
 4. **Complete-line framing:** Advances `offset` only to the byte after the last `\n` observed; incomplete trailing lines wait for the next pass.
-5. **Ingest-time pricing:** Prices each event once via `s.cat.Price` (`CacheWriteUnsplit`, `At: time.UnixMilli(ev.AtMS)`). Unpriced events are kept with `priced = 0, cost_pico = 0, rate_id = ''`; there is no retroactive repricing.
+5. **Pricing:** Prices each event at ingest via `s.cat.Price` (`CacheWriteUnsplit`, `At: time.UnixMilli(ev.AtMS)`). Unpriced events are kept with `priced = 0, cost_pico = 0, rate_id = ''`. `ReconcileWireEvents` also calls `RepriceUnpricedWireEvents` once per catalog revision (meta key `wire_reprice_catalog_rev`) so rows unpriced at ingest can be backfilled when provider-route pricing changes; unpriced rows otherwise stay `priced = 0` until such a backfill.
 6. **Batched idempotent commit:** Commits up to `1000` events per SQLite transaction via `INSERT OR IGNORE`, updating the `meta` cursor in the same transaction and calling `bumpGeneration` only when at least one new row was inserted.
 
 ---
 
 ## Deterministic Deduplication and Coverage Summary
 
-`Store.ReconcileWireEvents` runs in one write transaction over unmatched `wire_events` (`matched_fact_id IS NULL`). `wire_events_matched_unique` enforces a strict **1-to-1** mapping against `facts.id`:
+`Store.ReconcileWireEvents` reads candidates from a lock-free WAL read snapshot and commits matches and `reconcile_checked = 1` updates in short chunked write transactions. `wire_events_matched_unique` enforces a strict **1-to-1** mapping against `facts.id` (the non-unique, non-partial `wire_events_matched` index remains in the schema; lookups use the unique partial index):
 
 1. **Pass 1 — Exact `request_id`:** Unmatched events with `request_id != ''` ordered by `at_ms ASC, event_id ASC` match `requests.fact_id` where `requests.request_id = wire_events.request_id`, `requests.fact_id IS NOT NULL`, and `fact_id` is unclaimed (`match_method = 'request_id'`).
-2. **Pass 2 — Heuristic:** Remaining unmatched events ordered by `at_ms ASC, event_id ASC` match unclaimed `facts` rows where `ABS(facts.at_ms - wire_events.at_ms) <= 5000` (`±5s`), normalized model matches (`lower(facts.model)` or `lower(facts.wire_model)`), and `COALESCE(facts.input, 0) = input_tokens` AND `COALESCE(facts.output, 0) = output_tokens`. Tie-breaker: smallest `ABS(facts.at_ms - wire_events.at_ms)`, then smallest `facts.id` (`match_method = 'heuristic'`).
-3. **Late-arriving transcripts:** Events ingested before their local transcript flushes stay `unlogged` until the next `ReconcileWireEvents` pass after transcript sync.
+2. **Pass 2 — Heuristic:** Remaining unmatched events ordered by `at_ms ASC, event_id ASC` match unclaimed `facts` rows where `ABS(facts.at_ms - wire_events.at_ms) <= 10_000 + clamp(duration_ms, 0, 120_000)` ms (10–130 s), normalized model matches (`lower(facts.model)` or `lower(facts.wire_model)`), `COALESCE(facts.output, 0) = output_tokens`, and either `COALESCE(facts.input, 0) = input_tokens` or the prompt-token convention `COALESCE(facts.input, 0) + COALESCE(facts.cache_read, 0) = input_tokens AND COALESCE(facts.cache_read, 0) = cache_read_tokens`. Events with a non-empty `request_id` do not heuristic-match a fact whose `requests` row carries a different non-empty request ID. Tie-breaker: smallest `ABS(facts.at_ms - wire_events.at_ms)`, then smallest `facts.id` (`match_method = 'heuristic'`).
+3. **Incremental delta passes:** After the unchecked-event pass, checked unmatched events are retried against newly-added `requests` (exact) and newly-added `facts` (heuristic) via delta passes, and processed rows are marked `reconcile_checked = 1`.
+4. **Late-arriving transcripts:** Events ingested before their local transcript flushes stay `unlogged` until a later `ReconcileWireEvents` pass (once the matching fact/request lands) after transcript sync.
 
-`WireCoverageSummary` (on both `*Store` and `*Reader` for `[sinceMs, untilMs)`) reports `total`, `matched`, `matched_request_id`, `matched_heuristic`, `unlogged`, `coverage_pct` (`0.0` when `total == 0`), `unlogged_cost_pico`, `unlogged_usd`, `unpriced_unlogged`, and deterministic breakdowns (`by_agent`, `by_provider`, `by_model`, sorted by `unlogged DESC, total DESC, key ASC`).
+> **Current-state restriction (2026-12-15 restore audit):** live `wire_events` rows are OpenRouter `/api/v1/chat/completions` rows whose response headers yield an empty `request_id`; exact `match_method='request_id'` matches are 0 and matched rows are heuristic-only (later live rows may remain unmatched until reconciliation catches up). Historical W rows cannot be backfilled. Capturing the validated OpenRouter top-level response-body generation ID (reusing `request_id`, body-first with header fallback) is a proposal pending owner approval and is **not** implemented; do not treat it as current capture.
+
+`WireCoverageSummary` (on both `*Store` and `*Reader` for `[sinceMs, untilMs)`) reports `total`, `matched`, `matched_request_id`, `matched_heuristic`, `unlogged`, `coverage_pct` (`0.0` when `total == 0`), `unlogged_cost_pico`, `unlogged_usd`, `unpriced_unlogged`, `transcript_total`, `transcript_captured`, `transcript_missed`, `wire_capture_pct`, `transcript_missed_cost_pico`, `transcript_missed_usd`, `token_drift_count`, `token_drift_max_delta`, `token_drift_samples`, and deterministic breakdowns (`by_agent`, `by_provider`, `by_model`, `missed_by_harness`, `missed_by_provider`, `missed_by_model`; wire breakdowns sorted by `unlogged DESC, total DESC, key ASC`).
 
 ---
 
@@ -188,10 +201,10 @@ CREATE INDEX IF NOT EXISTS wire_events_agent_at ON wire_events (agent, at_ms);
 
 | Surface | Invocation / Seam | Lock / Open Mode | Behavior & Exit Codes |
 | :--- | :--- | :--- | :--- |
-| CLI ingest | `tokenbadger ledger wire ingest [--profile P] [--file PATH] [--json]` | `config.HoldWriter(stateDir)` + `ledger.Open` | Runs `IngestWireJSONL` + `ReconcileWireEvents`. Default missing file → exit `0` (`missing: true`); explicit missing `--file` → exit `1`; bad flags → `2`; writer busy → `4`. |
+| CLI ingest | `tokenbadger ledger wire ingest [--profile P] [--file PATH] [--reset] [--json] [--format json|table] [--timeout D]` | `config.HoldWriter(stateDir)` + `ledger.Open` | Runs `IngestWireJSONL` + `ReconcileWireEvents`. `--reset` clears `wire_events` and wire cursors before re-ingesting from byte 0. Default missing file → exit `0` (`missing: true`); explicit missing `--file` → exit `1`; bad flags → `2`; writer busy → `4`. |
 | CLI status | `tokenbadger ledger wire status [--profile P] [--days 7] [--json]` | `ledger.OpenReadOnly` (never blocks on writer lock) | Prints coverage summary & breakdowns (or `"no wire events observed in window"` when `total == 0`). Missing ledger → empty summary (exit `0`); `--days < 0` → exit `2`. |
 | Activity service | `startLedger` in `internal/activitycli/ledger_serve.go` | Only while holding `config.HoldWriter` | Startup + **30-second** periodic ticker ingesting `<state_dir>/wire-usage.jsonl`. Silent no-op when absent; transient errors logged at warn level and retried on the next tick. |
-| Doctor | `checkWireTap` (`wire-tap`) in `cmd/tokenbadger/doctor.go` | Read-only (`OpenReadOnly`) | `PASS` on non-Linux or when uninstalled on Linux; `PASS` with freshness + 7d coverage when `yeetd` is active and file updated within `24h`; `WARN` when installed/present but `yeetd` inactive or file stale `> 24h`. |
+| Doctor | `checkWireTap` (`wire-tap`) in `cmd/tokenbadger/doctor.go` | Read-only (`OpenReadOnly`) | `PASS` on non-Linux or when uninstalled on Linux; `PASS` with freshness + 7d coverage when `yeetd` is active and file updated within `24h`; `WARN` when installed/present but `yeetd` inactive or file stale `> 24h`. When `readCoverage` is available, doctor also reports transcript→wire capture percentage and token-drift count/max delta. |
 
 ---
 
@@ -199,13 +212,13 @@ CREATE INDEX IF NOT EXISTS wire_events_agent_at ON wire_events (agent, at_ms);
 
 `pack/yeet-tap/` keeps pure protocol parsing separate from kernel/daemon glue so provider parsing and redaction invariants run cross-platform under `just test-yeet-tap` (`node --test pack/yeet-tap/tests/*.test.js`):
 
-- **Pure parser (`src/llm_parser.js`, zero `yeet:*` imports):** Reassembles HTTP/1.1, chunked, and `text/event-stream` SSE responses keyed by `(pid, conn_id)` with a 256 KiB per-connection buffer cap and 120s idle eviction; detects Anthropic, OpenAI, AWS Bedrock, Google Gemini, OpenRouter, DeepSeek, and Meta Muse; extracts token/cache/reasoning counts, model, request ID, `http_status`, `duration_ms`, and `ttft_ms`; emits strictly allowlisted fields and drops all credentials and prompt/completion bodies in memory.
-- **Kernel probes (`bpf/tls_tap.bpf.c`):** OpenSSL/BoringSSL `SSL_write`/`SSL_write_ex`/`SSL_read`/`SSL_read_ex` uprobes (up to `8 × 4096` = 32 KiB per call; sets `truncated = true` when capped) plus `sched_process_fork`/`sched_process_exec`/`sched_process_exit` process-tree attribution against `src/agents.txt`.
-- **Signed-out isolate (`src/main.js`, `service.toml`, `Makefile`):** Runs under local `yeetd` with zero listening sockets and zero cloud credentials, appending mode-`0600` JSONL to `~/.local/state/tokenbadger/wire-usage.jsonl`.
+- **Pure parser (`src/llm_parser.js`, zero `yeet:*` imports, with `src/http2.js` for HTTP/2 + HPACK frame decoding):** Reassembles HTTP/1.1, chunked, `text/event-stream` SSE, and HTTP/2 + HPACK responses keyed by `(pid, conn_id)` with a 256 KiB per-connection buffer cap and 120s idle eviction; detects Anthropic, OpenAI, AWS Bedrock, Google Gemini, OpenRouter, DeepSeek, Meta Muse, and GitHub Copilot; extracts token/cache/reasoning counts, model, response-header request ID (the five-name allowlist above; response-body `id` is not read), `http_status`, `duration_ms`, and `ttft_ms`; emits strictly allowlisted fields and drops all credentials and prompt/completion bodies in memory.
+- **Kernel probes (`bpf/tls_classic.bpf.c`, `bpf/tls_ex.bpf.c`, `bpf/tls_rustls.bpf.c`, `bpf/loopback_tap.bpf.c`, `bpf/proc_tree.bpf.c`, sharing `bpf/tls_common.h`):** OpenSSL/BoringSSL `SSL_write`/`SSL_write_ex`/`SSL_read`/`SSL_read_ex` uprobes, a split `rustls` uprobe, and loopback `tcp_sendmsg`/`tcp_recvmsg` kprobes (up to `8 × 4096` = 32 KiB per call; sets `truncated = true` when capped) plus `sched_process_fork`/`sched_process_exec`/`sched_process_exit` process-tree attribution against `src/agents.txt`.
+- **Signed-out isolate (`src/main.js`, `Makefile`, `scripts/discover-ssl-targets.sh`):** Runs under local `yeetd` with zero listening sockets and zero cloud credentials, appending mode-`0600` JSONL to `~/.local/state/tokenbadger/wire-usage.jsonl`.
 
 ### Known v1 Blind Spots
 
-- **Container coverage is unverified.** The 279 jailed Pi records establish that Copilot records reached the ledger. The report does not identify the host, the total number of requests made, or the transport. It establishes neither universal Podman support nor universal failure. Evaluate host and container requests separately, and distinguish Pi Codex HTTP from WebSocket traffic. Neither Codex path was verified by that test.
+- **Container coverage is unverified.** The 279 jailed Pi records establish that Copilot records reached the ledger. The report does not identify the host, the total number of requests made, or the transport. It establishes neither universal Podman support nor universal failure. Evaluate host and container requests separately, and distinguish Pi Codex HTTP from WebSocket traffic. Neither Codex path was verified by that test. On the 2026-12-15 restore, all observed wire rows were OpenRouter `/api/v1/chat/completions`; Codex HTTP/WebSocket and host-vs-Podman strata remain unverified, and `wire_events` has no host/container column.
 - **Go `crypto/tls`** is outside the v1 OpenSSL/BoringSSL coverage.
 - **HTTP/3 (QUIC)** traffic is not captured.
 - **Large non-streaming responses (`> 32 KiB` per `SSL_read`)** may truncate trailing usage JSON (flagged with `truncated: true`); SSE streaming responses are unaffected.
@@ -217,11 +230,11 @@ CREATE INDEX IF NOT EXISTS wire_events_agent_at ON wire_events (agent, at_ms);
 | ID | Decision | Provenance |
 | :--- | :--- | :--- |
 | `D1` | **100% local signed-out `yeetd` + optional `pack/yeet-tap/`** — no cloud login, no MITM proxy, no embedded `cilium/ebpf` or CGO in `tokenbadger`. | Author baseline (`10cd527`) |
-| `D2` | **Separate `wire_events` table in `ledger.sqlite` schema v9** — never mutates `facts`, `minute_usage`, or `run_totals`. | Author baseline (`10cd527`) |
+| `D2` | **Separate `wire_events` table in `ledger.sqlite` schema v14 (wire_events table added at schema 9)** — never mutates `facts`, `minute_usage`, or `run_totals`. | Author baseline (`10cd527`) |
 | `D3` | **Double content-free boundary** — isolate allowlist emission + Go `ParseWireEventLine` forbidden-key rejection without logging raw lines. | Author baseline (`10cd527`), refined by designer (2026-12-08; owner may overturn) |
-| `D4` | **Strict 1-to-1 deterministic deduplication** — exact `request_id` via `requests.fact_id` first, then `(model, ±5s, input, output)` heuristic ordered by `at_ms, event_id` enforced by `wire_events_matched_unique`. | Author baseline (`10cd527`), 1-to-1 tie-breaker by designer (2026-12-08; owner may overturn) |
+| `D4` | **Strict 1-to-1 deterministic deduplication** — exact `request_id` via `requests.fact_id` first, then `(model, 10s+clamped duration window, input/prompt-token, output)` heuristic ordered by `at_ms, event_id`, enforced by `wire_events_matched_unique`. Current live OpenRouter rows have empty `request_id`, so matches are heuristic-only and exact matches are 0. | Author baseline (`10cd527`), 1-to-1 tie-breaker and window/prompt convention by designer (2026-12-08; owner may overturn) |
 | `D5` | **Per-path incremental cursor in `meta`** — keyed by canonical path hash with `(dev, ino, offset)` rotation/truncation reset. | Designer (2026-12-08; owner may overturn) |
-| `D6` | **Ingest-time catalog pricing** — `s.cat.Price` (`CacheWriteUnsplit`); unpriced events retained at `priced = 0`; no retroactive repricing. | Designer (2026-12-08; owner may overturn) |
+| `D6` | **Ingest-time catalog pricing with revision backfill** — `s.cat.Price` (`CacheWriteUnsplit`); unpriced events retained at `priced = 0` and backfilled once per catalog revision via `RepriceUnpricedWireEvents` (`wire_reprice_catalog_rev`). | Designer (2026-12-08; owner may overturn) |
 | `D7` | **Dedicated `ebpf_wire` timing grain** — enforced via `CHECK (timing_grain = 'ebpf_wire')`; never pooled with other timing grains. | Companion research (`docs/research/ebpf-wire-capture.md`), schema constraint by designer (2026-12-08; owner may overturn) |
 | `D8` | **30-second activity-service auto-ingest** — silent no-op when absent; warn-and-retry on transient errors. | Designer (2026-12-08; owner may overturn) |
 | `D9` | **`doctor` `wire-tap` opt-in PASS semantics** — `PASS` on non-Linux or when uninstalled on Linux; `WARN` only when installed/present but inactive or stale (`> 24h`). | Designer (2026-12-08; owner may overturn) |

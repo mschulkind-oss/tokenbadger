@@ -2,8 +2,8 @@
 title: "Usage ledger — event contract, per-field fidelity, reconciliation, and multi-machine portability"
 status: accepted
 stage: CURRENT
-verified: 2026-12-07
-verified_commit: f768607
+verified: 2026-12-15
+verified_commit: 135d892
 covers:
   - internal/local/local.go
   - internal/local/antigravity.go
@@ -23,7 +23,7 @@ vantage:
 
 # Usage ledger — event contract, per-field fidelity, reconciliation, and multi-machine portability
 
-**Status:** Verified 2026-12-07 against `f768607`. Covers the shared post-hoc usage-ledger contract implemented across the read-only offline collector (`internal/local/`, `internal/derive/`), the persistent single-writer SQLite usage ledger (`internal/ledger/`), the general bucketed provider reconciler (`internal/reconcile/`), and the `tokenbadger collect`/`report`/`ledger` CLI surfaces.
+**Status:** Verified 2026-12-15 against `135d892`. Covers the shared post-hoc usage-ledger contract implemented across the read-only offline collector (`internal/local/`, `internal/derive/`), the persistent single-writer SQLite usage ledger (`internal/ledger/`), the general bucketed provider reconciler (`internal/reconcile/`), and the `tokenbadger collect`/`report`/`ledger` CLI surfaces.
 
 Every usage event carries a value *and* a fidelity for each token field, because local agent transcripts and bridges write missing counts and genuine zeros identically. The ledger's defining invariant is that it never silently turns an unknown into a zero — in an event, in a price lookup, in a reconciliation bucket, or in an aggregate.
 
@@ -144,7 +144,7 @@ Findings persist in `ledger.sqlite`'s `reconciliation_findings` table (`internal
 
 ## Storage, one writer, and multi-machine portability
 
-- **Persistent SQLite ledger (`ledger.sqlite`).** `internal/ledger` opens the writer connection in WAL mode with immediate transactions (`busy_timeout=30000`, `foreign_keys=1`) and all readers in `mode=ro` (`query_only=1`, `busy_timeout=5000`). Source cursors (`source_cursors` / per-file byte offsets and SQLite row IDs) advance inside the same transaction as event writes, so crashes between event commit and cursor commit cannot occur and reruns are idempotent.
+- **Persistent SQLite ledger (`ledger.sqlite`).** `internal/ledger` opens the writer connection in WAL mode with immediate transactions (`busy_timeout=30000`, `foreign_keys=1`) and all readers in `mode=ro` (`query_only=1`, `busy_timeout=5000`). Source cursors (`files` rows / per-file byte offsets and SQLite row IDs) advance inside the same transaction as event writes, so crashes between event commit and cursor commit cannot occur and reruns are idempotent.
 - **Fail-closed per-source ingestion.** Unreadable files, trailing partial JSONL lines, malformed lines (quarantined without halting the run), and schema drift (stalling only the drifted source) are isolated per source; ingestion never opens source databases read-write and never reads credential files.
 - **Storage-neutral offline collector.** `cmd/tokenbadger/collect.go` and `internal/local/` emit schema-3 evidence directly from disk under the same fidelity, dedupe, and coverage invariants without requiring a persistent database.
 - **Multi-machine portability (`ledger export` / `ledger merge`).** `internal/ledger/export.go` and `internal/ledger/merge_bundle.go` lift the original v1 single-machine boundary by exporting portable JSONL bundles (`BundleVersion = 1`) of runs, claims, facts, and requests and idempotently merging/deduplicating them across machines sharing a subscription or billing account.
@@ -185,11 +185,11 @@ Retained rulings from the settled design's Decision Ledger, kept here so sibling
 
 ## Current values
 
-Verified at `f768607`.
+Verified at `135d892`.
 
 | Value | Setting | Defined in |
 | :--- | :--- | :--- |
-| SQLite ledger schema version | `8` (`PRAGMA user_version`) | `internal/ledger/store.go` (`SchemaVersion`) |
+| SQLite ledger schema version | `14` (`PRAGMA user_version`) | `internal/ledger/store.go` (`SchemaVersion`) |
 | Offline report JSON schema version | `3` | `internal/derive/report.go` (`Report.SchemaVersion`) |
 | Portable export/merge bundle version | `1` | `internal/ledger/export.go` (`BundleVersion`) |
 | Default reconciliation drift threshold | `0.02` (2% on both cost and token drift) | `internal/reconcile/reconcile.go` (`DefaultThreshold`) |

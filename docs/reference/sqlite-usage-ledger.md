@@ -2,8 +2,8 @@
 title: "SQLite usage ledger — per-file collector, facts, pricing, rollups, and coordinator trees"
 status: accepted
 stage: CURRENT
-verified: 2026-12-07
-verified_commit: 056196c
+verified: 2026-12-15
+verified_commit: 135d892
 covers:
   - internal/ledger/schema.sql
   - internal/ledger/store.go
@@ -42,20 +42,20 @@ covers:
   - internal/server/ledger.go
   - internal/activitycli/ledger.go
 tags: [reference, usage, ledger, coordinators, sqlite]
-summary: "As-built reference for Token Badger's persistent SQLite usage ledger (ledger.sqlite, schema 8): per-file incremental tailing collector, deduplicated response facts, billing channels and one-time pricing with fast advance, auxiliary request logs, coordinator/worker run linkage, incrementally maintained rollups, public /api/usage projection, and failure/degraded states."
+summary: "As-built reference for Token Badger's persistent SQLite usage ledger (ledger.sqlite, schema 14; schema history in §Storage): per-file incremental tailing collector, deduplicated response facts, billing channels and one-time pricing with fast advance, auxiliary request logs, coordinator/worker run linkage, incrementally maintained rollups, public /api/usage projection, and failure/degraded states."
 vantage:
   status-chip: true
 ---
 
 # SQLite usage ledger — per-file collector, facts, pricing, rollups, and coordinator trees
 
-**Status:** Verified 2026-12-07 against `056196c`. Covers the persistent SQLite usage ledger (`ledger.sqlite`, `PRAGMA user_version = 8`) in `internal/ledger/`, its background collector inside `tokenbadger activity serve` and one-shot `tokenbadger ledger sync`, the ledger v1 HTTP/CLI interface, the public `GET /api/usage` projection (`internal/ledger/usagev1/`), and the Coordinators UI. The legacy `internal/usage` ingestion engine and `cache` CLI subcommands have been retired; `engines/bedrock-spend/` retains its pricing catalog and offline billing backtest.
+**Status:** Verified 2026-12-15 against `135d892`. Covers the persistent SQLite usage ledger (`ledger.sqlite`, `PRAGMA user_version = 14`) in `internal/ledger/`, its background collector inside `tokenbadger activity serve` and one-shot `tokenbadger ledger sync`, the ledger v1 HTTP/CLI interface, the public `GET /api/usage` projection (`internal/ledger/usagev1/`), and the Coordinators UI. The legacy `internal/usage` ingestion engine and `cache` CLI subcommands have been retired; `engines/bedrock-spend/` retains its pricing catalog and offline billing backtest.
 
 Usage accounting operates as a per-file tailing ledger rather than an all-or-nothing index. Each approved transcript file carries its own cursor and becomes current on its own; each model response is stored as one deduplicated fact; each fact is priced once at merge time; and every answer — including coordinator-and-worker spend across model switches — is a sum over incrementally maintained rollups paired with an explicit coverage block.
 
 | Component | Lives in | Key symbols |
 | :--- | :--- | :--- |
-| Schema, open, migrations (v1→v8) & one-writer store | `internal/ledger/` (`schema.sql`, `store.go`, `open.go`, `migrate.go`) | `Store`, `SchemaVersion`, `Open`, `OpenReadOnly`, `ErrNotCreated`, `ErrSchemaNewer`, `ErrForeignFile` |
+| Schema, open, migrations (v1→v14) & one-writer store | `internal/ledger/` (`schema.sql`, `store.go`, `open.go`, `migrate.go`) | `Store`, `SchemaVersion`, `Open`, `OpenReadOnly`, `ErrNotCreated`, `ErrSchemaNewer`, `ErrForeignFile` |
 | Fact merge, run linkage, auxiliary requests & rollups | `internal/ledger/` (`merge.go`, `write.go`, `link.go`, `requests.go`, `advance.go`) | `MergeFacts`, `LinkRuns`, `MergeRequests`, `FastAdvance` |
 | Repricing, reconciliation, verdicts & multi-machine sync | `internal/ledger/` (`reprice.go`, `reconcile.go`, `verdicts.go`, `export.go`, `merge_bundle.go`) | `Reprice`, `Reconcile`, `RecordVerdict`, `Export`, `MergeBundle` |
 | Readers, series, session trees & `/api/usage` projection | `internal/ledger/` (`read*.go`, `project/usage.go`, `usagev1/model.go`) | `Status`, `Coordinators`, `Session`, `Series`, `ProjectUsage` |
@@ -75,7 +75,7 @@ Usage accounting operates as a per-file tailing ledger rather than an all-or-not
 - **Fact:** One deduplicated model response stored in `facts`, carrying observed token counts, model/provider metadata, billing channel, and list-price estimate — never prompt or completion bodies.
 - **Billing channel:** How a response is paid for based on recorded evidence: `metered` (priced at Bedrock list rates) or `subscription` (non-Bedrock providers such as Claude subscription or GitHub Copilot; counted in tokens and kept out of metered cost totals).
 - **Carried model:** For a pi response whose JSONL record omitted a model field, the most recent model declared earlier in the same pi session.
-- **Rollup:** An incrementally maintained summary table (`rollup_minute`, `rollup_run`, etc.) updated inside the same transaction as fact merges so reads sum small tables instead of scanning raw facts.
+- **Rollup:** An incrementally maintained summary table (`minute_usage`, `run_totals`, etc.) updated inside the same transaction as fact merges so reads sum small tables instead of scanning raw facts.
 - **Coordinator / Worker:** The main thread of a harness session (`coordinator`) and any subagent thread launched beneath it (`worker`), linked via harness run/session evidence.
 - **Segment:** A contiguous span of a coordinator session running on one model before a model switch.
 - **Ledger v1:** The read-only HTTP (`GET /api/ledger/*`) and CLI (`tokenbadger ledger ...`) interface serving ledger answers with identical wire shapes.
@@ -89,7 +89,7 @@ Usage accounting operates as a per-file tailing ledger rather than an all-or-not
 
 ## Storage, facts, and merge semantics
 
-`ledger.sqlite` lives in the profile state directory in WAL mode and evolves via forward-only migrations tracked by `PRAGMA user_version` (`SchemaVersion = 8`):
+`ledger.sqlite` lives in the profile state directory in WAL mode and evolves via forward-only migrations tracked by `PRAGMA user_version` (`SchemaVersion = 14`):
 
 | Schema | Addition |
 | :-: | :--- |
@@ -101,10 +101,16 @@ Usage accounting operates as a per-file tailing ledger rather than an all-or-not
 | 6 | GitHub Copilot per-token published-rate pricing reported in the `subscription` block ([D-L3](#settled-decisions), [OQ-L5](#settled-decisions)) |
 | 7 | Append-only `fact_price_history` and `reconciliation_findings` (see [`usage-ledger.md`](usage-ledger.md)) |
 | 8 | Human-recorded `verdicts` (`tokenbadger verdict record|list`) |
+| 9 | `wire_events` table and `migrateWireEvents` (optional local eBPF wire capture; see [`yeet-wire-usage-stack.md`](yeet-wire-usage-stack.md)) |
+| 10 | `resource_samples` (read-only host/jail/agent telemetry) |
+| 11 | Wire reconcile state/indexes: `wire_events.reconcile_checked`, `wire_events_unmatched`, `wire_events_unchecked`, `requests_request_id`, `facts_at_ms` |
+| 12 | Status summary indexes (`facts_cross_run_dups`, `runs_agent_id`, `requests_status_flags`) |
+| 13 | `verdict_tags` key/value metadata |
+| 14 | `facts.response_kind` and pi transcript re-read for assistant/compaction/failed/usage kinds |
 
 ### Per-file cursors and merge rule
 
-Each approved source file has one row in `files` tracking its path, inode/size/mtime, byte offset, and state (`active`, `caught-up`, `gone`, `error`). Re-reading any prefix of a file is idempotent: facts merge on their harness deduplication key, keeping the highest observed token counters (monotone replacement for streaming chunks that report partial usage before the final chunk) and applying the delta to affected rollup buckets inside the same SQLite transaction.
+Each approved source file has one row in `files` tracking its path, inode/size/mtime, byte offset, and state (`behind`, `current`, `error`, `gone`). Re-reading any prefix of a file is idempotent: facts merge on their harness deduplication key, keeping the highest observed token counters (monotone replacement for streaming chunks that report partial usage before the final chunk) and applying the delta to affected rollup buckets inside the same SQLite transaction.
 
 **Content-free invariant.** No prompt, completion, tool input, tool result, task description, title, or error text is stored anywhere in `ledger.sqlite`.
 
@@ -153,7 +159,7 @@ The ledger reconstructs session trees across coordinator and worker threads (`in
 
 ## Read interfaces and public usage projection
 
-Ledger v1 exposes five HTTP routes (`GET /api/ledger/*`, guarded by the server's loopback, Host, and Origin checks) and matching `tokenbadger ledger` CLI subcommands (`--format json|table`). Every answer carries the effective time range, `listEstimate`, the coverage block (backlog, unpriced facts, `mixedPrices`, oldest observed transcript), and the ledger generation number. Full wire schemas and route parameters live in [`ledger-v1.md`](ledger-v1.md).
+Ledger v1 exposes HTTP routes for status, coordinators, series, coverage, capabilities, and sessions (`GET /api/ledger/*`, guarded by the server's loopback, Host, and Origin checks) and matching `tokenbadger ledger` CLI subcommands (`--format json|table`). Every answer carries the effective time range, `listEstimate`, the coverage block (backlog, unpriced facts, `mixedPrices`, oldest observed transcript), and the ledger generation number. Full wire schemas and route parameters live in [`ledger-v1.md`](ledger-v1.md).
 
 - **Local identifier visibility:** Local ledger v1 views (`GET /api/ledger/*`, `tokenbadger ledger coordinators|session`, and the Coordinators tab) include opaque `sessionId` and worker `agentId` identifiers so operators can disambiguate concurrent sessions and pass IDs to CLI commands, while `GET /api/usage` remains ID-free ([OQ-L1](#settled-decisions)).
 - **No launcher task labels:** Worker rows omit model-written launcher task labels to uphold the content-free invariant; workers are distinguished by agent type, requested model, start time, and order ([OQ-L2](#settled-decisions)).
@@ -180,7 +186,7 @@ The ledger never silently resets, truncates, or reports fake zeros on error (`in
 - **Legacy `usage.sqlite` is not imported:** Existing pre-ledger `usage.sqlite` files are left untouched and unopened. All-time totals start from the oldest transcript still on disk and report that boundary in coverage ([OQ-L3](#settled-decisions)).
 - **No invoice reconciliation inside `ledger.sqlite`:** Line-by-line AWS CUR2 billing backtest remains in `engines/bedrock-spend/` ([`offline-billing-backtest.md`](offline-billing-backtest.md)); multi-provider bucketed reconciliation lives in `internal/reconcile/` ([`usage-ledger.md`](usage-ledger.md)).
 - **No coordination-quality grading:** The ledger measures usage by role; evaluating delegation quality is left to the operator.
-- **No unlogged calls:** Headless or external API calls that leave no approved history file or auxiliary log are out of scope.
+- **No unlogged calls in transcript-derived ledger totals:** Headless or external API calls that leave no approved history file or auxiliary log are out of scope for the facts/rollups, while the optional `wire_events` fallback can record content-free eBPF wire observations separately (schema 9+) without mutating `facts`, `minute_usage`, or `run_totals`.
 
 ---
 
