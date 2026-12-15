@@ -80,19 +80,12 @@ Obsolete and superseded design docs (`quota-web-frontend.md`, `quota-web-fronten
    failed on the concurrent native-prober test and the cache-directory test.
    Reassess on the current base rather than attributing these failures to the dependency changes.
 
-2. Correct the platform assumption in `TestResolveCacheDirPrecedence` in
-   [the configuration tests](internal/config/config_test.go). It assumes the default cache
-   directory is `~/.cache` on every platform, while macOS uses `~/Library/Caches`.
-   First reproduce with a macOS test run, then match the platform's documented cache
-   directory without changing the existing precedence rules. The failure above blocks
-   dependency verification; the latest main CI run's macOS job was canceled, not passed.
-
-3. Repair the root help contract in [the CLI entry point](cmd/tokenbadger/main.go).
+2. Repair the root help contract in [the CLI entry point](cmd/tokenbadger/main.go).
    `goldfish check <binary> --level 1` found that `--help` exits 1 and writes help to
    stderr, with no runnable examples. Add regression tests for successful stdout help
    and examples before changing behavior; keep unknown commands nonzero.
 
-4. Make timing available from the normal test command in [the Justfile](Justfile),
+3. Make timing available from the normal test command in [the Justfile](Justfile),
    using the recommendations in the `agent-friendly-stacks` skill. The existing
    `test-slow` recipe records timings, but `test` does not. Bound retained data and
    record invocation conditions before comparing runs. Investigate the
@@ -100,13 +93,13 @@ Obsolete and superseded design docs (`quota-web-frontend.md`, `quota-web-fronten
    output rather than another silent run; the existing timing artifact predates
    this session and is not a current measurement.
 
-5. Repair the ten stale source anchors reported by the documentation census:
+4. Repair the ten stale source anchors reported by the documentation census:
    deleted web files in [the overhaul design](docs/design/token-badger-overhaul.md)
    and [UI foundations](docs/design/ui/r0-foundations.md), plus two obsolete test
    line references in [the warmer QA record](docs/qa/explore-warmer-isolation-landing.md).
    Reproduce with `just check-doc-anchors`; these are outside the service-policy change.
 
-6. Repair Codex regression reporting in [the calibration derivation](internal/derive/calibration.go).
+5. Repair Codex regression reporting in [the calibration derivation](internal/derive/calibration.go).
    A recent-only run with zero attributed tokens still reports calibrated status,
    fixed goodness-of-fit numbers, and historical coefficients. The solver also
    recognizes old Astra but ignores the observed `gpt-6.3-astra` model, and uses the

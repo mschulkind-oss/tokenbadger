@@ -380,10 +380,14 @@ func TestResolveCacheDirPrecedence(t *testing.T) {
 		t.Fatalf("step 3 (XDG_CACHE_HOME) = (%q, %q), want (%q, xdg)", path, src, want)
 	}
 
-	// 4. ~/.cache/tokenbadger when XDG_CACHE_HOME is unset.
+	// 4. Use the platform cache directory when no override is set.
 	t.Setenv("XDG_CACHE_HOME", "")
+	platformCache, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
 	path, src = ResolveCacheDir("")
-	if want := filepath.Join(home, ".cache", "tokenbadger"); path != want || src != "xdg" {
+	if want := filepath.Join(platformCache, "tokenbadger"); path != want || src != "xdg" {
 		t.Fatalf("step 4 (HOME) = (%q, %q), want (%q, xdg)", path, src, want)
 	}
 }
