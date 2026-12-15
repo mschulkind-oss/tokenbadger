@@ -45,7 +45,8 @@ func runCollect(args []string, out, diag io.Writer) int {
 		fmt.Fprintln(diag, "invalid time window")
 		return 1
 	}
-	r := local.Scan(local.Options{PerformanceDirs: selectedPerformanceDirs(performanceDirs), PerformanceRepo: *performanceRepo, Repo: *repo, Since: start, AsOf: end, Homes: sourceHomes(roots, *no, *repo), NoDefaults: true, Agent: filter, CacheDir: *cache, Revalidate: *full})
+	hs := sourceHomes(roots, *no, *repo)
+	r := local.Scan(local.Options{PerformanceDirs: selectedPerformanceDirs(performanceDirs), PerformanceRepo: *performanceRepo, Repo: *repo, Since: start, AsOf: end, Homes: hs, NoDefaults: true, Agent: filter, CacheDir: *cache, Revalidate: *full})
 	type request struct {
 		local.Observation
 		RequestKey string `json:"request_key"`
@@ -67,6 +68,8 @@ func runCollect(args []string, out, diag io.Writer) int {
 	}
 	payload := struct {
 		local.CoreEvidence
+		PiTransport []local.PiTransportCoverage `json:"pi_transport_coverage"`
+
 		Readiness      derive.Readiness           `json:"comparison_readiness"`
 		SDKSummaries   []derive.SDKRequestSummary `json:"sdk_request_summaries"`
 		SDK            []local.SDKObservation     `json:"sdk_observations"`
@@ -86,7 +89,7 @@ func runCollect(args []string, out, diag io.Writer) int {
 		Warnings       []local.Warning            `json:"warnings"`
 		Duplicates     int                        `json:"duplicates"`
 		Conflicts      int                        `json:"conflicts"`
-	}{r.CoreEvidence.Capped(*limit), derive.CaptureReadiness(r), derive.SummarizeSDK(r.SDKObservations), sdk, r.Evidence, sdkLimited, start, end, len(r.Observations), len(requests) < len(r.Observations), derive.Summarize(r.Observations), 3, now, r.Collection, requests, r.WorkflowAgents, r.Coverage, r.Warnings, r.Duplicates, r.Conflicts}
+	}{r.CoreEvidence.Capped(*limit), local.SummarizePiTransport(r, hs), derive.CaptureReadiness(r), derive.SummarizeSDK(r.SDKObservations), sdk, r.Evidence, sdkLimited, start, end, len(r.Observations), len(requests) < len(r.Observations), derive.Summarize(r.Observations), 3, now, r.Collection, requests, r.WorkflowAgents, r.Coverage, r.Warnings, r.Duplicates, r.Conflicts}
 	elapsed := time.Since(now).Milliseconds()
 	payload.Collection.ElapsedMS = &elapsed
 	payload.Collection.VerifiedAt = now

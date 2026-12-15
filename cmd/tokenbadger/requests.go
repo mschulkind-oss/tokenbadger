@@ -149,6 +149,8 @@ func runRequests(args []string, out, diag io.Writer, sources bool) int {
 	}
 	payload := struct {
 		local.CoreEvidence
+		PiTransport []local.PiTransportCoverage `json:"pi_transport_coverage"`
+
 		SDK        []local.SDKObservation `json:"sdk_observations"`
 		Evidence   local.EvidenceCoverage `json:"evidence_coverage"`
 		SDKLimited bool                   `json:"sdk_limited"`
@@ -160,7 +162,7 @@ func runRequests(args []string, out, diag io.Writer, sources bool) int {
 		Requests   []request              `json:"requests"`
 		Coverage   []local.Coverage       `json:"coverage"`
 		Warnings   []local.Warning        `json:"warnings"`
-	}{r.CoreEvidence.Capped(*limit), sdk, r.Evidence, sdkLimited, 2, start, now, len(r.Observations), len(r.Observations) > len(rows), rows, r.Coverage, r.Warnings}
+	}{r.CoreEvidence.Capped(*limit), local.SummarizePiTransport(r, hs), sdk, r.Evidence, sdkLimited, 2, start, now, len(r.Observations), len(r.Observations) > len(rows), rows, r.Coverage, r.Warnings}
 	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")
 	if enc.Encode(payload) != nil {

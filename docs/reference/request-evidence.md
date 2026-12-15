@@ -158,6 +158,16 @@ stores (`.pi` or `pi`) for `agent/work-control/<slug>/transport-attempts` and
 `.yolo-sessions/<session>/agent/work-control/<slug>/transport-attempts`.
 The selected home supplies the workspace label, not the slug or session ID.
 
+`requests` and `collect` report `pi_transport_coverage` before applying row limits.
+For each workspace, provider, and model, a session request and a successful
+assistant attempt form an inferred pair only if they share a protected session
+key, have equal positive output counts, and finish within one second. Each must
+be the other's only candidate. The report separates ties, missing evidence,
+unmatched records on each side, connections, and background work. A null
+`heuristic` means comparison was unavailable; see `unavailable_reason`.
+These counts describe observed records, not additional spend or proof of
+complete recording. They do not join workflow SDK records to transport events.
+
 For YOLO workspace homes and explicit `--home` selections, TokenBadger also
 checks `agent/transport-attempts` under the Pi store. This supports the proposed
 persistent workspace jail path `$HOME/.pi/agent/transport-attempts`; it does not
