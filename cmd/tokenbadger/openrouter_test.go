@@ -506,3 +506,46 @@ func TestOpenRouterCLISyncAPIKeyOnlyReportsMissingKey(t *testing.T) {
 		t.Fatalf("CLI output leaked credential: out=%s diag=%s", outStr, diag.String())
 	}
 }
+
+func TestOpenRouterCLISyncTimeoutFlagRejectsNonPositive(t *testing.T) {
+	var out, diag bytes.Buffer
+	reader := provider.Reader{Lookup: func(string) string { return "dummy-key" }}
+	code := run([]string{
+		"openrouter", "sync",
+		"--timeout", "0",
+		"--durable-dir", t.TempDir(),
+	}, &out, &diag, reader)
+	if code != 1 || !strings.Contains(diag.String(), "--timeout must be greater than zero") {
+		t.Fatalf("expected non-positive timeout error, got code %d diag: %s", code, diag.String())
+	}
+}
+
+func TestOpenRouterCLISyncTimeoutFlagBoundsAttempt(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+			http.Error(w, "request was not canceled", http.StatusInternalServerError)
+		}
+	}))
+	defer ts.Close()
+
+	var out, diag bytes.Buffer
+	reader := provider.Reader{
+		OpenRouterURL: ts.URL,
+		Client:        ts.Client(),
+		Lookup:        func(string) string { return "dummy-key" },
+	}
+	start := time.Now()
+	code := run([]string{
+		"openrouter", "sync",
+		"--timeout", "50ms",
+		"--durable-dir", t.TempDir(),
+	}, &out, &diag, reader)
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("--timeout did not bound sync attempt: elapsed %v", elapsed)
+	}
+	if code != 1 || !strings.Contains(diag.String(), "sync error:") {
+		t.Fatalf("expected timeout failure, got code %d out=%s diag=%s", code, out.String(), diag.String())
+	}
+}

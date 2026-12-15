@@ -217,6 +217,12 @@ type SyncSummary struct {
 	AnalyticsMetadata *AnalyticsSyncMetadata `json:"analytics_metadata,omitempty"`
 }
 
+// DefaultSyncTimeout bounds one sync attempt when the caller does not set a
+// shorter context deadline or SyncOptions.Timeout. Historical backfills need
+// several minutes, so this stays well above a single request timeout while
+// still bounding worker execution.
+const DefaultSyncTimeout = 10 * time.Minute
+
 // SyncOptions configures the sync engine.
 type SyncOptions struct {
 	Since         time.Time
@@ -228,6 +234,10 @@ type SyncOptions struct {
 	ManagementKey string
 	Lookup        func(string) string
 	Client        HTTPClient
+	// Timeout bounds the whole SyncOpenRouter attempt. Zero uses the caller's
+	// context alone for direct callers, while AutoSyncer substitutes
+	// DefaultSyncTimeout so background syncs are never unbounded.
+	Timeout time.Duration
 }
 
 // ParseDotEnv reads environment variables from a .env file.
@@ -627,14 +637,28 @@ func FetchAnalyticsGenerations(ctx context.Context, client HTTPClient, baseURL, 
 // query completeness metadata for the attempt. Metadata is returned even on
 // error so callers can persist what was requested and how far the fetch got.
 func FetchAnalyticsGenerationsWithMetadata(ctx context.Context, client HTTPClient, baseURL, key string, since, until time.Time) ([]*UpstreamGeneration, *AnalyticsSyncMetadata, error) {
+	return fetchAnalyticsGenerationsWithProgress(ctx, client, baseURL, key, since, until, nil, nil)
+}
+
+// analyticsLeafCallback observes each fully joined leaf in chronological order
+// so a caller can persist completed progress before the next leaf is queried.
+type analyticsLeafCallback func(start, end time.Time, gens []*UpstreamGeneration) error
+
+func fetchAnalyticsGenerationsWithProgress(ctx context.Context, client HTTPClient, baseURL, key string, since, until time.Time, seed map[string]*UpstreamGeneration, onLeaf analyticsLeafCallback) ([]*UpstreamGeneration, *AnalyticsSyncMetadata, error) {
 	u := strings.TrimRight(baseURL, "/") + "/api/v1/analytics/query"
 	budget := &analyticsFetchBudget{remaining: maxAnalyticsRequests}
 	byID := make(map[string]*UpstreamGeneration)
-	meta := &AnalyticsSyncMetadata{
-		WindowStart: since.UTC(),
-		WindowEnd:   until.UTC(),
+	for id, g := range seed {
+		if g != nil && g.GenerationID != "" {
+			byID[id] = g
+		}
 	}
-	if err := fetchAnalyticsRange(ctx, client, u, key, since, until, 0, budget, byID, meta); err != nil {
+	meta := &AnalyticsSyncMetadata{
+		WindowStart:  since.UTC(),
+		WindowEnd:    until.UTC(),
+		TotalFetched: len(byID),
+	}
+	if err := fetchAnalyticsRange(ctx, client, u, key, since, until, 0, budget, byID, meta, onLeaf); err != nil {
 		complete := false
 		meta.WindowComplete = &complete
 		return nil, meta, err
@@ -652,16 +676,16 @@ func FetchAnalyticsGenerationsWithMetadata(ctx context.Context, client HTTPClien
 	return gens, meta, nil
 }
 
-func fetchAnalyticsRange(ctx context.Context, client HTTPClient, targetURL, key string, since, until time.Time, depth int, budget *analyticsFetchBudget, out map[string]*UpstreamGeneration, meta *AnalyticsSyncMetadata) error {
+func fetchAnalyticsRange(ctx context.Context, client HTTPClient, targetURL, key string, since, until time.Time, depth int, budget *analyticsFetchBudget, out map[string]*UpstreamGeneration, meta *AnalyticsSyncMetadata, onLeaf analyticsLeafCallback) error {
 	// Generation queries reject ranges longer than 31 days outright. Split
 	// those before asking so historical backfill never depends on a server
 	// error to make progress.
 	if until.Sub(since) > maxAnalyticsQueryWindow {
 		mid := since.Add(until.Sub(since) / 2)
-		if err := fetchAnalyticsRange(ctx, client, targetURL, key, since, mid, depth+1, budget, out, meta); err != nil {
+		if err := fetchAnalyticsRange(ctx, client, targetURL, key, since, mid, depth+1, budget, out, meta, onLeaf); err != nil {
 			return err
 		}
-		return fetchAnalyticsRange(ctx, client, targetURL, key, mid, until, depth+1, budget, out, meta)
+		return fetchAnalyticsRange(ctx, client, targetURL, key, mid, until, depth+1, budget, out, meta, onLeaf)
 	}
 
 	// The API accepts at most three dimensions. Fetch generation_id paired with
@@ -677,6 +701,11 @@ func fetchAnalyticsRange(ctx context.Context, client HTTPClient, targetURL, key 
 			}
 		}
 		meta.TotalFetched = len(out)
+		if onLeaf != nil {
+			if err := onLeaf(since, until, gens); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
 
@@ -687,10 +716,10 @@ func fetchAnalyticsRange(ctx context.Context, client HTTPClient, targetURL, key 
 	if !mid.After(since) || !mid.Before(until) {
 		return fmt.Errorf("%w: range cannot be split further", ErrAnalyticsTruncated)
 	}
-	if err := fetchAnalyticsRange(ctx, client, targetURL, key, since, mid, depth+1, budget, out, meta); err != nil {
+	if err := fetchAnalyticsRange(ctx, client, targetURL, key, since, mid, depth+1, budget, out, meta, onLeaf); err != nil {
 		return err
 	}
-	return fetchAnalyticsRange(ctx, client, targetURL, key, mid, until, depth+1, budget, out, meta)
+	return fetchAnalyticsRange(ctx, client, targetURL, key, mid, until, depth+1, budget, out, meta, onLeaf)
 }
 
 func analyticsMetricsAgree(a, b map[string]any) bool {
@@ -1085,9 +1114,76 @@ func resolveProviderDurableDir(explicit string) string {
 }
 
 const (
-	syncSummaryFilename = "openrouter_sync.json"
-	generationsFilename = "openrouter_generations.jsonl"
+	syncSummaryFilename      = "openrouter_sync.json"
+	generationsFilename      = "openrouter_generations.jsonl"
+	syncProgressFilename     = "openrouter_sync_progress.json"
+	syncProgressRowsFilename = "openrouter_sync_progress.jsonl"
 )
+
+// syncProgress records the end of the last fully fetched analytics leaf. Rows
+// for completed leaves are appended to syncProgressRowsFilename before this
+// cursor advances, so an interrupted backfill resumes at the cursor instead of
+// restarting from the requested since timestamp.
+type syncProgress struct {
+	WindowStart time.Time `json:"window_start"`
+	Cursor      time.Time `json:"cursor"`
+}
+
+func readSyncProgress(dir string) *syncProgress {
+	data, err := os.ReadFile(filepath.Join(dir, syncProgressFilename))
+	if err != nil {
+		return nil
+	}
+	var progress syncProgress
+	if err := json.Unmarshal(data, &progress); err != nil {
+		return nil
+	}
+	if progress.WindowStart.IsZero() || progress.Cursor.IsZero() {
+		return nil
+	}
+	return &progress
+}
+
+func appendSyncProgressRows(dir string, gens []*UpstreamGeneration) error {
+	if len(gens) == 0 {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, syncProgressRowsFilename), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		return err
+	}
+	w := bufio.NewWriter(f)
+	for _, g := range gens {
+		if g == nil || g.GenerationID == "" {
+			continue
+		}
+		b, err := json.Marshal(g)
+		if err != nil {
+			continue
+		}
+		if _, err := w.Write(append(b, '\n')); err != nil {
+			f.Close()
+			return err
+		}
+	}
+	if err := w.Flush(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+func clearSyncProgress(dir string) {
+	_ = os.Remove(filepath.Join(dir, syncProgressFilename))
+	_ = os.Remove(filepath.Join(dir, syncProgressRowsFilename))
+}
 
 func priorSuccessTime(prior *SyncSummary) *time.Time {
 	if prior == nil {
@@ -1275,6 +1371,11 @@ func primaryComponentFailure(failures []syncComponentError) (category, component
 }
 
 func SyncOpenRouter(ctx context.Context, opts SyncOptions) (*SyncSummary, error) {
+	if opts.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, opts.Timeout)
+		defer cancel()
+	}
 	if opts.Lookup == nil {
 		opts.Lookup = os.Getenv
 	}
@@ -1379,8 +1480,43 @@ func SyncOpenRouter(ctx context.Context, opts SyncOptions) (*SyncSummary, error)
 			WindowComplete: &complete,
 		}
 	} else {
+		// Resume an interrupted historical backfill only when the saved rows
+		// cover the requested start and the cursor still precedes the new end.
+		// A different window discards stale progress rather than mixing it in.
+		seed := make(map[string]*UpstreamGeneration)
+		fetchSince := since
+		progressStart := since.UTC()
+		if progress := readSyncProgress(opts.DurableDir); progress != nil {
+			rows := readExistingGenerations(filepath.Join(opts.DurableDir, syncProgressRowsFilename))
+			if !since.Before(progress.WindowStart) && since.Before(progress.Cursor) &&
+				progress.Cursor.Before(now) && len(rows) > 0 {
+				for _, g := range rows {
+					if g != nil && g.GenerationID != "" {
+						seed[g.GenerationID] = g
+					}
+				}
+				fetchSince = progress.Cursor
+				progressStart = progress.WindowStart.UTC()
+			} else {
+				clearSyncProgress(opts.DurableDir)
+			}
+		} else {
+			_ = os.Remove(filepath.Join(opts.DurableDir, syncProgressRowsFilename))
+		}
+		onLeaf := func(_, leafEnd time.Time, leafGens []*UpstreamGeneration) error {
+			if err := appendSyncProgressRows(opts.DurableDir, leafGens); err != nil {
+				return fmt.Errorf("failed persisting analytics progress: %w", err)
+			}
+			return atomicWriteJSON(opts.DurableDir, syncProgressFilename, syncProgress{
+				WindowStart: progressStart,
+				Cursor:      leafEnd.UTC(),
+			})
+		}
 		var analyticsMeta *AnalyticsSyncMetadata
-		gens, analyticsMeta, analyticsErr = FetchAnalyticsGenerationsWithMetadata(ctx, opts.Client, opts.OpenRouterURL, mgmtKey, since, now)
+		gens, analyticsMeta, analyticsErr = fetchAnalyticsGenerationsWithProgress(ctx, opts.Client, opts.OpenRouterURL, mgmtKey, fetchSince, now, seed, onLeaf)
+		if analyticsMeta != nil {
+			analyticsMeta.WindowStart = since.UTC()
+		}
 		summary.AnalyticsMetadata = analyticsMeta
 	}
 	if analyticsErr != nil {
@@ -1498,6 +1634,9 @@ func SyncOpenRouter(ctx context.Context, opts SyncOptions) (*SyncSummary, error)
 	if err := atomicWriteJSON(opts.DurableDir, syncSummaryFilename, summary); err != nil {
 		return summary, fmt.Errorf("failed writing sync summary: %w", err)
 	}
+	// The merged generations and summary are durable; a stale resume cursor
+	// would only re-cover the same window on the next sync.
+	clearSyncProgress(opts.DurableDir)
 
 	return summary, nil
 }
@@ -1735,7 +1874,8 @@ func (s *AutoSyncer) Health(now time.Time) SyncHealth {
 
 // SyncAsync triggers an asynchronous background sync if not already running and if due (or force=true).
 // It returns immediately without blocking. The caller's context bounds the sync
-// (a three-minute cap still applies), so canceling it aborts in-flight requests.
+// as does SyncOptions.Timeout (DefaultSyncTimeout when unset), so a worker can
+// never run unbounded and canceling the context aborts in-flight requests.
 func (s *AutoSyncer) SyncAsync(ctx context.Context, force bool) bool {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1763,6 +1903,9 @@ func (s *AutoSyncer) SyncAsync(ctx context.Context, force bool) bool {
 		}()
 
 		opts := s.opts
+		if opts.Timeout <= 0 {
+			opts.Timeout = DefaultSyncTimeout
+		}
 
 		durableDir := resolveProviderDurableDir(opts.DurableDir)
 		if prev := readSyncSummaryFile(durableDir); prev != nil {
@@ -1771,10 +1914,7 @@ func (s *AutoSyncer) SyncAsync(ctx context.Context, force bool) bool {
 			}
 		}
 
-		syncCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-		defer cancel()
-
-		res, err := SyncOpenRouter(syncCtx, opts)
+		res, err := SyncOpenRouter(ctx, opts)
 		s.mu.Lock()
 		if res != nil {
 			s.applySummaryLocked(res)

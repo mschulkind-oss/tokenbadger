@@ -1774,3 +1774,250 @@ func TestAutoSyncerSyncAsyncRespectsCallerContext(t *testing.T) {
 		t.Fatal("expected already-canceled context not to trigger sync")
 	}
 }
+
+func TestDefaultSyncTimeoutCoversHistoricalBackfill(t *testing.T) {
+	if DefaultSyncTimeout < 5*time.Minute {
+		t.Fatalf("DefaultSyncTimeout = %v, want at least 5m for historical backfills", DefaultSyncTimeout)
+	}
+}
+
+func TestSyncOpenRouterResumesInterruptedBackfillFromProgress(t *testing.T) {
+	since := time.Now().UTC().Add(-59 * 24 * time.Hour)
+	leftStart := since.UTC().Format(time.RFC3339)
+	var failSecondLeaf atomic.Bool
+	failSecondLeaf.Store(true)
+
+	var mu sync.Mutex
+	var queries []string
+	var rightStart string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/key":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"usage": 1.0}})
+		case "/api/v1/activity":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
+		case "/api/v1/analytics/query":
+			var req struct {
+				TimeRange struct {
+					Start string `json:"start"`
+					End   string `json:"end"`
+				} `json:"time_range"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			queries = append(queries, req.TimeRange.Start)
+			isRight := req.TimeRange.Start != leftStart
+			if isRight && failSecondLeaf.Load() {
+				rightStart = req.TimeRange.Start
+				mu.Unlock()
+				http.Error(w, "second leaf unavailable", http.StatusInternalServerError)
+				return
+			}
+			mu.Unlock()
+
+			id := "gen-left"
+			stamp := "2026-10-10T12:00:00Z"
+			if isRight {
+				id = "gen-right"
+				stamp = "2026-11-10T12:00:00Z"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+				"metadata": map[string]any{"truncated": false, "row_count": 1},
+				"data": []any{map[string]any{
+					"generation_id": id, "model": "m", "provider": "p", "session_id": "s",
+					"tokens_prompt": 100, "tokens_completion": 10, "cached_tokens": 50,
+					"total_usage": 0.001, "created_at": stamp,
+				}},
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	tmpDir := t.TempDir()
+	opts := SyncOptions{
+		Since:         since,
+		DurableDir:    tmpDir,
+		OpenRouterURL: ts.URL,
+		APIKey:        "test-key",
+		ManagementKey: "test-mgmt-key",
+		Client:        ts.Client(),
+	}
+	failed, err := SyncOpenRouter(context.Background(), opts)
+	if err == nil {
+		t.Fatal("expected first attempt to fail on second leaf")
+	}
+	if failed == nil || failed.Status != "error" || failed.LastErrorCategory != SyncErrorHTTPStatus {
+		t.Fatalf("unexpected failed summary: %+v", failed)
+	}
+	genFile := filepath.Join(tmpDir, "openrouter_generations.jsonl")
+	if _, err := os.Stat(genFile); !os.IsNotExist(err) {
+		t.Fatalf("failed attempt wrote generations file: %v", err)
+	}
+	mu.Lock()
+	gotRightStart := rightStart
+	firstQueries := append([]string(nil), queries...)
+	mu.Unlock()
+	if gotRightStart == "" || len(firstQueries) != 4 {
+		t.Fatalf("first attempt queries = %v, right start = %q; want 4 queries with failing second leaf", firstQueries, gotRightStart)
+	}
+	progress := readSyncProgress(tmpDir)
+	if progress == nil {
+		t.Fatal("failed attempt did not persist progress cursor")
+	}
+	if progress.Cursor.UTC().Format(time.RFC3339) != gotRightStart {
+		t.Fatalf("progress cursor = %v, want %s", progress.Cursor, gotRightStart)
+	}
+	progressRows := readExistingGenerations(filepath.Join(tmpDir, syncProgressRowsFilename))
+	if len(progressRows) != 1 || progressRows[0].GenerationID != "gen-left" {
+		t.Fatalf("progress rows = %+v, want only gen-left", progressRows)
+	}
+
+	failSecondLeaf.Store(false)
+	mu.Lock()
+	queries = nil
+	mu.Unlock()
+	resumed, err := SyncOpenRouter(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("resume attempt failed: %v", err)
+	}
+	if resumed.Status != "success" || resumed.GenerationsCount != 2 {
+		t.Fatalf("unexpected resumed summary: %+v", resumed)
+	}
+	if resumed.AnalyticsMetadata == nil || resumed.AnalyticsMetadata.WindowComplete == nil ||
+		!*resumed.AnalyticsMetadata.WindowComplete || resumed.AnalyticsMetadata.TotalFetched != 2 {
+		t.Fatalf("resumed analytics metadata mismatch: %+v", resumed.AnalyticsMetadata)
+	}
+	if am := resumed.AnalyticsMetadata; am == nil || !am.WindowStart.Equal(since) {
+		t.Fatalf("resumed metadata window start = %v, want %v", am.WindowStart, since)
+	}
+	mu.Lock()
+	resumedQueries := append([]string(nil), queries...)
+	mu.Unlock()
+	if len(resumedQueries) != 3 || resumedQueries[0] != gotRightStart {
+		t.Fatalf("resumed queries = %v, want leaf starting at %s", resumedQueries, gotRightStart)
+	}
+	gens := readExistingGenerations(genFile)
+	if len(gens) != 2 {
+		t.Fatalf("merged generations = %d, want 2", len(gens))
+	}
+	for _, name := range []string{syncProgressFilename, syncProgressRowsFilename} {
+		if _, err := os.Stat(filepath.Join(tmpDir, name)); !os.IsNotExist(err) {
+			t.Fatalf("progress file %s still present after success: %v", name, err)
+		}
+	}
+}
+
+func TestSyncOpenRouterDiscardsStaleProgressForDifferentWindow(t *testing.T) {
+	now := time.Now().UTC()
+	staleRows := `{"generation_id":"gen-stale","model":"m","provider":"p","session_id":"s","tokens_prompt":1,"tokens_completion":1,"cached_tokens":0,"total_usage":0.001,"created_at":"2026-10-01T00:00:00Z"}` + "\n"
+	tmpDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tmpDir, syncProgressFilename), []byte(fmt.Sprintf(
+		`{"window_start":%q,"cursor":%q}`, now.Add(-10*24*time.Hour).Format(time.RFC3339), now.Add(-5*24*time.Hour).Format(time.RFC3339))), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, syncProgressRowsFilename), []byte(staleRows), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var firstQueryStart string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/key":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"usage": 1.0}})
+		case "/api/v1/activity":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
+		case "/api/v1/analytics/query":
+			var req struct {
+				TimeRange struct {
+					Start string `json:"start"`
+				} `json:"time_range"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			if firstQueryStart == "" {
+				firstQueryStart = req.TimeRange.Start
+			}
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+				"metadata": map[string]any{"truncated": false, "row_count": 1},
+				"data": []any{map[string]any{
+					"generation_id": "gen-fresh", "model": "m", "provider": "p", "session_id": "s",
+					"tokens_prompt": 100, "tokens_completion": 10, "cached_tokens": 50,
+					"total_usage": 0.001, "created_at": now.Format(time.RFC3339),
+				}},
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	since := now.Add(-24 * time.Hour)
+	summary, err := SyncOpenRouter(context.Background(), SyncOptions{
+		Since:         since,
+		DurableDir:    tmpDir,
+		OpenRouterURL: ts.URL,
+		APIKey:        "test-key",
+		ManagementKey: "test-mgmt-key",
+		Client:        ts.Client(),
+	})
+	if err != nil {
+		t.Fatalf("sync failed: %v", err)
+	}
+	mu.Lock()
+	gotStart := firstQueryStart
+	mu.Unlock()
+	if gotStart != since.UTC().Format(time.RFC3339) {
+		t.Fatalf("first query start = %s, want requested since %s", gotStart, since.UTC().Format(time.RFC3339))
+	}
+	if summary.GenerationsCount != 1 {
+		t.Fatalf("generations count = %d, want 1 (stale progress must not mix in)", summary.GenerationsCount)
+	}
+	gens := readExistingGenerations(filepath.Join(tmpDir, generationsFilename))
+	if len(gens) != 1 || gens[0].GenerationID != "gen-fresh" {
+		t.Fatalf("generations = %+v, want only gen-fresh", gens)
+	}
+	if _, err := os.Stat(filepath.Join(tmpDir, syncProgressFilename)); !os.IsNotExist(err) {
+		t.Fatalf("stale progress not cleared: %v", err)
+	}
+}
+
+func TestAutoSyncerUsesConfiguredTimeout(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+			http.Error(w, "request was not canceled", http.StatusInternalServerError)
+		}
+	}))
+	defer ts.Close()
+
+	syncer := NewAutoSyncer(SyncOptions{
+		Since:         time.Date(2026, 10, 8, 0, 0, 0, 0, time.UTC),
+		DurableDir:    t.TempDir(),
+		OpenRouterURL: ts.URL,
+		APIKey:        "api-key",
+		ManagementKey: "mgmt-key",
+		Client:        ts.Client(),
+		Timeout:       50 * time.Millisecond,
+	}, time.Hour)
+
+	start := time.Now()
+	if !syncer.SyncAsync(context.Background(), true) {
+		t.Fatal("expected forced sync to trigger")
+	}
+	waitAutoSyncerIdle(t, syncer)
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("configured timeout did not bound auto-sync attempt: elapsed %v", elapsed)
+	}
+	res := syncer.LastResult()
+	if res == nil || res.Status != "error" || res.LastErrorCategory != SyncErrorTimeout {
+		t.Fatalf("unexpected timeout result: %+v", res)
+	}
+}

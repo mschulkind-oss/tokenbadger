@@ -176,6 +176,7 @@ func runOpenRouterSync(args []string, out, diag io.Writer, reader provider.Reade
 	reconcileFlag := fs.Bool("reconcile", false, "reconcile upstream records with session cache")
 	jsonFlag := fs.Bool("json", false, "output JSON format")
 	durableFlag := fs.String("durable-dir", "", "path to durable directory")
+	timeoutFlag := fs.Duration("timeout", provider.DefaultSyncTimeout, "maximum duration for the sync attempt (e.g. 10m); historical backfills need at least 5m")
 	_ = fs.String("cache-file", "", "deprecated (ignored; reconciliation uses local.Scan observations)")
 	urlFlag := fs.String("openrouter-url", "", "custom OpenRouter base URL")
 
@@ -183,6 +184,10 @@ func runOpenRouterSync(args []string, out, diag io.Writer, reader provider.Reade
 		if err == flag.ErrHelp {
 			return 0
 		}
+		return 1
+	}
+	if *timeoutFlag <= 0 {
+		fmt.Fprintln(diag, "--timeout must be greater than zero")
 		return 1
 	}
 
@@ -216,12 +221,10 @@ func runOpenRouterSync(args []string, out, diag io.Writer, reader provider.Reade
 		OpenRouterURL: targetURL,
 		Lookup:        reader.Lookup,
 		Client:        client,
+		Timeout:       *timeoutFlag,
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-
-	summary, err := provider.SyncOpenRouter(ctx, opts)
+	summary, err := provider.SyncOpenRouter(context.Background(), opts)
 	if err != nil {
 		fmt.Fprintf(diag, "sync error: %v\n", err)
 		if summary == nil {
