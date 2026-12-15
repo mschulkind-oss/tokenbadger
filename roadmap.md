@@ -1,6 +1,6 @@
 ---
 title: "Roadmap — tokenbadger"
-date: 2026-12-11
+date: 2026-12-15
 status: accepted
 tags: [roadmap, planning]
 summary: "Unified prioritized roadmap for tokenbadger after merging personal and professional workflows: shipped capabilities, P0–P3 priorities (AGY/jail quota attribution, service reliability, web UI convergence), and open design rulings."
@@ -10,7 +10,7 @@ vantage:
 
 # Roadmap — tokenbadger
 
-**Reconciled 2026-12-11:** `tokenbadger` unifies the personal and professional LLM accounting toolkits into one open-source binary (`cmd/tokenbadger/`). Multi-profile support, unified Go pricing/MPI, native quota collectors (replacing `ai-usagebar` for Waybar and Sidescope), local `yeet.cx` eBPF wire-usage fallback, and multi-machine ledger export/merge have all shipped; active work focuses on AGY/jail quota attribution, service/CLI reliability, and converging the two web dashboards into one React shell.
+**Reconciled 2026-12-15:** `tokenbadger` unifies the personal and professional LLM accounting toolkits into one open-source binary (`cmd/tokenbadger/`). Multi-profile support, unified Go pricing/MPI, native quota collectors (replacing `ai-usagebar` for Waybar and Sidescope), local `yeet.cx` eBPF wire-usage fallback, and multi-machine ledger export/merge have all shipped; active work focuses on AGY/jail quota attribution, service/CLI reliability, and converging the two web dashboards into one React shell.
 
 Obsolete and superseded design docs (`quota-web-frontend.md`, `quota-web-frontend-plan.md`, `web-dashboard-ux-redesign.md`, `usage-ledger-plan.md`) have been removed; private/historical extraction records live in `swarf/`.
 
@@ -153,6 +153,17 @@ Obsolete and superseded design docs (`quota-web-frontend.md`, `quota-web-fronten
 8. Treat metered API reconciliation as primary evidence for accounting accuracy.
    OpenRouter and Bedrock provider bills are separate from subscription quota
    analysis; the Pi embedded usage comparison only checks local consistency.
+
+9. Optimize ledger and wire storage growth after current point-in-time
+   reconciliation is trusted. An observed schema-v14 ledger with 533,654 facts
+   spanning March 30–December 15, 2026 reached ~449 MB; `fact_price_history` and
+   `response_claims` each hold fact-scale row counts, derived fact indexes dominate
+   the rest, and `wire_events` was only 48 rows. First measure per-table/index bytes
+   per row and steady-state daily growth. Then define a bounded retention/compaction
+   policy and a smaller or compressed format for cold history and wire JSONL that
+   preserves reconciliation, privacy, multi-machine export/merge, and the
+   one-writer invariant. Do not mutate the live store during the current data-trust
+   work; every migration needs backup, rollback, and explicit owner approval.
 
 ### P3 — Open Design Rulings & Extensions
 
