@@ -106,6 +106,16 @@ Obsolete and superseded design docs (`quota-web-frontend.md`, `quota-web-fronten
    line references in [the warmer QA record](docs/qa/explore-warmer-isolation-landing.md).
    Reproduce with `just check-doc-anchors`; these are outside the service-policy change.
 
+6. Repair Codex regression reporting in [the calibration derivation](internal/derive/calibration.go).
+   A recent-only run with zero attributed tokens still reports calibrated status,
+   fixed goodness-of-fit numbers, and historical coefficients. The solver also
+   recognizes old Astra but ignores the observed `gpt-6.3-astra` model, and uses the
+   Metamuse subscription fee for Codex economics. Add failing coverage for absent
+   attribution, unsupported/new model identities, calculated fit statistics, and
+   the correct plan fee before changing the implementation. Keep historical data
+   separate when its subscription tier is unknown; do not label priors as a fit
+   to recent activity.
+
 ### P3 — Open Design Rulings & Extensions
 
 No P3 rulings remain open ([`OQ-R1`](docs/research/provider-billing-apis.md#OQ-R1) was settled on 2026-12-10):
