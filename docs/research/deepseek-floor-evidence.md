@@ -3,12 +3,12 @@ title: "DeepSeek 1214 provider evidence"
 date: 2026-12-15
 status: in-review
 tags: [deepseek, openrouter, pricing]
-summary: "Personal billing shows provider reliability differences hidden by platform uptime; cache-hit rate is not a quality ranking. Four dated snapshots: 19:00 UTC, 20:04:28 UTC, 20:38:59 UTC, and 21:02:43 UTC."
+summary: "Personal billing shows provider reliability differences hidden by platform uptime; cache-hit rate is not a quality ranking. Five dated snapshots: 19:00 UTC, 20:04:28 UTC, 20:38:59 UTC, 21:02:43 UTC, and 21:54:15 UTC."
 ---
 
 # DeepSeek 1214 provider evidence
 
-Four dated snapshots, never pooled: the original **2026-12-15 19:00 UTC** snapshot in the sections below, a **Round 2** snapshot through **2026-12-15 20:04:28 UTC** (personal analytics frozen 20:04:28Z; platform snapshot 20:05:18Z; public cards 20:05:53Z), a **Round 3** snapshot through **2026-12-15 20:38:59 UTC** (personal analytics frozen 20:38:59Z; platform snapshot 20:28:28Z; public cards 20:39:02Z), and a **Round 4** snapshot through **2026-12-15 21:02:43 UTC** (personal analytics frozen 21:02:43Z; platform snapshot 21:00:33Z; public cards 21:02:43Z). Personal account analytics, local transport/session metadata, OpenRouter endpoint snapshots/events and public endpoint metadata are kept separate. No inference calls were made; 1017 is historical comparison only.
+Five dated snapshots, never pooled: the original **2026-12-15 19:00 UTC** snapshot in the sections below, a **Round 2** snapshot through **2026-12-15 20:04:28 UTC** (personal analytics frozen 20:04:28Z; platform snapshot 20:05:18Z; public cards 20:05:53Z), a **Round 3** snapshot through **2026-12-15 20:38:59 UTC** (personal analytics frozen 20:38:59Z; platform snapshot 20:28:28Z; public cards 20:39:02Z), a **Round 4** snapshot through **2026-12-15 21:02:43 UTC** (personal analytics frozen 21:02:43Z; platform snapshot 21:00:33Z; public cards 21:02:43Z), and a **Round 5** snapshot through **2026-12-15 21:54:15 UTC** (read-only refresh; account generation rows synced 21:48:32Z; platform snapshot 21:48:31Z; no management analytics query was made). Personal account analytics, local transport/session metadata, OpenRouter endpoint snapshots/events and public endpoint metadata are kept separate. No inference calls were made; 1017 is historical comparison only.
 
 **Route staging scope:** all 11 named FP8 DeepSeek 1214 routes, including Makora, are already committed in Dotfiles at HEAD `36876f6afa` (commit `7b54181faf`); Pi also exposes two Floor twins inheriting StepFun FP8 (`:floor`, `:floor@300k`), for 13 Pi model IDs. No active 1017, FP4, MXFP4 or Batch routes are staged. This is stored config only, not a deployment, routing-default, or live-probe claim.
 
@@ -225,3 +225,108 @@ Local Round-4 wave: 37 runs started after 20:38:59Z, **443 turns, 441 matched su
 **Quotes and platform:** no 1214 price or status changes since Round 3; all 38 active endpoints, tags, quantization and basket quotes are identical (zero diffs). Tuesday 21:02 UTC is off-peak; no peak boundary occurred (next 2026-12-16T01:00Z), and StepFun's Round-1 peak immunity is not re-confirmed. Basket unchanged: **$0.581** StepFun/Pareto; Fireworks spot also $0.581 with unknown quantization and no local evidence; DeepInfra $0.760, Tenstorrent $0.767, Morph $0.847, Cohere $0.881, Makora $0.989, Inferact $1.062, InferenceNet $1.104, CoreWeave/Parasail $1.161, Crusoe $1.723. Platform latency/throughput moved with the rolling 30-minute window (e.g. Makora 737 ms / 133 tok/s here), so short-run ordering is less stable; StepFun remains fastest of the cheap tied pair (423 ms / 198 tok/s).
 
 **Bounded recommendation (unchanged):** keep StepFun as the default cheap-FP8 floor candidate; Makora remains the speed alternate and CoreWeave the high-throughput alternate (70%–100% costlier); Pareto remains the off-peak price twin with latency and possible peak-doubling caveats. Do not promote Crusoe (429-paused, most expensive), Parasail (bursty 429 history, 2 day inferred fails), DeepInfra (28.2% day inferred fail) or Tenstorrent (85.1%) without a success-rate gate and explicit 429 telemetry; Fireworks spot lacks local evidence. Caveats unchanged: small 23.7-minute refresh, provider samples from 6 to 111 turns, task-confounded workload differences, no cache-hit-rate ranking (cached share is cost shape only), no FP4/MXFP4 or Batch/priority endpoints, and 1017 historical only.
+
+## Round 5 — snapshot through 2026-12-15 21:54:15 UTC
+
+This read-only refresh extends the earlier sections without replacing them. Freeze is `2026-12-15 21:54:15Z`: platform endpoint snapshot and event log at `21:48:31Z`, account generation-row sync at `21:48:32Z`, local worker/transport metadata through `21:54:15Z`. **Management analytics were not called**, so account attempt, inferred-failure and account-latency metrics since 21:02:43Z are unavailable; the account rows here carry successful generation counts, cost and tokens only. No inference calls were made; 1017 is historical only.
+
+**Recommendation: StepFun remains the provisional default floor while more evidence is gathered; Tenstorrent becomes a must-retest challenger, not the default.** StepFun's operational evidence strengthened again, but a late price cut made Tenstorrent cheaper on paper. Two 1214 price cuts landed after Round 4: **Tenstorrent `tenstorrent/fp8` at 21:48:31Z** cut `$0.10/$0.002/$0.39` to **`$0.05/$0.001/$0.20`** (fixed basket $0.767 → **$0.387**, now the cheapest confirmed-FP8 quote, ~33% below the StepFun/Pareto $0.581 tie), and **Inferact `inferact-vllm` at 21:32:22Z** cut cache/completion `$0.008/$0.44` to `$0.007/$0.40` (basket $1.062 → $0.961). Inferact's quantization is still `unknown`, so it stays outside the confirmed-FP8 ranking. Tenstorrent's cut is only ~5.7 minutes old at snapshot, follows repeated moves today ($1.054 → $0.767 at 20:21Z → $0.387), has zero confirming post-R4 traffic, and its last reliability measurement is still Round 4's **10 successes / 67 attempts => 57 inferred failures (85.1%)** with slower platform throughput (~88 tok/s p50 vs StepFun ~203). That makes the cut a reason to run a controlled, matched Tenstorrent reliability trial, not evidence that Tenstorrent is a safe default.
+
+### Endpoint, status, price and platform changes (21:00:33Z → 21:48:31Z)
+
+- **Events after the Round-4 freeze:** exactly **2** 1214 events, both `price_changed` (Inferact 21:32:22Z, Tenstorrent 21:48:31Z). **No 1214 status/outage events** after Round 4 (the 21:48:31Z `ambient/fp4` status event is 1017 historical and excluded).
+- **All 38** 1214 endpoints remain present and active; none added or removed. `uptime_30m=100` for all except `chutes/fp8` (missing); no selected FP8 route shows an uptime drop or status flag.
+- **StepFun:** status active, `uptime_5m/30m/1d = 100/100/100`, price unchanged, platform p50 latency **423 → 399 ms**, throughput **198 → 203 tok/s** (p99 latency 2958 → 2441 ms).
+- **Tenstorrent:** status active, `uptime_30m=100`, `uptime_1d` **95.63 → 96.70%**, platform latency **453 → 428 ms**, throughput **73 → 88 tok/s**, price halved as above. Platform uptime 100 does not cancel the account-level 85.1% inferred-failure record.
+- **Inferact:** status active, price cut as above, platform **554 → 545 ms**, **218 → 223 tok/s**; quantization unknown.
+- **Other selected routes (pricing unchanged; rolling 30-minute platform window moved):** DeepInfra **666.5 → 1103 ms / 114 → 59 tok/s** (platform deteriorated, consistent with its reliability flag; only +16 generation rows, no worker runs); Morph 585 → 655 ms / 131 → 178; Cohere 1571 → 1432 ms / 167 → 179.5; Makora 737 → 752.5 ms / 133 → 140; InferenceNet-us 410 → 338.5 ms / 150 → 152; CoreWeave 611 → 664 ms / 220 → 223; Parasail 662 → 628 ms / 166 → 194; Crusoe 476 → 391 ms / 158 → 179; Pareto 1011 → 980 ms / 87 → 89.
+- No new explicit 429 or outage appeared in local worker or retained transport metadata.
+
+### Fixed-basket quotes (measured endpoint prices; computed quotes, not actual bills)
+
+Fixed basket unchanged: **3,454,210 fresh input + 72,516,600 cached input + 709,578 output tokens**. Basket USD is arithmetic from published endpoint prices, not an actual billed amount.
+
+| Confirmed-FP8 active route | Basket USD (new) | R4 basket | Prompt / cache / completion $/M | Platform lat p50 | Platform tok/s p50 | Uptime 30m |
+| :--- | ---: | ---: | :--- | ---: | ---: | ---: |
+| **Tenstorrent `tenstorrent/fp8`** | **0.387** | 0.767 | **0.050 / 0.001 / 0.20** | 428 ms | 88 | 100 |
+| **StepFun `stepfun/fp8`** | **0.581** | 0.581 | 0.075 / 0.0015 / 0.30 | **399 ms** | **203** | 100 |
+| Pareto `pareto-inference/fp8` | **0.581** | 0.581 | 0.075 / 0.0015 / 0.30 | 980 ms | 89 | 100 |
+| DeepInfra `deepinfra/fp8` | 0.760 | 0.760 | 0.098 / 0.00294 / 0.294 | 1103 ms | 59 | 100 |
+| Morph `morph/fp8` | 0.847 | 0.847 | 0.10 / 0.003 / 0.40 | 655 ms | 178 | 100 |
+| Cohere `cohere/fp8` | 0.881 | 0.881 | 0.10 / 0.0025 / 0.50 | 1432 ms | 179.5 | 100 |
+| Makora `makora/fp8` | 0.989 | 0.989 | 0.10 / 0.003 / 0.60 | 752.5 ms | 140 | 100 |
+| InferenceNet `inference-net/fp8[/us]` | 1.104 | 1.104 | 0.07 / 0.007 / 0.50 | 338.5 (us) / 505.5 ms | 152 / 161 | 100 |
+| CoreWeave `coreweave/fp8` | 1.161 | 1.161 | 0.15 / 0.003 / 0.60 | 664 ms | 223 | 100 |
+| Parasail `parasail/fp8` | 1.161 | 1.161 | 0.15 / 0.003 / 0.60 | 628 ms | 194 | 100 |
+| Crusoe `crusoe/fp8` | 1.723 | 1.723 | 0.2117 / 0.00511 / 0.876 | 391 ms | 179 | 100 |
+
+**Excluded from confirmed-FP8 ranking:** Inferact `inferact-vllm` unknown quant, $0.961 (was $1.062); Fireworks `fireworks/spot` unknown quant, $0.581 unchanged. FP4/MXFP4/priority/ultrafast endpoints are not selected. Tenstorrent's new quote is unverified in duration after moving repeatedly today.
+
+### New traffic since Round 4 (account generation rows vs local worker/transport)
+
+**Account generation-row delta (successes only; 21:48:32Z sync vs R4 day rollup):** Dec-15 1214 totals **4,689 → 5,797 successes (+1,108)**, cost **$5.216047 → $6.066664 (+$0.850617)**, prompt **545.28M → 621.91M (+76.63M)**, cached **526.08M → 599.45M (+73.37M)**, output **3.629M → 4.347M (+0.717M)**. This is a row-count/cost delta between snapshots, not a success-rate measurement; attempts/errors are unavailable without analytics.
+
+| Provider | R4 day success | Now success | Delta success | Delta cost USD | Now cost USD | Now prompt / cached / output |
+| :--- | ---: | ---: | ---: | ---: | ---: | :--- |
+| **StepFun** | 480 | 759 | **+279** | **+0.156590** | 0.467801 | 88.88M / 86.55M / 544,139 |
+| Makora | 122 | 299 | +177 | +0.131074 | 0.267968 | 12.45M / 11.21M / 184,540 |
+| CoreWeave | 216 | 385 | +169 | +0.174152 | 0.429137 | 23.24M / 22.03M / 303,550 |
+| InferenceNet | 323 | 448 | +125 | +0.092193 | 0.609270 | 44.63M / 43.54M / 376,928 |
+| Cohere | 513 | 623 | +110 | +0.103657 | 0.610006 | 46.31M / 44.40M / 616,348 |
+| Parasail | 191 | 282 | +91 | +0.077693 | 0.321183 | 14.86M / 13.86M / 216,074 |
+| Morph | 1,621 | 1,698 | +77 | +0.071899 | 2.114547 | 290.86M / 282.73M / 1,133,115 |
+| Pareto Inference | 171 | 235 | +64 | +0.033200 | 0.159674 | 16.61M / 15.77M / 243,622 |
+| DeepInfra | 555 | 571 | +16 | +0.010157 | 0.539416 | 52.93M / 50.01M / 360,936 |
+| **Tenstorrent** | 10 | 10 | **0** | 0 | 0.007138 | 160,948 / 103,928 / 3,150 |
+| **Crusoe** | 138 | 138 | **0** | 0 | 0.248316 | 8.72M / 8.29M / 131,601 |
+| Inferact vLLM | 342 | 342 | 0 | 0 | 0.287934 | 22.19M / 20.92M / 232,349 |
+
+StepFun added the largest number of new account successes and the largest new token/cost volume; no provider lost rows. Tenstorrent and Crusoe got **zero** new account traffic, so their Round-4 flags are neither cleared nor worsened by new account rows. Cached share is cost shape only; **no cache-quality ranking is made**.
+
+**Local worker sessions after 21:02:43Z (through 21:54:15Z):** 66 single-worker runs started post-R4: 63 complete, 1 controller-stopped, 2 still running (Cohere, Pareto) at freeze. 1,008 assistant turns: **1,006 successful, 2 aborted, 0 explicit provider errors, 0 explicit 429s**; 905 turns matched to synced generation rows, 101 unmatched (post-sync/lag) attributed by explicit route pin for local timing only.
+
+| Provider (worker) | Runs | Turns | Success | Matched | Errors / 429 | Local cost USD | Local TTFT p50/p90 | Local gen p50 | Local TPS p50 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| CoreWeave | 13 | 196 | 196 | 169 | 0 / 0 | 0.197230 | 618 / 945 ms | 875.9 ms | 398.8 |
+| Makora | 11 | 187 | 187 | 177 | 0 / 0 | 0.139149 | 491 / 910 ms | 553.5 ms | 549.0 |
+| Cohere | 9 | 144 | 144 | 110 | 0 / 0 | 0.136442 | 846 / 1301 ms | 1333.1 ms | 382.6 |
+| InferenceNet | 10 | 143 | 142 | 125 | 1 abort / 0 | 0.112948 | 475 / 879 ms | 1557.8 ms | 236.1 |
+| **StepFun** | **7** | **122** | **122** | **122** | **0 / 0** | 0.057759 | **636 / 1028 ms** | 1109.7 ms | 283.7 |
+| Parasail | 7 | 97 | 97 | 89 | 0 / 0 | 0.089668 | 648 / 881 ms | 1108.9 ms | 299.4 |
+| Pareto Inference | 5 | 68 | 68 | 63 | 0 / 0 | 0.036677 | 996 / 1594 ms | 3051.1 ms | 131.8 |
+| Morph | 4 | 51 | 50 | 50 | 1 abort / 0 | 0.043589 | 533 / 904 ms | 1430.4 ms | 197.2 |
+
+The two aborts were assistant turns labeled "Request was aborted" (Morph 21:04:47Z; InferenceNet 21:34:41Z), not HTTP 429 or provider-error messages; one InferenceNet run was controller-stopped at 21:28:15Z. Cause beyond the abort label is not established; do not count them as provider failures.
+
+**StepFun worker traffic:** 7 runs, 122/122 successful and all 122 matched to synced generations, $0.057759, 5.18M prompt / 4.87M cached / 90,022 output, local TTFT p50/p90 636/1028 ms, TPS p50 283.7.
+
+**Transport metadata (separate from worker runs):** 236 post-R4 attempts through 21:54:05Z, **all 236 HTTP 200 success, 0 non-success, 0 429**. 155 matched to synced generation rows — **all 155 StepFun** (21:03:57–21:47:54Z; TTFT p50/p90 912/1435 ms, TPS p50 126.3; includes recap/compaction and other local clients, so do not pool with worker TTFT). 81 attempts after the 21:48:32Z sync cutoff are unmatched (all HTTP 200; provider not verifiable from synced rows).
+
+Local worker cost/turns are not like-for-like across providers (CoreWeave 196 turns vs StepFun 122 vs Pareto 68; prompt volume varies), so no per-turn or mean-cost ranking is valid.
+
+### Reliability flags, divergence and watch items
+
+- **No new 1214 status/outage event and no new explicit 429** in worker sessions or retained transport metadata; all 38 endpoints active, `uptime_30m=100` where present.
+- **StepFun:** Round-4 watch item stayed cleared across day rows 480 → 759 (+279), 122/122 clean worker turns, 155/155 matched transport 200s, platform 399 ms / 203 tok/s, price unchanged. No new flag.
+- **Tenstorrent:** zero new rows, still 10 day successes; Round 4's **10/67 attempts / 57 inferred failures (85.1%)** is the latest reliability measurement. Improved platform uptime/latency does not resolve the account-level failure concentration; the cheaper price warrants a controlled retest only.
+- **Crusoe:** active, platform slightly improved, but zero new account/worker traffic and unchanged Round-4 flag (4 explicit 429s at 20:37Z; 4/142 day inferred failures; worker paused). Not cleared.
+- **Parasail:** +91 rows and 97/97 clean worker turns, but Round-4's bursty 429 history (3 explicit 429s at 20:01–20:03Z; 2/193 day inferred fails) remains the latest 429 evidence; caveated alternate.
+- **DeepInfra:** +16 account rows, no worker rows, platform 30-minute latency/throughput worsened sharply (1103 ms / 59 tok/s), and Round 4's 218/773 (28.2%) day inferred-failure flag is unrefreshed but not cleared.
+- **Account attempt/inferred-failure and account-latency metrics were not refreshed** because no management analytics call was made; only generation-row successes/cost/tokens and platform/local metrics are current.
+
+### Sample-size, task-mix and evidence caveats
+
+- Tiny refresh window (~51 minutes since Round 4) and small per-provider samples (StepFun 122 turns/7 runs, Pareto 68/5, Morph 51/4); comparisons are task-pinned and confounded, and two runs were still running at freeze.
+- Tenstorrent's price change is ~5.7 minutes old at snapshot and follows multiple recent moves; no traffic has confirmed it. Inferact's cut is ~16 minutes old and unknown-quant.
+- Platform latency/throughput is a rolling 30-minute cross-account window without a like-for-like workload, and is not personal account TTFT.
+- Generation rows lack attempts/latency and are day-timestamp-normalized; success and cost deltas are measured row contents inferred across sync snapshots, and 101 local turns unmatched to synced rows rely on route pin for local attribution.
+- Measured vs inferred: prices/status/uptime/platform metrics, generation row counts/cost/tokens, worker stop reasons/TTFT/TPS, and transport HTTP statuses are measured records; fixed-basket USD is arithmetic from published prices, not an actual bill; no causal or general route ranking is claimed. Cached share/cost shape is not a cache-quality metric.
+- No peak boundary occurred (off-peak at 21:54Z; next peak 2026-12-16T01:00Z); peak repricing remains untested. Only 1214 is in scope; 1017 is historical, and no FP4/MXFP4/Batch/priority endpoints are considered.
+
+### Round 5 recommendation
+
+1. **Keep StepFun as the provisional default cheap-FP8 floor candidate** while more data is gathered. Its operational evidence strengthened again: all uptime fields 100, platform 399 ms / 203 tok/s, day generation rows 480 → 759 (+279), Round 4's clean day baseline, 122/122 clean worker turns, 155/155 matched transport 200s, 0 new 429s, price unchanged at $0.581. The owner retains the decision on StepFun's provisional status.
+2. **Treat Tenstorrent `tenstorrent/fp8` as a gated challenger requiring a controlled, matched retest, not the default.** It is now the cheapest quote ($0.387 vs $0.581) but has zero post-R4 traffic, an unchanged 85.1% inferred-failure baseline (10/67 attempts), and slow platform throughput (~88 tok/s).
+3. **Keep Pareto as the off-peak price twin with slow-latency caveat; Makora/CoreWeave as faster, costlier alternates** (Makora 549 TPS local / $0.989 basket; CoreWeave 399 TPS / $1.161; both clean post-R4), and keep Inferact out of confirmed-FP8 ranking (unknown quant, $0.961).
+4. **Do not promote** Crusoe (429-paused/expensive), Parasail (429 history), DeepInfra (28.2% day failures + deteriorating platform), or Tenstorrent without a matched success-rate trial.
+5. **Next step:** run a small matched, pinned Tenstorrent retest alongside continued StepFun collection; refresh management analytics attempt/account-latency metrics only when such a call is allowed.

@@ -130,15 +130,20 @@ Obsolete and superseded design docs (`quota-web-frontend.md`, `quota-web-fronten
    Tenstorrent are benched for the shared-pool 429 burst and their Dec 15 20:38Z
    inferred-failure flags (28.8% and 85.1%), and Parasail shows bursty 429s.
    Crusoe is now flagged too: four explicit 429s at 20:37Z paused its worker.
-   StepFun remains the provisional new floor while more data is gathered (ties
-   Pareto at $0.581 known-FP8, fastest platform latency among the two cheapest
-   FP8 routes: Round 4 ~423 ms vs Pareto ~1,011 ms; Tenstorrent and InferenceNet
-   alternatives cost more or are benched; 230/230 clean post-20:38Z account
-   successes and 42/42 clean worker turns across 5 runs, clearing the Round 3
-   inferred-failure watch item); Makora is the throughput
-   leader (InferenceNet has lower TTFT) but costs ~$0.989, Pareto is cheap but
-   slow and peak-doubles, InferenceNet is fast but expensive on cached input,
-   and CoreWeave is fast but expensive.
+   StepFun remains the provisional floor while more data is gathered; the owner
+   can decide when to move off provisional (ties Pareto at $0.581 known-FP8,
+   fastest platform latency among the two cheapest FP8 routes: Round 5 ~399 ms
+   / ~203 tok/s vs Pareto ~980 ms, and by 21:54Z accumulated +279 day generation
+   successes, 122/122 clean worker turns across 7 runs and 155/155 matched
+   transport 200s since Round 4, with no new 429/outage). Tenstorrent's 21:48Z
+   price cut makes it the cheapest confirmed-FP8 quote ($0.387 basket vs $0.581),
+   but with zero post-R4 traffic, the unchanged Round 4 85.1% inferred-failure
+   flag (10/67 attempts) and ~88 tok/s platform throughput it is a gated
+   challenger for a controlled matched retest, not the default; Inferact cut to
+   $0.961 but unknown quantization keeps it out of the confirmed-FP8 ranking;
+   Makora is the throughput leader (InferenceNet has lower TTFT) but costs
+   ~$0.989, Pareto is cheap but slow and peak-doubles, InferenceNet is fast but
+   expensive on cached input, and CoreWeave is fast but expensive.
    Do not rank providers by aggregate cache-hit share; shared-pool and task-mixed
    evidence stays directional until matched-work comparisons land.
 7. Repair recent-only Codex subscription calibration after the accounting work:
