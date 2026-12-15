@@ -514,7 +514,8 @@ func FetchActivity(ctx context.Context, client HTTPClient, baseURL, key string, 
 const (
 	analyticsQueryLimit     = 10000
 	maxAnalyticsSplitDepth  = 8
-	maxAnalyticsRequests    = 128
+	maxAnalyticsRequests    = 512
+	maxAnalyticsQueryWindow = 30 * 24 * time.Hour
 	minAnalyticsSplitWindow = time.Minute
 )
 
@@ -580,6 +581,16 @@ func FetchAnalyticsGenerations(ctx context.Context, client HTTPClient, baseURL, 
 }
 
 func fetchAnalyticsRange(ctx context.Context, client HTTPClient, targetURL, key string, since, until time.Time, depth int, budget *analyticsFetchBudget, out map[string]*UpstreamGeneration) error {
+	// Generation queries reject ranges longer than 31 days outright. Split
+	// those before asking so historical backfill never depends on a server
+	// error to make progress.
+	if until.Sub(since) > maxAnalyticsQueryWindow {
+		mid := since.Add(until.Sub(since) / 2)
+		if err := fetchAnalyticsRange(ctx, client, targetURL, key, since, mid, depth+1, budget, out); err != nil {
+			return err
+		}
+		return fetchAnalyticsRange(ctx, client, targetURL, key, mid, until, depth+1, budget, out)
+	}
 	timeRange := map[string]string{
 		"start": since.UTC().Format(time.RFC3339),
 		"end":   until.UTC().Format(time.RFC3339),
@@ -639,11 +650,6 @@ func requestAnalyticsMultiDim(ctx context.Context, client HTTPClient, targetURL,
 		return nil, false, err
 	}
 	return parseAnalyticsMultiDimResponse(response)
-}
-
-func parseAnalyticsMultiDim(response map[string]any) ([]*UpstreamGeneration, error) {
-	gens, _, err := parseAnalyticsMultiDimResponse(response)
-	return gens, err
 }
 
 func parseAnalyticsMultiDimResponse(response map[string]any) ([]*UpstreamGeneration, bool, error) {

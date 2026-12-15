@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -992,6 +993,44 @@ func TestFetchAnalyticsGenerationsSplitsTruncatedRange(t *testing.T) {
 	}
 	if got := requests.Load(); got < 3 {
 		t.Fatalf("expected range split requests >= 3, got %d", got)
+	}
+}
+
+func TestFetchAnalyticsGenerationsSplitsOversizeDateRange(t *testing.T) {
+	var requests atomic.Int32
+	until := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	since := until.Add(-63 * 24 * time.Hour)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := requests.Add(1)
+		var req map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		tr, _ := req["time_range"].(map[string]any)
+		start, _ := time.Parse(time.RFC3339, tr["start"].(string))
+		end, _ := time.Parse(time.RFC3339, tr["end"].(string))
+		if end.Sub(start) > 31*24*time.Hour {
+			http.Error(w, `{"error":{"message":"time_range exceeds maximum of 31 days"}}`, http.StatusBadRequest)
+			return
+		}
+		id := fmt.Sprintf("gen-%d", n)
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+			"metadata": map[string]any{"truncated": false, "row_count": 1},
+			"data": []any{map[string]any{
+				"generation_id": id, "model": "deepseek/deepseek-v4.1-flash:floor", "provider": "p", "session_id": "s",
+				"tokens_prompt": 100, "tokens_completion": 10, "cached_tokens": 50,
+				"total_usage": 0.001, "created_at": start.Format(time.RFC3339),
+			}},
+		}})
+	}))
+	defer ts.Close()
+
+	gens, err := FetchAnalyticsGenerations(context.Background(), ts.Client(), ts.URL, "mgmt-key", since, until)
+	if err != nil {
+		t.Fatalf("FetchAnalyticsGenerations failed: %v", err)
+	}
+	if len(gens) != 4 {
+		t.Fatalf("expected four bounded leaves for 63 days, got %d", len(gens))
 	}
 }
 
