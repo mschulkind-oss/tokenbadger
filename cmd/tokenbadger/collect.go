@@ -14,6 +14,8 @@ import (
 func runCollect(args []string, out, diag io.Writer) int {
 	fs := flag.NewFlagSet("collect", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
+	var receipts homes
+	fs.Var(&receipts, "seatbench-receipt", "absolute Seatbench receipt.json path (repeatable; fallback invocation evidence only)")
 	var performanceDirs homes
 	fs.Var(&performanceDirs, "performance-dir", "existing absolute private core performance directory (repeatable; overrides PI_API_PERFORMANCE_DIR)")
 	performanceRepo := fs.String("performance-repo", "", "caller-assigned scope label for performance directories; not observed request origin")
@@ -29,6 +31,14 @@ func runCollect(args []string, out, diag io.Writer) int {
 	full := fs.Bool("revalidate", false, "reparse every file")
 	if fs.Parse(args) != nil || fs.NArg() != 0 || *limit < 0 {
 		fmt.Fprintln(diag, "invalid flags")
+		return 1
+	}
+	if len(receipts) > local.MaxSeatbenchReceipts {
+		fmt.Fprintf(diag, "at most %d Seatbench receipts allowed\n", local.MaxSeatbenchReceipts)
+		return 1
+	}
+	if len(receipts) > 0 && (*repo != "" || *agent != "all") {
+		fmt.Fprintln(diag, "--seatbench-receipt requires --agent all and no --repo")
 		return 1
 	}
 	valid := map[string]bool{"all": true, "pi": true, "claude": true, "claude-projects": true, "codex": true, "copilot": true, "gemini": true}
@@ -66,7 +76,9 @@ func runCollect(args []string, out, diag io.Writer) int {
 	if sdkLimited {
 		sdk = sdk[len(sdk)-*limit:]
 	}
+	seatbench, receiptWarnings := local.ReadSeatbenchReceipts(receipts, start, end, *limit)
 	payload := struct {
+		*local.SeatbenchEvidence
 		local.CoreEvidence
 		PiTransport []local.PiTransportCoverage `json:"pi_transport_coverage"`
 
@@ -89,7 +101,7 @@ func runCollect(args []string, out, diag io.Writer) int {
 		Warnings       []local.Warning            `json:"warnings"`
 		Duplicates     int                        `json:"duplicates"`
 		Conflicts      int                        `json:"conflicts"`
-	}{r.CoreEvidence.Capped(*limit), local.SummarizePiTransport(r, hs), derive.CaptureReadiness(r), derive.SummarizeSDK(r.SDKObservations), sdk, r.Evidence, sdkLimited, start, end, len(r.Observations), len(requests) < len(r.Observations), derive.Summarize(r.Observations), 3, now, r.Collection, requests, r.WorkflowAgents, r.Coverage, r.Warnings, r.Duplicates, r.Conflicts}
+	}{seatbench, r.CoreEvidence.Capped(*limit), local.SummarizePiTransport(r, hs), derive.CaptureReadiness(r), derive.SummarizeSDK(r.SDKObservations), sdk, r.Evidence, sdkLimited, start, end, len(r.Observations), len(requests) < len(r.Observations), derive.Summarize(r.Observations), 3, now, r.Collection, requests, r.WorkflowAgents, r.Coverage, append(r.Warnings, receiptWarnings...), r.Duplicates, r.Conflicts}
 	elapsed := time.Since(now).Milliseconds()
 	payload.Collection.ElapsedMS = &elapsed
 	payload.Collection.VerifiedAt = now
@@ -97,12 +109,12 @@ func runCollect(args []string, out, diag io.Writer) int {
 	if e.Encode(payload) != nil {
 		return 1
 	}
-	for _, w := range r.Warnings {
+	for _, w := range payload.Warnings {
 		if w.Code != "missing_default_root" {
 			return 2
 		}
 	}
-	if len(requests)+len(r.WorkflowAgents)+len(sdk)+r.MatchedAttempts+r.MatchedGaps == 0 {
+	if len(requests)+len(r.WorkflowAgents)+len(sdk)+r.MatchedAttempts+r.MatchedGaps == 0 && (seatbench == nil || seatbench.Matched == 0) {
 		return 2
 	}
 	return 0

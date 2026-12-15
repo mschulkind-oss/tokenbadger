@@ -44,6 +44,29 @@ Missing SDK dictionaries produce `sdk_recording_unobserved` and partial recordin
 scope, without erasing available cumulative accounting. Open/close-only evidence
 remains visible; compare excludes it rather than pretending exact complete calls.
 
+## Seatbench invocation receipts
+
+To check one private version 1 receipt without scanning default homes, run:
+
+```sh
+tokenbadger collect --no-default-homes --seatbench-receipt "$RECEIPT"
+```
+
+Set `RECEIPT` to an absolute path ending in either
+`.seatbench/runs/<sweep>/<task>/<candidate>/attempts/<run>/receipt.json` or
+`.seatbench/sweeps/<sweep>/grading-attempts/<run>/receipt.json`. Each file must
+belong to the current user, have no group or public permissions, and be at most
+64 KiB. Symlinks are rejected. Repeat the flag for up to 256 files. Do not use
+`--repo` or an agent filter. The importer never searches neighboring files.
+
+`seatbench_invocations` reports one adapter run, not individual API requests.
+These rows are fallback evidence only: they never increase request or spend
+totals. Identical copies with the same sweep and run IDs count once; conflicting
+copies are excluded with a warning. Unknown token counts stay null. Start times
+include both window endpoints. `seatbench_matched` counts rows before `--limit`;
+`seatbench_limited` indicates truncation. Invalid or conflicting receipts yield
+exit 2, as does an empty collection.
+
 ## Historical Pi requested thinking metadata
 
 Raw Pi request rows now carry `requested_settings` and a separate
