@@ -130,11 +130,12 @@ Obsolete and superseded design docs (`quota-web-frontend.md`, `quota-web-fronten
    Tenstorrent are benched for the shared-pool 429 burst and their Dec 15 20:38Z
    inferred-failure flags (28.8% and 85.1%), and Parasail shows bursty 429s.
    Crusoe is now flagged too: four explicit 429s at 20:37Z paused its worker.
-   StepFun is the provisional new floor while more data is gathered (ties Pareto
-   at $0.581 known-FP8, fastest platform latency among the two cheapest FP8
-   routes: ~397 ms vs Pareto ~1,064 ms; Tenstorrent's 206 ms is benched and
-   InferenceNet US 321 ms costs $1.104; 48/48 clean post-20:04 worker
-   turns, one inferred non-worker failure to watch); Makora is the throughput
+   StepFun remains the provisional new floor while more data is gathered (ties
+   Pareto at $0.581 known-FP8, fastest platform latency among the two cheapest
+   FP8 routes: Round 4 ~423 ms vs Pareto ~1,011 ms; Tenstorrent and InferenceNet
+   alternatives cost more or are benched; 230/230 clean post-20:38Z account
+   successes and 42/42 clean worker turns across 5 runs, clearing the Round 3
+   inferred-failure watch item); Makora is the throughput
    leader (InferenceNet has lower TTFT) but costs ~$0.989, Pareto is cheap but
    slow and peak-doubles, InferenceNet is fast but expensive on cached input,
    and CoreWeave is fast but expensive.
