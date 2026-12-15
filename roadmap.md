@@ -121,7 +121,12 @@ Obsolete and superseded design docs (`quota-web-frontend.md`, `quota-web-fronten
    Establish which continuations should have reused a warm prefix before comparing
    unexpected cold starts; unknowns stay unknown. Current scope is the newer
    DeepSeek release (1214), FP8 only; older releases are historical benchmarks,
-   not production candidates. The 11 routes await Dotfiles staging; DeepInfra and
+   not production candidates. All 11 named FP8 DeepSeek 1214 routes, including
+   Makora, are already staged in Dotfiles at HEAD `36876f6afa` (commit
+   `7b54181faf`); Pi also exposes two Floor twins that inherit StepFun FP8
+   (`:floor`, `:floor@300k`), for 13 Pi model IDs. Stored config only; deployment
+   to running machines/jails is not asserted. No active 1017, FP4, MXFP4 or
+   Batch routes are staged; 1017 is historical only. DeepInfra and
    Tenstorrent are benched for the shared-pool 429 burst and their Dec 15 20:38Z
    inferred-failure flags (28.8% and 85.1%), and Parasail shows bursty 429s.
    Crusoe is now flagged too: four explicit 429s at 20:37Z paused its worker.
