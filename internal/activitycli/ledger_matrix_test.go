@@ -719,11 +719,23 @@ func TestLedgerReconcileMatrixOpenRouterAutoModeSession(t *testing.T) {
 		t.Fatalf("write automode: %v", err)
 	}
 
+	recapLine := `{"phase":"settled","attemptId":"recap-1","sessionId":"sess-1","timestamp":"2026-12-16T18:16:10.000Z","model":"deepseek/deepseek-v4.1-flash-1214","provider":"openrouter","usage":{"input":50,"output":10,"cacheRead":0,"cacheWrite":0,"totalTokens":60}}`
+	recapPath := filepath.Join(sessDir, "2026-12-16T18-00-00Z_sess-1.jsonl.recap-usage.jsonl")
+	if err := os.WriteFile(recapPath, []byte(recapLine+"\n"), 0o600); err != nil {
+		t.Fatalf("write recap: %v", err)
+	}
+
 	parsed := extract.PiAutoModeLine(event.FileContext{Harness: event.Pi, Session: "sess-1", Source: event.SourceAutoMode}, []byte(amLine))
 	if len(parsed.Responses) != 1 {
 		t.Fatalf("PiAutoModeLine responses = %d, want 1", len(parsed.Responses))
 	}
 	factRespID := parsed.Responses[0].ID
+
+	parsedRecap := extract.PiRecapLine(event.FileContext{Harness: event.Pi, Session: "sess-1", Source: event.SourceRecap}, []byte(recapLine))
+	if len(parsedRecap.Responses) != 1 {
+		t.Fatalf("PiRecapLine responses = %d, want 1", len(parsedRecap.Responses))
+	}
+	recapRespID := parsedRecap.Responses[0].ID
 
 	dbPath := filepath.Join(stateDir, "ledger.sqlite")
 	db, err := sql.Open("sqlite", dbPath)
@@ -757,10 +769,14 @@ func TestLedgerReconcileMatrixOpenRouterAutoModeSession(t *testing.T) {
 		);
 		INSERT INTO runs (id, harness, session_id) VALUES (1, 'pi', 'sess-1');
 		INSERT INTO facts (id, harness, response_id, run_id, at_ms, model, route, other_provider)
-		VALUES (1, 'pi', ?, 1, 1797444910000, 'deepseek/deepseek-v4.1-flash-1214', 'global', '');
+		VALUES
+			(1, 'pi', ?, 1, 1797444910000, 'deepseek/deepseek-v4.1-flash-1214', 'global', ''),
+			(2, 'pi', ?, 1, 1797444970000, 'deepseek/deepseek-v4.1-flash-1214', 'openrouter', 'openrouter');
 		INSERT INTO wire_events (event_id, at_ms, provider, model, request_id, matched_fact_id)
-		VALUES ('ev-2', 1797444910000, 'openrouter', 'deepseek/deepseek-v4.1-flash-1214', 'gen-1797444910-bbb', 1);
-	`, factRespID)
+		VALUES
+			('ev-2', 1797444910000, 'openrouter', 'deepseek/deepseek-v4.1-flash-1214', 'gen-1797444910-bbb', 1),
+			('ev-3', 1797444970000, 'openrouter', 'deepseek/deepseek-v4.1-flash-1214', 'gen-1797444970-ccc', 2);
+	`, factRespID, recapRespID)
 	if err != nil {
 		t.Fatalf("seed sqlite: %v", err)
 	}
@@ -769,11 +785,19 @@ func TestLedgerReconcileMatrixOpenRouterAutoModeSession(t *testing.T) {
 	}
 
 	genPath := filepath.Join(stateDir, "openrouter_generations.jsonl")
-	if err := os.WriteFile(genPath, []byte(`{"id":"gen-1797444910-bbb","created_at":"2026-12-16T00:00:00Z"}`+"\n"), 0o600); err != nil {
+	genData := strings.Join([]string{
+		`{"id":"gen-1797444910-bbb","created_at":"2026-12-16T00:00:00Z"}`,
+		`{"id":"gen-1797444970-ccc","created_at":"2026-12-16T00:00:00Z"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(genPath, []byte(genData), 0o600); err != nil {
 		t.Fatalf("write generations: %v", err)
 	}
 	wirePath := filepath.Join(stateDir, "wire-usage.jsonl")
-	if err := os.WriteFile(wirePath, []byte(`{"ts":"2026-12-16T18:15:10Z","provider":"openrouter","request_id":"gen-1797444910-bbb"}`+"\n"), 0o600); err != nil {
+	wireData := strings.Join([]string{
+		`{"ts":"2026-12-16T18:15:10Z","provider":"openrouter","request_id":"gen-1797444910-bbb"}`,
+		`{"ts":"2026-12-16T18:16:10Z","provider":"openrouter","request_id":"gen-1797444970-ccc"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(wirePath, []byte(wireData), 0o600); err != nil {
 		t.Fatalf("write wire-usage: %v", err)
 	}
 
@@ -810,8 +834,8 @@ func TestLedgerReconcileMatrixOpenRouterAutoModeSession(t *testing.T) {
 				continue
 			}
 			cell := m.Overlap.Cell(r, c)
-			if cell.RowTotal != 1 || cell.Matched != 1 || cell.Unmatched != 0 {
-				t.Fatalf("Overlap %s->%s = %+v, want RowTotal=1 Matched=1 Unmatched=0", r, c, cell)
+			if cell.RowTotal != 2 || cell.Matched != 2 || cell.Unmatched != 0 {
+				t.Fatalf("Overlap %s->%s = %+v, want RowTotal=2 Matched=2 Unmatched=0", r, c, cell)
 			}
 		}
 	}

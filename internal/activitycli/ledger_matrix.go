@@ -421,6 +421,7 @@ func (l *matrixSourceLoader) openRouterAutoModeRecords(bridge map[string]string)
 	paths := l.discoverPiAutoModeFiles()
 	var recs []reconcile.MatrixRecord
 	for _, path := range paths {
+		recap := isPiRecapFile(filepath.Base(path))
 		sessionID := sessionIDFromAutoModePath(path)
 		f, err := os.Open(path)
 		if err != nil {
@@ -433,11 +434,20 @@ func (l *matrixSourceLoader) openRouterAutoModeRecords(bridge map[string]string)
 			if len(line) == 0 {
 				continue
 			}
-			parsed := extract.PiAutoModeLine(event.FileContext{
-				Harness: event.Pi,
-				Session: sessionID,
-				Source:  event.SourceAutoMode,
-			}, line)
+			var parsed event.Line
+			if recap {
+				parsed = extract.PiRecapLine(event.FileContext{
+					Harness: event.Pi,
+					Session: sessionID,
+					Source:  event.SourceRecap,
+				}, line)
+			} else {
+				parsed = extract.PiAutoModeLine(event.FileContext{
+					Harness: event.Pi,
+					Session: sessionID,
+					Source:  event.SourceAutoMode,
+				}, line)
+			}
 			if parsed.Header != nil && parsed.Header.Session != "" {
 				sessionID = parsed.Header.Session
 			}
@@ -462,12 +472,18 @@ func (l *matrixSourceLoader) openRouterAutoModeRecords(bridge map[string]string)
 	return recs
 }
 
+func isPiRecapFile(name string) bool {
+	return strings.HasSuffix(name, ".recap-usage.jsonl")
+}
+
 func isPiAutoModeFile(name string) bool {
-	return strings.HasSuffix(name, "-pi-automode.jsonl") || strings.HasSuffix(name, ".automode.jsonl")
+	return strings.HasSuffix(name, "-pi-automode.jsonl") || strings.HasSuffix(name, ".automode.jsonl") || isPiRecapFile(name)
 }
 
 func sessionIDFromAutoModePath(path string) string {
 	base := filepath.Base(path)
+	base = strings.TrimSuffix(base, ".jsonl.recap-usage.jsonl")
+	base = strings.TrimSuffix(base, ".recap-usage.jsonl")
 	base = strings.TrimSuffix(base, "-pi-automode.jsonl")
 	base = strings.TrimSuffix(base, ".automode.jsonl")
 	if idx := strings.LastIndexByte(base, '_'); idx >= 0 && idx+1 < len(base) {
@@ -494,21 +510,22 @@ func (l *matrixSourceLoader) discoverPiAutoModeFiles() []string {
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		roots = append(roots, filepath.Join(home, ".pi", "agent", "sessions"))
 	}
-	roots = append(roots, "/ctx/.pi/agent/sessions")
-
-	cfg := config.DefaultUserConfig()
-	if cfgPath, err := config.DefaultConfigPath(); err == nil {
-		if loaded, err := config.LoadUserConfig(cfgPath); err == nil {
-			cfg = loaded
+	if l.scanFn == nil {
+		roots = append(roots, "/ctx/.pi/agent/sessions")
+		cfg := config.DefaultUserConfig()
+		if cfgPath, err := config.DefaultConfigPath(); err == nil {
+			if loaded, err := config.LoadUserConfig(cfgPath); err == nil {
+				cfg = loaded
+			}
 		}
-	}
-	for _, root := range config.ExistingSessionRoots(config.ResolveSessionRoots(cfg)) {
-		roots = append(roots,
-			filepath.Join(root, ".pi", "agent", "sessions"),
-			filepath.Join(root, "pi", "agent", "sessions"),
-		)
-		if filepath.Base(root) == "sessions" {
-			roots = append(roots, root)
+		for _, root := range config.ExistingSessionRoots(config.ResolveSessionRoots(cfg)) {
+			roots = append(roots,
+				filepath.Join(root, ".pi", "agent", "sessions"),
+				filepath.Join(root, "pi", "agent", "sessions"),
+			)
+			if filepath.Base(root) == "sessions" {
+				roots = append(roots, root)
+			}
 		}
 	}
 

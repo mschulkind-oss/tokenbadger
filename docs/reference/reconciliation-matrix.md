@@ -37,8 +37,8 @@ Because `row_total(r)` differs from `row_total(c)`, cell `(r, c)` and cell `(c, 
 
 | Provider | Sources | Primary Join Key | Notes |
 | --- | --- | --- | --- |
-| `openrouter` | `P`, `S`, `T`, `W` | `request_id` | OpenRouter generation ID (`gen-...`) across Management API, local sessions, ledger `facts`, and `yeet-tap` wire capture. |
-| `antigravity` | `S`, `Q` | `conversation_id` | Antigravity brain transcripts (`gemini_antigravity_brain`) vs `agy-capture/statusline.jsonl`. |
+| `openrouter` | `P`, `S`, `T`, `W` | `request_id` | OpenRouter generation ID (`gen-...`) across Management API, local sessions (including `-pi-automode.jsonl` and `.recap-usage.jsonl`), ledger `facts`, and `yeet-tap` wire capture. |
+| `antigravity` | `S`, `T`, `Q` | `conversation_id` / `session_day` | Antigravity brain transcripts (`S`), ledger SQLite `antigravity` facts (`T`, from `transcript.jsonl`), and `quota_edges.jsonl` + `agy-capture/statusline.jsonl` (`Q`). Joined by `session_day` (`YYYY-MM-DD` UTC) when `quota_edges.jsonl` is present, else `conversation_id`. Yeet wire capture (`W`) is unavailable because `/home/agent/.local/bin/agy` is a stripped Go binary using Go `crypto/tls` with zero `libssl.so` dependency. |
 | `openai-codex` | `S`, `T`, `W`, `Q` | `session_day` | Codex local transcripts, ledger `facts`, wire capture, and Codex quota snapshots grouped by UTC day (`YYYY-MM-DD`). |
 
 ### Work Setup
