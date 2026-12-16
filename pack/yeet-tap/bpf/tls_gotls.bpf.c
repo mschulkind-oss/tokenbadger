@@ -137,5 +137,3 @@ int uprobe_gotls_read_ret(struct pt_regs *ctx)
 	emit_tls_chunks(conn_ptr, buf_ptr, (u32)n, TLS_DIR_READ);
 	return 0;
 }
-
-char LICENSE[] SEC("license") = "Dual BSD/GPL";
