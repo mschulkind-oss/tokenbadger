@@ -74,33 +74,43 @@ async function attachLoopbackTap(ports, onTlsRecord) {
 }
 
 async function attachGotlsTap(spec, target, pid, onTlsRecord) {
-  const obj = bpf.open(path.join(BIN_DIR, spec.objFile));
-  const pidOpt = pid ? { pid } : {};
-  obj.attach(spec.writeProg, {
+  let obj = new BpfObject({ exe: `../bin/${spec.objFile}`, base: import.meta.dirname })
+    .bind("tls_rb", { kind: "ringbuf", btf_struct: "tls_data_event" });
+  const pidOpt = pid !== undefined ? { pid } : {};
+  obj = obj.attach(spec.writeProg, {
     kind: "uprobe",
     binary: target.binary,
     offset: target.writeOffset,
     ...pidOpt,
   });
-  obj.attach(spec.readEnterProg, {
+  obj = obj.attach(spec.readEnterProg, {
     kind: "uprobe",
     binary: target.binary,
     offset: target.readEnterOffset,
     ...pidOpt,
   });
   for (const offset of target.readRetOffsets) {
-    obj.attach(spec.readRetProg, {
+    obj = obj.attach(spec.readRetProg, {
       kind: "uprobe",
       binary: target.binary,
       offset,
       ...pidOpt,
     });
   }
-  const rb = obj.maps.tls_rb;
-  rb.subscribe((raw) => {
-    onTlsRecord(raw);
-  });
-  return obj;
+  const control = await obj.start();
+  const sub = await new RingBuf(control, "tls_rb").subscribe(
+    (wrapper) => {
+      try {
+        onTlsRecord(wrapper);
+      } catch (err) {
+        console.error(`[yeet-tap] gotls tls_rb decode error: ${err?.message || err}`);
+      }
+    },
+    (err) => {
+      console.error(`[yeet-tap] gotls tls_rb stream error: ${err?.message || err}`);
+    },
+  );
+  return { control, sub };
 }
 
 async function main() {

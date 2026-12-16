@@ -32,6 +32,9 @@ test("main.js uses only real yeet runtime APIs (no yeet:fs, yeet:os, Buffer, or 
   assert.doesNotMatch(src, /yeet:os/);
   assert.doesNotMatch(src, /\bnew URL\b/);
   assert.doesNotMatch(src, /\bBuffer\b/);
+  assert.doesNotMatch(src, /\bbpf\.open\b/);
+  assert.doesNotMatch(src, /\bpath\.join\b/);
+  assert.doesNotMatch(src, /\bBIN_DIR\b/);
   assert.match(src, /from\s+["']yeet:bpf["']/);
   assert.match(src, /\bnew BpfObject\b/);
   assert.match(src, /\bnew RingBuf\b/);
