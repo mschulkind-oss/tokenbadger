@@ -125,19 +125,6 @@ export async function attachTaps({
     }
   }
 
-  for (const binary of binaries) {
-    for (const spec of taps) {
-      try {
-        await attachTlsTap(spec, binary, pid, onTlsRecord);
-        attachedCount++;
-        attached.push(`${binary}/${spec.name}`);
-        log(`[yeet-tap] attached ${spec.name} uprobes to ${binary}${pid ? ` (pid ${pid})` : ""}`);
-      } catch (err) {
-        failures.push(`${binary}/${spec.name}: ${err?.message || err}`);
-      }
-    }
-  }
-
   for (const target of gotlsTargets) {
     if (!attachGotlsTap) continue;
     try {
@@ -148,7 +135,22 @@ export async function attachTaps({
         `[yeet-tap] attached ${GOTLS_TAP.name} uprobes to ${target.binary} (${target.readRetOffsets.length} ret probes)${pid ? ` (pid ${pid})` : ""}`
       );
     } catch (err) {
-      failures.push(`${target.binary}/${GOTLS_TAP.name}: ${err?.message || err}`);
+      const msg = err?.message || err;
+      failures.push(`${target.binary}/${GOTLS_TAP.name}: ${msg}`);
+      log(`[yeet-tap] failed to attach ${GOTLS_TAP.name} uprobes to ${target.binary}: ${msg}`);
+    }
+  }
+
+  for (const binary of binaries) {
+    for (const spec of taps) {
+      try {
+        await attachTlsTap(spec, binary, pid, onTlsRecord);
+        attachedCount++;
+        attached.push(`${binary}/${spec.name}`);
+        log(`[yeet-tap] attached ${spec.name} uprobes to ${binary}${pid ? ` (pid ${pid})` : ""}`);
+      } catch (err) {
+        failures.push(`${binary}/${spec.name}: ${err?.message || err}`);
+      }
     }
   }
 

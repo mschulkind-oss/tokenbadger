@@ -555,4 +555,75 @@ test("parseGotlsSpecs, resolveTapArgs, and attachTaps wire Go crypto/tls offset 
   assert.equal(calls.length, 1);
   assert.equal(calls[0].spec, GOTLS_TAP);
   assert.equal(calls[0].target.readRetOffsets.length, 2);
+
+  // gotlsTargets attach before slow OpenSSL/node binaries, and errors are logged.
+  const order = [];
+  const logs = [];
+  const res2 = await attachTaps({
+    binaries: ["/usr/lib/libssl.so.3"],
+    taps: [CLASSIC_TAP],
+    gotlsTargets: parsed.gotlsTargets,
+    attachGotlsTap: async () => {
+      order.push("gotls");
+      throw new Error("boom");
+    },
+    attachTlsTap: async () => {
+      order.push("tls");
+    },
+    onTlsRecord: () => {},
+    log: (msg) => logs.push(msg),
+  });
+  assert.deepEqual(order, ["gotls", "tls"]);
+  assert.equal(res2.attachedCount, 1);
+  assert.ok(logs.some((l) => l.includes("failed to attach gotls uprobes") && l.includes("boom")));
+});
+
+test("discover-gotls-targets.py discovers fresh workspace agy binaries and deduplicates inodes", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const baseDir = process.env.YOLO_DURABLE_DIR || path.dirname(fileURLToPath(import.meta.url));
+  const tmp = fs.mkdtempSync(path.join(baseDir, "gotls-discover-"));
+  try {
+    const fakeHome = path.join(tmp, "home");
+    const wsFresh = path.join(tmp, "ws-fresh");
+    const wsOld = path.join(tmp, "ws-old");
+    const wsDup = path.join(fakeHome, "code", "ws-dup");
+
+    const freshAgy = path.join(wsFresh, ".yolo/setups/podman-self/home/local/bin/agy");
+    const oldAgy = path.join(wsOld, ".yolo/setups/podman-self/home/local/bin/agy");
+    const dupAgy = path.join(wsDup, ".yolo/setups/podman-self/home/local/bin/agy");
+
+    for (const p of [freshAgy, oldAgy]) {
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, "fake-agy");
+      fs.chmodSync(p, 0o755);
+    }
+    fs.mkdirSync(path.dirname(dupAgy), { recursive: true });
+    fs.linkSync(freshAgy, dupAgy);
+
+    // Backdate oldAgy by 14 days
+    const oldTime = new Date(Date.now() - 14 * 86400 * 1000);
+    fs.utimesSync(oldAgy, oldTime, oldTime);
+
+    const discPath = path.join(fakeHome, ".local/state/tokenbadger/discovery.json");
+    fs.mkdirSync(path.dirname(discPath), { recursive: true });
+    fs.writeFileSync(
+      discPath,
+      JSON.stringify({
+        Collections: [],
+        Roots: [{ Workspace: wsFresh }, { Workspace: wsOld }],
+      }),
+    );
+
+    const script = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../scripts/discover-gotls-targets.py");
+    const out = execFileSync("python3", [script, "--list-candidates"], {
+      env: { ...process.env, DISCOVER_HOME: fakeHome, PATH: "/usr/bin:/bin" },
+      encoding: "utf8",
+    }).trim();
+    const lines = out.split("\n").filter(Boolean);
+    assert.ok(lines.includes(freshAgy), `expected ${freshAgy} in ${out}`);
+    assert.ok(!lines.includes(oldAgy), `expected stale ${oldAgy} skipped in ${out}`);
+    assert.ok(!lines.includes(dupAgy), `expected hardlink duplicate ${dupAgy} deduplicated in ${out}`);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

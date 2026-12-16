@@ -12,14 +12,17 @@ Output format (one binary per line, or comma-separated with --csv):
 from __future__ import annotations
 
 import argparse
+import glob
+import hashlib
+import json
 import os
 import re
 import shutil
 import struct
 import subprocess
 import sys
+import time
 from pathlib import Path
-from typing import Iterable
 
 PCLNTAB_MAGIC_GO120 = b"\xf1\xff\xff\xff\x00\x00"
 R_X86_64_RELATIVE = 8
@@ -209,11 +212,28 @@ def find_ret_vaddrs(path: str, start_vaddr: int, end_vaddr: int) -> list[int]:
     return rets
 
 
-def inspect_binary(path: str) -> str | None:
+def _binary_fingerprint(path: str) -> tuple[int, str] | None:
+    try:
+        st = os.stat(path)
+        with open(path, "rb") as fp:
+            head = fp.read(65536)
+        return (st.st_size, hashlib.sha256(head).hexdigest())
+    except OSError:
+        return None
+
+
+def inspect_binary(path: str, cache: dict[tuple[int, str], str | None] | None = None) -> str | None:
+    fp_key = _binary_fingerprint(path) if cache is not None else None
+    if cache is not None and fp_key is not None and fp_key in cache:
+        cached = cache[fp_key]
+        return f"{path}@{cached}" if cached else None
+
     elf = ElfInfo(path)
     try:
         pcln_off = find_pclntab_offset(elf)
         if pcln_off is None:
+            if cache is not None and fp_key is not None:
+                cache[fp_key] = None
             return None
 
         hdr = elf.read_at(pcln_off, 72)
@@ -259,21 +279,68 @@ def inspect_binary(path: str) -> str | None:
                 break
 
         if not write_range or not read_range:
+            if cache is not None and fp_key is not None:
+                cache[fp_key] = None
             return None
 
         write_foff = elf.vaddr_to_foff(write_range[0])
         read_foff = elf.vaddr_to_foff(read_range[0])
         ret_vaddrs = find_ret_vaddrs(path, read_range[0], read_range[1])
         if not ret_vaddrs:
+            if cache is not None and fp_key is not None:
+                cache[fp_key] = None
             return None
         ret_foffs = [f"0x{elf.vaddr_to_foff(va):x}" for va in ret_vaddrs]
-        return f"{path}@0x{write_foff:x}@0x{read_foff:x}@{':'.join(ret_foffs)}"
+        suffix = f"0x{write_foff:x}@0x{read_foff:x}@{':'.join(ret_foffs)}"
+        if cache is not None and fp_key is not None:
+            cache[fp_key] = suffix
+        return f"{path}@{suffix}"
     finally:
         elf.close()
 
 
-def default_candidate_paths() -> list[str]:
+def _workspace_dirs(home: Path) -> list[Path]:
+    dirs: list[Path] = []
     seen: set[str] = set()
+
+    def add_dir(p: Path) -> None:
+        key = str(p)
+        if key not in seen and p.is_dir():
+            seen.add(key)
+            dirs.append(p)
+
+    disc_path = home / ".local" / "state" / "tokenbadger" / "discovery.json"
+    if disc_path.is_file():
+        try:
+            data = json.loads(disc_path.read_text(encoding="utf-8"))
+            for root in data.get("Roots") or []:
+                ws = root.get("Workspace")
+                if ws:
+                    add_dir(Path(ws))
+            for col in data.get("Collections") or []:
+                col_path = Path(col)
+                if col_path.is_dir():
+                    for child in col_path.iterdir():
+                        if child.is_dir():
+                            add_dir(child)
+        except Exception:
+            pass
+
+    for parent in (home / "code", home / "projects"):
+        if parent.is_dir():
+            try:
+                for child in parent.iterdir():
+                    if child.is_dir():
+                        add_dir(child)
+            except OSError:
+                pass
+
+    return dirs
+
+
+def default_candidate_paths(max_age_days: float = 7.0) -> list[str]:
+    home = Path(os.environ.get("DISCOVER_HOME") or str(Path.home()))
+    seen_inodes: set[tuple[int, int]] = set()
     candidates: list[str] = []
 
     def add_path(raw: str) -> None:
@@ -281,18 +348,22 @@ def default_candidate_paths() -> list[str]:
             return
         try:
             real = os.path.realpath(raw)
+            st = os.stat(real)
         except OSError:
             return
-        if real in seen or not os.path.isfile(real):
+        if not os.path.isfile(real):
             return
-        seen.add(real)
+        ino_key = (st.st_dev, st.st_ino)
+        if ino_key in seen_inodes:
+            return
+        seen_inodes.add(ino_key)
         candidates.append(real)
 
     for name in ("agy",):
         found = shutil.which(name)
         if found:
             add_path(found)
-        local_bin = Path.home() / ".local" / "bin" / name
+        local_bin = home / ".local" / "bin" / name
         if local_bin.exists():
             add_path(str(local_bin))
 
@@ -310,20 +381,47 @@ def default_candidate_paths() -> list[str]:
             if base == "agy":
                 add_path(target)
 
+    now = time.time()
+    max_age_secs = max_age_days * 86400.0 if max_age_days > 0 else 0.0
+    ws_bins: list[tuple[float, str]] = []
+    for ws in _workspace_dirs(home):
+        pattern = str(ws / ".yolo" / "setups" / "*" / "home" / "local" / "bin" / "agy")
+        for match in glob.glob(pattern):
+            try:
+                st = os.stat(match)
+            except OSError:
+                continue
+            if max_age_secs > 0 and (now - st.st_mtime) > max_age_secs:
+                continue
+            ws_bins.append((st.st_mtime, match))
+
+    ws_bins.sort(key=lambda item: item[0], reverse=True)
+    for _, match in ws_bins:
+        add_path(match)
+
     return candidates
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("binaries", nargs="*", help="ELF binaries to inspect (defaults to agy on PATH / /proc)")
+    ap.add_argument("binaries", nargs="*", help="ELF binaries to inspect (defaults to agy on PATH / /proc / workspaces)")
     ap.add_argument("--csv", action="store_true", help="Join discovered specs with commas")
+    ap.add_argument("--max-age-days", type=float, default=7.0, help="Only include workspace binaries modified within N days (0 = unlimited)")
+    ap.add_argument("--list-candidates", action="store_true", help="Print candidate binary paths without ELF inspection")
     args = ap.parse_args(argv)
 
-    paths = [os.path.realpath(p) for p in args.binaries] if args.binaries else default_candidate_paths()
+    paths = [os.path.realpath(p) for p in args.binaries] if args.binaries else default_candidate_paths(args.max_age_days)
+    if args.list_candidates:
+        if not paths:
+            return 1
+        print(",".join(paths) if args.csv else "\n".join(paths))
+        return 0
+
+    cache: dict[tuple[int, str], str | None] = {}
     specs: list[str] = []
     for path in paths:
         try:
-            spec = inspect_binary(path)
+            spec = inspect_binary(path, cache=cache)
         except Exception as exc:
             print(f"[discover-gotls-targets] warning: {path}: {exc}", file=sys.stderr)
             continue
