@@ -1259,3 +1259,81 @@ test("Bedrock InvokeModelWithResponseStream HTTP/1.1 chunked EventStream decodes
   assert.equal(out[0].cache_read_tokens, 90000);
   assert.equal(out[0].cache_write_tokens, 200);
 });
+
+test("mid-chunk eBPF truncation on chunked SSE recovers trailing usage frame and preserves keep-alive", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1765865000000;
+
+  // Request 1 on keep-alive socket
+  const enc = (s) => new TextEncoder().encode(s);
+  const req1 = "POST /chat/completions HTTP/1.1\r\nHost: api.githubcopilot.com\r\nContent-Length: 10\r\n\r\n0123456789";
+  parser.onTlsData({ dir: 0, pid: 5001, connId: 99, data: enc(req1), tsMs: t0, comm: "pi" });
+
+  // Response 1: chunked SSE where a huge mid-response chunk (>32 KiB) is truncated by eBPF,
+  // dropping the tail of the chunk + its \r\n before the next chunk containing usage + [DONE].
+  const hdrs1 =
+    "HTTP/1.1 200 OK\r\n" +
+    "Content-Type: text/event-stream\r\n" +
+    "Transfer-Encoding: chunked\r\n" +
+    "x-request-id: 00000-trunc-sse-1\r\n\r\n";
+  // Declare a 0x1000 (4096-byte) chunk, but only deliver 60 bytes (simulating BPF truncation).
+  const truncatedChunk = "1000\r\n" + 'data: {"model":"gemini-4-neon","choices":[{"delta":{"content":"hi"}}]}\n\n';
+  let out = parser.onTlsData({
+    dir: 1,
+    pid: 5001,
+    connId: 99,
+    data: enc(hdrs1 + truncatedChunk),
+    tsMs: t0 + 100,
+    comm: "pi",
+    truncated: true,
+  });
+  assert.equal(out.length, 0);
+
+  // Next SSL_read arrives after the dropped bytes: starts mid-JSON (not a hex size!),
+  // followed by the real trailing usage SSE event and data: [DONE].
+  const tail1 =
+    'opaque_garbage_from_mid_chunk"}\n\n' +
+    '85\r\n' +
+    'data: {"model":"gemini-4-neon","choices":[],"usage":{"prompt_tokens":12000,"completion_tokens":450,"prompt_tokens_details":{"cached_tokens":9000}}}\n\n' +
+    '10\r\n' +
+    'data: [DONE]\n\n';
+  out = parser.onTlsData({
+    dir: 1,
+    pid: 5001,
+    connId: 99,
+    data: enc(tail1),
+    tsMs: t0 + 500,
+    comm: "pi",
+  });
+  assert.equal(out.length, 1);
+  assertAllowlistOnly(out[0]);
+  assert.equal(out[0].provider, "github-copilot");
+  assert.equal(out[0].model, "gemini-4-neon");
+  assert.equal(out[0].request_id, "00000-trunc-sse-1");
+  assert.equal(out[0].input_tokens, 12000);
+  assert.equal(out[0].output_tokens, 450);
+  assert.equal(out[0].cache_read_tokens, 9000);
+  assert.equal(out[0].truncated, true);
+
+  // Stray terminal chunk "0\r\n\r\n" arrives right after [DONE] — must NOT create a status=0
+  // phantom response or pop Request 2 from reqQueue!
+  const req2 = "POST /chat/completions HTTP/1.1\r\nHost: api.githubcopilot.com\r\nContent-Length: 10\r\n\r\n0123456789";
+  parser.onTlsData({ dir: 0, pid: 5001, connId: 99, data: enc(req2), tsMs: t0 + 600, comm: "pi" });
+  out = parser.onTlsData({ dir: 1, pid: 5001, connId: 99, data: enc("0\r\n\r\n"), tsMs: t0 + 610, comm: "pi" });
+  assert.equal(out.length, 0);
+
+  // Request 2's normal response must match Request 2 cleanly with status 200 and exact request_id.
+  const body2 = 'data: {"model":"gemini-4-neon","usage":{"prompt_tokens":500,"completion_tokens":40}}\n\ndata: [DONE]\n\n';
+  const resp2 =
+    "HTTP/1.1 200 OK\r\n" +
+    "Content-Type: text/event-stream\r\n" +
+    "Transfer-Encoding: chunked\r\n" +
+    "x-request-id: 00000-keepalive-2\r\n\r\n" +
+    `${Buffer.byteLength(body2, "utf8").toString(16)}\r\n${body2}\r\n0\r\n\r\n`;
+  out = parser.onTlsData({ dir: 1, pid: 5001, connId: 99, data: enc(resp2), tsMs: t0 + 800, comm: "pi" });
+  assert.equal(out.length, 1);
+  assert.equal(out[0].http_status, 200);
+  assert.equal(out[0].request_id, "00000-keepalive-2");
+  assert.equal(out[0].input_tokens, 500);
+  assert.equal(out[0].output_tokens, 40);
+});

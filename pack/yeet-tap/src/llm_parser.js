@@ -384,6 +384,7 @@ function createResponseState() {
     contentType: "",
     isSse: false,
     chunked: false,
+    chunkedDesynced: false,
     chunkState: "size", // size | data | crlf | trailers
     chunkRemaining: 0,
     contentLength: null,
@@ -656,6 +657,17 @@ export class LlmTapParser {
         this._feedRequest(conn, text, tsMs);
       } else {
         this._feedResponse(conn, text, tsMs, emitted);
+        if (
+          event.truncated &&
+          conn.activeResp &&
+          conn.activeResp.phase === "body" &&
+          conn.activeResp.chunked &&
+          conn.activeResp.isSse
+        ) {
+          conn.activeResp.truncated = true;
+          conn.activeResp.chunkedDesynced = true;
+          conn.activeResp.buf = "";
+        }
       }
       return emitted;
     }
@@ -1038,8 +1050,16 @@ export class LlmTapParser {
         // resync to the start of the new HTTP/1.x status line instead of failing with status=0.
         if (!headerBlock.startsWith("HTTP/1.")) {
           const syncIdx = headerBlock.lastIndexOf("HTTP/1.");
-          if (syncIdx > 0) {
+          if (syncIdx >= 0) {
             headerBlock = headerBlock.slice(syncIdx);
+          } else {
+            // Stray trailer/body fragment (e.g. "0\r\n\r\n" after SSE resync) — discard
+            // without transitioning to body or shifting conn.reqQueue.
+            if (leftover.length > 0) {
+              text = leftover + text.slice(pos);
+              pos = 0;
+            }
+            continue;
           }
         }
 
@@ -1092,8 +1112,13 @@ export class LlmTapParser {
           continue;
         }
         if (resp.chunked) {
-          const consumed = this._consumeChunkedBody(conn, resp, text.slice(pos), tsMs, emitted);
-          pos += consumed;
+          if (resp.chunkedDesynced) {
+            const consumed = this._consumeDesyncedSseBody(conn, resp, text.slice(pos), tsMs, emitted);
+            pos += consumed;
+          } else {
+            const consumed = this._consumeChunkedBody(conn, resp, text.slice(pos), tsMs, emitted);
+            pos += consumed;
+          }
         } else if (resp.contentLength !== null) {
           const need = resp.contentLength - resp.bodyBytesSeen;
           const take = Math.min(need, text.length - pos);
@@ -1131,8 +1156,22 @@ export class LlmTapParser {
         idx = crlf + 2;
         if (!Number.isFinite(size) || size < 0) {
           this.stats.chunkInvalidSize++;
-          const syncIdx = resp.buf.indexOf("HTTP/1.", Math.max(0, idx - sizeLine.length - 2));
+          const lineStart = Math.max(0, idx - sizeLine.length - 2);
+          const rest = resp.buf.slice(lineStart);
           resp.buf = "";
+          if (resp.isSse) {
+            // Mid-chunk eBPF truncation desynced chunked framing on an SSE stream.
+            // Switch to line-based SSE recovery so the trailing usage frame and
+            // data: [DONE] are still captured instead of dropping the response.
+            resp.truncated = true;
+            resp.chunkedDesynced = true;
+            const consumed = this._consumeDesyncedSseBody(conn, resp, rest, tsMs, emitted);
+            if (consumed < rest.length) {
+              this._feedResponse(conn, rest.slice(consumed), tsMs, emitted);
+            }
+            return data.length;
+          }
+          const syncIdx = rest.indexOf("HTTP/1.");
           this._finalizeResponse(conn, emitted);
           if (syncIdx >= 0) {
             const nextIdx = data.indexOf("HTTP/1.");
@@ -1183,6 +1222,36 @@ export class LlmTapParser {
     resp.buf = resp.buf.slice(idx);
     if (resp.buf.length > this.maxConnBufferBytes) {
       resp.buf = resp.buf.slice(-4096);
+    }
+    return data.length;
+  }
+
+  _consumeDesyncedSseBody(conn, resp, data, tsMs, emitted) {
+    // Check whether a new HTTP/1.x response begins inside this chunk (at start or after a newline).
+    let httpIdx = -1;
+    if (data.startsWith("HTTP/1.")) {
+      httpIdx = 0;
+    } else {
+      const nlHttp = data.indexOf("\nHTTP/1.");
+      if (nlHttp >= 0) {
+        httpIdx = nlHttp + 1;
+      }
+    }
+    if (httpIdx >= 0) {
+      if (httpIdx > 0) {
+        const prefix = data.slice(0, httpIdx);
+        resp.bodyBytesSeen += prefix.length;
+        this._processSseChunk(resp, prefix, tsMs);
+      }
+      this.stats.keepAliveResyncs++;
+      this._finalizeResponse(conn, emitted);
+      return httpIdx;
+    }
+
+    resp.bodyBytesSeen += data.length;
+    this._processSseChunk(resp, data, tsMs);
+    if (resp.streamDone) {
+      this._finalizeResponse(conn, emitted);
     }
     return data.length;
   }

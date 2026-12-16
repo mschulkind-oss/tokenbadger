@@ -14,7 +14,7 @@
 char LICENSE[] SEC("license") = "Dual MIT/GPL";
 
 #define MAX_CHUNK_SIZE 4096
-#define MAX_CHUNKS     8
+#define MAX_CHUNKS     16
 #define MAX_CALL_BYTES (MAX_CHUNK_SIZE * MAX_CHUNKS)
 #define TASK_COMM_LEN  16
 
