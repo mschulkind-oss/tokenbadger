@@ -197,13 +197,14 @@ func writeAtomicFile(path string, data []byte) error {
 }
 
 type matrixSourceLoader struct {
-	ctx     context.Context
-	profile config.Profile
-	state   string
-	agent   string
-	scanFn  func(config.Profile, string) local.Result
-	db      *sql.DB
-	dbErr   string
+	ctx                   context.Context
+	profile               config.Profile
+	state                 string
+	agent                 string
+	scanFn                func(config.Profile, string) local.Result
+	skipHostAutoModeRoots bool
+	db                    *sql.DB
+	dbErr                 string
 
 	scannedLocal bool
 	localRes     local.Result
@@ -234,11 +235,12 @@ func singleProfileAgent(profiles []reconcile.ProviderProfile) string {
 
 func newMatrixSourceLoader(ctx context.Context, env ledgerEnv, p config.Profile, agent string) *matrixSourceLoader {
 	l := &matrixSourceLoader{
-		ctx:     ctx,
-		profile: p,
-		state:   p.StateDir,
-		agent:   agent,
-		scanFn:  env.scanLocal,
+		ctx:                   ctx,
+		profile:               p,
+		state:                 p.StateDir,
+		agent:                 agent,
+		scanFn:                env.scanLocal,
+		skipHostAutoModeRoots: env.skipHostAutoModeRoots,
 	}
 	dbPath := filepath.Join(p.StateDir, "ledger.sqlite")
 	if _, err := os.Stat(dbPath); err != nil {
@@ -510,7 +512,7 @@ func (l *matrixSourceLoader) discoverPiAutoModeFiles() []string {
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		roots = append(roots, filepath.Join(home, ".pi", "agent", "sessions"))
 	}
-	if l.scanFn == nil {
+	if !l.skipHostAutoModeRoots {
 		roots = append(roots, "/ctx/.pi/agent/sessions")
 		cfg := config.DefaultUserConfig()
 		if cfgPath, err := config.DefaultConfigPath(); err == nil {

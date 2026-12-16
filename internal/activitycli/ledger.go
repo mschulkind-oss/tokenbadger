@@ -77,9 +77,10 @@ type ledgerEnv struct {
 	roots       func(p config.Profile) ([]collect.Root, []string, error)
 	collect     func(ctx context.Context, s ledgerSyncStore, roots []collect.Root, workspaces []string) (collect.SyncResult, error)
 	// quota reads the retained quota readings; nil reads none.
-	quota          func(p config.Profile, now time.Time) quota.Snapshot
-	fetchProviders func(ctx context.Context, asOf time.Time) provider.Result
-	scanLocal      func(p config.Profile, agent string) local.Result
+	quota                 func(p config.Profile, now time.Time) quota.Snapshot
+	fetchProviders        func(ctx context.Context, asOf time.Time) provider.Result
+	scanLocal             func(p config.Profile, agent string) local.Result
+	skipHostAutoModeRoots bool
 }
 
 func defaultLedgerEnv() ledgerEnv {

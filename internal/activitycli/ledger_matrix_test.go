@@ -157,6 +157,7 @@ func TestLedgerReconcileMatrixTableAndWindow(t *testing.T) {
 	stateDir := t.TempDir()
 
 	env := defaultLedgerEnv()
+	env.skipHostAutoModeRoots = true
 	env.scanLocal = func(config.Profile, string) local.Result { return local.Result{} }
 	env.loadProfile = func(string) (config.Profile, error) {
 		return config.Profile{
@@ -209,6 +210,7 @@ func TestLedgerReconcileMatrixGoodPeriodSinceAndReason(t *testing.T) {
 	}
 
 	env := defaultLedgerEnv()
+	env.skipHostAutoModeRoots = true
 	env.scanLocal = func(config.Profile, string) local.Result { return local.Result{} }
 	env.loadProfile = func(string) (config.Profile, error) {
 		return config.Profile{
@@ -389,6 +391,7 @@ func TestLedgerReconcileMatrixOpenRouterBridge(t *testing.T) {
 	}
 
 	env := defaultLedgerEnv()
+	env.skipHostAutoModeRoots = true
 	env.scanLocal = func(config.Profile, string) local.Result {
 		return local.Result{
 			Observations: []local.Observation{
@@ -802,6 +805,7 @@ func TestLedgerReconcileMatrixOpenRouterAutoModeSession(t *testing.T) {
 	}
 
 	env := defaultLedgerEnv()
+	env.skipHostAutoModeRoots = true
 	env.scanLocal = func(config.Profile, string) local.Result { return local.Result{} }
 	env.loadProfile = func(string) (config.Profile, error) {
 		return config.Profile{
