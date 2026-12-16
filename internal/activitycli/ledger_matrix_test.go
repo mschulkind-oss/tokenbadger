@@ -682,13 +682,14 @@ func TestLedgerReconcileMatrixOpenRouterAutoModeSession(t *testing.T) {
 	t.Setenv("HOME", home)
 	stateDir := t.TempDir()
 
-	// Create a Pi automode sidecar file under $HOME/.pi/agent/sessions/proj/
-	sessDir := filepath.Join(home, ".pi", "agent", "sessions", "proj")
+	// Create a Pi automode sidecar file under a configured NativeRoots["pi"] root using the real -pi-automode.jsonl suffix.
+	piNativeRoot := t.TempDir()
+	sessDir := filepath.Join(piNativeRoot, "proj")
 	if err := os.MkdirAll(sessDir, 0o755); err != nil {
 		t.Fatalf("mkdir sessions: %v", err)
 	}
 	amLine := `{"type":"message","timestamp":"2026-12-16T18:15:10.000Z","message":{"role":"assistant","model":"openrouter/deepseek/deepseek-v4.1-flash-1214:floor","usage":{"input":100,"output":20,"cacheRead":0,"cacheWrite":0,"totalTokens":120}}}`
-	amPath := filepath.Join(sessDir, "2026-12-16T18-00-00Z_sess-1.automode.jsonl")
+	amPath := filepath.Join(sessDir, "2026-12-16T18-00-00Z_sess-1-pi-automode.jsonl")
 	if err := os.WriteFile(amPath, []byte(amLine+"\n"), 0o600); err != nil {
 		t.Fatalf("write automode: %v", err)
 	}
@@ -754,7 +755,12 @@ func TestLedgerReconcileMatrixOpenRouterAutoModeSession(t *testing.T) {
 	env := defaultLedgerEnv()
 	env.scanLocal = func(config.Profile, string) local.Result { return local.Result{} }
 	env.loadProfile = func(string) (config.Profile, error) {
-		return config.Profile{Version: 1, StateDir: stateDir, Timezone: "UTC"}, nil
+		return config.Profile{
+			Version:     1,
+			StateDir:    stateDir,
+			Timezone:    "UTC",
+			NativeRoots: map[string][]string{"pi": {piNativeRoot}},
+		}, nil
 	}
 
 	var stdout, stderr bytes.Buffer

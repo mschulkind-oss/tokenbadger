@@ -418,7 +418,7 @@ func (l *matrixSourceLoader) openRouterSession() reconcile.SourceDataset {
 }
 
 func (l *matrixSourceLoader) openRouterAutoModeRecords(bridge map[string]string) []reconcile.MatrixRecord {
-	paths := discoverPiAutoModeFiles()
+	paths := l.discoverPiAutoModeFiles()
 	var recs []reconcile.MatrixRecord
 	for _, path := range paths {
 		sessionID := sessionIDFromAutoModePath(path)
@@ -462,19 +462,40 @@ func (l *matrixSourceLoader) openRouterAutoModeRecords(bridge map[string]string)
 	return recs
 }
 
+func isPiAutoModeFile(name string) bool {
+	return strings.HasSuffix(name, "-pi-automode.jsonl") || strings.HasSuffix(name, ".automode.jsonl")
+}
+
 func sessionIDFromAutoModePath(path string) string {
-	base := strings.TrimSuffix(filepath.Base(path), ".automode.jsonl")
+	base := filepath.Base(path)
+	base = strings.TrimSuffix(base, "-pi-automode.jsonl")
+	base = strings.TrimSuffix(base, ".automode.jsonl")
 	if idx := strings.LastIndexByte(base, '_'); idx >= 0 && idx+1 < len(base) {
 		return base[idx+1:]
 	}
 	return base
 }
 
-func discoverPiAutoModeFiles() []string {
+func (l *matrixSourceLoader) discoverPiAutoModeFiles() []string {
 	var roots []string
+	roots = append(roots, l.profile.NativeRoots["pi"]...)
+	for _, ws := range l.profile.Workspaces {
+		if ws == "" {
+			continue
+		}
+		roots = append(roots,
+			filepath.Join(ws, ".yolo", "home", "pi", "agent", "sessions"),
+			filepath.Join(ws, ".yolo", "unified-home", ".pi", "agent", "sessions"),
+		)
+		if matches, err := filepath.Glob(filepath.Join(ws, ".yolo", "setups", "*", "home", "pi", "agent", "sessions")); err == nil {
+			roots = append(roots, matches...)
+		}
+	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		roots = append(roots, filepath.Join(home, ".pi", "agent", "sessions"))
 	}
+	roots = append(roots, "/ctx/.pi/agent/sessions")
+
 	cfg := config.DefaultUserConfig()
 	if cfgPath, err := config.DefaultConfigPath(); err == nil {
 		if loaded, err := config.LoadUserConfig(cfgPath); err == nil {
@@ -499,7 +520,7 @@ func discoverPiAutoModeFiles() []string {
 			continue
 		}
 		_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-			if err != nil || entry.IsDir() || !strings.HasSuffix(entry.Name(), ".automode.jsonl") {
+			if err != nil || entry.IsDir() || !isPiAutoModeFile(entry.Name()) {
 				return nil
 			}
 			fi, statErr := os.Stat(path)
