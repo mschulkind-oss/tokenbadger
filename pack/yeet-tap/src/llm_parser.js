@@ -485,6 +485,18 @@ export class LlmTapParser {
     this.idleEvictMs = options.idleEvictMs ?? IDLE_EVICT_MS;
     this.procs = new Map(); // pid -> { ppid, comm }
     this.conns = new Map(); // `${pid}:${connId}` -> connState
+    this.stats = {
+      emitted: 0,
+      dropNoTokens: 0,
+      dropNoModel: 0,
+      dropBadTs: 0,
+      chunkInvalidSize: 0,
+      keepAliveResyncs: 0,
+      bpfTruncatedReads: 0,
+      idleEvictedInBody: 0,
+      http1Conns: 0,
+      http2Conns: 0,
+    };
   }
 
   onProcessFork({ pid, ppid, comm }) {
@@ -552,10 +564,24 @@ export class LlmTapParser {
     return { ppid, comm, agent };
   }
 
-  evictIdle(nowMs) {
+  evictIdle(nowMs, emitted = null) {
     let evicted = 0;
     for (const [key, conn] of this.conns.entries()) {
       if (nowMs - conn.lastActivityMs > this.idleEvictMs) {
+        if (emitted) {
+          if (conn.protocol === "http2") {
+            for (const streamId of Array.from(conn.h2Streams.keys())) {
+              const stream = conn.h2Streams.get(streamId);
+              if (stream && stream.resp && stream.resp.phase === "body") {
+                this.stats.idleEvictedInBody++;
+                this._finalizeHttp2Stream(conn, streamId, emitted);
+              }
+            }
+          } else if (conn.activeResp && conn.activeResp.phase === "body") {
+            this.stats.idleEvictedInBody++;
+            this._finalizeResponse(conn, emitted);
+          }
+        }
         this.conns.delete(key);
         evicted++;
       }
@@ -616,14 +642,14 @@ export class LlmTapParser {
     const connId = event.connId ?? 0;
     const isWrite = event.dir === 0 || event.dir === "write";
 
-    this.evictIdle(tsMs);
+    const emitted = [];
+    this.evictIdle(tsMs, emitted);
 
     const conn = this._getOrCreateConn(pid, connId, tsMs, event.ppid, event.comm, event.cwd);
     if (event.truncated) {
       conn.truncated = true;
+      if (!isWrite) this.stats.bpfTruncatedReads++;
     }
-
-    const emitted = [];
     if (conn.protocol === "http1") {
       const text = toLatin1String(event.data);
       if (isWrite) {
@@ -649,6 +675,7 @@ export class LlmTapParser {
       const textPreview = toLatin1String(event.data);
       if (textPreview.startsWith("HTTP/1.")) {
         conn.protocol = "http1";
+        this.stats.http1Conns++;
         for (const pending of conn.pendingReadChunks) {
           this._feedResponse(conn, toLatin1String(pending.bytes), pending.tsMs, emitted);
         }
@@ -671,6 +698,7 @@ export class LlmTapParser {
     if (conn.prefaceBuf.length < HTTP2_PREFACE.length) {
       if (!isHttp2PrefacePrefix(conn.prefaceBuf)) {
         conn.protocol = "http1";
+        this.stats.http1Conns++;
         const text = toLatin1String(conn.prefaceBuf);
         conn.prefaceBuf = new Uint8Array(0);
         this._feedRequest(conn, text, tsMs);
@@ -685,6 +713,7 @@ export class LlmTapParser {
 
     if (startsWithHttp2Preface(conn.prefaceBuf)) {
       conn.protocol = "http2";
+      this.stats.http2Conns++;
       conn.h2 = new Http2Connection({ maxBufferBytes: this.maxConnBufferBytes });
       const rest = conn.prefaceBuf.subarray(HTTP2_PREFACE.length);
       conn.prefaceBuf = new Uint8Array(0);
@@ -698,6 +727,7 @@ export class LlmTapParser {
       conn.pendingReadBytes = 0;
     } else {
       conn.protocol = "http1";
+      this.stats.http1Conns++;
       const text = toLatin1String(conn.prefaceBuf);
       conn.prefaceBuf = new Uint8Array(0);
       this._feedRequest(conn, text, tsMs);
@@ -866,7 +896,10 @@ export class LlmTapParser {
     const procMeta = this.resolveProcess(conn.pid, conn.ppid, conn.comm);
     const record = buildAllowlistedRecord(conn, req, resp, procMeta);
     if (record) {
+      this.stats.emitted++;
       emitted.push(record);
+    } else {
+      this._countDrop(req, resp);
     }
 
     conn.h2Streams.delete(streamId);
@@ -1054,6 +1087,7 @@ export class LlmTapParser {
         // HTTP/1.x status line begins on this keep-alive socket, finalize and resync cleanly.
         if (text.startsWith("HTTP/1.", pos)) {
           resp.truncated = true;
+          this.stats.keepAliveResyncs++;
           this._finalizeResponse(conn, emitted);
           continue;
         }
@@ -1096,6 +1130,7 @@ export class LlmTapParser {
         const size = Number.parseInt(sizeLine, 16);
         idx = crlf + 2;
         if (!Number.isFinite(size) || size < 0) {
+          this.stats.chunkInvalidSize++;
           const syncIdx = resp.buf.indexOf("HTTP/1.", Math.max(0, idx - sizeLine.length - 2));
           resp.buf = "";
           this._finalizeResponse(conn, emitted);
@@ -1288,10 +1323,34 @@ export class LlmTapParser {
     const procMeta = this.resolveProcess(conn.pid, conn.ppid, conn.comm);
     const record = buildAllowlistedRecord(conn, req, resp, procMeta);
     if (record) {
+      this.stats.emitted++;
       emitted.push(record);
+    } else {
+      this._countDrop(req, resp);
     }
 
     conn.activeResp = null;
     conn.truncated = false;
+  }
+
+  _countDrop(req, resp) {
+    const hasTokens =
+      resp.inputTokens > 0 ||
+      resp.outputTokens > 0 ||
+      resp.cacheReadTokens > 0 ||
+      resp.cacheWriteTokens > 0 ||
+      resp.reasoningTokens > 0;
+    if (!hasTokens && resp.status < 400) {
+      this.stats.dropNoTokens++;
+      return;
+    }
+    const providerRaw = detectProvider(req.host, req.path, resp._headersForDetect || {});
+    const provider = ALLOWED_PROVIDERS.has(providerRaw) ? providerRaw : "unknown";
+    const model = (resp.model || extractModelFromPath(provider, req.path) || "").trim();
+    if (!model) {
+      this.stats.dropNoModel++;
+      return;
+    }
+    this.stats.dropBadTs++;
   }
 }

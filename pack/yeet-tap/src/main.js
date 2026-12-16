@@ -98,8 +98,11 @@ async function main() {
     return;
   }
 
-  // Keep the isolate alive while RingBuf subscriptions deliver events.
-  setInterval(() => {}, 60_000);
+  // Keep the isolate alive while RingBuf subscriptions deliver events,
+  // and emit compact content-free parser health counters to stderr every 60s.
+  setInterval(() => {
+    console.error(`[yeet-tap] stats ${JSON.stringify(parser.stats)}`);
+  }, 60_000);
 }
 
 main().catch((err) => {
