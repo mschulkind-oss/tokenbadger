@@ -268,3 +268,75 @@ func observedBucketsDB(ctx context.Context, db *sql.DB) ([]reconcile.ObservedBuc
 	}
 	return out, nil
 }
+
+// WireObservedBuckets aggregates host eBPF wire_events by (provider, UTC day, model)
+// for 3-stream reconciliation alongside ObservedBuckets (session history) and provider billing.
+func (s *Store) WireObservedBuckets(ctx context.Context) ([]reconcile.ObservedBucket, error) {
+	return wireObservedBucketsDB(ctx, s.db)
+}
+
+// WireObservedBuckets aggregates host eBPF wire_events by (provider, UTC day, model).
+func (r *Reader) WireObservedBuckets(ctx context.Context) ([]reconcile.ObservedBucket, error) {
+	return wireObservedBucketsDB(ctx, r.db)
+}
+
+func wireObservedBucketsDB(ctx context.Context, db *sql.DB) ([]reconcile.ObservedBucket, error) {
+	// OpenAI/Gemini/MAI wire payloads report prompt_tokens inclusive of cached_tokens;
+	// Anthropic/Claude and Bedrock Converse report non-cached input tokens separately.
+	rows, err := db.QueryContext(ctx, `SELECT
+		lower(provider) AS provider,
+		strftime('%Y-%m-%d', at_ms / 1000, 'unixepoch') AS day,
+		model,
+		sum(
+			CASE
+				WHEN lower(model) LIKE '%claude%' OR lower(provider) IN ('anthropic', 'bedrock')
+					THEN coalesce(input_tokens, 0) + coalesce(cache_read_tokens, 0)
+				ELSE max(coalesce(input_tokens, 0), coalesce(cache_read_tokens, 0))
+			END
+			+ coalesce(output_tokens, 0)
+			+ coalesce(cache_write_tokens, 0)
+		) AS tokens,
+		count(*) AS rows,
+		sum(CASE WHEN priced = 1 THEN cost_pico ELSE 0 END) AS cost_pico,
+		sum(CASE WHEN priced = 1 THEN 1 ELSE 0 END) AS priced_rows,
+		sum(CASE WHEN priced = 0 THEN 1 ELSE 0 END) AS unpriced_rows
+		FROM wire_events
+		WHERE at_ms > 0 AND (http_status IS NULL OR http_status < 400)
+		GROUP BY lower(provider), day, model
+		ORDER BY lower(provider) ASC, day ASC, model ASC`)
+	if err != nil {
+		return nil, readErr(err)
+	}
+	defer rows.Close()
+
+	out := make([]reconcile.ObservedBucket, 0)
+	for rows.Next() {
+		var prov, day, model string
+		var tokens, count, costPico, pricedRows, unpricedRows int64
+		if err := rows.Scan(&prov, &day, &model, &tokens, &count, &costPico, &pricedRows, &unpricedRows); err != nil {
+			return nil, readErr(err)
+		}
+		prov = strings.TrimSpace(prov)
+		if prov == "" {
+			continue
+		}
+		b := reconcile.ObservedBucket{
+			Provider: prov,
+			Day:      day,
+			Model:    model,
+		}
+		if count > 0 {
+			t := tokens
+			b.Tokens = &t
+		}
+		if pricedRows > 0 && unpricedRows == 0 {
+			usd := float64(costPico) / 1e12
+			b.ShadowCostUSD = &usd
+		}
+		out = append(out, b)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, readErr(err)
+	}
+	return out, nil
+}

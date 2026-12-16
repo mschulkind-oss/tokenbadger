@@ -1135,3 +1135,77 @@ test("OpenRouter SSE keeps the first valid body generation ID and validates late
   assert.equal(out[0].request_id, OR_GEN_ID, "first validated ID must win and never be overwritten");
   assert.equal(out[0].input_tokens, 13);
 });
+
+function buildAwsEventStreamFrame(payloadObj, eventType = "metadata") {
+  const payload = Buffer.from(JSON.stringify(payloadObj), "utf8");
+  const name = Buffer.from(":event-type", "utf8");
+  const val = Buffer.from(eventType, "utf8");
+  // Header: [1B nameLen][name][1B type=7 string][2B valLen BE][val]
+  const headers = Buffer.alloc(1 + name.length + 1 + 2 + val.length);
+  let p = 0;
+  headers.writeUInt8(name.length, p++);
+  name.copy(headers, p); p += name.length;
+  headers.writeUInt8(7, p++);
+  headers.writeUInt16BE(val.length, p); p += 2;
+  val.copy(headers, p);
+
+  const totalLen = 12 + headers.length + payload.length + 4;
+  const frame = Buffer.alloc(totalLen);
+  frame.writeUInt32BE(totalLen, 0);
+  frame.writeUInt32BE(headers.length, 4);
+  frame.writeUInt32BE(0, 8); // prelude CRC (not validated by tap parser)
+  headers.copy(frame, 12);
+  payload.copy(frame, 12 + headers.length);
+  frame.writeUInt32BE(0, totalLen - 4); // message CRC
+  return frame;
+}
+
+test("Bedrock InvokeModelWithResponseStream HTTP/1.1 chunked EventStream decodes base64 bytes & invocationMetrics", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_000_950_000;
+
+  const req =
+    "POST /model/global.anthropic.claude-opus-5-5/invoke-with-response-stream HTTP/1.1\r\n" +
+    "Host: bedrock-runtime.us-west-2.amazonaws.com\r\n" +
+    "Content-Length: 2\r\n\r\n{}";
+  parser.onTlsData({ dir: 0, pid: 4002, connId: 8, data: req, tsMs: t0, comm: "claude" });
+
+  const innerStart = Buffer.from(JSON.stringify({
+    type: "message_start",
+    message: { usage: { input_tokens: 450, cache_read_input_tokens: 90000, cache_creation_input_tokens: 200 } },
+  })).toString("base64");
+  const innerDelta = Buffer.from(JSON.stringify({
+    type: "message_delta",
+    usage: { output_tokens: 215 },
+    "amazon-bedrock-invocationMetrics": { inputTokenCount: 450, outputTokenCount: 215 },
+  })).toString("base64");
+
+  const payload = Buffer.concat([
+    buildAwsEventStreamFrame({ bytes: innerStart }, "chunk"),
+    buildAwsEventStreamFrame({ bytes: innerDelta }, "chunk"),
+  ]);
+  const hdrs = Buffer.from(
+    "HTTP/1.1 200 OK\r\n" +
+    "Content-Type: application/vnd.amazon.eventstream\r\n" +
+    "Transfer-Encoding: chunked\r\n" +
+    "x-amzn-requestid: amzn-req-invoke-2\r\n\r\n",
+    "latin1",
+  );
+  const chunked = Buffer.concat([
+    hdrs,
+    Buffer.from(`${payload.length.toString(16)}\r\n`, "latin1"),
+    payload,
+    Buffer.from("\r\n0\r\n\r\n", "latin1"),
+  ]);
+
+  const out = parser.onTlsData({ dir: 1, pid: 4002, connId: 8, data: new Uint8Array(chunked), tsMs: t0 + 400, comm: "claude" });
+  assert.equal(out.length, 1);
+  assertAllowlistOnly(out[0]);
+  assert.equal(out[0].provider, "bedrock");
+  assert.equal(out[0].model, "global.anthropic.claude-opus-5-5");
+  assert.equal(out[0].request_id, "amzn-req-invoke-2");
+  assert.equal(out[0].input_tokens, 450);
+  assert.equal(out[0].output_tokens, 215);
+  assert.equal(out[0].cache_read_tokens, 90000);
+  assert.equal(out[0].cache_write_tokens, 200);
+});

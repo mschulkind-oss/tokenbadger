@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/url"
 	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/collect"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/wire"
+	"github.com/mschulkind-oss/tokenbadger/internal/reconcile"
 )
 
 var ledgerNow = time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
@@ -552,5 +554,57 @@ func TestRuntimeErrorReportsCause(t *testing.T) {
 	gotBusy := runtimeError("status", busyErr).Error()
 	if !strings.Contains(gotBusy, "database locked") {
 		t.Errorf("locked runtimeError = %q, want database locked", gotBusy)
+	}
+}
+
+type fakeThreeStreamStore struct {
+	ledgerSyncStore
+	observed []reconcile.ObservedBucket
+	wire     []reconcile.ObservedBucket
+}
+
+func (f *fakeThreeStreamStore) Close() error { return nil }
+func (f *fakeThreeStreamStore) ObservedBuckets(context.Context) ([]reconcile.ObservedBucket, error) {
+	return f.observed, nil
+}
+func (f *fakeThreeStreamStore) WireObservedBuckets(context.Context) ([]reconcile.ObservedBucket, error) {
+	return f.wire, nil
+}
+func (f *fakeThreeStreamStore) RecordReconciliationFindings(context.Context, []reconcile.Finding) error {
+	return nil
+}
+
+func TestLedgerReconcile_BedrockCostExplorerThreeStream(t *testing.T) {
+	dir := t.TempDir()
+	cePath := filepath.Join(dir, "bedrock-ce.json")
+	ceJSON := `{"ResultsByTime":[{"TimePeriod":{"Start":"2026-12-15","End":"2026-12-16"},"Total":{"UnblendedCost":{"Amount":"20.00","Unit":"USD"}}}]}`
+	if err := os.WriteFile(cePath, []byte(ceJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sCost := 20.0
+	wCost := 19.95
+	sTok := int64(500000)
+	wTok := int64(499000)
+	st := &fakeThreeStreamStore{
+		observed: []reconcile.ObservedBucket{{Provider: "bedrock", Day: "2026-12-15", Model: "global.anthropic.claude-sonnet-5-5", Tokens: &sTok, ShadowCostUSD: &sCost}},
+		wire:     []reconcile.ObservedBucket{{Provider: "bedrock", Day: "2026-12-15", Model: "global.anthropic.claude-sonnet-5-5", Tokens: &wTok, ShadowCostUSD: &wCost}},
+	}
+	env := ledgerEnv{
+		hold:      func(string) (func(), error) { return func() {}, nil },
+		openStore: func(context.Context, config.Profile) (ledgerSyncStore, error) { return st, nil },
+		now:       func() time.Time { return time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC) },
+	}
+	var out bytes.Buffer
+	err := ledgerReconcile(context.Background(), env, config.Profile{StateDir: dir}, "", cePath, false, reconcile.DefaultThreshold, "json", &out)
+	if err != nil {
+		t.Fatalf("ledgerReconcile: %v", err)
+	}
+	var res reconcile.ThreeStreamResult
+	if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+		t.Fatalf("json.Unmarshal: %v (body=%s)", err, out.String())
+	}
+	if len(res.Buckets) != 1 || res.Buckets[0].Class != reconcile.ClassAligned {
+		t.Fatalf("got %+v, want 1 aligned bedrock bucket", res)
 	}
 }

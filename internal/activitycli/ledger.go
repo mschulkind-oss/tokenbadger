@@ -177,9 +177,9 @@ func runLedger(ctx context.Context, env ledgerEnv, args []string, stdout, stderr
 		model, role, channel, columns                   string
 		bucket, timezone, groupBy, layout               string
 		outPath, since                                  string
-		billedFile                                      string
+		billedFile, bedrockCE                           string
 		threshold                                       = reconcile.DefaultThreshold
-		dryRun, jsonFlag                                bool
+		dryRun, jsonFlag, threeStream                   bool
 		defaultTimeout                                  = 10 * time.Second
 		wantFrom, wantWorkspace, wantSession, wantSerie bool
 	)
@@ -209,6 +209,8 @@ func runLedger(ctx context.Context, env ledgerEnv, args []string, stdout, stderr
 	}
 	if command == "reconcile" {
 		f.StringVar(&billedFile, "billed-file", "", "Path to JSON billed buckets file for offline reconciliation")
+		f.StringVar(&bedrockCE, "bedrock-ce", "", "AWS Bedrock Cost Explorer JSON file path, or 'live' to query aws ce get-cost-and-usage")
+		f.BoolVar(&threeStream, "three-stream", false, "Compare session history (facts), host eBPF (wire_events), and provider billing independently")
 		f.Float64Var(&threshold, "threshold", reconcile.DefaultThreshold, "Allowed relative drift threshold for tokens and cost")
 		f.BoolVar(&jsonFlag, "json", false, "Emit JSON output")
 	}
@@ -333,7 +335,7 @@ func runLedger(ctx context.Context, env ledgerEnv, args []string, stdout, stderr
 		return ledgerMerge(ctx, env, p, positional, dryRun, cf.format, stdout)
 	}
 	if command == "reconcile" {
-		return ledgerReconcile(ctx, env, p, billedFile, threshold, cf.format, stdout)
+		return ledgerReconcile(ctx, env, p, billedFile, bedrockCE, threeStream, threshold, cf.format, stdout)
 	}
 	if command == "series" && timezone == "" && p.Timezone != "" && p.Timezone != "Local" {
 		values.Set("timezone", p.Timezone)
@@ -960,7 +962,11 @@ func readBilledFile(path string) ([]reconcile.BilledBucket, []reconcile.Provider
 	return payload.Billed, payload.Statuses, nil
 }
 
-func ledgerReconcile(ctx context.Context, env ledgerEnv, p config.Profile, billedFile string, threshold float64, format string, stdout io.Writer) error {
+type ledgerWireReconciler interface {
+	WireObservedBuckets(ctx context.Context) ([]reconcile.ObservedBucket, error)
+}
+
+func ledgerReconcile(ctx context.Context, env ledgerEnv, p config.Profile, billedFile, bedrockCE string, threeStream bool, threshold float64, format string, stdout io.Writer) error {
 	release, err := env.hold(p.StateDir)
 	if err != nil {
 		if errors.Is(err, config.ErrWriterBusy) {
@@ -1050,6 +1056,51 @@ func ledgerReconcile(ctx context.Context, env ledgerEnv, p config.Profile, bille
 		}
 	}
 
+	if strings.TrimSpace(bedrockCE) != "" {
+		threeStream = true
+		var ceBuckets []reconcile.BilledBucket
+		if strings.EqualFold(strings.TrimSpace(bedrockCE), "live") {
+			nowUTC := env.now().UTC()
+			start := nowUTC.AddDate(0, 0, -30).Format("2006-01-02")
+			end := nowUTC.AddDate(0, 0, 1).Format("2006-01-02")
+			ceBuckets, err = reconcile.FetchBedrockCostExplorer(ctx, start, end)
+			if err != nil {
+				return runtimeError("reconcile", err)
+			}
+		} else {
+			raw, rerr := os.ReadFile(bedrockCE)
+			if rerr != nil {
+				return runtimeError("reconcile", rerr)
+			}
+			ceBuckets, err = reconcile.ParseBedrockCostExplorerJSON(raw)
+			if err != nil {
+				return runtimeError("reconcile", err)
+			}
+		}
+		billed = append(billed, ceBuckets...)
+	}
+
+	if threeStream {
+		var wireBuckets []reconcile.ObservedBucket
+		if wr, ok := store.(ledgerWireReconciler); ok {
+			wireBuckets, err = wr.WireObservedBuckets(ctx)
+			if err != nil {
+				return runtimeError("reconcile", err)
+			}
+		}
+		tsRes := reconcile.ReconcileThreeStreams(observed, wireBuckets, billed, reconcile.Options{Threshold: threshold})
+		if format == "json" {
+			if err := json.NewEncoder(stdout).Encode(tsRes); err != nil {
+				return runtimeError("reconcile", err)
+			}
+			return nil
+		}
+		if err := renderThreeStreamReconcile(stdout, tsRes); err != nil {
+			return runtimeError("reconcile", err)
+		}
+		return nil
+	}
+
 	res := reconcile.Reconcile(observed, billed, statuses, reconcile.Options{Threshold: threshold})
 	if err := rec.RecordReconciliationFindings(ctx, res.Findings); err != nil {
 		return runtimeError("reconcile", err)
@@ -1071,6 +1122,35 @@ func parseFloat64(s string) (float64, error) {
 	var v float64
 	_, err := fmt.Sscanf(strings.TrimSpace(s), "%f", &v)
 	return v, err
+}
+
+func renderThreeStreamReconcile(w io.Writer, res reconcile.ThreeStreamResult) error {
+	if _, err := fmt.Fprintf(w, "three-stream reconcile: %d buckets (threshold %.4g)\n",
+		res.Summary.TotalBuckets, res.Threshold); err != nil {
+		return err
+	}
+	fmtOptUSD := func(v *float64) string {
+		if v == nil {
+			return "-"
+		}
+		return fmt.Sprintf("$%.4f", *v)
+	}
+	fmtOptTok := func(v *int64) string {
+		if v == nil {
+			return "-"
+		}
+		return fmt.Sprintf("%d", *v)
+	}
+	for _, b := range res.Buckets {
+		if _, err := fmt.Fprintf(w, "  %s %s %s  class=%s  session=%s(%s)  wire=%s(%s)  billed=%s(%s)\n",
+			b.Provider, b.Day, b.Model, b.Class,
+			fmtOptUSD(b.SessionCostUSD), fmtOptTok(b.SessionTokens),
+			fmtOptUSD(b.WireCostUSD), fmtOptTok(b.WireTokens),
+			fmtOptUSD(b.BilledCostUSD), fmtOptTok(b.BilledTokens)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func renderReconcile(w io.Writer, res reconcile.Result) error {

@@ -576,3 +576,86 @@ test("HTTP/2 multiplexed OpenRouter streams keep body generation IDs isolated", 
   // The cut split the first SSE line, so the first complete data line parsed in the second DATA frame.
   assert.equal(out1[0].ttft_ms, 240);
 });
+
+test("HTTP/2 Bedrock ConverseStream AWS EventStream extracts tokens, model from path, and x-amzn-requestid", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_000_900_000;
+
+  const makeEvFrame = (payloadObj, eventType) => {
+    const payload = textEncoder.encode(JSON.stringify(payloadObj));
+    const name = textEncoder.encode(":event-type");
+    const val = textEncoder.encode(eventType);
+    const hdrs = new Uint8Array(1 + name.length + 1 + 2 + val.length);
+    let p = 0;
+    hdrs[p++] = name.length;
+    hdrs.set(name, p); p += name.length;
+    hdrs[p++] = 7;
+    hdrs[p++] = (val.length >> 8) & 0xff;
+    hdrs[p++] = val.length & 0xff;
+    hdrs.set(val, p);
+    const totalLen = 12 + hdrs.length + payload.length + 4;
+    const frame = new Uint8Array(totalLen);
+    const dv = new DataView(frame.buffer);
+    dv.setUint32(0, totalLen, false);
+    dv.setUint32(4, hdrs.length, false);
+    dv.setUint32(8, 0, false);
+    frame.set(hdrs, 12);
+    frame.set(payload, 12 + hdrs.length);
+    dv.setUint32(totalLen - 4, 0, false);
+    return frame;
+  };
+
+  const reqWire = concatBytes(
+    HTTP2_PREFACE,
+    makeFrame(
+      FRAME_HEADERS,
+      FLAG_END_HEADERS | FLAG_END_STREAM,
+      1,
+      concatBytes(
+        encodeHpackIndexed(3), // :method POST
+        encodeHpackIndexed(7), // :scheme https
+        encodeHpackLiteralInc(":authority", "bedrock-runtime.us-east-1.amazonaws.com", 1),
+        encodeHpackLiteralInc(":path", "/model/global.anthropic.claude-sonnet-5-5/converse-stream", 4),
+      ),
+    ),
+  );
+  parser.onTlsData({ dir: 0, pid: 4001, connId: 7, data: reqWire, tsMs: t0, comm: "pi" });
+
+  const respHdrs = makeFrame(
+    FRAME_HEADERS,
+    FLAG_END_HEADERS,
+    1,
+    concatBytes(
+      encodeHpackIndexed(8), // :status 200
+      encodeHpackLiteralInc("content-type", "application/vnd.amazon.eventstream", 31),
+      encodeHpackLiteralInc("x-amzn-requestid", "amzn-req-converse-1"),
+    ),
+  );
+  const f1 = makeEvFrame({ contentBlockDelta: { delta: { text: "secret text never stored" } } }, "contentBlockDelta");
+  const f2 = makeEvFrame({
+    usage: {
+      inputTokens: 1200,
+      outputTokens: 340,
+      cacheReadInputTokens: 48000,
+      cacheWriteInputTokens: 500,
+    },
+  }, "metadata");
+  const evStream = concatBytes(f1, f2);
+  const mid = Math.floor(evStream.length / 2);
+
+  assert.equal(parser.onTlsData({ dir: 1, pid: 4001, connId: 7, data: respHdrs, tsMs: t0 + 100, comm: "pi" }).length, 0);
+  assert.equal(parser.onTlsData({ dir: 1, pid: 4001, connId: 7, data: makeFrame(FRAME_DATA, 0, 1, evStream.subarray(0, mid)), tsMs: t0 + 180, comm: "pi" }).length, 0);
+  const out = parser.onTlsData({ dir: 1, pid: 4001, connId: 7, data: makeFrame(FRAME_DATA, FLAG_END_STREAM, 1, evStream.subarray(mid)), tsMs: t0 + 900, comm: "pi" });
+
+  assert.equal(out.length, 1);
+  assertAllowlistOnly(out[0]);
+  assert.equal(out[0].provider, "bedrock");
+  assert.equal(out[0].model, "global.anthropic.claude-sonnet-5-5");
+  assert.equal(out[0].request_id, "amzn-req-converse-1");
+  assert.equal(out[0].input_tokens, 1200);
+  assert.equal(out[0].output_tokens, 340);
+  assert.equal(out[0].cache_read_tokens, 48000);
+  assert.equal(out[0].cache_write_tokens, 500);
+  assert.equal(out[0].ttft_ms, 180);
+  assert.equal(out[0].duration_ms, 900);
+});

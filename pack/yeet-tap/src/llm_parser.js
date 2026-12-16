@@ -108,6 +108,52 @@ function toUtf8String(chunk) {
   return "";
 }
 
+function toLatin1String(chunk) {
+  if (typeof chunk === "string") return chunk;
+  const bytes = toUint8Array(chunk);
+  let out = "";
+  for (let i = 0; i < bytes.length; i++) {
+    out += String.fromCharCode(bytes[i]);
+  }
+  return out;
+}
+
+function latin1ToBytes(str) {
+  const out = new Uint8Array(str.length);
+  for (let i = 0; i < str.length; i++) {
+    out[i] = str.charCodeAt(i) & 0xff;
+  }
+  return out;
+}
+
+const B64_LOOKUP = (() => {
+  const table = new Int16Array(128).fill(-1);
+  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  for (let i = 0; i < chars.length; i++) table[chars.charCodeAt(i)] = i;
+  return table;
+})();
+
+function decodeBase64ToUtf8(b64) {
+  if (typeof b64 !== "string" || !b64) return "";
+  const out = [];
+  let acc = 0;
+  let bits = 0;
+  for (let i = 0; i < b64.length; i++) {
+    const c = b64.charCodeAt(i);
+    if (c === 61) break; // '='
+    if (c >= 128) continue;
+    const v = B64_LOOKUP[c];
+    if (v < 0) continue;
+    acc = (acc << 6) | v;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push((acc >> bits) & 0xff);
+    }
+  }
+  return toUtf8String(new Uint8Array(out));
+}
+
 function toUint8Array(chunk) {
   if (chunk instanceof Uint8Array) return chunk;
   if (typeof chunk === "string") return textEncoder.encode(chunk);
@@ -233,6 +279,34 @@ function extractUsageFromObject(obj, state) {
     extractUsageFromObject(obj.response, state);
   }
 
+  // Bedrock ConverseStream metadata event: { metadata: { usage: { ... } } }
+  if (obj.metadata && typeof obj.metadata === "object") {
+    extractUsageFromObject(obj.metadata, state);
+  }
+
+  // Bedrock InvokeModelWithResponseStream base64-wrapped JSON chunk: { bytes: "<b64>" }
+  if (typeof obj.bytes === "string" && obj.bytes.length > 0 && obj.bytes.length <= 262144) {
+    const decoded = decodeBase64ToUtf8(obj.bytes);
+    if (decoded && decoded.trim().startsWith("{")) {
+      try {
+        extractUsageFromObject(JSON.parse(decoded), state);
+      } catch {
+        // Ignore truncated or non-JSON inner chunk.
+      }
+    }
+  }
+
+  // Bedrock InvokeModel invocation metrics fallback
+  const metrics = obj["amazon-bedrock-invocationMetrics"];
+  if (metrics && typeof metrics === "object") {
+    if (state.inputTokens === 0 && metrics.inputTokenCount != null) {
+      state.inputTokens = nonNegInt(metrics.inputTokenCount);
+    }
+    if (state.outputTokens === 0 && metrics.outputTokenCount != null) {
+      state.outputTokens = nonNegInt(metrics.outputTokenCount);
+    }
+  }
+
   // Gemini usageMetadata
   if (obj.usageMetadata && typeof obj.usageMetadata === "object") {
     const u = obj.usageMetadata;
@@ -317,6 +391,8 @@ function createResponseState() {
     bodyBytesSeen: 0,
     bodyBuf: "",
     sseTail: "",
+    isEventStream: false,
+    eventStreamBuf: new Uint8Array(0),
     firstSseDataAtMs: null,
     lastByteAtMs: null,
     model: "",
@@ -364,7 +440,7 @@ function buildAllowlistedRecord(conn, req, resp, procMeta) {
   if (!(atMs > 0)) return null;
 
   const ttftMs =
-    resp.isSse && resp.firstSseDataAtMs !== null
+    (resp.isSse || resp.isEventStream) && resp.firstSseDataAtMs !== null
       ? Math.max(0, Math.trunc(resp.firstSseDataAtMs - req.startedAtMs))
       : null;
   const durationMs =
@@ -550,10 +626,16 @@ export class LlmTapParser {
 
     const emitted = [];
     if (conn.protocol === "http1") {
-      const text = toUtf8String(event.data);
       if (isWrite) {
-        this._feedRequest(conn, text, tsMs);
+        this._feedRequest(conn, toUtf8String(event.data), tsMs);
       } else {
+        const useLatin1 =
+          Boolean(conn.activeResp && conn.activeResp.isEventStream) ||
+          (event.data instanceof Uint8Array &&
+            toLatin1String(event.data.subarray(0, Math.min(event.data.length, 1024)))
+              .toLowerCase()
+              .includes("vnd.amazon.eventstream"));
+        const text = useLatin1 ? toLatin1String(event.data) : toUtf8String(event.data);
         this._feedResponse(conn, text, tsMs, emitted);
       }
       return emitted;
@@ -720,6 +802,8 @@ export class LlmTapParser {
               resp.contentType = rawVal.toLowerCase();
               if (resp.contentType.includes("text/event-stream")) {
                 resp.isSse = true;
+              } else if (resp.contentType.includes("vnd.amazon.eventstream")) {
+                resp.isEventStream = true;
               }
             }
             // Set-Cookie and other headers are dropped immediately.
@@ -744,9 +828,13 @@ export class LlmTapParser {
         if (!stream || !stream.resp) continue;
         const resp = stream.resp;
         resp.lastByteAtMs = ev.tsMs;
-        const chunk = toUtf8String(ev.payload);
         resp.bodyBytesSeen += ev.payload.length;
-        this._processBodyChunk(resp, chunk, ev.tsMs);
+        if (resp.isEventStream) {
+          this._processEventStreamBytes(resp, ev.payload, ev.tsMs);
+        } else {
+          const chunk = toUtf8String(ev.payload);
+          this._processBodyChunk(resp, chunk, ev.tsMs);
+        }
         if (ev.endStream) {
           this._finalizeHttp2Stream(conn, ev.streamId, emitted);
         }
@@ -772,7 +860,7 @@ export class LlmTapParser {
 
     if (resp.isSse && resp.sseTail.trim()) {
       this._processSseChunk(resp, "\n", resp.lastByteAtMs ?? Date.now());
-    } else if (!resp.isSse && resp.bodyBuf.trim()) {
+    } else if (!resp.isSse && !resp.isEventStream && resp.bodyBuf.trim()) {
       try {
         const obj = JSON.parse(resp.bodyBuf);
         captureTopLevelGenerationId(resp, obj);
@@ -939,6 +1027,8 @@ export class LlmTapParser {
             resp.contentType = v.toLowerCase();
             if (resp.contentType.includes("text/event-stream")) {
               resp.isSse = true;
+            } else if (resp.contentType.includes("vnd.amazon.eventstream")) {
+              resp.isEventStream = true;
             }
           } else if (k === "transfer-encoding" && v.toLowerCase().includes("chunked")) {
             resp.chunked = true;
@@ -1052,6 +1142,10 @@ export class LlmTapParser {
       this._processSseChunk(resp, chunk, tsMs);
       return;
     }
+    if (resp.isEventStream) {
+      this._processEventStreamBytes(resp, latin1ToBytes(chunk), tsMs);
+      return;
+    }
 
     // Non-SSE JSON body: enforce 256 KiB cap.
     if (resp.bodyBuf.length < this.maxConnBufferBytes) {
@@ -1105,6 +1199,58 @@ export class LlmTapParser {
     }
   }
 
+  // Decode AWS EventStream binary frames (application/vnd.amazon.eventstream):
+  // [4B totalLen BE][4B headersLen BE][4B preludeCRC][headers][payload][4B msgCRC]
+  _processEventStreamBytes(resp, bytes, tsMs) {
+    if (!bytes || bytes.length === 0) return;
+    let buf = concatBytes(resp.eventStreamBuf, bytes);
+    let offset = 0;
+    const minFrame = 16; // 12B prelude + 4B message CRC
+
+    while (buf.length - offset >= 12) {
+      const view = new DataView(buf.buffer, buf.byteOffset + offset, 12);
+      const totalLen = view.getUint32(0, false);
+      const headersLen = view.getUint32(4, false);
+
+      if (totalLen < minFrame || totalLen > this.maxConnBufferBytes || headersLen > totalLen - minFrame) {
+        // Corrupt/truncated frame boundary — discard buffer safely without leaking content.
+        resp.truncated = true;
+        buf = new Uint8Array(0);
+        offset = 0;
+        break;
+      }
+      if (buf.length - offset < totalLen) {
+        break; // wait for more bytes
+      }
+      if (resp.firstSseDataAtMs === null) {
+        resp.firstSseDataAtMs = tsMs;
+      }
+      const payloadStart = offset + 12 + headersLen;
+      const payloadEnd = offset + totalLen - 4;
+      if (payloadEnd > payloadStart) {
+        const payloadStr = toUtf8String(buf.subarray(payloadStart, payloadEnd)).trim();
+        if (payloadStr.startsWith("{")) {
+          try {
+            const obj = JSON.parse(payloadStr);
+            extractUsageFromObject(obj, resp);
+          } catch {
+            // Ignore partial or non-JSON EventStream payload.
+          }
+        }
+      }
+      offset += totalLen;
+    }
+
+    if (offset > 0) {
+      buf = buf.subarray(offset);
+    }
+    if (buf.length > this.maxConnBufferBytes) {
+      resp.truncated = true;
+      buf = new Uint8Array(0);
+    }
+    resp.eventStreamBuf = buf;
+  }
+
   _finalizeResponse(conn, emitted) {
     const resp = conn.activeResp;
     if (!resp) return;
@@ -1112,7 +1258,7 @@ export class LlmTapParser {
 
     if (resp.isSse && resp.sseTail.trim()) {
       this._processSseChunk(resp, "\n", resp.lastByteAtMs ?? Date.now());
-    } else if (!resp.isSse && resp.bodyBuf.trim()) {
+    } else if (!resp.isSse && !resp.isEventStream && resp.bodyBuf.trim()) {
       try {
         const obj = JSON.parse(resp.bodyBuf);
         captureTopLevelGenerationId(resp, obj);

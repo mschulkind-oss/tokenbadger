@@ -1112,3 +1112,60 @@ func TestReconcileWireEvents_OpenRouterConflictingIDsNoHeuristicMatch(t *testing
 		t.Fatalf("ReconcileWireEvents = %+v, want no match (conflicting generation IDs)", rec)
 	}
 }
+
+func TestReconcileWireEvents_BedrockEventStreamPricingAndRequestID(t *testing.T) {
+	ctx := context.Background()
+	dir := stateDir(t)
+	s := openAt(t, dir, embedded(t))
+	defer s.Close()
+
+	// Seed a Bedrock fact with a matching request record (x-amzn-requestid).
+	c := fileCursor(t, s, event.Pi, "/p/bedrock-session.jsonl", "ws", "bedrock-s1", "", false)
+	in, out, cr := int64(1200), int64(340), int64(48000)
+	ev := rsp{
+		run:      event.RunKey{Harness: event.Pi, Session: "bedrock-s1"},
+		id:       "bedrock-s1:m1",
+		model:    "global.anthropic.claude-sonnet-5-5",
+		at:       t0,
+		in:       &in,
+		out:      &out,
+		cr:       &cr,
+		bedrock:  true,
+		terminal: true,
+	}.ev()
+	ev.RequestID = "amzn-req-converse-1"
+	apply(t, s, c, rl(ev))
+
+	wirePath := filepath.Join(dir, "wire-usage.jsonl")
+	lines := strings.Join([]string{
+		fmt.Sprintf(`{"event_id":"w-br-1","at_ms":%d,"provider":"bedrock","model":"global.anthropic.claude-sonnet-5-5","request_id":"amzn-req-converse-1","input_tokens":1200,"output_tokens":340,"cache_read_tokens":48000,"cache_write_tokens":0,"ttft_ms":180,"duration_ms":900,"http_status":200,"agent":"pi"}`, t0.Add(500*time.Millisecond).UnixMilli()),
+		fmt.Sprintf(`{"event_id":"w-br-unlogged","at_ms":%d,"provider":"bedrock","model":"global.openai.gpt-6.1-sol","request_id":"amzn-req-unlogged-2","input_tokens":5000,"output_tokens":500,"cache_read_tokens":20000,"cache_write_tokens":0,"ttft_ms":210,"duration_ms":1200,"http_status":200,"agent":"pi"}`, t0.Add(5*time.Second).UnixMilli()),
+	}, "\n") + "\n"
+	if err := os.WriteFile(wirePath, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ing, err := s.IngestWireJSONL(ctx, wirePath)
+	if err != nil {
+		t.Fatalf("IngestWireJSONL: %v", err)
+	}
+	if ing.Ingested != 2 {
+		t.Fatalf("Ingested = %d, want 2", ing.Ingested)
+	}
+	rec, err := s.ReconcileWireEvents(ctx)
+	if err != nil {
+		t.Fatalf("ReconcileWireEvents: %v", err)
+	}
+	if rec.MatchedRequestID != 1 || rec.UnloggedTotal != 1 {
+		t.Fatalf("ReconcileWireEvents = %+v, want 1 exact request_id match and 1 unlogged", rec)
+	}
+
+	// Verify both Bedrock wire events were priced cleanly by the embedded Bedrock catalog.
+	var pricedCount int
+	var unloggedCost int64
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*), coalesce(sum(CASE WHEN matched_fact_id IS NULL THEN cost_pico ELSE 0 END), 0) FROM wire_events WHERE priced = 1`).Scan(&pricedCount, &unloggedCost); err != nil {
+		t.Fatal(err)
+	}
+	if pricedCount != 2 || unloggedCost <= 0 {
+		t.Fatalf("pricedCount=%d unloggedCost=%d, want 2 priced Bedrock wire events with positive unlogged cost", pricedCount, unloggedCost)
+	}
+}
