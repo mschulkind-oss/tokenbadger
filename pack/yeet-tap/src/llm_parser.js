@@ -10,7 +10,7 @@ import {
 } from "./http2.js";
 
 export const MAX_CONN_BUFFER_BYTES = 256 * 1024; // 256 KiB per-connection cap
-export const IDLE_EVICT_MS = 120_000; // 120 seconds
+export const IDLE_EVICT_MS = 300_000; // 5 minutes (covers long reasoning/thinking pauses)
 
 export const DEFAULT_AGENTS = Object.freeze([
   "claude",
@@ -414,7 +414,24 @@ function captureTopLevelGenerationId(resp, obj) {
   }
 }
 
+function isLoopbackHost(host) {
+  if (!host) return true;
+  const h = String(host).toLowerCase();
+  return h === "127.0.0.1" || h === "localhost" || h === "::1" || h === "[::1]";
+}
+
+// Go `go test` binaries end in `.test` (or `.tes` when truncated to Linux's 15-byte TASK_COMM_LEN,
+// e.g. `wirebridged.tes`). When they talk to local httptest mock servers on loopback without
+// belonging to a real agent process tree, never emit them as real LLM wire usage.
+function isLocalTestBinary(comm) {
+  const c = String(comm || "").toLowerCase();
+  return c.endsWith(".test") || (c.length === 15 && c.endsWith(".tes"));
+}
+
 function buildAllowlistedRecord(conn, req, resp, procMeta) {
+  if (!procMeta.agent && isLoopbackHost(req.host) && isLocalTestBinary(procMeta.comm)) {
+    return null;
+  }
   const providerRaw = detectProvider(req.host, req.path, resp._headersForDetect || {});
   const provider = ALLOWED_PROVIDERS.has(providerRaw) ? providerRaw : "unknown";
   const model = (resp.model || extractModelFromPath(provider, req.path) || "").trim().slice(0, 128);

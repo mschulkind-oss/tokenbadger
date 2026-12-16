@@ -1369,3 +1369,28 @@ test("single SSE data line over 256 KiB (e.g. reasoning_opaque blob) parses clea
   assert.equal(out[0].truncated, false);
   assert.equal(parser.stats.sseLineTruncated, 0);
 });
+
+test("local Go *.test / 15-char *.tes binaries talking to loopback mock servers are dropped", () => {
+  const parser = new LlmTapParser();
+  const enc = (s) => new TextEncoder().encode(s);
+  const t0 = 1765865200000;
+
+  for (const [idx, comm] of ["cli.test", "wirebridged.tes"].entries()) {
+    const pid = 6100 + idx;
+    const req = "POST /provider/anthropic/v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\n\r\n{}";
+    const body = JSON.stringify({ model: "m", usage: { input_tokens: 12, output_tokens: 4 } });
+    const resp = `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n${body}`;
+    parser.onTlsData({ dir: 0, pid, connId: 1, data: enc(req), tsMs: t0, comm });
+    const out = parser.onTlsData({ dir: 1, pid, connId: 1, data: enc(resp), tsMs: t0 + 10, comm });
+    assert.equal(out.length, 0, `${comm} on 127.0.0.1 should be dropped`);
+  }
+
+  // Real agent (pi) on 127.0.0.1 is still captured normally.
+  const req = "POST /provider/github-copilot/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\n\r\n{}";
+  const body = JSON.stringify({ model: "gemini-4-neon", usage: { prompt_tokens: 100, completion_tokens: 20 } });
+  const resp = `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n${body}`;
+  parser.onTlsData({ dir: 0, pid: 6200, connId: 2, data: enc(req), tsMs: t0, comm: "pi" });
+  const out = parser.onTlsData({ dir: 1, pid: 6200, connId: 2, data: enc(resp), tsMs: t0 + 10, comm: "pi" });
+  assert.equal(out.length, 1);
+  assert.equal(out[0].model, "gemini-4-neon");
+});
