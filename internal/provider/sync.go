@@ -47,6 +47,19 @@ type ActivityDay struct {
 	Requests int64   `json:"requests"`
 }
 
+// Fetch provenance source and completeness/coverage labels. They are stable
+// string values so persisted JSONL and sync summaries can be read by older and
+// newer binaries alike: an absent label means unknown coverage, never complete.
+const (
+	FetchSourceOpenRouterAnalytics = "openrouter_analytics_query"
+	CoverageComplete               = "complete"
+	CoverageIncomplete             = "incomplete"
+	CoverageTruncated              = "truncated"
+	CoverageMismatch               = "id_set_mismatch"
+	CoverageInconsistent           = "inconsistent"
+	CoverageUnknown                = "unknown"
+)
+
 // UpstreamGeneration represents a generation record from POST /api/v1/analytics/query.
 type UpstreamGeneration struct {
 	GenerationID     string    `json:"generation_id"`
@@ -59,6 +72,13 @@ type UpstreamGeneration struct {
 	TotalTokens      int64     `json:"total_tokens"`
 	Cost             float64   `json:"cost"`
 	CreatedAt        time.Time `json:"created_at"`
+	// FetchSource, FetchCoverage, and FetchedAt label the analytics fetch
+	// that produced this row. They are optional and additive: records
+	// persisted before this provenance existed carry no labels and mean
+	// unknown coverage, never a fabricated complete fetch.
+	FetchSource   string     `json:"fetch_source,omitempty"`
+	FetchCoverage string     `json:"fetch_coverage,omitempty"`
+	FetchedAt     *time.Time `json:"fetched_at,omitempty"`
 	// CacheCountsKnown reports whether this record's prompt-cache counts can
 	// be trusted: both keys are present, and either the record carries
 	// CacheCountsReported or neither persisted value is zero. It is set at the
@@ -157,30 +177,91 @@ func (r *ReconciliationResult) ClassificationConsistent() bool {
 		r.ProviderOnlyUnmatched == r.UnmatchedUpstream
 }
 
-// AnalyticsQueryMetadata records the completeness fields for one
-// POST /api/v1/analytics/query request. Optional fields stay nil when the
-// upstream response did not report them, so an absent value is never rendered
-// as a reassuring false or zero.
+// AnalyticsQueryMetadata records the completeness and fetch provenance fields
+// for one POST /api/v1/analytics/query request. Optional fields stay nil when
+// the upstream response did not report them, so an absent value is never
+// rendered as a reassuring false or zero. TotalRequestCount is the upstream
+// total_request_count (all attempts, including failed attempts with no
+// generation row) when the response or row carries it; absent means unknown.
 type AnalyticsQueryMetadata struct {
-	Start       time.Time `json:"start"`
-	End         time.Time `json:"end"`
-	Dimension   string    `json:"dimension,omitempty"`
-	RowCount    *int      `json:"row_count,omitempty"`
-	Truncated   *bool     `json:"truncated,omitempty"`
-	IDSetMatch  *bool     `json:"id_set_match,omitempty"`
-	QueryTimeMS *int64    `json:"query_time_ms,omitempty"`
+	Start             time.Time  `json:"start"`
+	End               time.Time  `json:"end"`
+	Dimension         string     `json:"dimension,omitempty"`
+	RowCount          *int       `json:"row_count,omitempty"`
+	Truncated         *bool      `json:"truncated,omitempty"`
+	IDSetMatch        *bool      `json:"id_set_match,omitempty"`
+	QueryTimeMS       *int64     `json:"query_time_ms,omitempty"`
+	TotalRequestCount *int64     `json:"total_request_count,omitempty"`
+	FetchedAt         *time.Time `json:"fetched_at,omitempty"`
+	FetchSource       string     `json:"fetch_source,omitempty"`
+	Coverage          string     `json:"coverage,omitempty"`
 }
 
-// AnalyticsSyncMetadata records the requested analytics window and per-query
-// completeness for one sync attempt. WindowComplete is nil on summaries
-// written before this metadata existed and false when the analytics fetch
-// failed or was incomplete.
+// AnalyticsAttemptsMetadata records the best-effort total_request_count
+// provenance query for one analytics window. It is additive: failure to fetch
+// it never changes sync status or prior data, and an absent block means the
+// attempt denominator is unknown.
+type AnalyticsAttemptsMetadata struct {
+	Start             time.Time  `json:"start"`
+	End               time.Time  `json:"end"`
+	RowCount          *int       `json:"row_count,omitempty"`
+	Truncated         *bool      `json:"truncated,omitempty"`
+	TotalRequestCount *int64     `json:"total_request_count,omitempty"`
+	FetchedAt         *time.Time `json:"fetched_at,omitempty"`
+	FetchSource       string     `json:"fetch_source,omitempty"`
+	Coverage          string     `json:"coverage,omitempty"`
+}
+
+// AnalyticsSyncMetadata records the requested analytics window, per-query
+// completeness, and fetch provenance for one sync attempt. WindowComplete is
+// nil (and Coverage is unknown) on summaries written before this metadata
+// existed and false (incomplete) when the analytics fetch failed or was
+// incomplete.
 type AnalyticsSyncMetadata struct {
-	WindowStart    time.Time                `json:"window_start"`
-	WindowEnd      time.Time                `json:"window_end"`
-	Queries        []AnalyticsQueryMetadata `json:"queries,omitempty"`
-	TotalFetched   int                      `json:"total_fetched"`
-	WindowComplete *bool                    `json:"window_complete,omitempty"`
+	WindowStart    time.Time                  `json:"window_start"`
+	WindowEnd      time.Time                  `json:"window_end"`
+	Queries        []AnalyticsQueryMetadata   `json:"queries,omitempty"`
+	TotalFetched   int                        `json:"total_fetched"`
+	WindowComplete *bool                      `json:"window_complete,omitempty"`
+	FetchedAt      *time.Time                 `json:"fetched_at,omitempty"`
+	FetchSource    string                     `json:"fetch_source,omitempty"`
+	Coverage       string                     `json:"coverage,omitempty"`
+	Attempts       *AnalyticsAttemptsMetadata `json:"attempts,omitempty"`
+}
+
+// analyticsQueryCoverageLabel derives the explicit coverage label for one
+// query from its upstream completeness flags. Absent flags stay unknown.
+func analyticsQueryCoverageLabel(q AnalyticsQueryMetadata) string {
+	if q.Truncated != nil && *q.Truncated {
+		return CoverageTruncated
+	}
+	if q.IDSetMatch != nil && !*q.IDSetMatch {
+		return CoverageMismatch
+	}
+	if q.Truncated != nil && !*q.Truncated && q.IDSetMatch != nil && *q.IDSetMatch {
+		return CoverageComplete
+	}
+	return CoverageUnknown
+}
+
+// timePtr returns a pointer to t for optional JSON timestamps, so a zero
+// value is omitted instead of serialized as a misleading year-0001 instant.
+func timePtr(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
+}
+
+// analyticsSyncCoverageLabel maps WindowComplete to its explicit label.
+func analyticsSyncCoverageLabel(complete *bool) string {
+	if complete == nil {
+		return CoverageUnknown
+	}
+	if *complete {
+		return CoverageComplete
+	}
+	return CoverageIncomplete
 }
 
 // SyncSummary aggregates the complete upstream fetch, sync, and reconciliation state.
@@ -686,10 +767,14 @@ func fetchAnalyticsGenerationsWithProgress(ctx context.Context, client HTTPClien
 		WindowStart:  since.UTC(),
 		WindowEnd:    until.UTC(),
 		TotalFetched: len(byID),
+		FetchSource:  FetchSourceOpenRouterAnalytics,
 	}
 	if err := fetchAnalyticsRange(ctx, client, u, key, since, until, 0, budget, byID, meta, onLeaf); err != nil {
 		complete := false
 		meta.WindowComplete = &complete
+		meta.Coverage = analyticsSyncCoverageLabel(meta.WindowComplete)
+		fetchedAt := time.Now().UTC()
+		meta.FetchedAt = &fetchedAt
 		return nil, meta, err
 	}
 	gens := make([]*UpstreamGeneration, 0, len(byID))
@@ -701,8 +786,105 @@ func fetchAnalyticsGenerationsWithProgress(ctx context.Context, client HTTPClien
 	})
 	complete := true
 	meta.WindowComplete = &complete
+	meta.Coverage = analyticsSyncCoverageLabel(meta.WindowComplete)
+	fetchedAt := time.Now().UTC()
+	meta.FetchedAt = &fetchedAt
 	meta.TotalFetched = len(gens)
 	return gens, meta, nil
+}
+
+// fetchAnalyticsAttempts queries the upstream total_request_count metric
+// family for the sync window. It is best-effort provenance: errors return nil
+// and never affect sync status, while a truncated window returns a metadata
+// block explicitly labeled truncated with no partial total.
+func fetchAnalyticsAttempts(ctx context.Context, client HTTPClient, baseURL, key string, since, until time.Time) *AnalyticsAttemptsMetadata {
+	u := strings.TrimRight(baseURL, "/") + "/api/v1/analytics/query"
+	budget := &analyticsFetchBudget{remaining: maxAnalyticsRequests}
+	meta := &AnalyticsAttemptsMetadata{
+		Start:       since.UTC(),
+		End:         until.UTC(),
+		FetchSource: FetchSourceOpenRouterAnalytics,
+	}
+	var total int64
+	var rowCount int
+	var walk func(s, e time.Time) error
+	walk = func(s, e time.Time) error {
+		if e.Sub(s) > maxAnalyticsQueryWindow {
+			mid := s.Add(e.Sub(s) / 2)
+			if err := walk(s, mid); err != nil {
+				return err
+			}
+			return walk(mid, e)
+		}
+		if !budget.take() {
+			return errors.New("request budget exhausted")
+		}
+		reqBody := map[string]any{
+			"metrics":     []string{"total_request_count"},
+			"dimensions":  []string{"model", "provider"},
+			"granularity": "day",
+			"limit":       analyticsQueryLimit,
+			"time_range": map[string]string{
+				"start": s.UTC().Format(time.RFC3339),
+				"end":   e.UTC().Format(time.RFC3339),
+			},
+		}
+		b, _ := json.Marshal(reqBody)
+		var resp map[string]any
+		if err := makeHTTPRequest(ctx, client, "POST", u, key, b, &resp); err != nil {
+			return err
+		}
+		data, ok := resp["data"].(map[string]any)
+		if !ok {
+			return errors.New("incomplete analytics data")
+		}
+		rawRows, ok := data["data"].([]any)
+		if !ok {
+			return errors.New("incomplete analytics rows")
+		}
+		rc, truncated := analyticsQueryCompleteness(data, len(rawRows))
+		if truncated != nil && *truncated {
+			return ErrAnalyticsTruncated
+		}
+		if rc == nil || truncated == nil {
+			return errors.New("unknown analytics completeness")
+		}
+		for _, raw := range rawRows {
+			row, ok := raw.(map[string]any)
+			if !ok {
+				return errors.New("invalid analytics row")
+			}
+			v, exists := row["total_request_count"]
+			if !exists {
+				return errors.New("analytics row missing total_request_count")
+			}
+			n, ok := parseIntMetricPresent(v)
+			if !ok {
+				return errors.New("invalid total_request_count")
+			}
+			total += n
+		}
+		rowCount += *rc
+		return nil
+	}
+	err := walk(since, until)
+	fetchedAt := time.Now().UTC()
+	meta.FetchedAt = &fetchedAt
+	if err != nil {
+		if errors.Is(err, ErrAnalyticsTruncated) {
+			t := true
+			meta.Truncated = &t
+			meta.Coverage = CoverageTruncated
+			return meta
+		}
+		return nil
+	}
+	f := false
+	meta.Truncated = &f
+	meta.RowCount = &rowCount
+	meta.TotalRequestCount = &total
+	meta.Coverage = CoverageComplete
+	return meta
 }
 
 func fetchAnalyticsRange(ctx context.Context, client HTTPClient, targetURL, key string, since, until time.Time, depth int, budget *analyticsFetchBudget, out map[string]*UpstreamGeneration, meta *AnalyticsSyncMetadata, onLeaf analyticsLeafCallback) error {
@@ -811,12 +993,56 @@ func analyticsQueryCompleteness(data map[string]any, rowCount int) (rows *int, t
 	return rows, &t
 }
 
+// analyticsQueryTotalRequestCount extracts the upstream total_request_count
+// (all attempts, including failures without a generation row) from response
+// metadata or from the rows themselves. It returns nil when the response did
+// not report a trustworthy value, so absence stays unknown rather than zero.
+func analyticsQueryTotalRequestCount(data map[string]any, rows []any) *int64 {
+	if meta, ok := data["metadata"].(map[string]any); ok {
+		if v, exists := meta["total_request_count"]; exists {
+			if n, ok := parseIntMetricPresent(v); ok {
+				return &n
+			}
+		}
+	}
+	var total int64
+	present, missing := 0, 0
+	invalid := false
+	for _, raw := range rows {
+		row, ok := raw.(map[string]any)
+		if !ok {
+			missing++
+			continue
+		}
+		v, exists := row["total_request_count"]
+		if !exists || v == nil {
+			missing++
+			continue
+		}
+		n, ok := parseIntMetricPresent(v)
+		if !ok {
+			invalid = true
+			continue
+		}
+		total += n
+		present++
+	}
+	if present == 0 || missing > 0 || invalid {
+		return nil
+	}
+	return &total
+}
+
 // requestAnalyticsPairwise preserves the original internal helper signature for
 // callers that only need rows and completeness.
 func requestAnalyticsPairwise(ctx context.Context, client HTTPClient, targetURL, key string, timeRange map[string]string, budget *analyticsFetchBudget) ([]*UpstreamGeneration, bool, error) {
 	since, _ := time.Parse(time.RFC3339, timeRange["start"])
 	until, _ := time.Parse(time.RFC3339, timeRange["end"])
-	return requestAnalyticsPairwiseTracked(ctx, client, targetURL, key, since, until, budget, &AnalyticsSyncMetadata{WindowStart: since, WindowEnd: until})
+	return requestAnalyticsPairwiseTracked(ctx, client, targetURL, key, since, until, budget, &AnalyticsSyncMetadata{
+		WindowStart: since,
+		WindowEnd:   until,
+		FetchSource: FetchSourceOpenRouterAnalytics,
+	})
 }
 
 func requestAnalyticsPairwiseTracked(ctx context.Context, client HTTPClient, targetURL, key string, since, until time.Time, budget *analyticsFetchBudget, tracker *AnalyticsSyncMetadata) ([]*UpstreamGeneration, bool, error) {
@@ -841,9 +1067,10 @@ func requestAnalyticsPairwiseTracked(ctx context.Context, client HTTPClient, tar
 		}
 		b, _ := json.Marshal(reqBody)
 		tracker.Queries = append(tracker.Queries, AnalyticsQueryMetadata{
-			Start:     since.UTC(),
-			End:       until.UTC(),
-			Dimension: dim,
+			Start:       since.UTC(),
+			End:         until.UTC(),
+			Dimension:   dim,
+			FetchSource: FetchSourceOpenRouterAnalytics,
 		})
 		entryIdx := len(tracker.Queries) - 1
 		var resp map[string]any
@@ -851,22 +1078,29 @@ func requestAnalyticsPairwiseTracked(ctx context.Context, client HTTPClient, tar
 		err := makeHTTPRequest(ctx, client, "POST", targetURL, key, b, &resp)
 		queryMS := time.Since(queryStarted).Milliseconds()
 		tracker.Queries[entryIdx].QueryTimeMS = &queryMS
+		queryFetchedAt := time.Now().UTC()
+		tracker.Queries[entryIdx].FetchedAt = &queryFetchedAt
 		if err != nil {
+			tracker.Queries[entryIdx].Coverage = analyticsQueryCoverageLabel(tracker.Queries[entryIdx])
 			return nil, false, err
 		}
 
 		data, ok := resp["data"].(map[string]any)
 		if !ok {
+			tracker.Queries[entryIdx].Coverage = CoverageIncomplete
 			return nil, false, errors.New("incomplete analytics data")
 		}
 		rows, ok := data["data"].([]any)
 		if !ok {
+			tracker.Queries[entryIdx].Coverage = CoverageIncomplete
 			return nil, false, errors.New("incomplete analytics rows")
 		}
 		rowCount, truncatedFlag := analyticsQueryCompleteness(data, len(rows))
 		tracker.Queries[entryIdx].RowCount = rowCount
 		tracker.Queries[entryIdx].Truncated = truncatedFlag
+		tracker.Queries[entryIdx].TotalRequestCount = analyticsQueryTotalRequestCount(data, rows)
 		if analyticsResponseTruncated(data, len(rows)) {
+			tracker.Queries[entryIdx].Coverage = analyticsQueryCoverageLabel(tracker.Queries[entryIdx])
 			return nil, true, nil
 		}
 
@@ -902,16 +1136,24 @@ func requestAnalyticsPairwiseTracked(ctx context.Context, client HTTPClient, tar
 	}
 	for i := firstQueryIdx; i < firstQueryIdx+len(dims) && i < len(tracker.Queries); i++ {
 		tracker.Queries[i].IDSetMatch = &idSetsMatch
+		tracker.Queries[i].Coverage = analyticsQueryCoverageLabel(tracker.Queries[i])
 	}
 	if !idSetsMatch {
 		return nil, true, nil
 	}
 
 	var gens []*UpstreamGeneration
+	fetchedAt := time.Now().UTC()
 	for id, p := range sets[0] {
 		m, okM := sets[1][id]
 		s, okS := sets[2][id]
 		if !okM || !okS || !analyticsMetricsAgree(p, m) || !analyticsMetricsAgree(p, s) {
+			// The three pairwise queries agreed on IDs but disagreed on
+			// metrics. Label the leaf inconsistent so the split reason is
+			// visible rather than reported as a complete match.
+			for i := firstQueryIdx; i < firstQueryIdx+len(dims) && i < len(tracker.Queries); i++ {
+				tracker.Queries[i].Coverage = CoverageInconsistent
+			}
 			return nil, true, nil
 		}
 
@@ -949,6 +1191,9 @@ func requestAnalyticsPairwiseTracked(ctx context.Context, client HTTPClient, tar
 			TotalTokens:         prompt + comp,
 			Cost:                cost,
 			CreatedAt:           createdAt,
+			FetchSource:         FetchSourceOpenRouterAnalytics,
+			FetchCoverage:       CoverageComplete,
+			FetchedAt:           &fetchedAt,
 			CacheCountsKnown:    promptOK && cachedOK,
 			CacheCountsReported: promptOK && cachedOK,
 			tokensPromptAbsent:  !promptOK,
@@ -1514,6 +1759,9 @@ func SyncOpenRouter(ctx context.Context, opts SyncOptions) (*SyncSummary, error)
 				WindowStart:    since.UTC(),
 				WindowEnd:      now.UTC(),
 				WindowComplete: &complete,
+				Coverage:       analyticsSyncCoverageLabel(&complete),
+				FetchedAt:      timePtr(now.UTC()),
+				FetchSource:    FetchSourceOpenRouterAnalytics,
 			},
 		}
 		failures := []syncComponentError{{component: SyncComponentKey, category: SyncErrorMissingKey, err: err}}
@@ -1579,6 +1827,9 @@ func SyncOpenRouter(ctx context.Context, opts SyncOptions) (*SyncSummary, error)
 			WindowStart:    since.UTC(),
 			WindowEnd:      now.UTC(),
 			WindowComplete: &complete,
+			Coverage:       analyticsSyncCoverageLabel(&complete),
+			FetchedAt:      timePtr(now.UTC()),
+			FetchSource:    FetchSourceOpenRouterAnalytics,
 		}
 	} else {
 		// Resume an interrupted historical backfill only when the saved window
@@ -1633,6 +1884,11 @@ func SyncOpenRouter(ctx context.Context, opts SyncOptions) (*SyncSummary, error)
 			cause = fmt.Errorf("analytics query incomplete: %w", analyticsErr)
 		}
 		return persistSyncFailure(opts.DurableDir, summary, prior, now, componentFailures, status, incomplete, cause)
+	}
+	if summary.AnalyticsMetadata != nil && mgmtKey != "" {
+		// Attempts provenance is additive: a missing or failed attempts query
+		// leaves the generations sync successful and the field absent/unknown.
+		summary.AnalyticsMetadata.Attempts = fetchAnalyticsAttempts(ctx, opts.Client, opts.OpenRouterURL, mgmtKey, since, now)
 	}
 
 	// Merge with any existing generations

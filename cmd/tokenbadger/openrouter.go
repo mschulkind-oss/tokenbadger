@@ -301,33 +301,49 @@ func runOpenRouterSync(args []string, out, diag io.Writer, reader provider.Reade
 		fmt.Fprintf(out, "  Incomplete:          true (truncated=%t; prior successful data preserved)\n", summary.Truncated)
 	}
 	if am := summary.AnalyticsMetadata; am != nil {
-		fmt.Fprintf(out, "  Analytics Window:    %s .. %s (complete=%s)\n",
+		coverage := am.Coverage
+		if coverage == "" {
+			coverage = "unknown"
+		}
+		fmt.Fprintf(out, "  Analytics Window:    %s .. %s (complete=%s coverage=%s source=%s)\n",
 			am.WindowStart.Format("2006-01-02 15:04:05 UTC"),
 			am.WindowEnd.Format("2006-01-02 15:04:05 UTC"),
-			formatOptionalBool(am.WindowComplete))
+			formatOptionalBool(am.WindowComplete),
+			coverage,
+			optionalText(am.FetchSource))
 		fmt.Fprintf(out, "  Analytics Fetched:   %d\n", am.TotalFetched)
+		if am.FetchedAt == nil {
+			fmt.Fprintln(out, "  Analytics Fetched At: unknown")
+		} else {
+			fmt.Fprintf(out, "  Analytics Fetched At: %s\n", am.FetchedAt.Format("2006-01-02 15:04:05 UTC"))
+		}
+		if am.Attempts != nil {
+			fmt.Fprintf(out, "  Analytics Attempts:  total_request_count=%s rows=%s coverage=%s\n",
+				formatOptionalInt64(am.Attempts.TotalRequestCount),
+				formatOptionalInt(am.Attempts.RowCount),
+				optionalText(am.Attempts.Coverage))
+		}
 		fmt.Fprintf(out, "  Analytics Queries:   %d\n", len(am.Queries))
 		for _, q := range am.Queries {
 			dim := q.Dimension
 			if dim == "" {
 				dim = "unknown"
 			}
-			rows := "unknown"
-			if q.RowCount != nil {
-				rows = strconv.Itoa(*q.RowCount)
-			}
 			queryTime := "n/a"
 			if q.QueryTimeMS != nil {
 				queryTime = fmt.Sprintf("%dms", *q.QueryTimeMS)
 			}
-			fmt.Fprintf(out, "    - %s [%s .. %s] rows=%s truncated=%s id_set_match=%s query_time=%s\n",
+			fmt.Fprintf(out, "    - %s [%s .. %s] rows=%s truncated=%s id_set_match=%s query_time=%s coverage=%s total_request_count=%s source=%s\n",
 				dim,
 				q.Start.Format("2006-01-02 15:04:05 UTC"),
 				q.End.Format("2006-01-02 15:04:05 UTC"),
-				rows,
+				formatOptionalInt(q.RowCount),
 				formatOptionalBool(q.Truncated),
 				formatOptionalBool(q.IDSetMatch),
-				queryTime)
+				queryTime,
+				optionalText(q.Coverage),
+				formatOptionalInt64(q.TotalRequestCount),
+				optionalText(q.FetchSource))
 		}
 	} else {
 		fmt.Fprintln(out, "  Analytics Window:    unavailable (summary has no analytics metadata)")
@@ -384,6 +400,27 @@ func formatOptionalBool(v *bool) string {
 		return "true"
 	}
 	return "false"
+}
+
+func formatOptionalInt(v *int) string {
+	if v == nil {
+		return "unknown"
+	}
+	return strconv.Itoa(*v)
+}
+
+func formatOptionalInt64(v *int64) string {
+	if v == nil {
+		return "unknown"
+	}
+	return strconv.FormatInt(*v, 10)
+}
+
+func optionalText(v string) string {
+	if v == "" {
+		return "unknown"
+	}
+	return v
 }
 
 func runOpenRouterTiming(args []string, out, diag io.Writer, reader provider.Reader) int {

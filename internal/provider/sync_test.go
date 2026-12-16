@@ -2157,6 +2157,7 @@ func TestSyncOpenRouterResumesInterruptedBackfillFromProgress(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
 		case "/api/v1/analytics/query":
 			var req struct {
+				Metrics   []string `json:"metrics"`
 				TimeRange struct {
 					Start string `json:"start"`
 					End   string `json:"end"`
@@ -2164,6 +2165,15 @@ func TestSyncOpenRouterResumesInterruptedBackfillFromProgress(t *testing.T) {
 			}
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			// Best-effort attempts provenance queries are not generation
+			// queries and do not count toward the leaf/query sequence under test.
+			if len(req.Metrics) == 1 && req.Metrics[0] == "total_request_count" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+					"metadata": map[string]any{"truncated": false, "row_count": 0},
+					"data":     []any{},
+				}})
 				return
 			}
 			mu.Lock()
@@ -2460,3 +2470,401 @@ func TestAutoSyncerUsesConfiguredTimeout(t *testing.T) {
 		t.Fatalf("unexpected timeout result: %+v", res)
 	}
 }
+
+func TestFetchAnalyticsGenerationsRecordsQueryAndRowProvenance(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/analytics/query" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+			"metadata": map[string]any{"truncated": false, "row_count": 1, "total_request_count": 4},
+			"data": []any{map[string]any{
+				"generation_id": "gen-provenance", "model": "m", "provider": "p",
+				"session_id": "s", "tokens_prompt": 100, "tokens_completion": 10,
+				"cached_tokens": 50, "total_usage": 0.001, "created_at": "2026-10-10T02:00:00Z",
+			}},
+		}})
+	}))
+	defer ts.Close()
+
+	since := time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC)
+	gens, meta, err := FetchAnalyticsGenerationsWithMetadata(context.Background(), ts.Client(), ts.URL, "mgmt-key", since, since.Add(2*time.Hour))
+	if err != nil {
+		t.Fatalf("FetchAnalyticsGenerationsWithMetadata failed: %v", err)
+	}
+	if len(gens) != 1 {
+		t.Fatalf("generations = %d, want 1", len(gens))
+	}
+	g := gens[0]
+	if g.FetchSource != FetchSourceOpenRouterAnalytics || g.FetchCoverage != CoverageComplete || g.FetchedAt == nil {
+		t.Fatalf("row fetch provenance missing: %+v", g)
+	}
+	if meta.FetchSource != FetchSourceOpenRouterAnalytics || meta.Coverage != CoverageComplete ||
+		meta.FetchedAt == nil || meta.TotalFetched != 1 {
+		t.Fatalf("sync fetch provenance missing: %+v", meta)
+	}
+	if len(meta.Queries) != 3 {
+		t.Fatalf("queries = %d, want 3", len(meta.Queries))
+	}
+	for i, q := range meta.Queries {
+		if q.FetchSource != FetchSourceOpenRouterAnalytics || q.Coverage != CoverageComplete || q.FetchedAt == nil {
+			t.Fatalf("query %d fetch provenance missing: %+v", i, q)
+		}
+		if q.TotalRequestCount == nil || *q.TotalRequestCount != 4 {
+			t.Fatalf("query %d total_request_count = %v, want 4", i, q.TotalRequestCount)
+		}
+		if q.IDSetMatch == nil || !*q.IDSetMatch || q.Truncated == nil || *q.Truncated {
+			t.Fatalf("query %d completeness malformed: %+v", i, q)
+		}
+	}
+}
+
+func TestAnalyticsQueryTotalRequestCountAndCoverageLabels(t *testing.T) {
+	metaCases := []struct {
+		name string
+		data map[string]any
+		rows []any
+		want *int64
+	}{
+		{
+			name: "metadata value",
+			data: map[string]any{"metadata": map[string]any{"total_request_count": "7"}},
+			rows: []any{map[string]any{"generation_id": "g"}},
+			want: int64Ptr(7),
+		},
+		{
+			name: "row sum fallback",
+			data: map[string]any{"metadata": map[string]any{}},
+			rows: []any{
+				map[string]any{"total_request_count": 2},
+				map[string]any{"total_request_count": "3"},
+			},
+			want: int64Ptr(5),
+		},
+		{
+			name: "missing row metric is unknown",
+			data: map[string]any{"metadata": map[string]any{}},
+			rows: []any{
+				map[string]any{"total_request_count": 2},
+				map[string]any{"generation_id": "g"},
+			},
+			want: nil,
+		},
+		{
+			name: "absent is unknown",
+			data: map[string]any{"metadata": map[string]any{}},
+			rows: []any{map[string]any{"generation_id": "g"}},
+			want: nil,
+		},
+	}
+	for _, tc := range metaCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := analyticsQueryTotalRequestCount(tc.data, tc.rows)
+			if tc.want == nil {
+				if got != nil {
+					t.Fatalf("total_request_count = %d, want nil", *got)
+				}
+				return
+			}
+			if got == nil || *got != *tc.want {
+				t.Fatalf("total_request_count = %v, want %d", got, *tc.want)
+			}
+		})
+	}
+
+	tr := true
+	fa := false
+	cases := []struct {
+		name string
+		q    AnalyticsQueryMetadata
+		want string
+	}{
+		{name: "id set mismatch", q: AnalyticsQueryMetadata{Truncated: &fa, IDSetMatch: &fa}, want: CoverageMismatch},
+		{name: "complete match", q: AnalyticsQueryMetadata{Truncated: &fa, IDSetMatch: boolPtr(true)}, want: CoverageComplete},
+		{name: "truncated", q: AnalyticsQueryMetadata{Truncated: &tr}, want: CoverageTruncated},
+		{name: "unknown flags", q: AnalyticsQueryMetadata{}, want: CoverageUnknown},
+		{name: "truncated only match", q: AnalyticsQueryMetadata{IDSetMatch: boolPtr(true)}, want: CoverageUnknown},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := analyticsQueryCoverageLabel(tc.q); got != tc.want {
+				t.Fatalf("coverage = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	if got := analyticsSyncCoverageLabel(nil); got != CoverageUnknown {
+		t.Fatalf("nil sync coverage = %q, want unknown", got)
+	}
+	if got := analyticsSyncCoverageLabel(&tr); got != CoverageComplete {
+		t.Fatalf("complete sync coverage = %q, want complete", got)
+	}
+	if got := analyticsSyncCoverageLabel(&fa); got != CoverageIncomplete {
+		t.Fatalf("incomplete sync coverage = %q, want incomplete", got)
+	}
+}
+
+func TestSyncOpenRouterPersistsAttemptsProvenance(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/key":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"usage": 1.0}})
+		case "/api/v1/activity":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
+		case "/api/v1/analytics/query":
+			var req struct {
+				Metrics []string `json:"metrics"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if len(req.Metrics) == 1 && req.Metrics[0] == "total_request_count" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+					"metadata": map[string]any{"truncated": false, "row_count": 2},
+					"data": []any{
+						map[string]any{"model": "m", "provider": "p", "total_request_count": 4},
+						map[string]any{"model": "m", "provider": "q", "total_request_count": 6},
+					},
+				}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+				"metadata": map[string]any{"truncated": false, "row_count": 1},
+				"data": []any{map[string]any{
+					"generation_id": "gen-attempts", "model": "m", "provider": "p", "session_id": "s",
+					"tokens_prompt": 10, "tokens_completion": 1, "cached_tokens": 0,
+					"total_usage": 0.001, "created_at": "2026-10-10T02:00:00Z",
+				}},
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	tmpDir := t.TempDir()
+	since := time.Now().UTC().Add(-2 * time.Hour)
+	summary, err := SyncOpenRouter(context.Background(), SyncOptions{
+		Since:         since,
+		DurableDir:    tmpDir,
+		OpenRouterURL: ts.URL,
+		APIKey:        "key",
+		ManagementKey: "key",
+		Client:        ts.Client(),
+	})
+	if err != nil {
+		t.Fatalf("sync failed: %v", err)
+	}
+	if summary.Status != "success" || summary.AnalyticsMetadata == nil {
+		t.Fatalf("unexpected summary: %+v", summary)
+	}
+	am := summary.AnalyticsMetadata
+	if am.Coverage != CoverageComplete || am.FetchSource != FetchSourceOpenRouterAnalytics || am.FetchedAt == nil {
+		t.Fatalf("sync provenance missing: %+v", am)
+	}
+	if am.Attempts == nil {
+		t.Fatal("attempts provenance missing")
+	}
+	a := am.Attempts
+	if a.TotalRequestCount == nil || *a.TotalRequestCount != 10 {
+		t.Fatalf("attempts total_request_count = %v, want 10", a.TotalRequestCount)
+	}
+	if a.RowCount == nil || *a.RowCount != 2 || a.Truncated == nil || *a.Truncated ||
+		a.Coverage != CoverageComplete || a.FetchSource != FetchSourceOpenRouterAnalytics || a.FetchedAt == nil {
+		t.Fatalf("attempts metadata malformed: %+v", a)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(tmpDir, "openrouter_sync.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"attempts"`) || !strings.Contains(string(raw), `"total_request_count": 10`) {
+		t.Fatalf("sync summary missing attempts provenance: %s", raw)
+	}
+	var persisted SyncSummary
+	if err := json.Unmarshal(raw, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if persisted.AnalyticsMetadata == nil || persisted.AnalyticsMetadata.Attempts == nil ||
+		persisted.AnalyticsMetadata.Attempts.TotalRequestCount == nil ||
+		*persisted.AnalyticsMetadata.Attempts.TotalRequestCount != 10 {
+		t.Fatalf("persisted attempts provenance mismatch: %+v", persisted.AnalyticsMetadata)
+	}
+	if persisted.AnalyticsMetadata.Coverage != CoverageComplete ||
+		persisted.AnalyticsMetadata.FetchSource != FetchSourceOpenRouterAnalytics ||
+		persisted.AnalyticsMetadata.FetchedAt == nil {
+		t.Fatalf("persisted sync provenance mismatch: %+v", persisted.AnalyticsMetadata)
+	}
+	for _, q := range persisted.AnalyticsMetadata.Queries {
+		if q.Coverage != CoverageComplete || q.FetchSource != FetchSourceOpenRouterAnalytics || q.FetchedAt == nil {
+			t.Fatalf("persisted query provenance mismatch: %+v", q)
+		}
+	}
+}
+
+func TestSyncOpenRouterAttemptsProvenanceTruncatedRemainsAdditive(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/key":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"usage": 1.0}})
+		case "/api/v1/activity":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
+		case "/api/v1/analytics/query":
+			var req struct {
+				Metrics []string `json:"metrics"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if len(req.Metrics) == 1 && req.Metrics[0] == "total_request_count" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+					"metadata": map[string]any{"truncated": true, "row_count": 1},
+					"data":     []any{map[string]any{"model": "m", "provider": "p", "total_request_count": 1}},
+				}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+				"metadata": map[string]any{"truncated": false, "row_count": 1},
+				"data": []any{map[string]any{
+					"generation_id": "gen-truncated-attempts", "model": "m", "provider": "p", "session_id": "s",
+					"tokens_prompt": 10, "tokens_completion": 1, "cached_tokens": 0,
+					"total_usage": 0.001, "created_at": "2026-10-10T02:00:00Z",
+				}},
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	summary, err := SyncOpenRouter(context.Background(), SyncOptions{
+		Since:         time.Now().UTC().Add(-2 * time.Hour),
+		DurableDir:    t.TempDir(),
+		OpenRouterURL: ts.URL,
+		APIKey:        "key",
+		ManagementKey: "key",
+		Client:        ts.Client(),
+	})
+	if err != nil {
+		t.Fatalf("sync failed: %v", err)
+	}
+	if summary.Status != "success" || summary.AnalyticsMetadata == nil || summary.AnalyticsMetadata.Attempts == nil {
+		t.Fatalf("truncated attempts changed sync status or vanished: %+v", summary)
+	}
+	a := summary.AnalyticsMetadata.Attempts
+	if a.Coverage != CoverageTruncated || a.Truncated == nil || !*a.Truncated {
+		t.Fatalf("truncated attempts coverage wrong: %+v", a)
+	}
+	if a.TotalRequestCount != nil {
+		t.Fatalf("truncated attempts must not persist a partial total: %d", *a.TotalRequestCount)
+	}
+}
+
+func TestLegacyGenerationJSONLWithoutFetchProvenance(t *testing.T) {
+	tmpDir := t.TempDir()
+	genFile := filepath.Join(tmpDir, "openrouter_generations.jsonl")
+	legacy := `{"generation_id":"gen-legacy","model":"m","provider":"p","session_id":"s","tokens_prompt":10,"tokens_completion":2,"cached_tokens":4,"total_tokens":12,"cost":0.001,"created_at":"2026-10-09T02:00:00Z"}` + "\n"
+	if err := os.WriteFile(genFile, []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before := ReadGenerationsLog(tmpDir)
+	if len(before) != 1 {
+		t.Fatalf("legacy generations = %d, want 1", len(before))
+	}
+	if before[0].FetchSource != "" || before[0].FetchCoverage != "" || before[0].FetchedAt != nil {
+		t.Fatalf("legacy row invented fetch provenance: %+v", before[0])
+	}
+	legacyBlob, err := json.Marshal(before[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"fetch_source", "fetch_coverage", "fetched_at"} {
+		if strings.Contains(string(legacyBlob), `"`+key+`"`) {
+			t.Fatalf("legacy row re-marshal invented %s: %s", key, legacyBlob)
+		}
+	}
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/key":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"usage": 1.0}})
+		case "/api/v1/activity":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
+		case "/api/v1/analytics/query":
+			var req struct {
+				Metrics []string `json:"metrics"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if len(req.Metrics) == 1 && req.Metrics[0] == "total_request_count" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+					"metadata": map[string]any{"truncated": false, "row_count": 0},
+					"data":     []any{},
+				}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+				"metadata": map[string]any{"truncated": false, "row_count": 1},
+				"data": []any{map[string]any{
+					"generation_id": "gen-new", "model": "m", "provider": "p", "session_id": "s",
+					"tokens_prompt": 10, "tokens_completion": 2, "cached_tokens": 4,
+					"total_usage": 0.002, "created_at": "2026-10-10T02:00:00Z",
+				}},
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	_, err = SyncOpenRouter(context.Background(), SyncOptions{
+		Since:         time.Now().UTC().Add(-2 * time.Hour),
+		DurableDir:    tmpDir,
+		OpenRouterURL: ts.URL,
+		APIKey:        "key",
+		ManagementKey: "key",
+		Client:        ts.Client(),
+	})
+	if err != nil {
+		t.Fatalf("sync failed: %v", err)
+	}
+	after := ReadGenerationsLog(tmpDir)
+	if len(after) != 2 {
+		t.Fatalf("merged generations = %d, want 2", len(after))
+	}
+	byID := map[string]*UpstreamGeneration{}
+	for _, g := range after {
+		byID[g.GenerationID] = g
+	}
+	if got := byID["gen-legacy"]; got == nil || got.FetchSource != "" || got.FetchCoverage != "" || got.FetchedAt != nil {
+		t.Fatalf("legacy row gained invented provenance after merge: %+v", got)
+	}
+	if got := byID["gen-new"]; got == nil || got.FetchSource != FetchSourceOpenRouterAnalytics ||
+		got.FetchCoverage != CoverageComplete || got.FetchedAt == nil {
+		t.Fatalf("new row missing fetch provenance after merge: %+v", got)
+	}
+	raw, err := os.ReadFile(genFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("generations JSONL lines = %d, want 2", len(lines))
+	}
+	if strings.Contains(lines[0], `"fetch_source"`) || strings.Contains(lines[0], `"fetch_coverage"`) || strings.Contains(lines[0], `"fetched_at"`) {
+		t.Fatalf("legacy row unexpectedly rewritten with provenance: %s", lines[0])
+	}
+	if !strings.Contains(lines[1], `"fetch_source":"openrouter_analytics_query"`) ||
+		!strings.Contains(lines[1], `"fetch_coverage":"complete"`) ||
+		!strings.Contains(lines[1], `"fetched_at"`) {
+		t.Fatalf("new row provenance not persisted additively: %s", lines[1])
+	}
+}
+
+func int64Ptr(v int64) *int64 { return &v }
+
+func boolPtr(v bool) *bool { return &v }

@@ -44,9 +44,28 @@ func mockOpenRouterServer(t *testing.T) *httptest.Server {
 				},
 			})
 		case "/api/v1/analytics/query":
+			var req struct {
+				Metrics []string `json:"metrics"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if len(req.Metrics) == 1 && req.Metrics[0] == "total_request_count" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"data": map[string]any{
+						"metadata": map[string]any{"truncated": false, "row_count": 1},
+						"data": []any{
+							map[string]any{
+								"model":               "deepseek/deepseek-v4.1-flash:floor",
+								"provider":            "StreamLake",
+								"total_request_count": 5,
+							},
+						},
+					},
+				})
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"data": map[string]any{
-					"metadata": map[string]any{"truncated": false, "row_count": 1},
+					"metadata": map[string]any{"truncated": false, "row_count": 1, "total_request_count": 5},
 					"data": []any{
 						map[string]any{
 							"generation_id":     "gen-test-cli-1",
@@ -175,6 +194,13 @@ func TestOpenRouterCLISync(t *testing.T) {
 	}
 	if !strings.Contains(outStr, "rows=1 truncated=false id_set_match=true") || !strings.Contains(outStr, "query_time=") {
 		t.Fatalf("sync output missing per-query metadata: %s", outStr)
+	}
+	if !strings.Contains(outStr, "coverage=complete") || !strings.Contains(outStr, "source=openrouter_analytics_query") ||
+		!strings.Contains(outStr, "total_request_count=5") || !strings.Contains(outStr, "Analytics Fetched At:") {
+		t.Fatalf("sync output missing fetch provenance: %s", outStr)
+	}
+	if !strings.Contains(outStr, "Analytics Attempts:  total_request_count=") || !strings.Contains(outStr, "coverage=complete") {
+		t.Fatalf("sync output missing attempts provenance: %s", outStr)
 	}
 
 	// Verify durable files created
@@ -457,10 +483,21 @@ func TestOpenRouterCLISyncJSONIncludesAnalyticsMetadata(t *testing.T) {
 	if am == nil || am.WindowComplete == nil || !*am.WindowComplete || am.TotalFetched != 1 || len(am.Queries) == 0 {
 		t.Fatalf("json analytics metadata missing or malformed: %+v", am)
 	}
+	if am.Coverage != provider.CoverageComplete || am.FetchSource != provider.FetchSourceOpenRouterAnalytics || am.FetchedAt == nil {
+		t.Fatalf("json sync provenance malformed: %+v", am)
+	}
+	if am.Attempts == nil || am.Attempts.TotalRequestCount == nil || *am.Attempts.TotalRequestCount <= 0 ||
+		am.Attempts.Coverage != provider.CoverageComplete {
+		t.Fatalf("json attempts provenance malformed: %+v", am.Attempts)
+	}
 	for _, q := range am.Queries {
 		if q.RowCount == nil || *q.RowCount != 1 || q.Truncated == nil || *q.Truncated ||
 			q.IDSetMatch == nil || !*q.IDSetMatch || q.QueryTimeMS == nil {
 			t.Fatalf("json query metadata malformed: %+v", q)
+		}
+		if q.Coverage != provider.CoverageComplete || q.FetchSource != provider.FetchSourceOpenRouterAnalytics ||
+			q.FetchedAt == nil || q.TotalRequestCount == nil || *q.TotalRequestCount != 5 {
+			t.Fatalf("json query provenance malformed: %+v", q)
 		}
 	}
 }
