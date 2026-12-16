@@ -613,3 +613,525 @@ test("resolveProcess prefers live group-leader comm over stale exec-time comm (n
   assert.equal(parser.resolveProcess(1348550, 1, "pi").agent, "pi");
   assert.equal(parser.resolveProcess(1348999, 1348550, "MainThread").agent, "pi");
 });
+
+const OR_HOST = "openrouter.ai";
+const OR_PATH = "/api/v1/chat/completions";
+const OR_GEN_ID = "gen-1765000000-AbCdEf0123456789GhIjKlMnOpQrSt";
+const OR_GEN_ID_2 = "gen-1765000100-ZyXwVu9876543210TsRqPoNmLkJiHg";
+const OR_GEN_ID_3 = "gen-1765000200-MnOpQrStUvWxYz0123456789AbCdEf";
+const OR_HISTORICAL_ULID = "gen_01M32Q1FWH86W71VR8YDEKDCRX";
+
+function orReq(path = OR_PATH) {
+  return `POST ${path} HTTP/1.1\r\nHost: ${OR_HOST}\r\nContent-Length: 2\r\n\r\n{}`;
+}
+
+function jsonBody(obj) {
+  const str = JSON.stringify(obj);
+  return `Content-Length: ${Buffer.byteLength(str)}\r\n\r\n${str}`;
+}
+
+function sseChunked(frames, extraHeaders = "") {
+  const sse = frames
+    .map((f) => `data: ${typeof f === "string" ? f : JSON.stringify(f)}\n\n`)
+    .join("");
+  return (
+    `HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n` +
+    `${extraHeaders}\r\n${encodeChunked([sse])}`
+  );
+}
+
+test("OpenRouter HTTP/1.1 SSE body generation ID is captured without request-id headers", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_000_700_000;
+  parser.onTlsData({ dir: 0, pid: 1000, connId: 1, data: orReq(), tsMs: t0 });
+
+  const headers = `HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n`;
+  assert.equal(parser.onTlsData({ dir: 1, pid: 1000, connId: 1, data: headers, tsMs: t0 + 50 }).length, 0);
+
+  const frames = [
+    {
+      id: OR_GEN_ID,
+      model: "deepseek/deepseek-v4.1-flash-1214",
+      choices: [{ delta: { content: "hi" } }],
+    },
+    {
+      model: "deepseek/deepseek-v4.1-flash-1214",
+      usage: { prompt_tokens: 90, completion_tokens: 30, completion_tokens_details: { reasoning_tokens: 12 } },
+    },
+    "[DONE]",
+  ];
+  const sse = frames.map((f) => `data: ${typeof f === "string" ? f : JSON.stringify(f)}\n\n`).join("");
+  const out = parser.onTlsData({
+    dir: 1,
+    pid: 1000,
+    connId: 1,
+    data: encodeChunked([sse]),
+    tsMs: t0 + 180,
+  });
+  assert.equal(out.length, 1);
+  assertAllowlistOnly(out[0]);
+  assert.equal(out[0].provider, "openrouter");
+  assert.equal(out[0].model, "deepseek/deepseek-v4.1-flash-1214");
+  assert.equal(out[0].request_id, OR_GEN_ID);
+  assert.equal(out[0].input_tokens, 90);
+  assert.equal(out[0].output_tokens, 30);
+  assert.equal(out[0].reasoning_tokens, 12);
+  assert.equal(out[0].ttft_ms, 180);
+  assert.equal(out[0].duration_ms, 180);
+  assert.equal(out[0].path, OR_PATH);
+});
+
+test("OpenRouter SSE body ID survives arbitrary splits and a later id frame", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_000_710_000;
+  parser.onTlsData({ dir: 0, pid: 1001, connId: 2, data: orReq(), tsMs: t0 });
+
+  const splitSse =
+    `data: ${JSON.stringify({ id: OR_GEN_ID, model: "m-split", choices: [{ delta: { content: "x" } }] })}\n\n` +
+    `data: ${JSON.stringify({ model: "m-split", usage: { prompt_tokens: 11, completion_tokens: 4 } })}\n\n` +
+    `data: [DONE]\n\n`;
+  const resp =
+    `HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n` +
+    encodeChunked([splitSse]);
+  const emitted = [];
+  for (let i = 0; i < resp.length; i += 9) {
+    emitted.push(...parser.onTlsData({ dir: 1, pid: 1001, connId: 2, data: resp.slice(i, i + 9), tsMs: t0 + 10 + i }));
+  }
+  assert.equal(emitted.length, 1);
+  assertAllowlistOnly(emitted[0]);
+  assert.equal(emitted[0].request_id, OR_GEN_ID);
+  assert.equal(emitted[0].input_tokens, 11);
+  assert.equal(emitted[0].output_tokens, 4);
+
+  // Same keep-alive connection: the id appears only in a later SSE frame.
+  parser.onTlsData({ dir: 0, pid: 1001, connId: 2, data: orReq(), tsMs: t0 + 5000 });
+  const lateId =
+    `data: ${JSON.stringify({ model: "m-late", choices: [{ delta: {} }] })}\n\n` +
+    `data: ${JSON.stringify({ id: OR_GEN_ID_2, model: "m-late", usage: { prompt_tokens: 21, completion_tokens: 6 } })}\n\n` +
+    `data: [DONE]\n\n`;
+  const out = parser.onTlsData({
+    dir: 1,
+    pid: 1001,
+    connId: 2,
+    data:
+      `HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n` +
+      encodeChunked([lateId]),
+    tsMs: t0 + 5100,
+  });
+  assert.equal(out.length, 1);
+  assertAllowlistOnly(out[0]);
+  assert.equal(out[0].request_id, OR_GEN_ID_2);
+  assert.equal(out[0].input_tokens, 21);
+});
+
+test("OpenRouter HTTP/1.1 keep-alive responses keep request ID state per response", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_000_720_000;
+  const cases = [
+    {
+      name: "body wins over header",
+      body: { id: OR_GEN_ID, model: "m-a", usage: { prompt_tokens: 10, completion_tokens: 2 } },
+      header: "x-request-id: hdr-1\r\n",
+      want: OR_GEN_ID,
+    },
+    {
+      name: "no id and no header",
+      body: { model: "m-b", usage: { prompt_tokens: 11, completion_tokens: 3 } },
+      header: "",
+      want: "",
+    },
+    {
+      name: "second response body id",
+      body: { id: OR_GEN_ID_2, model: "m-c", usage: { prompt_tokens: 12, completion_tokens: 4 } },
+      header: "x-request-id: hdr-3\r\n",
+      want: OR_GEN_ID_2,
+    },
+    {
+      name: "header fallback when body id absent",
+      body: { model: "m-d", usage: { prompt_tokens: 13, completion_tokens: 5 } },
+      header: "x-request-id: hdr-4\r\n",
+      want: "hdr-4",
+    },
+  ];
+  for (let i = 0; i < cases.length; i++) {
+    const tc = cases[i];
+    const ts = t0 + i * 1000;
+    parser.onTlsData({ dir: 0, pid: 1002, connId: 3, data: orReq(), tsMs: ts });
+    const resp =
+      `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n${tc.header}` +
+      jsonBody(tc.body);
+    const out = parser.onTlsData({ dir: 1, pid: 1002, connId: 3, data: resp, tsMs: ts + 100 });
+    assert.equal(out.length, 1, tc.name);
+    assertAllowlistOnly(out[0]);
+    assert.equal(out[0].request_id, tc.want, tc.name);
+    assert.equal(out[0].model, tc.body.model, tc.name);
+  }
+});
+
+test("OpenRouter non-streaming body id and header+body fallback precedence", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_000_730_000;
+
+  // No request-id header, body id present.
+  parser.onTlsData({ dir: 0, pid: 1003, connId: 4, data: orReq(), tsMs: t0 });
+  const body1 = { id: OR_GEN_ID_3, model: "m-nonstream", usage: { prompt_tokens: 40, completion_tokens: 8 } };
+  const out1 = parser.onTlsData({
+    dir: 1,
+    pid: 1003,
+    connId: 4,
+    data: `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n${jsonBody(body1)}`,
+    tsMs: t0 + 120,
+  });
+  assert.equal(out1.length, 1);
+  assertAllowlistOnly(out1[0]);
+  assert.equal(out1[0].request_id, OR_GEN_ID_3);
+  assert.equal(out1[0].model, "m-nonstream");
+
+  // OpenRouter body wins over header; malformed body falls back to header; other providers ignore body.
+  const combos = [
+    {
+      name: "openrouter body wins",
+      host: OR_HOST,
+      path: OR_PATH,
+      header: "x-request-id: hdr-or-1\r\n",
+      id: OR_HISTORICAL_ULID,
+      want: OR_HISTORICAL_ULID,
+    },
+    {
+      name: "openrouter invalid body falls back to header",
+      host: OR_HOST,
+      path: OR_PATH,
+      header: "x-request-id: hdr-or-2\r\n",
+      id: "gen_bad_underscore",
+      want: "hdr-or-2",
+    },
+    {
+      name: "non-openrouter header only",
+      host: "api.deepseek.com",
+      path: "/v1/chat/completions",
+      header: "x-request-id: hdr-ds-1\r\n",
+      id: OR_GEN_ID,
+      want: "hdr-ds-1",
+    },
+    {
+      name: "non-openrouter body without header ignored",
+      host: "api.deepseek.com",
+      path: "/v1/chat/completions",
+      header: "",
+      id: OR_GEN_ID,
+      want: "",
+    },
+  ];
+  for (let i = 0; i < combos.length; i++) {
+    const tc = combos[i];
+    const ts = t0 + 1000 + i * 500;
+    parser.onTlsData({
+      dir: 0,
+      pid: 1004,
+      connId: 5,
+      data: `POST ${tc.path} HTTP/1.1\r\nHost: ${tc.host}\r\nContent-Length: 2\r\n\r\n{}`,
+      tsMs: ts,
+    });
+    const body = { id: tc.id, model: "m-combo", usage: { prompt_tokens: 5, completion_tokens: 2 } };
+    const resp = `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n${tc.header}${jsonBody(body)}`;
+    const out = parser.onTlsData({ dir: 1, pid: 1004, connId: 5, data: resp, tsMs: ts + 50 });
+    assert.equal(out.length, 1, tc.name);
+    assert.equal(out[0].request_id, tc.want, tc.name);
+  }
+});
+
+test("nested IDs are never captured and OpenRouter non-chat paths stay header-only", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_000_740_000;
+  const cases = [
+    {
+      name: "anthropic message_start.message.id",
+      host: "api.anthropic.com",
+      path: "/v1/messages",
+      sse: [
+        { type: "message_start", message: { id: OR_GEN_ID, model: "claude-x", usage: { input_tokens: 10 } } },
+        { type: "message_delta", usage: { output_tokens: 2 } },
+        { type: "message_stop" },
+      ],
+      want: "",
+    },
+    {
+      name: "openai responses response.id",
+      host: "api.openai.com",
+      path: "/v1/responses",
+      sse: [
+        {
+          type: "response.completed",
+          response: { id: OR_GEN_ID, model: "gpt-x", usage: { prompt_tokens: 10, completion_tokens: 2 } },
+        },
+      ],
+      want: "",
+    },
+    {
+      name: "openrouter choices/message/tool nested ids",
+      host: OR_HOST,
+      path: OR_PATH,
+      json: {
+        model: "m-nested",
+        choices: [
+          {
+            id: OR_GEN_ID,
+            message: { id: OR_GEN_ID, tool_calls: [{ id: OR_GEN_ID }] },
+          },
+        ],
+        usage: { prompt_tokens: 10, completion_tokens: 2 },
+      },
+      want: "",
+    },
+    {
+      name: "openrouter non-chat endpoint gated",
+      host: OR_HOST,
+      path: "/api/v1/responses",
+      json: { id: OR_GEN_ID, model: "m-resp", usage: { prompt_tokens: 10, completion_tokens: 2 } },
+      want: "",
+    },
+    {
+      name: "openrouter non-chat endpoint header fallback",
+      host: OR_HOST,
+      path: "/api/v1/responses",
+      header: "x-request-id: hdr-nonchat\r\n",
+      json: { id: OR_GEN_ID, model: "m-resp2", usage: { prompt_tokens: 10, completion_tokens: 2 } },
+      want: "hdr-nonchat",
+    },
+    {
+      name: "openrouter chat path with query accepts body id",
+      host: OR_HOST,
+      path: `${OR_PATH}?provider=abc`,
+      json: { id: OR_GEN_ID, model: "m-query", usage: { prompt_tokens: 10, completion_tokens: 2 } },
+      want: OR_GEN_ID,
+    },
+  ];
+  for (let i = 0; i < cases.length; i++) {
+    const tc = cases[i];
+    const ts = t0 + i * 500;
+    parser.onTlsData({
+      dir: 0,
+      pid: 1005,
+      connId: 6,
+      data: `POST ${tc.path} HTTP/1.1\r\nHost: ${tc.host}\r\nContent-Length: 2\r\n\r\n{}`,
+      tsMs: ts,
+    });
+    let resp;
+    if (tc.sse) {
+      resp = sseChunked(tc.sse, tc.header || "");
+    } else {
+      resp = `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n${tc.header || ""}${jsonBody(tc.json)}`;
+    }
+    const out = parser.onTlsData({ dir: 1, pid: 1005, connId: 6, data: resp, tsMs: ts + 50 });
+    assert.equal(out.length, 1, tc.name);
+    assertAllowlistOnly(out[0]);
+    assert.equal(out[0].request_id, tc.want, tc.name);
+    if (tc.name.includes("query accepts")) {
+      assert.equal(out[0].path, OR_PATH, "query string must be stripped from path");
+    }
+  }
+});
+
+test("OpenRouter body generation ID rejects malformed and overlong values", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_000_750_000;
+  const cases = [
+    { name: "empty", id: "", want: "" },
+    { name: "number", id: 123, want: "" },
+    { name: "null", id: null, want: "" },
+    { name: "boolean", id: true, want: "" },
+    { name: "object", id: { id: OR_GEN_ID }, want: "" },
+    { name: "array", id: [OR_GEN_ID], want: "" },
+    { name: "missing", omit: true, want: "" },
+    { name: "wrong prefix", id: "req-abc123", want: "" },
+    { name: "uppercase prefix", id: "GEN-abc123", want: "" },
+    { name: "no suffix", id: "gen-", want: "" },
+    { name: "underscore empty suffix", id: "gen_", want: "" },
+    { name: "leading whitespace", id: ` ${OR_GEN_ID}`, want: "" },
+    { name: "trailing whitespace", id: `${OR_GEN_ID} `, want: "" },
+    { name: "inner whitespace", id: "gen-abc 123", want: "" },
+    { name: "trailing newline", id: `${OR_GEN_ID}\n`, want: "" },
+    { name: "punctuation", id: "gen-abc.123", want: "" },
+    { name: "slash", id: "gen-abc/123", want: "" },
+    { name: "underscore in underscore suffix", id: "gen_abc_def", want: "" },
+    { name: "underscore in hyphen suffix", id: "gen-abc_def", want: "" },
+    { name: "double underscore prefix", id: "gen__abc", want: "" },
+    { name: "129 chars", id: "gen-" + "a".repeat(125), want: "" },
+    { name: "128 chars accepted", id: "gen-" + "a".repeat(124), want: "gen-" + "a".repeat(124) },
+    { name: "historical gen_<ULID>", id: OR_HISTORICAL_ULID, want: OR_HISTORICAL_ULID },
+  ];
+  for (let i = 0; i < cases.length; i++) {
+    const tc = cases[i];
+    const ts = t0 + i * 500;
+    parser.onTlsData({ dir: 0, pid: 1006, connId: 7, data: orReq(), tsMs: ts });
+    const body = { model: "m-bad", usage: { prompt_tokens: 7, completion_tokens: 3 } };
+    if (!tc.omit) body.id = tc.id;
+    const out = parser.onTlsData({
+      dir: 1,
+      pid: 1006,
+      connId: 7,
+      data: `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n${jsonBody(body)}`,
+      tsMs: ts + 50,
+    });
+    assert.equal(out.length, 1, tc.name);
+    assertAllowlistOnly(out[0]);
+    assert.equal(out[0].request_id, tc.want, tc.name);
+  }
+});
+
+test("OpenRouter truncation before and after a valid body id is observed", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_000_760_000;
+
+  parser.onTlsData({ dir: 0, pid: 1007, connId: 8, data: orReq(), tsMs: t0, truncated: true });
+  const noId = [
+    { model: "m-trunc-1", usage: { prompt_tokens: 9, completion_tokens: 2 } },
+    "[DONE]",
+  ];
+  const out1 = parser.onTlsData({
+    dir: 1,
+    pid: 1007,
+    connId: 8,
+    data: sseChunked(noId),
+    tsMs: t0 + 50,
+  });
+  assert.equal(out1.length, 1);
+  assert.equal(out1[0].request_id, "");
+  assert.equal(out1[0].truncated, true);
+
+  parser.onTlsData({ dir: 0, pid: 1008, connId: 9, data: orReq(), tsMs: t0 + 1000, truncated: true });
+  const withId = [
+    { id: OR_GEN_ID, model: "m-trunc-2", usage: { prompt_tokens: 9, completion_tokens: 2 } },
+    "[DONE]",
+  ];
+  const out2 = parser.onTlsData({
+    dir: 1,
+    pid: 1008,
+    connId: 9,
+    data: sseChunked(withId),
+    tsMs: t0 + 1050,
+  });
+  assert.equal(out2.length, 1);
+  assert.equal(out2[0].request_id, OR_GEN_ID);
+  assert.equal(out2[0].truncated, true);
+});
+
+test("OpenRouter content canary: prompts, completions, nested IDs, auth and cookies never leak", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_000_770_000;
+  const canaries = [
+    "sk-or-CANARY-API-KEY",
+    "Bearer CANARY_OR_BEARER",
+    "session=CANARY_OR_COOKIE",
+    "CANARY_OR_PROMPT",
+    "CANARY_OR_COMPLETION",
+    "CANARY_OR_CHOICE_ID",
+    "CANARY_OR_MESSAGE_ID",
+    "CANARY_OR_TOOL_CALL_ID",
+  ];
+  const reqBody = JSON.stringify({ model: "m-canary", messages: [{ role: "user", content: canaries[3] }] });
+  const req =
+    `POST ${OR_PATH} HTTP/1.1\r\nHost: ${OR_HOST}\r\n` +
+    `Authorization: ${canaries[1]}\r\nx-api-key: ${canaries[0]}\r\nCookie: ${canaries[2]}\r\n` +
+    `Content-Length: ${Buffer.byteLength(reqBody)}\r\n\r\n${reqBody}`;
+  parser.onTlsData({ dir: 0, pid: 1009, connId: 10, data: req, tsMs: t0 });
+
+  const body = {
+    id: OR_GEN_ID,
+    model: "m-canary",
+    choices: [
+      {
+        id: canaries[5],
+        message: { id: canaries[6], content: canaries[4], tool_calls: [{ id: canaries[7] }] },
+      },
+    ],
+    usage: { prompt_tokens: 15, completion_tokens: 6 },
+  };
+  const resp =
+    `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nSet-Cookie: ${canaries[2]}\r\n` +
+    `Authorization: ${canaries[1]}\r\n${jsonBody(body)}`;
+  const out = parser.onTlsData({ dir: 1, pid: 1009, connId: 10, data: resp, tsMs: t0 + 80 });
+  assert.equal(out.length, 1);
+  assertAllowlistOnly(out[0]);
+  assert.equal(out[0].request_id, OR_GEN_ID);
+  const jsonl = JSON.stringify(out[0]);
+  for (const canary of canaries) {
+    assert.ok(!jsonl.includes(canary), `canary leaked into JSONL: ${canary}`);
+  }
+});
+
+test("non-SSE body over the buffer cap emits no record (no usage or id)", () => {
+  const parser = new LlmTapParser({ maxConnBufferBytes: 1024 });
+  const t0 = 1_765_000_780_000;
+  parser.onTlsData({ dir: 0, pid: 1010, connId: 11, data: orReq(), tsMs: t0 });
+  const body = {
+    id: OR_GEN_ID,
+    model: "m-oversize",
+    pad: "x".repeat(2000),
+    usage: { prompt_tokens: 10, completion_tokens: 2 },
+  };
+  const out = parser.onTlsData({
+    dir: 1,
+    pid: 1010,
+    connId: 11,
+    data: `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n${jsonBody(body)}`,
+    tsMs: t0 + 90,
+  });
+  assert.equal(out.length, 0);
+});
+
+// Pre-existing limitation: HTTP/1.1 framing compares declared byte counts with JS UTF-16 string lengths,
+// so properly byte-framed multibyte UTF-8 responses currently fail to parse. Documented here; not claimed fixed.
+test("multibyte UTF-8 byte framing boundary is a known pre-existing limitation", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_000_790_000;
+
+  parser.onTlsData({ dir: 0, pid: 1011, connId: 12, data: orReq(), tsMs: t0 });
+  const body = JSON.stringify({
+    id: OR_GEN_ID,
+    model: "m-multibyte",
+    choices: [{ message: { content: "héllo—世界" } }],
+    usage: { prompt_tokens: 5, completion_tokens: 3 },
+  });
+  const resp =
+    `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n` +
+    `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`;
+  const out1 = parser.onTlsData({ dir: 1, pid: 1011, connId: 12, data: resp, tsMs: t0 + 50 });
+  assert.equal(out1.length, 0);
+
+  parser.onTlsData({ dir: 0, pid: 1012, connId: 13, data: orReq(), tsMs: t0 });
+  const sse =
+    `data: ${JSON.stringify({ id: OR_GEN_ID, model: "m-multibyte", choices: [{ delta: { content: "héllo—世界" } }] })}\n\n` +
+    `data: ${JSON.stringify({ model: "m-multibyte", usage: { prompt_tokens: 5, completion_tokens: 3 } })}\n\n` +
+    `data: [DONE]\n\n`;
+  const sseBytes = Buffer.from(sse, "utf8");
+  const resp2 =
+    `HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n` +
+    `${sseBytes.length.toString(16)}\r\n${sse}\r\n0\r\n\r\n`;
+  const out2 = parser.onTlsData({ dir: 1, pid: 1012, connId: 13, data: resp2, tsMs: t0 + 50 });
+  assert.equal(out2.length, 0);
+});
+
+test("OpenRouter SSE keeps the first valid body generation ID and validates later candidates", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_000_800_000;
+  parser.onTlsData({ dir: 0, pid: 1013, connId: 14, data: orReq(), tsMs: t0 });
+
+  const frames = [
+    { id: "not-a-generation-id", model: "m-first", choices: [{ delta: {} }] },
+    { id: OR_GEN_ID, model: "m-first", choices: [{ delta: {} }] },
+    { id: OR_GEN_ID_2, model: "m-first", usage: { prompt_tokens: 13, completion_tokens: 4 } },
+    "[DONE]",
+  ];
+  const out = parser.onTlsData({
+    dir: 1,
+    pid: 1013,
+    connId: 14,
+    data: sseChunked(frames),
+    tsMs: t0 + 40,
+  });
+  assert.equal(out.length, 1);
+  assertAllowlistOnly(out[0]);
+  assert.equal(out[0].request_id, OR_GEN_ID, "first validated ID must win and never be overwritten");
+  assert.equal(out[0].input_tokens, 13);
+});

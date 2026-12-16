@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/event"
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger/extract"
 )
 
 func TestMigrateV8ToV9(t *testing.T) {
@@ -932,5 +933,182 @@ func TestReconcileWireEvents_PiRequestIDExactMatch(t *testing.T) {
 	}
 	if !v.OK {
 		t.Fatalf("Verify not OK: %+v", v.Differences)
+	}
+}
+
+func openRouterPiLine(id, responseID string, at time.Time, in, out int64) []byte {
+	responsePart := ""
+	if responseID != "" {
+		responsePart = `,"responseId":"` + responseID + `"`
+	}
+	return []byte(fmt.Sprintf(`{"type":"message","id":"%s","timestamp":%q,"message":{"role":"assistant","provider":"openrouter","model":"deepseek/deepseek-v4.1-flash-1214","stopReason":"stop","usage":{"input":%d,"output":%d}%s,"providerResponse":{"captured":true,"status":200,"headers":{}}}}`,
+		id, at.Format(time.RFC3339Nano), in, out, responsePart))
+}
+
+func TestReconcileWireEvents_OpenRouterResponseIDExactMatch(t *testing.T) {
+	ctx := context.Background()
+	dir := stateDir(t)
+	cat := testCatalog(t, "r1", "1")
+	s := openAt(t, dir, cat)
+	defer s.Close()
+
+	const gen = "gen-1765000000-AbCdEf0123456789GhIjKlMnOpQrSt"
+	c := fileCursor(t, s, event.Pi, "/p/pi-or.jsonl", "ws", "pi-or", "", false)
+	piCtx := event.FileContext{Harness: event.Pi, Session: "pi-or"}
+	l := extract.PiLine(piCtx, openRouterPiLine("m1", gen, t0, 10000, 500))
+	if len(l.Responses) != 1 || l.Responses[0].RequestID != gen {
+		t.Fatalf("PiLine response = %+v", l)
+	}
+	apply(t, s, c, l)
+	beforeSnap := snap(t, s)
+
+	var factID int64
+	if err := s.db.QueryRow(`SELECT fact_id FROM requests WHERE harness = 'pi' AND request_id = ?`, gen).Scan(&factID); err != nil {
+		t.Fatalf("requests row for generation ID: %v", err)
+	}
+	if factID == 0 {
+		t.Fatal("requests.fact_id is zero")
+	}
+
+	// Wire observation 24 hours away: only exact request_id matching can link these.
+	wireAt := t0.Add(24 * time.Hour)
+	wirePath := filepath.Join(dir, "wire-usage.jsonl")
+	line := fmt.Sprintf(`{"schema_version":1,"at_ms":%d,"provider":"openrouter","model":"deepseek/deepseek-v4.1-flash-1214","request_id":%q,"input_tokens":10000,"output_tokens":500,"timing_grain":"ebpf_wire","host":"openrouter.ai","path":"/api/v1/chat/completions"}`+"\n", wireAt.UnixMilli(), gen)
+	if err := os.WriteFile(wirePath, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestWireJSONL(ctx, wirePath); err != nil {
+		t.Fatalf("IngestWireJSONL: %v", err)
+	}
+	rec, err := s.ReconcileWireEvents(ctx)
+	if err != nil {
+		t.Fatalf("ReconcileWireEvents: %v", err)
+	}
+	if rec.MatchedRequestID != 1 || rec.MatchedHeuristic != 0 || rec.UnloggedTotal != 0 {
+		t.Fatalf("ReconcileWireEvents = %+v, want MatchedRequestID=1 MatchedHeuristic=0 UnloggedTotal=0", rec)
+	}
+	if got := q1(t, s, `SELECT match_method FROM wire_events WHERE matched_fact_id = ?`, factID); got != "request_id" {
+		t.Fatalf("match_method = %q, want request_id", got)
+	}
+	if afterSnap := snap(t, s); !reflect.DeepEqual(afterSnap, beforeSnap) {
+		t.Errorf("ReconcileWireEvents mutated transcript tables!\nbefore: %+v\nafter:  %+v", beforeSnap, afterSnap)
+	}
+
+	r, err := OpenReadOnly(ctx, dir, cat)
+	if err != nil {
+		t.Fatalf("OpenReadOnly: %v", err)
+	}
+	defer r.Close()
+	v, err := r.Verify(ctx)
+	if err != nil || !v.OK {
+		t.Fatalf("Verify: ok=%v err=%v diffs=%+v", v.OK, err, v.Differences)
+	}
+}
+
+func TestReconcileWireEvents_OpenRouterDuplicateGenerationIDs(t *testing.T) {
+	ctx := context.Background()
+	dir := stateDir(t)
+	cat := testCatalog(t, "r1", "1")
+	s := openAt(t, dir, cat)
+	defer s.Close()
+
+	const gen = "gen-1765000100-ZyXwVu9876543210TsRqPoNmLkJiHg"
+	// Forked/copied Pi sessions report the same generation ID; requests keeps the first fact only.
+	c1 := fileCursor(t, s, event.Pi, "/p/pi-fork-1.jsonl", "ws", "pi-fork-1", "", false)
+	c2 := fileCursor(t, s, event.Pi, "/p/pi-fork-2.jsonl", "ws", "pi-fork-2", "", false)
+	l1 := extract.PiLine(event.FileContext{Harness: event.Pi, Session: "pi-fork-1"}, openRouterPiLine("m1", gen, t0, 10000, 500))
+	l2 := extract.PiLine(event.FileContext{Harness: event.Pi, Session: "pi-fork-2"}, openRouterPiLine("m1", gen, t0, 10000, 500))
+	apply(t, s, c1, l1)
+	apply(t, s, c2, l2)
+
+	var firstFactID int64
+	if err := s.db.QueryRow(`SELECT fact_id FROM requests WHERE harness = 'pi' AND request_id = ?`, gen).Scan(&firstFactID); err != nil {
+		t.Fatalf("requests row: %v", err)
+	}
+	if got := q1(t, s, `SELECT count(*) FROM requests WHERE harness = 'pi' AND request_id = ?`, gen); got != "1" {
+		t.Fatalf("requests rows for duplicate generation ID = %s, want 1", got)
+	}
+
+	// Two wire observations with the same generation ID, far outside the heuristic window.
+	wirePath := filepath.Join(dir, "wire-usage.jsonl")
+	lines := []string{
+		fmt.Sprintf(`{"event_id":"w-or-1","at_ms":%d,"provider":"openrouter","model":"deepseek/deepseek-v4.1-flash-1214","request_id":%q,"input_tokens":10000,"output_tokens":500}`, t0.Add(24*time.Hour).UnixMilli(), gen),
+		fmt.Sprintf(`{"event_id":"w-or-2","at_ms":%d,"provider":"openrouter","model":"deepseek/deepseek-v4.1-flash-1214","request_id":%q,"input_tokens":10000,"output_tokens":500}`, t0.Add(25*time.Hour).UnixMilli(), gen),
+		// Legacy empty request_id row: stays unlogged rather than guessed.
+		fmt.Sprintf(`{"event_id":"w-legacy","at_ms":%d,"provider":"openrouter","model":"legacy-model","input_tokens":7,"output_tokens":3}`, t0.Add(26*time.Hour).UnixMilli()),
+	}
+	if err := os.WriteFile(wirePath, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestWireJSONL(ctx, wirePath); err != nil {
+		t.Fatalf("IngestWireJSONL: %v", err)
+	}
+	rec, err := s.ReconcileWireEvents(ctx)
+	if err != nil {
+		t.Fatalf("ReconcileWireEvents: %v", err)
+	}
+	if rec.MatchedRequestID != 1 || rec.MatchedHeuristic != 0 || rec.UnloggedTotal != 2 {
+		t.Fatalf("ReconcileWireEvents = %+v, want MatchedRequestID=1 MatchedHeuristic=0 UnloggedTotal=2", rec)
+	}
+	if got := q1(t, s, `SELECT event_id FROM wire_events WHERE matched_fact_id = ?`, firstFactID); got != "w-or-1" {
+		t.Fatalf("matched event_id = %q, want w-or-1 (first unclaimed)", got)
+	}
+	if got := q1(t, s, `SELECT COALESCE(matched_fact_id, 0) FROM wire_events WHERE event_id = 'w-or-2'`); got != "0" {
+		t.Fatalf("duplicate wire event matched fact %s, want unmatched", got)
+	}
+	if got := q1(t, s, `SELECT COALESCE(matched_fact_id, 0) FROM wire_events WHERE event_id = 'w-legacy'`); got != "0" {
+		t.Fatalf("legacy empty-ID wire event matched fact %s, want unmatched", got)
+	}
+}
+
+func TestWireEventIDDeterminismIncludesOpenRouterRequestID(t *testing.T) {
+	withID := `{"at_ms":1700000000123,"provider":"openrouter","model":"deepseek/deepseek-v4.1-flash-1214","request_id":"gen-1765000000-AbCdEf0123456789GhIjKlMnOpQrSt","input_tokens":100,"output_tokens":20}`
+	withoutID := `{"at_ms":1700000000123,"provider":"openrouter","model":"deepseek/deepseek-v4.1-flash-1214","request_id":"","input_tokens":100,"output_tokens":20}`
+	a, err := ParseWireEventLine([]byte(withID))
+	if err != nil {
+		t.Fatalf("ParseWireEventLine: %v", err)
+	}
+	again, err := ParseWireEventLine([]byte(withID))
+	if err != nil {
+		t.Fatalf("ParseWireEventLine repeat: %v", err)
+	}
+	b, err := ParseWireEventLine([]byte(withoutID))
+	if err != nil {
+		t.Fatalf("ParseWireEventLine empty id: %v", err)
+	}
+	if len(a.EventID) != 32 || a.EventID != again.EventID {
+		t.Fatalf("event_id not deterministic: %q vs %q", a.EventID, again.EventID)
+	}
+	if a.EventID == b.EventID {
+		t.Fatalf("event_id ignored request_id: %q", a.EventID)
+	}
+}
+
+func TestReconcileWireEvents_OpenRouterConflictingIDsNoHeuristicMatch(t *testing.T) {
+	ctx := context.Background()
+	dir := stateDir(t)
+	s := openAt(t, dir, testCatalog(t, "r1", "1"))
+	defer s.Close()
+
+	const genA = "gen-1765000000-AbCdEf0123456789GhIjKlMnOpQrSt"
+	const genB = "gen-1765000200-MnOpQrStUvWxYz0123456789AbCdEf"
+	c := fileCursor(t, s, event.Pi, "/p/pi-conflict.jsonl", "ws", "pi-conflict", "", false)
+	l := extract.PiLine(event.FileContext{Harness: event.Pi, Session: "pi-conflict"}, openRouterPiLine("m1", genA, t0, 10000, 500))
+	apply(t, s, c, l)
+
+	wirePath := filepath.Join(dir, "wire-usage.jsonl")
+	line := fmt.Sprintf(`{"event_id":"w-conflict","at_ms":%d,"provider":"openrouter","model":"deepseek/deepseek-v4.1-flash-1214","request_id":%q,"input_tokens":10000,"output_tokens":500}`, t0.Add(time.Second).UnixMilli(), genB)
+	if err := os.WriteFile(wirePath, []byte(line+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestWireJSONL(ctx, wirePath); err != nil {
+		t.Fatalf("IngestWireJSONL: %v", err)
+	}
+	rec, err := s.ReconcileWireEvents(ctx)
+	if err != nil {
+		t.Fatalf("ReconcileWireEvents: %v", err)
+	}
+	if rec.MatchedRequestID != 0 || rec.MatchedHeuristic != 0 || rec.UnloggedTotal != 1 {
+		t.Fatalf("ReconcileWireEvents = %+v, want no match (conflicting generation IDs)", rec)
 	}
 }

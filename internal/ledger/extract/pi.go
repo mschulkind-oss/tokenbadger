@@ -2,6 +2,7 @@ package extract
 
 import (
 	"bytes"
+	"encoding/json"
 	"regexp"
 	"strings"
 	"time"
@@ -60,6 +61,36 @@ func piRequestID(pr *piProviderResponse) string {
 
 var piKindPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
+// OpenRouter returns its generation ID as top-level response body id (current gen- form and documented
+// historical gen_<ULID>). Match only that bounded shape; never trim or slice a body ID.
+var piOpenRouterGenerationIDPattern = regexp.MustCompile(`^gen[-_][A-Za-z0-9][A-Za-z0-9-]{0,123}$`)
+
+func piOpenRouterGenerationID(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '"' {
+		return ""
+	}
+	var id string
+	if err := json.Unmarshal(trimmed, &id); err != nil {
+		return ""
+	}
+	if !piOpenRouterGenerationIDPattern.MatchString(id) {
+		return ""
+	}
+	return id
+}
+
+// piResponseRequestID matches the wire tap precedence: for OpenRouter, a valid top-level response-body
+// generation ID wins; otherwise fall back to the allowlisted providerResponse request-id headers.
+func piResponseRequestID(provider string, responseID json.RawMessage, pr *piProviderResponse) string {
+	if _, other, _ := piProvider(provider); other == "openrouter" {
+		if id := piOpenRouterGenerationID(responseID); id != "" {
+			return id
+		}
+	}
+	return piRequestID(pr)
+}
+
 type piRow struct {
 	Type          string   `json:"type"`
 	ID            string   `json:"id"`
@@ -78,6 +109,7 @@ type piRow struct {
 		StopReason       string              `json:"stopReason"`
 		Timestamp        *int64              `json:"timestamp"`
 		Usage            *piUsage            `json:"usage"`
+		ResponseID       json.RawMessage     `json:"responseId"`
 		ProviderResponse *piProviderResponse `json:"providerResponse"`
 	} `json:"message"`
 }
@@ -125,10 +157,10 @@ func PiLine(ctx event.FileContext, line []byte) event.Line {
 		}
 		u, model, terminal = m.Usage, m.Model, m.StopReason != ""
 		kind = event.ResponseKindAssistant
-		requestID = piRequestID(m.ProviderResponse)
 		if strings.TrimSpace(provider) == "" {
 			provider = m.Provider
 		}
+		requestID = piResponseRequestID(provider, m.ResponseID, m.ProviderResponse)
 		if m.Timestamp != nil {
 			at, hasTime = time.UnixMilli(*m.Timestamp).UTC(), true
 			if y := at.Year(); y < 1 || y > 9999 {

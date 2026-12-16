@@ -457,3 +457,122 @@ test("HTTP/2 + HPACK secret-canary non-leakage: auth, cookies, prompts, and comp
     assert.ok(!serialized.includes(canary), `secret canary leaked into JSONL: ${canary}`);
   }
 });
+
+test("HTTP/2 multiplexed OpenRouter streams keep body generation IDs isolated", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_800_000_000;
+  const id1 = "gen-1765000300-AbCdEf0123456789GhIjKlMnOpQrSt";
+  const id3 = "gen-1765000400-ZyXwVu9876543210TsRqPoNmLkJiHg";
+
+  const reqHdrs = (streamId) =>
+    makeFrame(
+      FRAME_HEADERS,
+      FLAG_END_HEADERS | FLAG_END_STREAM,
+      streamId,
+      concatBytes(
+        encodeHpackIndexed(3), // :method POST
+        encodeHpackLiteralInc("", "/api/v1/chat/completions", 4),
+        encodeHpackLiteralInc("", "openrouter.ai:443", 1),
+      ),
+    );
+  const write = concatBytes(
+    HTTP2_PREFACE,
+    makeFrame(FRAME_SETTINGS, 0, 0),
+    reqHdrs(1),
+    reqHdrs(3),
+    reqHdrs(5),
+  );
+  assert.equal(parser.onTlsData({ dir: 0, pid: 700, connId: 1, data: write, tsMs: t0, comm: "pi" }).length, 0);
+
+  const respHdrs = (streamId, contentType, extra = []) =>
+    makeFrame(
+      FRAME_HEADERS,
+      FLAG_END_HEADERS,
+      streamId,
+      concatBytes(
+        encodeHpackIndexed(8), // :status 200
+        encodeHpackLiteralInc("content-type", contentType, 31),
+        ...extra,
+      ),
+    );
+
+  const headersFrame = concatBytes(
+    respHdrs(1, "text/event-stream"),
+    respHdrs(3, "application/json", [encodeHpackLiteralInc("x-request-id", "hdr-h2-loses")]),
+    respHdrs(5, "application/json", [encodeHpackLiteralInc("x-request-id", "hdr-h2-fallback")]),
+  );
+  assert.equal(parser.onTlsData({ dir: 1, pid: 700, connId: 1, data: headersFrame, tsMs: t0 + 20 }).length, 0);
+
+  // Stream 3 finishes first, non-streaming, with both body ID and a header: body must win.
+  const out3 = parser.onTlsData({
+    dir: 1,
+    pid: 700,
+    connId: 1,
+    data: makeFrame(
+      FRAME_DATA,
+      FLAG_END_STREAM,
+      3,
+      textEncoder.encode(
+        JSON.stringify({
+          id: id3,
+          model: "deepseek/deepseek-v4.1-flash-1214",
+          usage: { prompt_tokens: 40, completion_tokens: 8 },
+        }),
+      ),
+    ),
+    tsMs: t0 + 120,
+  });
+  assert.equal(out3.length, 1);
+  assertAllowlistOnly(out3[0]);
+  assert.equal(out3[0].provider, "openrouter");
+  assert.equal(out3[0].request_id, id3);
+  assert.equal(out3[0].input_tokens, 40);
+  assert.equal(out3[0].path, "/api/v1/chat/completions");
+
+  // Stream 5 has no body ID: falls back to its own header.
+  const out5 = parser.onTlsData({
+    dir: 1,
+    pid: 700,
+    connId: 1,
+    data: makeFrame(
+      FRAME_DATA,
+      FLAG_END_STREAM,
+      5,
+      textEncoder.encode(
+        JSON.stringify({
+          model: "deepseek/deepseek-v4.1-flash-1214",
+          usage: { prompt_tokens: 41, completion_tokens: 9 },
+        }),
+      ),
+    ),
+    tsMs: t0 + 160,
+  });
+  assert.equal(out5.length, 1);
+  assertAllowlistOnly(out5[0]);
+  assert.equal(out5[0].request_id, "hdr-h2-fallback");
+  assert.equal(out5[0].input_tokens, 41);
+
+  // Stream 1 is SSE; its first frame carries a different body ID, split across DATA frames.
+  const sse =
+    `data: ${JSON.stringify({ id: id1, model: "deepseek/deepseek-v4.1-flash-1214", choices: [{ delta: { content: "x" } }] })}\n\n` +
+    `data: ${JSON.stringify({ model: "deepseek/deepseek-v4.1-flash-1214", usage: { prompt_tokens: 42, completion_tokens: 10 } })}\n\n` +
+    `data: [DONE]\n\n`;
+  const cut = Math.floor(sse.length / 2);
+  assert.equal(
+    parser.onTlsData({ dir: 1, pid: 700, connId: 1, data: makeFrame(FRAME_DATA, 0, 1, textEncoder.encode(sse.slice(0, cut))), tsMs: t0 + 200 }).length,
+    0,
+  );
+  const out1 = parser.onTlsData({
+    dir: 1,
+    pid: 700,
+    connId: 1,
+    data: makeFrame(FRAME_DATA, FLAG_END_STREAM, 1, textEncoder.encode(sse.slice(cut))),
+    tsMs: t0 + 240,
+  });
+  assert.equal(out1.length, 1);
+  assertAllowlistOnly(out1[0]);
+  assert.equal(out1[0].request_id, id1);
+  assert.equal(out1[0].input_tokens, 42);
+  // The cut split the first SSE line, so the first complete data line parsed in the second DATA frame.
+  assert.equal(out1[0].ttft_ms, 240);
+});

@@ -77,6 +77,14 @@ const REQUEST_ID_HEADERS = [
   "x-openrouter-request-id",
 ];
 
+// OpenRouter returns its generation ID as the top-level response-body id (gen- plus current suffix,
+// or the documented historical gen_<ULID> form). Accept only that bounded shape; reject, never trim or slice.
+const OPENROUTER_GENERATION_ID_RE = /^gen[-_][A-Za-z0-9][A-Za-z0-9-]{0,123}$/;
+
+function isOpenRouterGenerationId(value) {
+  return typeof value === "string" && value.length <= 128 && OPENROUTER_GENERATION_ID_RE.test(value);
+}
+
 export function parseAgentsList(text) {
   const set = new Set();
   if (typeof text !== "string") return set;
@@ -298,7 +306,8 @@ function createResponseState() {
     phase: "headers", // headers | body | done
     buf: "",
     status: 0,
-    requestId: "",
+    headerRequestId: "",
+    bodyGenerationId: "",
     contentType: "",
     isSse: false,
     chunked: false,
@@ -321,10 +330,21 @@ function createResponseState() {
   };
 }
 
+function captureTopLevelGenerationId(resp, obj) {
+  if (resp.bodyGenerationId || !obj || typeof obj !== "object" || Array.isArray(obj)) return;
+  if (!Object.prototype.hasOwnProperty.call(obj, "id")) return;
+  if (isOpenRouterGenerationId(obj.id)) {
+    resp.bodyGenerationId = obj.id;
+  }
+}
+
 function buildAllowlistedRecord(conn, req, resp, procMeta) {
   const providerRaw = detectProvider(req.host, req.path, resp._headersForDetect || {});
   const provider = ALLOWED_PROVIDERS.has(providerRaw) ? providerRaw : "unknown";
   const model = (resp.model || extractModelFromPath(provider, req.path) || "").trim().slice(0, 128);
+  const scopedOpenRouter =
+    provider === "openrouter" && req.path === "/api/v1/chat/completions" && isOpenRouterGenerationId(resp.bodyGenerationId);
+  const requestId = scopedOpenRouter ? resp.bodyGenerationId : (resp.headerRequestId || "").slice(0, 128);
 
   const hasTokens =
     resp.inputTokens > 0 ||
@@ -358,7 +378,7 @@ function buildAllowlistedRecord(conn, req, resp, procMeta) {
     at_ms: atMs,
     provider,
     model,
-    request_id: (resp.requestId || "").slice(0, 128),
+    request_id: requestId,
     input_tokens: resp.inputTokens,
     output_tokens: resp.outputTokens,
     cache_read_tokens: resp.cacheReadTokens,
@@ -693,8 +713,8 @@ export class LlmTapParser {
             const k = rawName.toLowerCase();
             if (k === ":status") {
               resp.status = Number.parseInt(rawVal, 10) || 0;
-            } else if (REQUEST_ID_HEADERS.includes(k) && !resp.requestId) {
-              resp.requestId = rawVal.slice(0, 128);
+            } else if (REQUEST_ID_HEADERS.includes(k) && !resp.headerRequestId) {
+              resp.headerRequestId = rawVal.slice(0, 128);
               resp._headersForDetect[k] = true;
             } else if (k === "content-type") {
               resp.contentType = rawVal.toLowerCase();
@@ -711,8 +731,8 @@ export class LlmTapParser {
           stream.resp.lastByteAtMs = ev.tsMs;
           for (const [rawName, rawVal] of ev.headers) {
             const k = rawName.toLowerCase();
-            if (REQUEST_ID_HEADERS.includes(k) && !stream.resp.requestId) {
-              stream.resp.requestId = rawVal.slice(0, 128);
+            if (REQUEST_ID_HEADERS.includes(k) && !stream.resp.headerRequestId) {
+              stream.resp.headerRequestId = rawVal.slice(0, 128);
               stream.resp._headersForDetect[k] = true;
             }
           }
@@ -755,6 +775,7 @@ export class LlmTapParser {
     } else if (!resp.isSse && resp.bodyBuf.trim()) {
       try {
         const obj = JSON.parse(resp.bodyBuf);
+        captureTopLevelGenerationId(resp, obj);
         extractUsageFromObject(obj, resp);
       } catch {
         // Truncated or non-JSON error body; ignore parse error.
@@ -911,8 +932,8 @@ export class LlmTapParser {
           const k = lines[i].slice(0, colon).trim().toLowerCase();
           const v = lines[i].slice(colon + 1).trim();
 
-          if (REQUEST_ID_HEADERS.includes(k) && !resp.requestId) {
-            resp.requestId = v.slice(0, 128);
+          if (REQUEST_ID_HEADERS.includes(k) && !resp.headerRequestId) {
+            resp.headerRequestId = v.slice(0, 128);
             resp._headersForDetect[k] = true;
           } else if (k === "content-type") {
             resp.contentType = v.toLowerCase();
@@ -1073,6 +1094,7 @@ export class LlmTapParser {
 
       try {
         const obj = JSON.parse(payload);
+        captureTopLevelGenerationId(resp, obj);
         extractUsageFromObject(obj, resp);
         if (obj.type === "message_stop" || obj.type === "response.completed") {
           resp.streamDone = true;
@@ -1093,6 +1115,7 @@ export class LlmTapParser {
     } else if (!resp.isSse && resp.bodyBuf.trim()) {
       try {
         const obj = JSON.parse(resp.bodyBuf);
+        captureTopLevelGenerationId(resp, obj);
         extractUsageFromObject(obj, resp);
       } catch {
         // Truncated or non-JSON error body; ignore parse error.

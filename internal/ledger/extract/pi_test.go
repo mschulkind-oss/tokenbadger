@@ -1,6 +1,8 @@
 package extract
 
 import (
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -287,5 +289,64 @@ func TestPiCodexCompactionKindsAndCarry(t *testing.T) {
 		if r.Kind != tc.kind || r.Model != "gpt-6.3-astra" || r.ModelInferred != tc.inf || r.OtherProvider != "openai-codex" || r.Bedrock || !r.Terminal {
 			t.Errorf("line %d: %+v", i, r)
 		}
+	}
+}
+
+func piAssistantWithResponseID(id, provider, responseIDJSON, headersJSON string) []byte {
+	responsePart := ""
+	if responseIDJSON != "" {
+		responsePart = `,"responseId":` + responseIDJSON
+	}
+	headersPart := `{"headers":{}}`
+	if headersJSON != "" {
+		headersPart = `{"headers":` + headersJSON + `}`
+	}
+	return []byte(`{"type":"message","id":"` + id + `","timestamp":"2026-12-10T12:00:00Z","message":{"role":"assistant","provider":"` + provider + `","model":"deepseek/deepseek-v4.1-flash-1214","stopReason":"stop","usage":{"input":100,"output":20}` + responsePart + `,"providerResponse":` + headersPart + `}}`)
+}
+
+func TestPiOpenRouterResponseIDFallback(t *testing.T) {
+	const gen = "gen-1765000000-AbCdEf0123456789GhIjKlMnOpQrSt"
+	const gen2 = "gen-1765000100-ZyXwVu9876543210TsRqPoNmLkJiHg"
+	const historical = "gen_01M32Q1FWH86W71VR8YDEKDCRX"
+
+	cases := []struct {
+		name, provider, responseID, headers, want string
+	}{
+		{"openrouter body id with empty headers", "openrouter", `"` + gen + `"`, `{}`, gen},
+		{"openrouter body id wins over header", "openrouter", `"` + gen2 + `"`, `{"x-request-id":"hdr-1"}`, gen2},
+		{"openrouter historical gen_<ULID>", "openrouter", `"` + historical + `"`, `{}`, historical},
+		{"openrouter case-insensitive provider", "OpenRouter", `"` + gen + `"`, `{}`, gen},
+		{"openrouter missing responseId falls back to header", "openrouter", "", `{"x-request-id":"hdr-2"}`, "hdr-2"},
+		{"openrouter empty responseId falls back to header", "openrouter", `""`, `{"x-request-id":"hdr-3"}`, "hdr-3"},
+		{"openrouter null responseId falls back to header", "openrouter", `null`, `{"x-request-id":"hdr-4"}`, "hdr-4"},
+		{"openrouter number responseId falls back to header", "openrouter", `123`, `{"x-request-id":"hdr-5"}`, "hdr-5"},
+		{"openrouter object responseId falls back to header", "openrouter", `{"id":"` + gen + `"}`, `{"x-request-id":"hdr-6"}`, "hdr-6"},
+		{"openrouter array responseId ignored", "openrouter", `["` + gen + `"]`, `{}`, ""},
+		{"openrouter wrong prefix falls back to header", "openrouter", `"req-abc123"`, `{"x-request-id":"hdr-7"}`, "hdr-7"},
+		{"openrouter whitespace rejected", "openrouter", `" ` + gen + `"`, `{"x-request-id":"hdr-8"}`, "hdr-8"},
+		{"openrouter trailing newline rejected", "openrouter", `"` + gen + `\n"`, `{}`, ""},
+		{"openrouter gen- no suffix rejected", "openrouter", `"gen-"`, `{}`, ""},
+		{"openrouter underscore in suffix rejected", "openrouter", `"gen_abc_def"`, `{}`, ""},
+		{"openrouter overlong rejected", "openrouter", `"gen-` + strings.Repeat("a", 125) + `"`, `{"x-request-id":"hdr-9"}`, "hdr-9"},
+		{"openrouter max 128 accepted", "openrouter", `"gen-` + strings.Repeat("a", 124) + `"`, `{}`, "gen-" + strings.Repeat("a", 124)},
+		{"non-openrouter gen-shaped responseId ignored", "github-copilot", `"` + gen + `"`, `{"x-request-id":"hdr-10"}`, "hdr-10"},
+		{"non-openrouter gen-shaped responseId without header ignored", "anthropic", `"` + gen + `"`, `{}`, ""},
+		{"openrouter no id and no header", "openrouter", "", `{}`, ""},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			line := piAssistantWithResponseID("m"+strconv.Itoa(i), tc.provider, tc.responseID, tc.headers)
+			l := PiLine(piCtx, line)
+			if len(l.Responses) != 1 {
+				t.Fatalf("responses = %d, want 1 (%+v)", len(l.Responses), l)
+			}
+			r := l.Responses[0]
+			if r.RequestID != tc.want {
+				t.Errorf("RequestID = %q, want %q", r.RequestID, tc.want)
+			}
+			if r.Model != "deepseek/deepseek-v4.1-flash-1214" || !r.Terminal || !eqp(r.Tokens.Input, i64(100)) {
+				t.Errorf("unexpected response fields: %+v", r)
+			}
+		})
 	}
 }
