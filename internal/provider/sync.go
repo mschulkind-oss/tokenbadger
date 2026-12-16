@@ -335,15 +335,17 @@ const DefaultSyncTimeout = 10 * time.Minute
 
 // SyncOptions configures the sync engine.
 type SyncOptions struct {
-	Since         time.Time
-	Reconcile     bool
-	DurableDir    string
-	Observations  []local.Observation
-	OpenRouterURL string
-	APIKey        string
-	ManagementKey string
-	Lookup        func(string) string
-	Client        HTTPClient
+	Since          time.Time
+	ReconcileSince time.Time
+	Reconcile      bool
+	DurableDir     string
+	Observations   []local.Observation
+	ScanOptions    *local.Options
+	OpenRouterURL  string
+	APIKey         string
+	ManagementKey  string
+	Lookup         func(string) string
+	Client         HTTPClient
 	// Timeout bounds the whole SyncOpenRouter attempt. Zero uses the caller's
 	// context alone for direct callers, while AutoSyncer substitutes
 	// DefaultSyncTimeout so background syncs are never unbounded.
@@ -1332,6 +1334,22 @@ func (idx *observationIndex) take(obs []local.Observation, id string) *local.Obs
 	return &obs[i]
 }
 
+func earliestGenerationScanSince(gens []*UpstreamGeneration, fallback time.Time) time.Time {
+	var earliest time.Time
+	for _, g := range gens {
+		if g == nil || g.CreatedAt.IsZero() {
+			continue
+		}
+		if earliest.IsZero() || g.CreatedAt.Before(earliest) {
+			earliest = g.CreatedAt
+		}
+	}
+	if earliest.IsZero() {
+		return fallback
+	}
+	return earliest.UTC().Add(-24 * time.Hour)
+}
+
 // ReconcileSessions reconciles upstream generation records with local.Scan observations.
 func ReconcileSessions(gens []*UpstreamGeneration, obs []local.Observation) (*ReconciliationResult, error) {
 	idx := buildObservationIndex(obs)
@@ -1961,7 +1979,16 @@ func SyncOpenRouter(ctx context.Context, opts SyncOptions) (*SyncSummary, error)
 	if opts.Reconcile {
 		obs := opts.Observations
 		if obs == nil {
-			obs = local.Scan(local.Options{Since: opts.Since}).Observations
+			reconcileSince := opts.ReconcileSince
+			if reconcileSince.IsZero() {
+				reconcileSince = earliestGenerationScanSince(mergedGens, opts.Since)
+			}
+			scanOpts := local.Options{Since: reconcileSince}
+			if opts.ScanOptions != nil {
+				scanOpts = *opts.ScanOptions
+				scanOpts.Since = reconcileSince
+			}
+			obs = local.Scan(scanOpts).Observations
 		}
 		recon, err := ReconcileSessions(mergedGens, obs)
 		if err == nil {

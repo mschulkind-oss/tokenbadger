@@ -72,7 +72,7 @@ func ReconcileThreeStreams(sessions, wire []ObservedBucket, billed []BilledBucke
 	dayLevelBilling := make(map[string]bool)
 	for _, b := range billed {
 		if strings.TrimSpace(b.Model) == "*" {
-			dayLevelBilling[strings.ToLower(strings.TrimSpace(b.Provider))+"\x00"+strings.TrimSpace(b.Day)] = true
+			dayLevelBilling[canonicalProvider(b.Provider)+"\x00"+strings.TrimSpace(b.Day)] = true
 		}
 	}
 
@@ -92,9 +92,9 @@ func ReconcileThreeStreams(sessions, wire []ObservedBucket, billed []BilledBucke
 
 	grid := make(map[bucketKey]*triple)
 	get := func(prov, day, model string) *triple {
-		p := strings.ToLower(strings.TrimSpace(prov))
+		p := canonicalProvider(prov)
 		d := strings.TrimSpace(day)
-		m := strings.TrimSpace(model)
+		m := canonicalModel(p, model)
 		if dayLevelBilling[p+"\x00"+d] {
 			m = "*"
 		}
@@ -264,4 +264,42 @@ func withinThresholdFloat(a, b, threshold float64) bool {
 
 func roundUSD6(v float64) float64 {
 	return math.Round(v*1e6) / 1e6
+}
+
+// canonicalProvider normalizes provider aliases across streams (e.g.,
+// openrouter-200k -> openrouter).
+func canonicalProvider(prov string) string {
+	p := strings.ToLower(strings.TrimSpace(prov))
+	if p == "openrouter" || strings.HasPrefix(p, "openrouter-") {
+		return "openrouter"
+	}
+	return p
+}
+
+// canonicalModel normalizes OpenRouter routing tags (:floor, :morph-fp8, etc.)
+// and 8-digit vs 4-digit release date suffixes (-20261214 <-> -1214) so
+// session history, wire events, and provider billing align on one bucket key.
+func canonicalModel(provider, model string) string {
+	m := strings.TrimSpace(model)
+	if m == "" || m == "*" {
+		return m
+	}
+	if provider == "openrouter" {
+		if idx := strings.IndexByte(m, ':'); idx > 0 {
+			m = m[:idx]
+		}
+		if len(m) > 9 && m[len(m)-9] == '-' && m[len(m)-8] == '2' && m[len(m)-7] == '0' && isAllDigits(m[len(m)-8:]) {
+			m = m[:len(m)-8] + m[len(m)-4:]
+		}
+	}
+	return m
+}
+
+func isAllDigits(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return len(s) > 0
 }

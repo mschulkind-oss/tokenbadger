@@ -167,14 +167,14 @@ func Reconcile(observed []ObservedBucket, billed []BilledBucket, statuses []Prov
 	allKeys := make(map[bucketKey]struct{})
 
 	for _, o := range observed {
-		prov := strings.TrimSpace(o.Provider)
+		prov := canonicalProvider(o.Provider)
 		if skipProviders[prov] {
 			continue
 		}
 		k := bucketKey{
 			provider: prov,
 			day:      normalizeUTCDay(o.Day),
-			model:    strings.TrimSpace(o.Model),
+			model:    canonicalModel(prov, o.Model),
 		}
 		allKeys[k] = struct{}{}
 		bt := obsMap[k]
@@ -187,14 +187,14 @@ func Reconcile(observed []ObservedBucket, billed []BilledBucket, statuses []Prov
 	}
 
 	for _, b := range billed {
-		prov := strings.TrimSpace(b.Provider)
+		prov := canonicalProvider(b.Provider)
 		if skipProviders[prov] {
 			continue
 		}
 		k := bucketKey{
 			provider: prov,
 			day:      normalizeUTCDay(b.Day),
-			model:    strings.TrimSpace(b.Model),
+			model:    canonicalModel(prov, b.Model),
 		}
 		allKeys[k] = struct{}{}
 		bt := billMap[k]

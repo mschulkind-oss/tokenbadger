@@ -2868,3 +2868,69 @@ func TestLegacyGenerationJSONLWithoutFetchProvenance(t *testing.T) {
 func int64Ptr(v int64) *int64 { return &v }
 
 func boolPtr(v bool) *bool { return &v }
+
+func TestSyncOpenRouter_IncrementalSinceStillReconcilesHistoricalSessions(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmpHome, ".local", "share"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmpHome, ".local", "state"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(tmpHome, ".cache"))
+	t.Setenv("YOLO_SESSION_HOMES", "")
+	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(tmpHome, ".pi", "agent"))
+	t.Setenv("CODEX_HOME", filepath.Join(tmpHome, ".codex"))
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(tmpHome, ".claude"))
+
+	// Write a historical Pi session (Dec 10) with an OpenRouter responseId.
+	sessDir := filepath.Join(tmpHome, ".pi", "agent", "sessions", "--proj--")
+	if err := os.MkdirAll(sessDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	histID := "gen-hist-20261210-abc123"
+	piLine := fmt.Sprintf(`{"type":"message","timestamp":"2026-12-10T12:00:00Z","message":{"role":"assistant","provider":"openrouter","model":"deepseek/deepseek-v4.1-flash-1214","responseId":%q,"usage":{"input":100,"output":20,"cacheRead":0,"totalTokens":120,"cost":{"total":0.001}}}}`, histID)
+	if err := os.WriteFile(filepath.Join(sessDir, "hist.jsonl"), []byte(piLine+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	durableDir := t.TempDir()
+	// Pre-seed openrouter_generations.jsonl with the historical Dec 10 generation.
+	seedLine := fmt.Sprintf(`{"generation_id":%q,"model":"deepseek/deepseek-v4.1-flash-20261214","provider":"Morph","created_at":"2026-12-10T00:00:00Z","tokens_prompt":100,"tokens_completion":20,"total_tokens":120,"cost":0.001}`, histID)
+	if err := os.WriteFile(filepath.Join(durableDir, generationsFilename), []byte(seedLine+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/key":
+			_, _ = w.Write([]byte(`{"data":{"label":"test","usage":0.001}}`))
+		case "/api/v1/activity":
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		case "/api/v1/analytics/query":
+			_, _ = w.Write([]byte(`{"data":{"data":[]}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// Incremental sync window (e.g. last 2 hours of Dec 16), well after Dec 10.
+	since := time.Date(2026, 12, 16, 16, 0, 0, 0, time.UTC)
+	summary, err := SyncOpenRouter(context.Background(), SyncOptions{
+		Since:         since,
+		Reconcile:     true,
+		DurableDir:    durableDir,
+		ScanOptions:   &local.Options{NoDefaults: true, Homes: []local.Home{{Path: tmpHome, Explicit: true}}, Since: since},
+		OpenRouterURL: srv.URL,
+		APIKey:        "test-key",
+		ManagementKey: "test-mgmt-key",
+	})
+	if err != nil {
+		t.Fatalf("SyncOpenRouter failed: %v", err)
+	}
+	if summary.Reconciliation == nil {
+		t.Fatal("expected Reconciliation summary")
+	}
+	if summary.Reconciliation.MatchedTurns != 1 {
+		t.Fatalf("MatchedTurns = %d, want 1 (historical Dec 10 session should reconcile even when opts.Since is incremental Dec 16)", summary.Reconciliation.MatchedTurns)
+	}
+}

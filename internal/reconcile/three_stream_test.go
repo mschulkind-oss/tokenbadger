@@ -142,3 +142,29 @@ func TestReconcileThreeStreams_DayLevelBillingRollup(t *testing.T) {
 		t.Fatalf("Class = %q, want %q (%+v)", res.Buckets[0].Class, ClassAligned, res.Buckets[0])
 	}
 }
+
+func TestReconcileThreeStreams_OpenRouterProviderAndModelNormalization(t *testing.T) {
+	sessions := []ObservedBucket{
+		{Provider: "openrouter-200k", Day: "2026-12-15", Model: "deepseek/deepseek-v4.1-flash-1214:floor@300k", Tokens: i64(10000), ShadowCostUSD: f64(5.00)},
+		{Provider: "openrouter", Day: "2026-12-15", Model: "deepseek/deepseek-v4.1-flash-1214:morph-fp8", Tokens: i64(10000), ShadowCostUSD: f64(5.00)},
+		{Provider: "openrouter", Day: "2026-12-15", Model: "deepseek/deepseek-v4.1-flash-1017:floor", Tokens: i64(4000), ShadowCostUSD: f64(2.00)},
+	}
+	wire := []ObservedBucket{
+		{Provider: "openrouter", Day: "2026-12-15", Model: "deepseek/deepseek-v4.1-flash-1214", Tokens: i64(20000), ShadowCostUSD: f64(10.00)},
+		{Provider: "openrouter", Day: "2026-12-15", Model: "deepseek/deepseek-v4.1-flash-1017", Tokens: i64(4000), ShadowCostUSD: f64(2.00)},
+	}
+	billed := []BilledBucket{
+		{Provider: "openrouter", Day: "2026-12-15", Model: "deepseek/deepseek-v4.1-flash-20261214", Tokens: i64(20000), CostUSD: f64(10.00)},
+		{Provider: "openrouter", Day: "2026-12-15", Model: "deepseek/deepseek-v4.1-flash-20261017", Tokens: i64(4000), CostUSD: f64(2.00)},
+	}
+
+	res := ReconcileThreeStreams(sessions, wire, billed, Options{Threshold: 0.02})
+	if res.Summary.TotalBuckets != 2 {
+		t.Fatalf("TotalBuckets = %d, want 2: %+v", res.Summary.TotalBuckets, res.Buckets)
+	}
+	for _, b := range res.Buckets {
+		if b.Class != ClassAligned {
+			t.Errorf("bucket %s/%s/%s: Class = %q, want %q (%+v)", b.Provider, b.Day, b.Model, b.Class, ClassAligned, b)
+		}
+	}
+}
