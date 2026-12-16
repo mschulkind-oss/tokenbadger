@@ -1337,3 +1337,35 @@ test("mid-chunk eBPF truncation on chunked SSE recovers trailing usage frame and
   assert.equal(out[0].input_tokens, 500);
   assert.equal(out[0].output_tokens, 40);
 });
+
+test("single SSE data line over 256 KiB (e.g. reasoning_opaque blob) parses cleanly up to 1 MiB", () => {
+  const parser = new LlmTapParser();
+  const enc = (s) => new TextEncoder().encode(s);
+  const t0 = 1765865100000;
+
+  const req = "POST /provider/github-copilot/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\n\r\n{}";
+  parser.onTlsData({ dir: 0, pid: 5002, connId: 101, data: enc(req), tsMs: t0, comm: "pi" });
+
+  const giantOpaque = "A".repeat(320 * 1024);
+  const sseBody =
+    `data: {"model":"gemini-4-neon","choices":[{"delta":{"reasoning_opaque":"${giantOpaque}"}}]}\n\n` +
+    'data: {"model":"gemini-4-neon","choices":[],"usage":{"prompt_tokens":150000,"completion_tokens":800,"prompt_tokens_details":{"cached_tokens":140000}}}\n\n' +
+    "data: [DONE]\n\n";
+  const resp =
+    "HTTP/1.1 200 OK\r\n" +
+    "Content-Type: text/event-stream\r\n" +
+    "Transfer-Encoding: chunked\r\n" +
+    "x-request-id: 00000-giant-sse-1\r\n\r\n" +
+    `${Buffer.byteLength(sseBody, "utf8").toString(16)}\r\n${sseBody}\r\n0\r\n\r\n`;
+
+  const out = parser.onTlsData({ dir: 1, pid: 5002, connId: 101, data: enc(resp), tsMs: t0 + 300, comm: "pi" });
+  assert.equal(out.length, 1);
+  assertAllowlistOnly(out[0]);
+  assert.equal(out[0].model, "gemini-4-neon");
+  assert.equal(out[0].request_id, "00000-giant-sse-1");
+  assert.equal(out[0].input_tokens, 150000);
+  assert.equal(out[0].output_tokens, 800);
+  assert.equal(out[0].cache_read_tokens, 140000);
+  assert.equal(out[0].truncated, false);
+  assert.equal(parser.stats.sseLineTruncated, 0);
+});

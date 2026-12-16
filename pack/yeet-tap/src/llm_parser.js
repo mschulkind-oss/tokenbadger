@@ -483,6 +483,9 @@ export class LlmTapParser {
           ? new Set(options.agents.map((a) => String(a).trim().toLowerCase()).filter(Boolean))
           : new Set(DEFAULT_AGENTS);
     this.maxConnBufferBytes = options.maxConnBufferBytes ?? MAX_CONN_BUFFER_BYTES;
+    this.maxSseLineBytes =
+      options.maxSseLineBytes ??
+      (options.maxConnBufferBytes != null ? options.maxConnBufferBytes : 1024 * 1024);
     this.idleEvictMs = options.idleEvictMs ?? IDLE_EVICT_MS;
     this.procs = new Map(); // pid -> { ppid, comm }
     this.conns = new Map(); // `${pid}:${connId}` -> connState
@@ -494,6 +497,8 @@ export class LlmTapParser {
       chunkInvalidSize: 0,
       keepAliveResyncs: 0,
       bpfTruncatedReads: 0,
+      sseLineTruncated: 0,
+      dropNoTokensLlm: 0,
       idleEvictedInBody: 0,
       http1Conns: 0,
       http2Conns: 0,
@@ -1283,10 +1288,13 @@ export class LlmTapParser {
 
   _processSseChunk(resp, chunk, tsMs) {
     resp.sseTail += chunk;
-    // Cap sseTail if a single giant line arrives without newlines.
-    if (resp.sseTail.length > this.maxConnBufferBytes) {
-      resp.sseTail = resp.sseTail.slice(-this.maxConnBufferBytes);
+    // Allow up to 1 MiB for a single SSE data line (e.g. encrypted thought signatures
+    // / reasoning_opaque blobs on OpenAI-compatible Gemini streams) before slicing.
+    const maxSseLineBytes = this.maxSseLineBytes;
+    if (resp.sseTail.length > maxSseLineBytes) {
+      resp.sseTail = resp.sseTail.slice(-maxSseLineBytes);
       resp.truncated = true;
+      this.stats.sseLineTruncated++;
     }
 
     let nlIdx;
@@ -1411,6 +1419,17 @@ export class LlmTapParser {
       resp.reasoningTokens > 0;
     if (!hasTokens && resp.status < 400) {
       this.stats.dropNoTokens++;
+      const p = (req.path || "").toLowerCase();
+      if (
+        p.includes("/chat/completions") ||
+        p.includes("/responses") ||
+        p.includes("/messages") ||
+        p.includes("/converse") ||
+        p.includes("/invoke") ||
+        p.includes("generatecontent")
+      ) {
+        this.stats.dropNoTokensLlm++;
+      }
       return;
     }
     const providerRaw = detectProvider(req.host, req.path, resp._headersForDetect || {});
