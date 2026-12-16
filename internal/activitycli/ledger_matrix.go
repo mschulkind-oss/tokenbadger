@@ -353,7 +353,7 @@ func (l *matrixSourceLoader) openRouterProvider() reconcile.SourceDataset {
 				ts = fetchedAt
 			}
 		}
-		return reconcile.MatrixRecord{ID: id, Timestamp: ts}, true
+		return reconcile.MatrixRecord{ID: normalizeOpenRouterJoinID(id), Timestamp: ts}, true
 	})
 	if err != nil {
 		return reconcile.SourceDataset{Code: reconcile.SourceProvider, Available: false, Unavailable: err.Error(), JoinKey: "request_id"}
@@ -383,10 +383,10 @@ func (l *matrixSourceLoader) openRouterResponseBridge() map[string]string {
 	for rows.Next() {
 		var respID, reqID string
 		if rows.Scan(&respID, &reqID) == nil {
-			norm := normalizeOpenRouterLocalID(respID)
-			reqID = strings.TrimSpace(reqID)
-			if norm != "" && reqID != "" {
-				l.bridgeMap[norm] = reqID
+			norm := normalizeOpenRouterJoinID(respID)
+			normReq := normalizeOpenRouterJoinID(reqID)
+			if norm != "" && normReq != "" {
+				l.bridgeMap[norm] = normReq
 			}
 		}
 	}
@@ -401,7 +401,7 @@ func (l *matrixSourceLoader) openRouterSession() reconcile.SourceDataset {
 		if strings.ToLower(strings.TrimSpace(obs.Provider)) != "openrouter" {
 			continue
 		}
-		id := normalizeOpenRouterLocalID(obs.ID)
+		id := normalizeOpenRouterJoinID(obs.ID)
 		if id == "" {
 			continue
 		}
@@ -425,6 +425,7 @@ func (l *matrixSourceLoader) openRouterTracker() reconcile.SourceDataset {
 		   OR f.route = 'openrouter'
 		   OR f.model LIKE 'openrouter/%'
 		   OR f.response_id LIKE 'gen-%'
+		   OR w.provider = 'openrouter'
 	`)
 	if err != nil {
 		return reconcile.SourceDataset{Code: reconcile.SourceTracker, Available: false, Unavailable: err.Error(), JoinKey: "request_id"}
@@ -438,9 +439,9 @@ func (l *matrixSourceLoader) openRouterTracker() reconcile.SourceDataset {
 		if err := rows.Scan(&respID, &atMs, &reqID); err != nil {
 			return reconcile.SourceDataset{Code: reconcile.SourceTracker, Available: false, Unavailable: err.Error(), JoinKey: "request_id"}
 		}
-		id := strings.TrimSpace(reqID)
+		id := normalizeOpenRouterJoinID(reqID)
 		if id == "" {
-			id = normalizeOpenRouterLocalID(respID)
+			id = normalizeOpenRouterJoinID(respID)
 		}
 		if id == "" {
 			continue
@@ -463,7 +464,7 @@ func (l *matrixSourceLoader) openRouterWire() reconcile.SourceDataset {
 			if prov != "openrouter" {
 				return reconcile.MatrixRecord{}, false
 			}
-			id := strings.TrimSpace(raw.RequestID)
+			id := normalizeOpenRouterJoinID(raw.RequestID)
 			if id == "" {
 				return reconcile.MatrixRecord{}, false
 			}
@@ -488,8 +489,10 @@ func (l *matrixSourceLoader) openRouterWire() reconcile.SourceDataset {
 			for rows.Next() {
 				var id string
 				var atMs int64
-				if rows.Scan(&id, &atMs) == nil && strings.TrimSpace(id) != "" {
-					recs = append(recs, reconcile.MatrixRecord{ID: strings.TrimSpace(id), Timestamp: time.UnixMilli(atMs).UTC()})
+				if rows.Scan(&id, &atMs) == nil {
+					if norm := normalizeOpenRouterJoinID(id); norm != "" {
+						recs = append(recs, reconcile.MatrixRecord{ID: norm, Timestamp: time.UnixMilli(atMs).UTC()})
+					}
 				}
 			}
 		}
@@ -749,18 +752,24 @@ type matrixJSONLLine struct {
 	ObservedAt   any    `json:"observed_at"`
 }
 
-func normalizeOpenRouterLocalID(id string) string {
+func normalizeOpenRouterJoinID(id string) string {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return ""
 	}
-	if strings.HasPrefix(id, "gen-") {
+	if strings.HasPrefix(id, "h1:") {
 		if idx := strings.IndexByte(id, '/'); idx > 0 {
 			return id[:idx]
 		}
 		return id
 	}
-	return strings.ReplaceAll(id, "/", ":")
+	if strings.HasPrefix(id, "gen-") {
+		if idx := strings.IndexByte(id, '/'); idx > 0 {
+			id = id[:idx]
+		}
+		return local.ProtectedIdentity(id)
+	}
+	return local.ProtectedIdentity(strings.ReplaceAll(id, "/", ":"))
 }
 
 func parseOpenRouterGenTimestamp(id string) time.Time {
