@@ -83,7 +83,7 @@ Unrecognized formats, records missing required identity/time, and unsupported ol
 - pi `totalTokens` includes cache and output; reasoning is contained within output — do not add reasoning to output.
 - Component fields and derived non-overlapping totals are exposed only where the source's containment is known.
 - Claude bridged zeroes, pi missing-price cost zeroes, and Copilot premium units never become observed dollars.
-- `actual_usd` is nullable for all local response rows; subscription dollars stay `null`, never `$0` or allocated list-price cost.
+- `actual_usd` is nullable for all local response rows; subscription dollars stay `null`, never `$0` or allocated list-price cost. When present, `actual_usd_source` records the field used: `provider_raw_cost` (preferred), `usage_cost_total`, or `usage_cost`.
 - Shadow-cost rollups are opt-in via `--show-cost` (using a pinned rate card and configured subscription capacity) and remain separate from observed `actual_usd`.
 
 ---

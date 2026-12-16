@@ -87,7 +87,7 @@ explicit. Fork files are not opened to resolve inherited parents. Assistant
 annotations never replace missing ancestry; mismatches have conflict status.
 
 Transcript cache **v6** introduced retention of only protected entry/parent IDs, skeleton metadata
-and allowlisted thinking assertions, plus existing accounting fields (the current transcript line-cache version in `internal/local/cache.go` is **v9**, read-compatible with **v7** and invalidating v6 and earlier). Explicit
+and allowlisted thinking assertions, plus existing accounting fields (the current transcript line-cache version in `internal/local/cache.go` is **v11**, read-compatible with **v7** and invalidating v6 and earlier). Explicit
 null parents are distinct from absent/invalid parents. Caches v4/v5 are reparsed;
 workflow cache v7 is unchanged. Cold, warm and revalidated scans use the same
 projection. Existing collect/requests schemas receive these additive fields;
@@ -141,7 +141,7 @@ separate strata with `--grain all`; they never blend with SDK timing boundaries.
 
 ## Cache and security
 
-Workflow cache **v7** invalidates aggregates-only v5 and pre-repair v6 (missing monotonic origins/replay identities); transcript cache **v9** (read-compatible with **v7**)
+Workflow cache **v7** invalidates aggregates-only v5 and pre-repair v6 (missing monotonic origins/replay identities); transcript cache **v11** (read-compatible with **v7**)
 invalidates v6 and earlier (following v6's replacement of old raw-ID/ancestry-incomplete projections and unsafe v5 skeleton metadata). Cold, cached and revalidated parsing use the
 same one-way identity projection. Stable public keys changed with this privacy
 migration; old schema outputs should be recollected, not joined blindly. Provider
@@ -323,7 +323,7 @@ Paid benchmark runners and historical snapshots are not changed by this slice.
 ## Comparison readiness and separate transport strata
 
 Comparison JSON is now **schema 2**; collect/report retain schema 3 with additive
-`comparison_readiness` (the transcript cache migration began at v6 and is now v9; normalized core
+`comparison_readiness` (the transcript cache migration began at v6 and is now v11; normalized core
 cache v2 preserves `recap`, `session_name`, and `unspecified` request purposes). Complete legacy schema-3 exports remain descriptive inputs: absent
 requested metadata is `collector_omitted_existing_metadata`, not proof of a
 producer omission. Recollect original sources to recover it. Old workflow options

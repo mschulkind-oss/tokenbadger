@@ -72,9 +72,12 @@ type Observation struct {
 	// Steps and MeteredResponses are set only for session-grain
 	// observations (gemini/antigravity brain transcripts): total parsed
 	// steps and how many of them carried token fields.
-	Steps                         *int64             `json:"steps,omitempty"`
-	MeteredResponses              *int64             `json:"metered_responses,omitempty"`
-	ActualUSD                     *string            `json:"actual_usd"`
+	Steps            *int64  `json:"steps,omitempty"`
+	MeteredResponses *int64  `json:"metered_responses,omitempty"`
+	ActualUSD        *string `json:"actual_usd"`
+	// ActualUSDSource labels which usage field produced ActualUSD. Empty when
+	// ActualUSD is absent or was supplied directly without provenance.
+	ActualUSDSource               string             `json:"actual_usd_source,omitempty"`
 	Performance                   *Performance       `json:"performance,omitempty"`
 	TokStats                      *TokStats          `json:"tokstats,omitempty"`
 	RequestedSettings             *RequestedSettings `json:"requested_settings,omitempty"`
@@ -178,9 +181,18 @@ func label(s string) string {
 	}
 	return s
 }
-func extractActualUSD(u map[string]json.RawMessage) *string {
+
+// Stable ActualUSDSource labels. Provider raw cost is preferred over pi's
+// local price-table estimate; the fallback labels record that distinction.
+const (
+	ActualUSDSourceProviderRawCost = "provider_raw_cost"
+	ActualUSDSourceUsageCostTotal  = "usage_cost_total"
+	ActualUSDSourceUsageCost       = "usage_cost"
+)
+
+func extractActualUSD(u map[string]json.RawMessage) (*string, string) {
 	if len(u) == 0 {
-		return nil
+		return nil, ""
 	}
 	if pRaw, ok := u["provider"]; ok && len(pRaw) > 0 {
 		p := obj(pRaw)
@@ -190,11 +202,11 @@ func extractActualUSD(u map[string]json.RawMessage) *string {
 				var cost float64
 				if jsonUnmarshal(cRaw, &cost) == nil && cost >= 0 {
 					s := strconv.FormatFloat(cost, 'f', -1, 64)
-					return &s
+					return &s, ActualUSDSourceProviderRawCost
 				}
 				var sCost string
 				if jsonUnmarshal(cRaw, &sCost) == nil && sCost != "" {
-					return &sCost
+					return &sCost, ActualUSDSourceProviderRawCost
 				}
 			}
 		}
@@ -203,21 +215,21 @@ func extractActualUSD(u map[string]json.RawMessage) *string {
 		var cost float64
 		if jsonUnmarshal(cRaw, &cost) == nil && cost >= 0 {
 			s := strconv.FormatFloat(cost, 'f', -1, 64)
-			return &s
+			return &s, ActualUSDSourceUsageCost
 		}
 		c := obj(cRaw)
 		if totRaw, ok := c["total"]; ok && len(totRaw) > 0 && string(totRaw) != "null" {
 			if jsonUnmarshal(totRaw, &cost) == nil && cost >= 0 {
 				s := strconv.FormatFloat(cost, 'f', -1, 64)
-				return &s
+				return &s, ActualUSDSourceUsageCostTotal
 			}
 			var sCost string
 			if jsonUnmarshal(totRaw, &sCost) == nil && sCost != "" {
-				return &sCost
+				return &sCost, ActualUSDSourceUsageCostTotal
 			}
 		}
 	}
-	return nil
+	return nil, ""
 }
 
 // DefaultHomes returns the configured session roots expanded into concrete

@@ -198,7 +198,7 @@ func runSessionFile(o Options, t sessionTask) sessionOutcome {
 				}
 			}
 			x.Tokens.Total = total(x.Tokens.Input, x.Tokens.Output, x.Tokens.CacheRead, x.Tokens.CacheWrite)
-			x.ActualUSD = extractActualUSD(u)
+			x.ActualUSD, x.ActualUSDSource = extractActualUSD(u)
 			ok = true
 		case "pi":
 			if typ == "session" {
@@ -291,7 +291,7 @@ func runSessionFile(o Options, t sessionTask) sessionOutcome {
 			}
 			x.Tokens = Tokens{Input: observed(field(u, "input")), Output: observed(field(u, "output")), CacheRead: observed(field(u, "cacheRead")), CacheWrite: observed(field(u, "cacheWrite")), Reasoning: observed(field(u, "reasoning"))}
 			x.Tokens.Total = total(x.Tokens.Input, x.Tokens.Output, x.Tokens.CacheRead, x.Tokens.CacheWrite)
-			x.ActualUSD = extractActualUSD(u)
+			x.ActualUSD, x.ActualUSDSource = extractActualUSD(u)
 			ok = true
 		case "codex":
 			if typ == "turn_context" {
@@ -319,7 +319,7 @@ func runSessionFile(o Options, t sessionTask) sessionOutcome {
 			}
 			x.Tokens = Tokens{Input: observed(field(u, "input_tokens")), Output: observed(field(u, "output_tokens")), CacheRead: observed(field(u, "cached_input_tokens")), CacheWrite: observed(field(u, "cache_write_input_tokens")), Reasoning: observed(field(u, "reasoning_output_tokens"))}
 			x.Tokens.Total = total(x.Tokens.Input, x.Tokens.Output)
-			x.ActualUSD = extractActualUSD(u)
+			x.ActualUSD, x.ActualUSDSource = extractActualUSD(u)
 			ok = true
 		case "copilot":
 			if typ == "session.start" {

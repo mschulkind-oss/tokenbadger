@@ -73,6 +73,7 @@ type storedObservation struct {
 	Steps                         *int64             `json:"steps,omitempty"`
 	MeteredResponses              *int64             `json:"metered_responses,omitempty"`
 	ActualUSD                     *string            `json:"actual_usd,omitempty"`
+	ActualUSDSource               string             `json:"actual_usd_source,omitempty"`
 	Performance                   *Performance       `json:"performance,omitempty"`
 	TokStats                      *TokStats          `json:"tokstats,omitempty"`
 	RequestedSettings             *RequestedSettings `json:"requested_settings,omitempty"`
@@ -111,6 +112,7 @@ func freezeObservation(x Observation) storedObservation {
 		Steps:                         x.Steps,
 		MeteredResponses:              x.MeteredResponses,
 		ActualUSD:                     x.ActualUSD,
+		ActualUSDSource:               x.ActualUSDSource,
 		Performance:                   x.Performance,
 		TokStats:                      x.TokStats,
 		RequestedSettings:             x.RequestedSettings,
@@ -132,6 +134,7 @@ func thawObservation(s storedObservation) Observation {
 		Steps:                         s.Steps,
 		MeteredResponses:              s.MeteredResponses,
 		ActualUSD:                     s.ActualUSD,
+		ActualUSDSource:               s.ActualUSDSource,
 		Performance:                   s.Performance,
 		TokStats:                      s.TokStats,
 		RequestedSettings:             s.RequestedSettings,

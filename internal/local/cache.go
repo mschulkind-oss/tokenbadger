@@ -42,7 +42,7 @@ type fileCache struct {
 // cache hits never re-parse a whole-file JSON envelope. v7 (a single
 // JSON document) is still readable; misses rewrite as v8.
 const (
-	sessionCacheVersion   = 10
+	sessionCacheVersion   = 11
 	sessionCacheVersionV7 = 7
 )
 

@@ -258,7 +258,7 @@ func TestExtractActualUSDFromProviderRawCost(t *testing.T) {
 	line := `{"type":"session","id":"s"}` + "\n" + `{"type":"message","id":"msg1","timestamp":"2026-09-20T00:00:00Z","message":{"role":"assistant","responseId":"gen_1","model":"m","provider":"openrouter","usage":{"input":10,"output":20,"provider":{"raw":{"cost":0.00063653352}},"cost":{"total":0.000649524}}}}` + "\n"
 	put(t, d, "pi/agent/sessions/s.jsonl", line)
 	r := run(d)
-	if len(r.Observations) != 1 || r.Observations[0].ActualUSD == nil || *r.Observations[0].ActualUSD != "0.00063653352" {
+	if len(r.Observations) != 1 || r.Observations[0].ActualUSD == nil || *r.Observations[0].ActualUSD != "0.00063653352" || r.Observations[0].ActualUSDSource != ActualUSDSourceProviderRawCost {
 		t.Fatalf("expected raw cost priority: %+v", r)
 	}
 }
@@ -268,7 +268,7 @@ func TestExtractActualUSDFromCostTotalFallback(t *testing.T) {
 	line := `{"type":"session","id":"s"}` + "\n" + `{"type":"message","id":"msg2","timestamp":"2026-09-20T00:00:00Z","message":{"role":"assistant","responseId":"gen_2","model":"m","provider":"deepseek","usage":{"input":10,"output":20,"cost":{"total":0.001981422}}}}` + "\n"
 	put(t, d, "pi/agent/sessions/s.jsonl", line)
 	r := run(d)
-	if len(r.Observations) != 1 || r.Observations[0].ActualUSD == nil || *r.Observations[0].ActualUSD != "0.001981422" {
+	if len(r.Observations) != 1 || r.Observations[0].ActualUSD == nil || *r.Observations[0].ActualUSD != "0.001981422" || r.Observations[0].ActualUSDSource != ActualUSDSourceUsageCostTotal {
 		t.Fatalf("expected cost.total fallback: %+v", r)
 	}
 }
@@ -278,7 +278,17 @@ func TestExtractActualUSDDirectCostNumber(t *testing.T) {
 	line := `{"type":"session","id":"s"}` + "\n" + `{"type":"message","id":"msg3","timestamp":"2026-09-20T00:00:00Z","message":{"role":"assistant","responseId":"gen_3","model":"m","provider":"deepseek","usage":{"input":10,"output":20,"cost":0.00239274}}}` + "\n"
 	put(t, d, "pi/agent/sessions/s.jsonl", line)
 	r := run(d)
-	if len(r.Observations) != 1 || r.Observations[0].ActualUSD == nil || *r.Observations[0].ActualUSD != "0.00239274" {
+	if len(r.Observations) != 1 || r.Observations[0].ActualUSD == nil || *r.Observations[0].ActualUSD != "0.00239274" || r.Observations[0].ActualUSDSource != ActualUSDSourceUsageCost {
 		t.Fatalf("expected direct cost number: %+v", r)
+	}
+}
+
+func TestExtractActualUSDAbsentCostHasNoSource(t *testing.T) {
+	d := t.TempDir()
+	line := `{"type":"session","id":"s"}` + "\n" + `{"type":"message","id":"msg4","timestamp":"2026-09-20T00:00:00Z","message":{"role":"assistant","responseId":"gen_4","model":"m","provider":"deepseek","usage":{"input":10,"output":20,"cost":{"total":null}}}}` + "\n"
+	put(t, d, "pi/agent/sessions/s.jsonl", line)
+	r := run(d)
+	if len(r.Observations) != 1 || r.Observations[0].ActualUSD != nil || r.Observations[0].ActualUSDSource != "" {
+		t.Fatalf("expected no actual USD source, got %+v", r)
 	}
 }

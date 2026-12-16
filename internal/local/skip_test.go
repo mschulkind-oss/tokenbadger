@@ -293,6 +293,7 @@ func TestSkipObservationRoundTrip(t *testing.T) {
 	x.MeteredResponses = ptr(2)
 	s := "1.5"
 	x.ActualUSD = &s
+	x.ActualUSDSource = ActualUSDSourceProviderRawCost
 	x.RequestedSettings = &RequestedSettings{ThinkingLevel: &lvl, Provenance: "p", Status: "s", Reason: nil, SettingsEntryKey: nil, Ancestry: "a"}
 	x.MessageRequestedThinkingLevel = &MessageThinking{Value: &lvl, Provenance: "p"}
 	if got := thawObservation(freezeObservation(x)); !reflect.DeepEqual(got, x) {
@@ -345,6 +346,100 @@ func TestSkipStoredObservationMirrorsObservation(t *testing.T) {
 		if _, ok := ot.FieldByName(name); !ok {
 			t.Errorf("allowlisted Observation.%s does not exist", name)
 		}
+	}
+}
+
+// Actual USD value and its provenance survive both warm cache paths: a
+// partial-sidecar hit (freeze/thaw) and a line-cache hit (re-extraction from
+// the preserved usage projection).
+func TestSkipActualUSDProvenanceRoundTrip(t *testing.T) {
+	d := t.TempDir()
+	cache := filepath.Join(d, "cache")
+	line := `{"type":"session","id":"s"}` + "\n" +
+		`{"type":"message","id":"raw","timestamp":"2026-10-02T00:00:00Z","message":{"role":"assistant","responseId":"gen_raw","model":"m","provider":"openrouter","usage":{"input":10,"output":20,"provider":{"raw":{"cost":0.00063653352}},"cost":{"total":0.000649524}}}}` + "\n" +
+		`{"type":"message","id":"fallback","timestamp":"2026-10-02T00:00:01Z","message":{"role":"assistant","responseId":"gen_fallback","model":"m","provider":"deepseek","usage":{"input":10,"output":20,"cost":{"total":0.001981422}}}}` + "\n"
+	put(t, d, "pi/agent/sessions/s.jsonl", line)
+
+	want := map[string]string{
+		"openrouter": ActualUSDSourceProviderRawCost,
+		"deepseek":   ActualUSDSourceUsageCostTotal,
+	}
+	check := func(label string, r Result) {
+		t.Helper()
+		if len(r.Observations) != 2 {
+			t.Fatalf("%s: want 2 observations, got %+v", label, r.Observations)
+		}
+		for _, o := range r.Observations {
+			if o.ActualUSD == nil || o.ActualUSDSource != want[o.Provider] {
+				t.Fatalf("%s: %s lost actual USD provenance: %+v", label, o.Provider, o)
+			}
+		}
+	}
+
+	cold := qaScan(d, cache, false)
+	check("cold", cold)
+	warm := qaScan(d, cache, false)
+	if warm.Collection.PartialsReused != 1 {
+		t.Fatalf("warm: want partial hit, got %+v", warm.Collection)
+	}
+	check("partial hit", warm)
+
+	matches, _ := filepath.Glob(filepath.Join(cache, "*-partial.json"))
+	if len(matches) != 1 {
+		t.Fatalf("want one sidecar, got %v", matches)
+	}
+	if err := os.Remove(matches[0]); err != nil {
+		t.Fatal(err)
+	}
+	lineWarm := qaScan(d, cache, false)
+	if lineWarm.Collection.PartialsReused != 0 || lineWarm.Collection.Reused != 1 {
+		t.Fatalf("line-cache hit: want line reuse without partial, got %+v", lineWarm.Collection)
+	}
+	check("line cache hit", lineWarm)
+}
+
+// A pre-provenance sidecar (older sessionCacheVersion, no actual_usd_source)
+// must not thaw into a sourced observation: the scan reparses and rewrites it
+// with the current provenance.
+func TestSkipStaleSidecarWithoutActualUSDSourceReparses(t *testing.T) {
+	d := t.TempDir()
+	cache := filepath.Join(d, "cache")
+	line := `{"type":"session","id":"s"}` + "\n" + `{"type":"message","id":"msg1","timestamp":"2026-10-02T00:00:00Z","message":{"role":"assistant","responseId":"gen_1","model":"m","provider":"openrouter","usage":{"input":10,"output":20,"provider":{"raw":{"cost":0.00063653352}},"cost":{"total":0.000649524}}}}` + "\n"
+	put(t, d, "pi/agent/sessions/s.jsonl", line)
+	qaScan(d, cache, false)
+
+	matches, _ := filepath.Glob(filepath.Join(cache, "*-partial.json"))
+	if len(matches) != 1 {
+		t.Fatalf("want one sidecar, got %v", matches)
+	}
+	b, err := os.ReadFile(matches[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s storedPartial
+	if err := json.Unmarshal(b, &s); err != nil {
+		t.Fatal(err)
+	}
+	s.SessionCacheVersion = sessionCacheVersion - 1
+	for i := range s.Pending {
+		s.Pending[i].ActualUSDSource = ""
+	}
+	b, _ = json.Marshal(s)
+	if err := os.WriteFile(matches[0], b, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	stale := qaScan(d, cache, false)
+	if stale.Collection.PartialsReused != 0 || stale.Collection.Reused != 1 {
+		t.Fatalf("stale sidecar must miss and fall through to the line cache: %+v", stale.Collection)
+	}
+	if len(stale.Observations) != 1 || stale.Observations[0].ActualUSDSource != ActualUSDSourceProviderRawCost {
+		t.Fatalf("stale sidecar thawed without provenance: %+v", stale.Observations)
+	}
+	if r := qaScan(d, cache, false); r.Collection.PartialsReused != 1 {
+		t.Fatalf("rewritten sidecar must hit, got %+v", r.Collection)
+	} else if len(r.Observations) != 1 || r.Observations[0].ActualUSDSource != ActualUSDSourceProviderRawCost {
+		t.Fatalf("rewritten sidecar lost provenance: %+v", r.Observations)
 	}
 }
 

@@ -131,7 +131,7 @@ Verified at `04cdf61`. The prose above explains what each setting is for; this t
 | Value | Setting | Defined in |
 | :--- | :--- | :--- |
 | Maximum sane turn duration | `86400000` ms (24 h) | `internal/local` (`maxSaneTurnMS`) |
-| Local session line-cache version | `9` (read-compatible with `7`) | `internal/local` (`sessionCacheVersion`, `sessionCacheVersionV7`) |
+| Local session line-cache version | `11` (read-compatible with `7`) | `internal/local` (`sessionCacheVersion`, `sessionCacheVersionV7`) |
 | Performance JSON schema version | `1` | `internal/derive` (`PerformanceSchemaVersion`) |
 | Context-size prompt bins | `<10k`, `10-50k`, `50-100k`, `100-200k`, `200k+` | `internal/derive` (`SpeedContextBins`) |
 | Median minimum sample gate | `5` | `internal/derive` (`MinMedianN`) |
