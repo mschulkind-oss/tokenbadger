@@ -11,8 +11,9 @@ import (
 type Harness string
 
 const (
-	Claude Harness = "claude" // Claude Code transcripts
-	Pi     Harness = "pi"     // pi agent sessions
+	Claude      Harness = "claude"      // Claude Code transcripts
+	Pi          Harness = "pi"          // pi agent sessions
+	Antigravity Harness = "antigravity" // Google Antigravity brain transcripts
 )
 
 // ResponseKind names what kind of model operation a response records. It keeps

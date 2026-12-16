@@ -354,8 +354,8 @@ func TestExportSchemaV13WithoutResponseKind(t *testing.T) {
 
 	s.Close()
 	path := filepath.Join(dir, FileName)
-	// Genuine schema 13 shape: the column is absent, not just the version number lowered.
-	rawDB(t, path, `ALTER TABLE facts DROP COLUMN response_kind`, `PRAGMA user_version = 13`)
+	// Missing response_kind column at SchemaVersion-1: Export must still succeed without responseKind.
+	rawDB(t, path, `ALTER TABLE facts DROP COLUMN response_kind`, `PRAGMA user_version = 14`)
 
 	kinds13 := exportKinds(t)
 	if len(kinds13) != 2 {

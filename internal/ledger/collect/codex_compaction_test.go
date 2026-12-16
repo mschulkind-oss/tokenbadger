@@ -130,7 +130,7 @@ func TestMigrateV13ToV14ResponseKindAndFailedCompactionRepricing(t *testing.T) {
 	}
 
 	s = openReal(t, dir)
-	if got := ledgerRows(t, dir, `PRAGMA user_version`); !reflect.DeepEqual(got, []string{"14"}) {
+	if got := ledgerRows(t, dir, `PRAGMA user_version`); !reflect.DeepEqual(got, []string{"15"}) {
 		t.Fatalf("user_version after migration %v", got)
 	}
 	if got := ledgerRows(t, dir, `SELECT count(*) FROM pragma_table_info('facts') WHERE name = 'response_kind'`); !reflect.DeepEqual(got, []string{"1"}) {

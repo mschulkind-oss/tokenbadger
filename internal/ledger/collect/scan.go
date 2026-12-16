@@ -113,6 +113,16 @@ func descend(ar *activeRoot, rel []string) bool {
 		case 7:
 			return strings.HasPrefix(rel[3], "run-") && rel[4] == piNestedDir && strings.HasPrefix(name, "run-")
 		}
+	case event.Antigravity:
+		switch d {
+		case 1:
+			return true
+		case 2:
+			return name == ".system_generated"
+		case 3:
+			return name == "logs"
+		}
+		return false
 	}
 	return false
 }
@@ -186,6 +196,10 @@ func classify(ar *activeRoot, rel []string) (kind ledger.FileKind, session, agen
 		case len(rel) == 8 && strings.HasPrefix(rel[3], "run-") && rel[4] == piNestedDir &&
 			strings.HasPrefix(rel[6], "run-") && name == "session.jsonl":
 			return ledger.Transcript, "", "", false, true
+		}
+	case event.Antigravity:
+		if len(rel) == 4 && rel[1] == ".system_generated" && rel[2] == "logs" && name == "transcript.jsonl" && rel[0] != "" {
+			return ledger.Transcript, rel[0], "", false, true
 		}
 	}
 	return "", "", "", false, false

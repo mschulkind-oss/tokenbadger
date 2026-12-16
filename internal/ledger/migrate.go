@@ -584,6 +584,94 @@ func (s *Store) migrateResponseKinds(ctx context.Context) error {
 	})
 }
 
+// migrateAntigravityHarness upgrades schema 14 to 15 in one transaction: it widens
+// files.harness CHECK constraint to allow 'antigravity' alongside 'claude' and 'pi'.
+// Because sidecars.file_id references files(id), foreign_keys must be disabled outside
+// the transaction while rebuilding files, then re-enabled and verified with foreign_key_check.
+func (s *Store) migrateAntigravityHarness(ctx context.Context) error {
+	var version int64
+	if err := s.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		return err
+	}
+	if version != 14 {
+		return nil
+	}
+	if _, err := s.db.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
+		return err
+	}
+	reEnable := func() {
+		_, _ = s.db.ExecContext(context.Background(), `PRAGMA foreign_keys = ON`)
+	}
+	err := s.write(ctx, func(tx *sql.Tx) (bool, error) {
+		var txVer int64
+		if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&txVer); err != nil {
+			return false, err
+		}
+		if txVer != 14 {
+			return false, nil
+		}
+		const cols = `id, dev, ino, path, root, workspace, harness, kind, consumed, head_hash, head_len, size, mtime_ns, state, error_code, session_id, agent_id, subagent, skip_synthetic, skip_api_error, skip_malformed, skip_oversize, skip_incomplete, skip_other, carried_model, carried_bedrock, carried_provider`
+		stmts := []string{
+			`CREATE TABLE files_new (
+  id                INTEGER PRIMARY KEY,
+  dev               INTEGER NOT NULL,
+  ino               INTEGER NOT NULL,
+  path              TEXT NOT NULL,
+  root              TEXT NOT NULL,
+  workspace         TEXT NOT NULL,
+  harness           TEXT NOT NULL CHECK (harness IN ('claude','pi','antigravity')),
+  kind              TEXT NOT NULL CHECK (kind IN ('transcript','sidecar')),
+  consumed          INTEGER NOT NULL DEFAULT 0,
+  head_hash         BLOB,
+  head_len          INTEGER NOT NULL DEFAULT 0,
+  size              INTEGER NOT NULL DEFAULT 0,
+  mtime_ns          INTEGER NOT NULL DEFAULT 0,
+  state             TEXT NOT NULL CHECK (state IN ('behind','current','error','gone')),
+  error_code        TEXT,
+  session_id        TEXT NOT NULL DEFAULT '',
+  agent_id          TEXT NOT NULL DEFAULT '',
+  subagent          INTEGER NOT NULL DEFAULT 0,
+  skip_synthetic    INTEGER NOT NULL DEFAULT 0,
+  skip_api_error    INTEGER NOT NULL DEFAULT 0,
+  skip_malformed    INTEGER NOT NULL DEFAULT 0,
+  skip_oversize     INTEGER NOT NULL DEFAULT 0,
+  skip_incomplete   INTEGER NOT NULL DEFAULT 0,
+  skip_other        INTEGER NOT NULL DEFAULT 0,
+  carried_model     TEXT NOT NULL DEFAULT '',
+  carried_bedrock   INTEGER NOT NULL DEFAULT 0,
+  carried_provider  TEXT NOT NULL DEFAULT '' CHECK (length(carried_provider) <= 64),
+  UNIQUE (dev, ino)
+) STRICT`,
+			`INSERT INTO files_new (` + cols + `) SELECT ` + cols + ` FROM files`,
+			`DROP TABLE files`,
+			`ALTER TABLE files_new RENAME TO files`,
+			`CREATE INDEX files_state ON files (state, workspace)`,
+			`CREATE INDEX files_path ON files (path)`,
+			`PRAGMA user_version = 15`,
+		}
+		for _, q := range stmts {
+			if _, err := tx.ExecContext(ctx, q); err != nil {
+				return false, err
+			}
+		}
+		_, err := bumpGeneration(ctx, tx)
+		return true, err
+	})
+	reEnable()
+	if err != nil {
+		return err
+	}
+	rows, fkErr := s.db.QueryContext(ctx, `PRAGMA foreign_key_check`)
+	if fkErr != nil {
+		return fkErr
+	}
+	defer rows.Close()
+	if rows.Next() {
+		return errors.New("foreign_key_check failed after v15 files rebuild")
+	}
+	return rows.Err()
+}
+
 // tableHasColumn reports whether table already has column; it keeps a guard around ALTER for downgraded copies.
 func tableHasColumn(ctx context.Context, tx *sql.Tx, table, column string) (bool, error) {
 	rows, err := tx.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)

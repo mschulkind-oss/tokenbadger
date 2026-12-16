@@ -451,6 +451,24 @@ func TestLedgerReconcileMatrixAntigravityQuotaEdges(t *testing.T) {
 		t.Fatalf("write quota_edges: %v", err)
 	}
 
+	dbPath := filepath.Join(stateDir, "ledger.sqlite")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	_, err = db.Exec(`
+		CREATE TABLE runs (id INTEGER PRIMARY KEY, harness TEXT NOT NULL, session_id TEXT NOT NULL, agent_id TEXT NOT NULL DEFAULT '');
+		CREATE TABLE facts (id INTEGER PRIMARY KEY, harness TEXT NOT NULL, response_id TEXT NOT NULL, run_id INTEGER NOT NULL, at_ms INTEGER, other_provider TEXT NOT NULL DEFAULT '');
+		INSERT INTO runs (id, harness, session_id) VALUES (1, 'antigravity', 'conv-1'), (2, 'antigravity', 'conv-2');
+		INSERT INTO facts (id, harness, response_id, run_id, at_ms, other_provider) VALUES
+			(1, 'antigravity', 'conv-1:step:1', 1, 1797329100000, 'antigravity'),
+			(2, 'antigravity', 'conv-2:step:1', 2, 1797444300000, 'antigravity');
+	`)
+	if err != nil {
+		t.Fatalf("seed sqlite: %v", err)
+	}
+	_ = db.Close()
+
 	env := defaultLedgerEnv()
 	env.scanLocal = func(config.Profile, string) local.Result {
 		return local.Result{
@@ -469,7 +487,7 @@ func TestLedgerReconcileMatrixAntigravityQuotaEdges(t *testing.T) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	err := runLedger(context.Background(), env, []string{
+	err = runLedger(context.Background(), env, []string{
 		"reconcile",
 		"--matrix",
 		"--provider", "antigravity",
@@ -487,9 +505,16 @@ func TestLedgerReconcileMatrixAntigravityQuotaEdges(t *testing.T) {
 		t.Fatalf("len(got) = %d, want 1", len(got))
 	}
 	m := got[0]
-	sq := m.Overlap.Cell(reconcile.SourceSession, reconcile.SourceQuota)
-	if sq.RowTotal != 2 || sq.Matched != 2 || sq.Unmatched != 0 {
-		t.Fatalf("Antigravity Overlap S->Q = %+v, want RowTotal=2 Matched=2 Unmatched=0", sq)
+	for _, r := range []reconcile.SourceCode{reconcile.SourceSession, reconcile.SourceTracker, reconcile.SourceQuota} {
+		for _, c := range []reconcile.SourceCode{reconcile.SourceSession, reconcile.SourceTracker, reconcile.SourceQuota} {
+			if r == c {
+				continue
+			}
+			cell := m.Overlap.Cell(r, c)
+			if cell.RowTotal != 2 || cell.Matched != 2 || cell.Unmatched != 0 {
+				t.Fatalf("Antigravity Overlap %s->%s = %+v, want RowTotal=2 Matched=2 Unmatched=0", r, c, cell)
+			}
+		}
 	}
 }
 

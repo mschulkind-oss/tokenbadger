@@ -40,7 +40,7 @@ func HistoryRoots(workspaces []string, native map[string][]string) []Root {
 			}
 		}
 	}
-	for _, h := range []event.Harness{event.Claude, event.Pi} {
+	for _, h := range []event.Harness{event.Claude, event.Pi, event.Antigravity} {
 		for _, p := range native[string(h)] {
 			if p == "" {
 				continue

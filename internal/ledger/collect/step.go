@@ -264,6 +264,8 @@ func fileContext(cur *ledger.Cursor, t *tracked) event.FileContext {
 		if t.source == event.SourceHistory {
 			fc.Carry = &cur.Carried
 		}
+	} else if cur.Harness == event.Antigravity && t.source == event.SourceHistory {
+		fc.Carry = &cur.Carried
 	}
 	return fc
 }
@@ -279,10 +281,14 @@ func extractor(h event.Harness, src event.Source) func(event.FileContext, []byte
 	case event.SourceWorkControl:
 		return extract.PiWorkControlLine
 	}
-	if h == event.Pi {
+	switch h {
+	case event.Pi:
 		return extract.PiLine
+	case event.Antigravity:
+		return extract.AntigravityLine
+	default:
+		return extract.ClaudeLine
 	}
-	return extract.ClaudeLine
 }
 
 // extract decodes every complete line of chunk; a pi header found here names the session.

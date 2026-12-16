@@ -91,11 +91,15 @@ func (p Profile) discoveryPaths() ([]string, map[string][]string, error) {
 		if !validDiscoveryPath(base) {
 			return nil, nil, errors.New("invalid Claude projects root configuration")
 		}
-		native = map[string][]string{"claude": {filepath.Join(base, "projects")}, "pi": {filepath.Join(home, ".pi", "agent", "sessions")}}
+		native = map[string][]string{
+			"claude":      {filepath.Join(base, "projects")},
+			"pi":          {filepath.Join(home, ".pi", "agent", "sessions")},
+			"antigravity": {filepath.Join(home, ".gemini", "antigravity-cli", "brain"), filepath.Join(home, ".gemini", "antigravity", "brain")},
+		}
 	}
 	result := map[string][]string{}
 	for kind, paths := range native {
-		if kind != "claude" && kind != "pi" {
+		if kind != "claude" && kind != "pi" && kind != "antigravity" {
 			return nil, nil, errors.New("unsupported native history type")
 		}
 		result[kind], e = cleanPaths(paths)

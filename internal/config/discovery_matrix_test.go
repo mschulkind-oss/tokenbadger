@@ -129,7 +129,9 @@ func TestDiscoveryUnsetCollectionsHaveNoDefaults(t *testing.T) {
 	}
 	wantClaude := filepath.Join(home, ".claude", "projects")
 	wantPi := filepath.Join(home, ".pi", "agent", "sessions")
-	if len(native) != 2 || len(native["claude"]) != 1 || native["claude"][0] != wantClaude || len(native["pi"]) != 1 || native["pi"][0] != wantPi {
+	wantAgyCLI := filepath.Join(home, ".gemini", "antigravity-cli", "brain")
+	wantAgy := filepath.Join(home, ".gemini", "antigravity", "brain")
+	if len(native) != 3 || len(native["claude"]) != 1 || native["claude"][0] != wantClaude || len(native["pi"]) != 1 || native["pi"][0] != wantPi || len(native["antigravity"]) != 2 || native["antigravity"][0] != wantAgyCLI || native["antigravity"][1] != wantAgy {
 		t.Fatal(native)
 	}
 	s, expanded, e := p.DiscoverCounted(context.Background(), collector.DiscoverySnapshot{})

@@ -1,5 +1,5 @@
 PRAGMA application_id = 1279543122; -- 0x4C444752
-PRAGMA user_version = 14;
+PRAGMA user_version = 15;
 
 CREATE TABLE meta (
   key   TEXT PRIMARY KEY,   -- generation, catalog_revision, last_commit_ms, created_ms, catalog_models:<revision>, backup_v<N>
@@ -13,7 +13,7 @@ CREATE TABLE files (
   path              TEXT NOT NULL,          -- preferred alias
   root              TEXT NOT NULL,
   workspace         TEXT NOT NULL,          -- label, fixed once set
-  harness           TEXT NOT NULL CHECK (harness IN ('claude','pi')),
+  harness           TEXT NOT NULL CHECK (harness IN ('claude','pi','antigravity')),
   kind              TEXT NOT NULL CHECK (kind IN ('transcript','sidecar')),
   consumed          INTEGER NOT NULL DEFAULT 0,
   head_hash         BLOB,

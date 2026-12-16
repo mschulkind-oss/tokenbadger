@@ -656,14 +656,57 @@ func (l *matrixSourceLoader) agyDatasets() []reconcile.SourceDataset {
 
 		return []reconcile.SourceDataset{
 			{Code: reconcile.SourceSession, Available: true, JoinKey: "session_day", Records: sRecs},
+			l.agyTracker("session_day"),
 			{Code: reconcile.SourceQuota, Available: true, JoinKey: "session_day", Records: qRecs},
 		}
 	}
 
 	return []reconcile.SourceDataset{
 		l.agySession(),
+		l.agyTracker("conversation_id"),
 		l.agyQuota(),
 	}
+}
+
+func (l *matrixSourceLoader) agyTracker(joinKey string) reconcile.SourceDataset {
+	if l.db == nil {
+		return reconcile.SourceDataset{Code: reconcile.SourceTracker, Available: false, Unavailable: l.dbErr, JoinKey: joinKey}
+	}
+	rows, err := l.db.QueryContext(l.ctx, `
+		SELECT r.session_id, COALESCE(f.at_ms, 0)
+		FROM facts f
+		JOIN runs r ON r.id = f.run_id
+		WHERE f.harness = 'antigravity' OR f.other_provider = 'antigravity'
+	`)
+	if err != nil {
+		return reconcile.SourceDataset{Code: reconcile.SourceTracker, Available: false, Unavailable: err.Error(), JoinKey: joinKey}
+	}
+	defer rows.Close()
+
+	var recs []reconcile.MatrixRecord
+	for rows.Next() {
+		var sessionID string
+		var atMs int64
+		if err := rows.Scan(&sessionID, &atMs); err != nil {
+			return reconcile.SourceDataset{Code: reconcile.SourceTracker, Available: false, Unavailable: err.Error(), JoinKey: joinKey}
+		}
+		var ts time.Time
+		if atMs > 0 {
+			ts = time.UnixMilli(atMs).UTC()
+		}
+		id := strings.TrimSpace(sessionID)
+		if joinKey == "session_day" {
+			if ts.IsZero() {
+				continue
+			}
+			id = ts.Format("2006-01-02")
+		}
+		if id == "" {
+			continue
+		}
+		recs = append(recs, reconcile.MatrixRecord{ID: id, Timestamp: ts})
+	}
+	return reconcile.SourceDataset{Code: reconcile.SourceTracker, Available: true, JoinKey: joinKey, Records: recs}
 }
 
 func (l *matrixSourceLoader) agyQuotaEdges() ([]reconcile.MatrixRecord, bool) {
