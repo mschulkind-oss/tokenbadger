@@ -725,6 +725,20 @@ func wireHeuristicWindowMS(durationMS int64) int64 {
 	return int64(10_000) + durationMS
 }
 
+// wireHeuristicModelKey normalizes minor version separators (e.g. "claude-haiku-5.5" <-> "claude-haiku-5-5")
+// so heuristic reconciliation matches transcripts and provider wire model IDs consistently.
+func wireHeuristicModelKey(model string) string {
+	return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(model)), ".", "-")
+}
+
+func wireHeuristicModelsMatch(factModel, factWireModel, wireModel string) bool {
+	wk := wireHeuristicModelKey(wireModel)
+	if wk == "" {
+		return false
+	}
+	return wireHeuristicModelKey(factModel) == wk || wireHeuristicModelKey(factWireModel) == wk
+}
+
 // ReconcileWireEvents performs deterministic 1-to-1 matching of unmatched wire_events
 // against local facts without mutating facts, minute_usage, or run_totals.
 //
@@ -915,11 +929,12 @@ ORDER BY at_ms ASC, event_id ASC`, nr.requestID)
 			continue
 		}
 		windowMS := wireHeuristicWindowMS(c.durationMS)
+		wireModelKey := wireHeuristicModelKey(c.model)
 		frows, err := rdb.QueryContext(ctx, `SELECT f.id
 FROM facts f
 WHERE f.at_ms IS NOT NULL
   AND f.at_ms >= ? AND f.at_ms <= ?
-  AND (lower(f.model) = lower(?) OR lower(f.wire_model) = lower(?))
+  AND (replace(lower(f.model), '.', '-') = ? OR replace(lower(f.wire_model), '.', '-') = ?)
   AND (
     COALESCE(f.input, 0) = ?
     OR (COALESCE(f.input, 0) + COALESCE(f.cache_read, 0) = ? AND COALESCE(f.cache_read, 0) = ?)
@@ -930,7 +945,7 @@ WHERE f.at_ms IS NOT NULL
   ))
   AND NOT EXISTS (SELECT 1 FROM wire_events w WHERE w.matched_fact_id = f.id)
 ORDER BY ABS(f.at_ms - ?) ASC, f.id ASC`,
-			c.atMS-windowMS, c.atMS+windowMS, c.model, c.model, c.input, c.input, c.cacheRead, c.output, c.requestID, c.requestID, c.atMS)
+			c.atMS-windowMS, c.atMS+windowMS, wireModelKey, wireModelKey, c.input, c.input, c.cacheRead, c.output, c.requestID, c.requestID, c.atMS)
 		if err != nil {
 			return res, err
 		}
@@ -1028,7 +1043,7 @@ ORDER BY ABS(at_ms - ?) ASC, event_id ASC`,
 				if diff > wireHeuristicWindowMS(wdur) {
 					continue
 				}
-				if !strings.EqualFold(nf.model, wmodel) && !strings.EqualFold(nf.wireModel, wmodel) {
+				if !wireHeuristicModelsMatch(nf.model, nf.wireModel, wmodel) {
 					continue
 				}
 				if nf.output != wout {
@@ -1257,7 +1272,11 @@ ORDER BY unlogged DESC, total DESC, %s ASC`, col, where, col, col), args...)
 }
 
 func populateTranscriptWireCoverage(ctx context.Context, db *sql.DB, sinceMS, untilMS int64, out *WireCoverageSummary) error {
-	conds := []string{"f.at_ms IS NOT NULL"}
+	// Exclude zero-token aborted/cancelled turns (which never carry a wire usage payload).
+	conds := []string{
+		"f.at_ms IS NOT NULL",
+		"(COALESCE(f.input, 0) + COALESCE(f.output, 0) + COALESCE(f.cache_read, 0) + COALESCE(f.cw5m, 0) + COALESCE(f.cw1h, 0) + COALESCE(f.cw_unsplit, 0)) > 0",
+	}
 	var args []any
 	if sinceMS > 0 {
 		conds = append(conds, "f.at_ms >= ?")

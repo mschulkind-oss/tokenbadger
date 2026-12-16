@@ -774,6 +774,7 @@ func TestWireCoverageSummary_TranscriptCoverageAndTokenDrift(t *testing.T) {
 	// - m1: matched by request_id with OpenAI/Copilot combined prompt_tokens (input + cache_read) -> ZERO drift
 	// - m2: matched by request_id with genuine output + input token drift -> DRIFTED
 	// - m3: NOT captured on the wire at all -> TranscriptMissed
+	// - m4: aborted/error zero-token turn -> excluded from TranscriptTotal/TranscriptMissed
 	c := fileCursor(t, s, event.Claude, "/p/audit.jsonl", "ws", "s-audit", "", false)
 	k := claudeKey("s-audit", "")
 	ev1 := rsp{run: k, id: "m1", model: "claude-test-1", at: t0, in: ip(100), cr: ip(900), out: ip(50), terminal: true}.ev()
@@ -782,7 +783,9 @@ func TestWireCoverageSummary_TranscriptCoverageAndTokenDrift(t *testing.T) {
 	ev2.RequestID = "req-drift"
 	ev3 := rsp{run: k, id: "m3", model: "claude-test-1", at: t0.Add(20 * time.Second), in: ip(300), out: ip(40), terminal: true}.ev()
 	ev3.RequestID = "req-missed"
-	apply(t, s, c, rl(ev1), rl(ev2), rl(ev3))
+	ev4 := rsp{run: k, id: "m4", model: "claude-test-1", at: t0.Add(25 * time.Second), in: ip(0), cr: ip(0), out: ip(0), terminal: true}.ev()
+	ev4.RequestID = "req-aborted-zero"
+	apply(t, s, c, rl(ev1), rl(ev2), rl(ev3), rl(ev4))
 
 	// Ingest 3 wire events: req-ok (exact after cache_read normalization), req-drift (drifted), plus 1 unlogged wire event.
 	wirePath := filepath.Join(dir, "wire-usage.jsonl")
@@ -1167,5 +1170,50 @@ func TestReconcileWireEvents_BedrockEventStreamPricingAndRequestID(t *testing.T)
 	}
 	if pricedCount != 2 || unloggedCost <= 0 {
 		t.Fatalf("pricedCount=%d unloggedCost=%d, want 2 priced Bedrock wire events with positive unlogged cost", pricedCount, unloggedCost)
+	}
+}
+
+func TestReconcileWireEvents_HeuristicMatchesDotHyphenModelVersions(t *testing.T) {
+	ctx := context.Background()
+	dir := stateDir(t)
+	cat := testCatalog(t, "r1", "1")
+	s := openAt(t, dir, cat)
+	defer s.Close()
+
+	// Phase A Pass 2: fact exists before wire event (dot "claude-haiku-5.5" vs wire hyphen "claude-haiku-5-5").
+	c := fileCursor(t, s, event.Claude, "/p/pi.jsonl", "ws", "s-dot-hyphen", "", false)
+	k := claudeKey("s-dot-hyphen", "")
+	ev1 := rsp{run: k, id: "m1", model: "claude-haiku-5.5", at: t0.Add(8 * time.Second), in: ip(26371), out: ip(2604), terminal: true}.ev()
+	apply(t, s, c, rl(ev1))
+
+	wirePath := filepath.Join(dir, "wire-usage.jsonl")
+	lines := strings.Join([]string{
+		fmt.Sprintf(`{"schema_version":1,"event_id":"w-phase-a","at_ms":%d,"duration_ms":8000,"provider":"github-copilot","model":"claude-haiku-5-5","request_id":"req-compaction-1","input_tokens":26371,"output_tokens":2604,"cache_read_tokens":0,"timing_grain":"ebpf_wire","agent":"pi"}`, t0.UnixMilli()),
+		fmt.Sprintf(`{"schema_version":1,"event_id":"w-delta","at_ms":%d,"duration_ms":6000,"provider":"github-copilot","model":"claude-haiku-5-5","request_id":"req-compaction-2","input_tokens":41412,"output_tokens":1757,"cache_read_tokens":0,"timing_grain":"ebpf_wire","agent":"pi"}`, t0.Add(30*time.Second).UnixMilli()),
+	}, "\n") + "\n"
+	if err := os.WriteFile(wirePath, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestWireJSONL(ctx, wirePath); err != nil {
+		t.Fatalf("IngestWireJSONL: %v", err)
+	}
+	rec1, err := s.ReconcileWireEvents(ctx)
+	if err != nil {
+		t.Fatalf("ReconcileWireEvents (pass 1): %v", err)
+	}
+	if rec1.MatchedHeuristic != 1 {
+		t.Fatalf("pass 1 MatchedHeuristic = %d, want 1 (claude-haiku-5.5 <-> claude-haiku-5-5)", rec1.MatchedHeuristic)
+	}
+
+	// Delta Pass 2: wire event already checked, then fact arrives later without request_id.
+	ev2 := rsp{run: k, id: "m2", model: "claude-haiku-5.5", at: t0.Add(36 * time.Second), in: ip(41412), out: ip(1757), terminal: true}.ev()
+	apply(t, s, c, rl(ev2))
+
+	rec2, err := s.ReconcileWireEvents(ctx)
+	if err != nil {
+		t.Fatalf("ReconcileWireEvents (pass 2): %v", err)
+	}
+	if rec2.MatchedHeuristic != 1 || rec2.UnloggedTotal != 0 {
+		t.Fatalf("pass 2 = %+v, want MatchedHeuristic=1 and UnloggedTotal=0", rec2)
 	}
 }
