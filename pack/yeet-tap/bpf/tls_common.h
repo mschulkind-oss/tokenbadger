@@ -134,9 +134,12 @@ static __always_inline void emit_tls_chunks(u64 conn_id, u64 base_ptr, u32 total
 		u8 prefix[4] = {};
 		bpf_probe_read_user(prefix, sizeof(prefix), (const void *)base_ptr);
 		bool is_http_req = starts_with_http_method(prefix);
+		bool is_http2_ctrl = (prefix[0] == 'P' && prefix[1] == 'R' && prefix[2] == 'I' && prefix[3] == ' ') ||
+				     prefix[3] == 0x01 || prefix[3] == 0x04;
+		bool is_http_ctrl = is_http_req || is_http2_ctrl;
 		u8 *st = bpf_map_lookup_elem(&conn_req_state, &conn_id);
 
-		if (!is_http_req && st) {
+		if (!is_http_ctrl && st) {
 			if (*st >= 2 || prefix[0] == '{' || prefix[0] == '[') {
 				return;
 			}
@@ -144,7 +147,7 @@ static __always_inline void emit_tls_chunks(u64 conn_id, u64 base_ptr, u32 total
 
 		// Cap request writes to a single 4 KiB chunk (sufficient for HTTP headers).
 		max_chunks = 1;
-		u8 next_state = (total_len >= 1024 || (!is_http_req && st && *st >= 1)) ? 2 : 1;
+		u8 next_state = (total_len >= 1024 || (!is_http_ctrl && st && *st >= 1)) ? 2 : 1;
 		bpf_map_update_elem(&conn_req_state, &conn_id, &next_state, BPF_ANY);
 	}
 

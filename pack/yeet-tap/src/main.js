@@ -73,8 +73,38 @@ async function attachLoopbackTap(ports, onTlsRecord) {
   return { control, sub };
 }
 
+async function attachGotlsTap(spec, target, pid, onTlsRecord) {
+  const obj = bpf.open(path.join(BIN_DIR, spec.objFile));
+  const pidOpt = pid ? { pid } : {};
+  obj.attach(spec.writeProg, {
+    kind: "uprobe",
+    binary: target.binary,
+    offset: target.writeOffset,
+    ...pidOpt,
+  });
+  obj.attach(spec.readEnterProg, {
+    kind: "uprobe",
+    binary: target.binary,
+    offset: target.readEnterOffset,
+    ...pidOpt,
+  });
+  for (const offset of target.readRetOffsets) {
+    obj.attach(spec.readRetProg, {
+      kind: "uprobe",
+      binary: target.binary,
+      offset,
+      ...pidOpt,
+    });
+  }
+  const rb = obj.maps.tls_rb;
+  rb.subscribe((raw) => {
+    onTlsRecord(raw);
+  });
+  return obj;
+}
+
 async function main() {
-  const { binaries, pid, extraAgents, loopbackPorts, procTree } = resolveTapArgs(yeet.args);
+  const { binaries, pid, extraAgents, loopbackPorts, procTree, gotlsTargets } = resolveTapArgs(yeet.args);
   const agents = new Set([...DEFAULT_AGENTS, ...extraAgents]);
   const parser = new LlmTapParser({ agents });
   const bridge = createTapBridge(parser, (line) => console.log(line));
@@ -83,10 +113,12 @@ async function main() {
     binaries,
     pid,
     loopbackPorts,
+    gotlsTargets,
     procTree,
     attachProcTree,
     attachTlsTap,
     attachLoopbackTap,
+    attachGotlsTap,
     onProcRecord: bridge.onProcRecord,
     onTlsRecord: bridge.onTlsRecord,
     log: console.error,

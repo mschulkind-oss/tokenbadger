@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import {
   ALLOWLIST_KEYS,
   LlmTapParser,
+  detectProvider,
   parseAgentsList,
 } from "../src/llm_parser.js";
 
@@ -1441,4 +1442,41 @@ test("chunked SSE emits immediately on data: [DONE] without waiting for 0\\r\\n\
   assert.equal(out2[0].input_tokens, 125000);
   assert.equal(out2[0].output_tokens, 250);
   assert.equal(parser.stats.idleEvictedInBody, 0);
+});
+
+test("detectProvider and LlmTapParser classify agy cloudcode-pa.googleapis.com as antigravity", () => {
+  assert.equal(
+    detectProvider("cloudcode-pa.googleapis.com", "/v1internal:streamGenerateContent"),
+    "antigravity",
+  );
+
+  const parser = new LlmTapParser();
+  const enc = (s) => new TextEncoder().encode(s);
+  const t0 = 1765865400000;
+
+  const req =
+    "POST /v1internal:streamGenerateContent?alt=sse HTTP/1.1\r\n" +
+    "Host: cloudcode-pa.googleapis.com\r\n" +
+    "Content-Length: 2\r\n\r\n{}";
+  const sse =
+    'data: {"response":{"modelVersion":"gemini-3.5-pro","usageMetadata":{"promptTokenCount":1200,"candidatesTokenCount":340,"cachedContentTokenCount":800,"thoughtsTokenCount":90}}}\n\n';
+  const resp =
+    "HTTP/1.1 200 OK\r\n" +
+    "Content-Type: text/event-stream\r\n" +
+    "x-goog-request-id: req-agy-123\r\n" +
+    `Content-Length: ${Buffer.byteLength(sse, "utf8")}\r\n\r\n` +
+    sse;
+
+  parser.onTlsData({ dir: 0, pid: 7100, connId: 9, data: enc(req), tsMs: t0, comm: "agy" });
+  const out = parser.onTlsData({ dir: 1, pid: 7100, connId: 9, data: enc(resp), tsMs: t0 + 150, comm: "agy" });
+
+  assert.equal(out.length, 1);
+  assert.equal(out[0].provider, "antigravity");
+  assert.equal(out[0].agent, "agy");
+  assert.equal(out[0].model, "gemini-3.5-pro");
+  assert.equal(out[0].request_id, "req-agy-123");
+  assert.equal(out[0].input_tokens, 1200);
+  assert.equal(out[0].output_tokens, 340);
+  assert.equal(out[0].cache_read_tokens, 800);
+  assert.equal(out[0].reasoning_tokens, 90);
 });

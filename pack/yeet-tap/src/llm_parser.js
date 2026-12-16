@@ -16,6 +16,7 @@ export const DEFAULT_AGENTS = Object.freeze([
   "claude",
   "codex",
   "gemini",
+  "agy",
   "opencode",
   "pi",
   "aider",
@@ -36,6 +37,7 @@ export const ALLOWED_PROVIDERS = new Set([
   "openai",
   "bedrock",
   "gemini",
+  "antigravity",
   "openrouter",
   "deepseek",
   "metamuse",
@@ -214,6 +216,7 @@ export function detectProvider(host, path, headers = {}) {
   if (h.includes("openrouter.ai")) return "openrouter";
   if (h.includes("deepseek.com")) return "deepseek";
   if (h.includes("metamuse.ai") || h.includes("metamuse")) return "metamuse";
+  if (h.includes("cloudcode-pa.googleapis.com") || h.includes("antigravity")) return "antigravity";
   if (
     h.includes("generativelanguage.googleapis.com") ||
     h.includes("aiplatform.googleapis.com") ||
@@ -247,7 +250,7 @@ function extractModelFromPath(provider, path) {
       }
     }
   }
-  if (provider === "gemini") {
+  if (provider === "gemini" || provider === "antigravity") {
     const m = path.match(/\/models\/([^/:]+):/);
     if (m) return m[1].slice(0, 128);
   }

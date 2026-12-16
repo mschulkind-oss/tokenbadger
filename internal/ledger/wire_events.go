@@ -65,6 +65,7 @@ var knownWireProviders = map[string]struct{}{
 	"openai":         {},
 	"bedrock":        {},
 	"gemini":         {},
+	"antigravity":    {},
 	"openrouter":     {},
 	"deepseek":       {},
 	"metamuse":       {},

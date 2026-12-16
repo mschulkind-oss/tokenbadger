@@ -44,14 +44,56 @@ export const RUSTLS_TAP = Object.freeze({
 
 export const TLS_TAPS = Object.freeze([CLASSIC_TAP, EX_TAP, RUSTLS_TAP]);
 
+export const GOTLS_TAP = Object.freeze({
+  name: "gotls",
+  objFile: "tls_gotls.bpf.o",
+  writeProg: "uprobe_gotls_write",
+  readEnterProg: "uprobe_gotls_read_enter",
+  readRetProg: "uprobe_gotls_read_ret",
+});
+
+function parseOffset(raw, spec) {
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0) {
+    throw new Error(`invalid --gotls spec: ${spec}`);
+  }
+  return n;
+}
+
+export function parseGotlsSpecs(raw) {
+  const items = parseCsvArg(raw);
+  return items.map((spec) => {
+    const parts = spec.split("@");
+    if (parts.length !== 4 || !parts[0] || !parts[1] || !parts[2] || !parts[3]) {
+      throw new Error(`invalid --gotls spec: ${spec}`);
+    }
+    const [binary, writeRaw, readEnterRaw, retsRaw] = parts;
+    const readRetOffsets = retsRaw
+      .split(":")
+      .filter(Boolean)
+      .map((r) => parseOffset(r, spec));
+    if (readRetOffsets.length === 0) {
+      throw new Error(`invalid --gotls spec: ${spec}`);
+    }
+    return {
+      binary,
+      writeOffset: parseOffset(writeRaw, spec),
+      readEnterOffset: parseOffset(readEnterRaw, spec),
+      readRetOffsets,
+    };
+  });
+}
+
 export async function attachTaps({
   binaries = [],
   pid,
   loopbackPorts = [],
+  gotlsTargets = [],
   procTree = false,
   attachProcTree,
   attachTlsTap,
   attachLoopbackTap,
+  attachGotlsTap,
   onProcRecord,
   onTlsRecord,
   log = () => {},
@@ -93,6 +135,20 @@ export async function attachTaps({
       } catch (err) {
         failures.push(`${binary}/${spec.name}: ${err?.message || err}`);
       }
+    }
+  }
+
+  for (const target of gotlsTargets) {
+    if (!attachGotlsTap) continue;
+    try {
+      await attachGotlsTap(GOTLS_TAP, target, pid, onTlsRecord);
+      attachedCount++;
+      attached.push(`${target.binary}/${GOTLS_TAP.name}`);
+      log(
+        `[yeet-tap] attached ${GOTLS_TAP.name} uprobes to ${target.binary} (${target.readRetOffsets.length} ret probes)${pid ? ` (pid ${pid})` : ""}`
+      );
+    } catch (err) {
+      failures.push(`${target.binary}/${GOTLS_TAP.name}: ${err?.message || err}`);
     }
   }
 
@@ -168,7 +224,8 @@ export function resolveTapArgs(args = {}) {
   }
 
   const procTree = args.proc_tree === true;
-  return { binaries: targetBinaries, pid, extraAgents, loopbackPorts, procTree };
+  const gotlsTargets = args.gotls ? parseGotlsSpecs(args.gotls) : [];
+  return { binaries: targetBinaries, pid, extraAgents, loopbackPorts, procTree, gotlsTargets };
 }
 
 function toBigIntNs(tsNs) {

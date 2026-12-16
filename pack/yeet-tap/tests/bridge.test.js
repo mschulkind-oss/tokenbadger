@@ -8,6 +8,7 @@ import { LlmTapParser } from "../src/llm_parser.js";
 import {
   CLASSIC_TAP,
   EX_TAP,
+  GOTLS_TAP,
   EVENT_PROC_EXEC,
   EVENT_PROC_EXIT,
   EVENT_PROC_FORK,
@@ -16,6 +17,7 @@ import {
   attachTaps,
   cleanCString,
   createTapBridge,
+  parseGotlsSpecs,
   resolveTapArgs,
   sliceEventData,
 } from "../src/bridge.js";
@@ -126,6 +128,7 @@ test("resolveTapArgs parses defaults, repeatable/csv --binary, --pid, and --agen
     extraAgents: [],
     loopbackPorts: [8216],
     procTree: false,
+    gotlsTargets: [],
   });
 
   assert.deepEqual(
@@ -142,6 +145,7 @@ test("resolveTapArgs parses defaults, repeatable/csv --binary, --pid, and --agen
       extraAgents: ["myagent", "other"],
       loopbackPorts: [8216, 9000],
       procTree: true,
+      gotlsTargets: [],
     },
   );
 
@@ -520,4 +524,35 @@ test("discover-ssl-targets.sh discovers Nix libssl and node binaries and dedupli
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("parseGotlsSpecs, resolveTapArgs, and attachTaps wire Go crypto/tls offset targets", async () => {
+  const parsed = resolveTapArgs({
+    gotls: "/home/agent/.local/bin/agy@0x9cee020@0x9cef4a0@0x9cef56c:0x9cef58d",
+  });
+  assert.deepEqual(parsed.gotlsTargets, [
+    {
+      binary: "/home/agent/.local/bin/agy",
+      writeOffset: 0x9cee020,
+      readEnterOffset: 0x9cef4a0,
+      readRetOffsets: [0x9cef56c, 0x9cef58d],
+    },
+  ]);
+  assert.throws(() => parseGotlsSpecs("/usr/bin/agy@bad@0x1@0x2"), /invalid --gotls spec/);
+  assert.throws(() => parseGotlsSpecs("/usr/bin/agy@0x1@0x2"), /invalid --gotls spec/);
+
+  const calls = [];
+  const res = await attachTaps({
+    binaries: [],
+    gotlsTargets: parsed.gotlsTargets,
+    attachGotlsTap: async (spec, target, pid) => {
+      calls.push({ spec, target, pid });
+    },
+    onTlsRecord: () => {},
+  });
+  assert.equal(res.attachedCount, 1);
+  assert.deepEqual(res.attached, ["/home/agent/.local/bin/agy/gotls"]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].spec, GOTLS_TAP);
+  assert.equal(calls[0].target.readRetOffsets.length, 2);
 });

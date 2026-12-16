@@ -9,7 +9,7 @@ SYSTEMD_USER_DIR ?= $(HOME)/.config/systemd/user
 UNIT_NAME := tokenbadger-yeet-tap.service
 
 VMLINUX_H := bpf/vmlinux.h
-BPF_OBJS := bin/tls_classic.bpf.o bin/tls_ex.bpf.o bin/tls_rustls.bpf.o bin/proc_tree.bpf.o bin/loopback_tap.bpf.o
+BPF_OBJS := bin/tls_classic.bpf.o bin/tls_ex.bpf.o bin/tls_rustls.bpf.o bin/tls_gotls.bpf.o bin/proc_tree.bpf.o bin/loopback_tap.bpf.o
 
 .PHONY: all bpf test check-load install-user uninstall-user clean
 
@@ -76,6 +76,7 @@ install-user: bpf
 	cp -f src/*.js "$(INSTALL_DIR)/src/"
 	cp -f $(BPF_OBJS) "$(INSTALL_DIR)/bin/"
 	install -m 0755 scripts/discover-ssl-targets.sh "$(INSTALL_DIR)/scripts/discover-ssl-targets.sh"
+	install -m 0755 scripts/discover-gotls-targets.py "$(INSTALL_DIR)/scripts/discover-gotls-targets.py"
 	sed -e 's|@YEET_BIN@|$(YEET_BIN)|g' -e 's|@INSTALL_DIR@|$(INSTALL_DIR)|g' \
 		tokenbadger-yeet-tap.service.in > "$(SYSTEMD_USER_DIR)/$(UNIT_NAME)"
 	@echo "Installed frozen tap to $(INSTALL_DIR) and unit to $(SYSTEMD_USER_DIR)/$(UNIT_NAME)"

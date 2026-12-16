@@ -3,6 +3,7 @@
 claude
 codex
 gemini
+agy
 opencode
 pi
 aider

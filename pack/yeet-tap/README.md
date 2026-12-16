@@ -10,6 +10,7 @@ An opt-in, 100% local, signed-out `yeetd` eBPF observer that captures LLM API to
 - **Off the request path:**
   - `bpf/tls_classic.bpf.c` (`SSL_write`/`SSL_read`) and `bpf/tls_ex.bpf.c` (`SSL_write_ex`/`SSL_read_ex`) copy OpenSSL/BoringSSL plaintext buffers asynchronously into a kernel ring buffer, attached independently and best-effort so targets without `_ex` (e.g. BoringSSL) still attach cleanly.
   - `bpf/tls_rustls.bpf.c` (split `rustls` BPF uprobe, `d5c86a5`) is built and best-effort attached alongside the classic/ex probes.
+  - `bpf/tls_gotls.bpf.c` attaches offset-based uprobes to Go `crypto/tls.(*Conn).Write` and `Read` (entry + every `ret` instruction, keyed by `{pid, g_ptr}`), enabled via `--gotls` and `scripts/discover-gotls-targets.py`.
   - `bpf/loopback_tap.bpf.c` (`tcp_sendmsg`/`tcp_recvmsg` kprobes) observes plaintext HTTP traffic on loopback (`127.0.0.1` / `::1`) to configured local provider bridge ports (default `8216`, e.g. `yolo-jaild`'s `/provider/github-copilot` bridge), preserving the requesting process's `pid`/`ppid`/`comm`.
   - `bpf/proc_tree.bpf.c` tracks `sched_process_fork`/`exec`/`exit` in a separate ring buffer.
 - **HTTP/2 & HPACK:** `src/http2.js` adds HTTP/2 + HPACK stream reassembly (`735d41c`) alongside the HTTP/1.1/chunked/SSE parser.
@@ -37,6 +38,7 @@ yeet run -T pack/yeet-tap/src/main.js
 
 # Optional flags:
 #   --binary libssl.so.4           (repeatable or CSV; defaults to libssl.so.4,libssl.so.3,libssl.so.1.1)
+#   --gotls /path@w@r_in@r1:r2     (repeatable or CSV; Go crypto/tls offsets from discover-gotls-targets.py)
 #   --pid 12345                    (optional: scope SSL uprobes to one PID)
 #   --loopback-port 8216           (repeatable or CSV; default 8216; pass --no-loopback to disable)
 #   --agents claude,pi,codex       (optional: extra process names to tag as coding agents)
@@ -63,6 +65,6 @@ tokenbadger doctor
 - **Jailed agents sharing host `/nix` libraries (e.g. `yolo-jail`):** `yeet` attaches uprobes by inode, so passing the shared host library path via `--binary /nix/store/.../lib/libssl.so.3` covers direct-TLS jailed processes mapping that inode (default `--binary` only covers system `libssl.so.4`, `libssl.so.3`, `libssl.so.1.1`; `pi` over the `8216` bridge is covered automatically by the loopback tap below).
 - **Local plaintext provider bridges (e.g. `yolo-jaild` on `127.0.0.1:8216`, `github-copilot`):** Covered via `loopback_tap.bpf.o` (`tcp_sendmsg`/`tcp_recvmsg` kprobes filtered to loopback + configured bridge ports).
 - **Claude Code native binary (Bun, statically linked):** **Not covered.** The native binary has no `SSL_read`/`SSL_write` symbols and cannot be uprobed by name; rely on Claude's local JSONL transcripts for Claude Code coverage.
-- **Codex (`rustls`) & Go `crypto/tls`:** Rustls split uprobe is shipped (`bpf/tls_rustls.bpf.c`, `d5c86a5`); live Codex HTTP/WebSocket coverage is still unverified. Go `crypto/tls` is not covered.
+- **Codex (`rustls`) & Go `crypto/tls`:** Rustls split uprobe is shipped (`bpf/tls_rustls.bpf.c`, `d5c86a5`); live Codex HTTP/WebSocket coverage is still unverified. Go `crypto/tls` (`agy` / `cloudcode-pa.googleapis.com` -> `antigravity`) is covered via `bpf/tls_gotls.bpf.c` + `scripts/discover-gotls-targets.py` (`--gotls`).
 - **HTTP/3 (QUIC):** UDP/QUIC traffic is not tapped.
 - **Large non-streaming responses (`> 32 KiB` per read):** Capped at `8 × 4096` bytes per call (`truncated: true`). SSE streaming frames are small and unaffected.

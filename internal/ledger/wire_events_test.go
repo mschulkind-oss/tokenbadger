@@ -1217,3 +1217,14 @@ func TestReconcileWireEvents_HeuristicMatchesDotHyphenModelVersions(t *testing.T
 		t.Fatalf("pass 2 = %+v, want MatchedHeuristic=1 and UnloggedTotal=0", rec2)
 	}
 }
+
+func TestParseWireEventLine_AntigravityProvider(t *testing.T) {
+	line := `{"schema_version":1,"event_id":"w-agy-1","at_ms":1765865400150,"duration_ms":150,"provider":"antigravity","model":"gemini-3.5-pro","request_id":"req-agy-123","input_tokens":1200,"output_tokens":340,"cache_read_tokens":800,"reasoning_tokens":90,"timing_grain":"ebpf_wire","agent":"agy"}`
+	ev, err := ParseWireEventLine([]byte(line))
+	if err != nil {
+		t.Fatalf("ParseWireEventLine(antigravity): %v", err)
+	}
+	if ev.Provider != "antigravity" || ev.Agent != "agy" || ev.Model != "gemini-3.5-pro" {
+		t.Fatalf("unexpected parsed event: %+v", ev)
+	}
+}
