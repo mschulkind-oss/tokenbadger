@@ -12,6 +12,8 @@ import (
 	"time"
 
 	config "github.com/mschulkind-oss/tokenbadger/internal/config"
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger/event"
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger/extract"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/reconcile"
 	_ "modernc.org/sqlite"
@@ -671,6 +673,115 @@ func TestLedgerReconcileMatrixOpenRouterProtectedIdentityAndWireProvider(t *test
 		cell := m.Overlap.Cell(reconcile.SourceSession, col)
 		if cell.RowTotal != 2 || cell.Matched != 2 || cell.Unmatched != 0 {
 			t.Fatalf("Overlap S->%s = %+v, want RowTotal=2 Matched=2 Unmatched=0", col, cell)
+		}
+	}
+}
+
+func TestLedgerReconcileMatrixOpenRouterAutoModeSession(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	stateDir := t.TempDir()
+
+	// Create a Pi automode sidecar file under $HOME/.pi/agent/sessions/proj/
+	sessDir := filepath.Join(home, ".pi", "agent", "sessions", "proj")
+	if err := os.MkdirAll(sessDir, 0o755); err != nil {
+		t.Fatalf("mkdir sessions: %v", err)
+	}
+	amLine := `{"type":"message","timestamp":"2026-12-16T18:15:10.000Z","message":{"role":"assistant","model":"openrouter/deepseek/deepseek-v4.1-flash-1214:floor","usage":{"input":100,"output":20,"cacheRead":0,"cacheWrite":0,"totalTokens":120}}}`
+	amPath := filepath.Join(sessDir, "2026-12-16T18-00-00Z_sess-1.automode.jsonl")
+	if err := os.WriteFile(amPath, []byte(amLine+"\n"), 0o600); err != nil {
+		t.Fatalf("write automode: %v", err)
+	}
+
+	parsed := extract.PiAutoModeLine(event.FileContext{Harness: event.Pi, Session: "sess-1", Source: event.SourceAutoMode}, []byte(amLine))
+	if len(parsed.Responses) != 1 {
+		t.Fatalf("PiAutoModeLine responses = %d, want 1", len(parsed.Responses))
+	}
+	factRespID := parsed.Responses[0].ID
+
+	dbPath := filepath.Join(stateDir, "ledger.sqlite")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	_, err = db.Exec(`
+		CREATE TABLE runs (
+			id INTEGER PRIMARY KEY,
+			harness TEXT NOT NULL,
+			session_id TEXT NOT NULL,
+			agent_id TEXT NOT NULL DEFAULT ''
+		);
+		CREATE TABLE facts (
+			id INTEGER PRIMARY KEY,
+			harness TEXT NOT NULL,
+			response_id TEXT NOT NULL,
+			run_id INTEGER NOT NULL,
+			at_ms INTEGER,
+			model TEXT NOT NULL DEFAULT '',
+			route TEXT NOT NULL DEFAULT '',
+			other_provider TEXT NOT NULL DEFAULT ''
+		);
+		CREATE TABLE wire_events (
+			event_id TEXT PRIMARY KEY,
+			at_ms INTEGER NOT NULL,
+			provider TEXT NOT NULL,
+			model TEXT NOT NULL,
+			request_id TEXT NOT NULL DEFAULT '',
+			matched_fact_id INTEGER
+		);
+		INSERT INTO runs (id, harness, session_id) VALUES (1, 'pi', 'sess-1');
+		INSERT INTO facts (id, harness, response_id, run_id, at_ms, model, route, other_provider)
+		VALUES (1, 'pi', ?, 1, 1797444910000, 'deepseek/deepseek-v4.1-flash-1214', 'global', '');
+		INSERT INTO wire_events (event_id, at_ms, provider, model, request_id, matched_fact_id)
+		VALUES ('ev-2', 1797444910000, 'openrouter', 'deepseek/deepseek-v4.1-flash-1214', 'gen-1797444910-bbb', 1);
+	`, factRespID)
+	if err != nil {
+		t.Fatalf("seed sqlite: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close sqlite: %v", err)
+	}
+
+	genPath := filepath.Join(stateDir, "openrouter_generations.jsonl")
+	if err := os.WriteFile(genPath, []byte(`{"id":"gen-1797444910-bbb","created_at":"2026-12-16T00:00:00Z"}`+"\n"), 0o600); err != nil {
+		t.Fatalf("write generations: %v", err)
+	}
+	wirePath := filepath.Join(stateDir, "wire-usage.jsonl")
+	if err := os.WriteFile(wirePath, []byte(`{"ts":"2026-12-16T18:15:10Z","provider":"openrouter","request_id":"gen-1797444910-bbb"}`+"\n"), 0o600); err != nil {
+		t.Fatalf("write wire-usage: %v", err)
+	}
+
+	env := defaultLedgerEnv()
+	env.scanLocal = func(config.Profile, string) local.Result { return local.Result{} }
+	env.loadProfile = func(string) (config.Profile, error) {
+		return config.Profile{Version: 1, StateDir: stateDir, Timezone: "UTC"}, nil
+	}
+
+	var stdout, stderr bytes.Buffer
+	err = runLedger(context.Background(), env, []string{
+		"reconcile",
+		"--matrix",
+		"--provider", "openrouter",
+		"--format", "json",
+	}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("runLedger(--matrix openrouter) failed: %v (stderr=%s)", err, stderr.String())
+	}
+
+	var got []reconcile.ProviderMatrix
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatalf("unmarshal stdout JSON: %v", err)
+	}
+	m := got[0]
+	for _, r := range []reconcile.SourceCode{reconcile.SourceProvider, reconcile.SourceSession, reconcile.SourceTracker, reconcile.SourceWire} {
+		for _, c := range []reconcile.SourceCode{reconcile.SourceProvider, reconcile.SourceSession, reconcile.SourceTracker, reconcile.SourceWire} {
+			if r == c {
+				continue
+			}
+			cell := m.Overlap.Cell(r, c)
+			if cell.RowTotal != 1 || cell.Matched != 1 || cell.Unmatched != 0 {
+				t.Fatalf("Overlap %s->%s = %+v, want RowTotal=1 Matched=1 Unmatched=0", r, c, cell)
+			}
 		}
 	}
 }

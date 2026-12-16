@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -16,6 +17,8 @@ import (
 
 	"github.com/mschulkind-oss/tokenbadger/internal/agy"
 	config "github.com/mschulkind-oss/tokenbadger/internal/config"
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger/event"
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger/extract"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/reconcile"
 )
@@ -410,7 +413,110 @@ func (l *matrixSourceLoader) openRouterSession() reconcile.SourceDataset {
 		}
 		recs = append(recs, reconcile.MatrixRecord{ID: id, Timestamp: obs.Time.UTC()})
 	}
+	recs = append(recs, l.openRouterAutoModeRecords(bridge)...)
 	return reconcile.SourceDataset{Code: reconcile.SourceSession, Available: true, JoinKey: "request_id", Records: recs}
+}
+
+func (l *matrixSourceLoader) openRouterAutoModeRecords(bridge map[string]string) []reconcile.MatrixRecord {
+	paths := discoverPiAutoModeFiles()
+	var recs []reconcile.MatrixRecord
+	for _, path := range paths {
+		sessionID := sessionIDFromAutoModePath(path)
+		f, err := os.Open(path)
+		if err != nil {
+			continue
+		}
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 64*1024), 8*1024*1024)
+		for sc.Scan() {
+			line := bytes.TrimSpace(sc.Bytes())
+			if len(line) == 0 {
+				continue
+			}
+			parsed := extract.PiAutoModeLine(event.FileContext{
+				Harness: event.Pi,
+				Session: sessionID,
+				Source:  event.SourceAutoMode,
+			}, line)
+			if parsed.Header != nil && parsed.Header.Session != "" {
+				sessionID = parsed.Header.Session
+			}
+			for _, resp := range parsed.Responses {
+				norm := normalizeOpenRouterJoinID(resp.ID)
+				if norm == "" {
+					continue
+				}
+				id := norm
+				reqID, bridged := bridge[norm]
+				if bridged {
+					id = reqID
+				}
+				if !bridged && !strings.Contains(strings.ToLower(resp.Model), "openrouter") && !strings.EqualFold(resp.OtherProvider, "openrouter") {
+					continue
+				}
+				recs = append(recs, reconcile.MatrixRecord{ID: id, Timestamp: resp.At.UTC()})
+			}
+		}
+		_ = f.Close()
+	}
+	return recs
+}
+
+func sessionIDFromAutoModePath(path string) string {
+	base := strings.TrimSuffix(filepath.Base(path), ".automode.jsonl")
+	if idx := strings.LastIndexByte(base, '_'); idx >= 0 && idx+1 < len(base) {
+		return base[idx+1:]
+	}
+	return base
+}
+
+func discoverPiAutoModeFiles() []string {
+	var roots []string
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		roots = append(roots, filepath.Join(home, ".pi", "agent", "sessions"))
+	}
+	cfg := config.DefaultUserConfig()
+	if cfgPath, err := config.DefaultConfigPath(); err == nil {
+		if loaded, err := config.LoadUserConfig(cfgPath); err == nil {
+			cfg = loaded
+		}
+	}
+	for _, root := range config.ExistingSessionRoots(config.ResolveSessionRoots(cfg)) {
+		roots = append(roots,
+			filepath.Join(root, ".pi", "agent", "sessions"),
+			filepath.Join(root, "pi", "agent", "sessions"),
+		)
+		if filepath.Base(root) == "sessions" {
+			roots = append(roots, root)
+		}
+	}
+
+	var seenFiles []os.FileInfo
+	var out []string
+	for _, root := range roots {
+		info, err := os.Stat(root)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() || !strings.HasSuffix(entry.Name(), ".automode.jsonl") {
+				return nil
+			}
+			fi, statErr := os.Stat(path)
+			if statErr != nil || fi.IsDir() {
+				return nil
+			}
+			for _, prev := range seenFiles {
+				if os.SameFile(prev, fi) {
+					return nil
+				}
+			}
+			seenFiles = append(seenFiles, fi)
+			out = append(out, path)
+			return nil
+		})
+	}
+	return out
 }
 
 func (l *matrixSourceLoader) openRouterTracker() reconcile.SourceDataset {
