@@ -350,3 +350,55 @@ Tenstorrent's 21:48:31Z price cut to `$0.05/$0.001/$0.20` per M (`$0.387` basket
 ### Status after this update
 
 StepFun remains the provisional cheap-FP8 floor candidate for normal traffic, now with a proven automatic-compaction 451 block that requires the pending fallback decision before treating it as safe for that case. Tenstorrent is gated after a failed retest, not a default. Pareto (off-peak price twin, slow, peak-doubling caveat), Makora/CoreWeave (faster, costlier alternates), Morph (incumbent baseline; serves the blocked prompt 200), and excluded Inferact (unknown quant, $0.961) are unchanged from the Round-5 21:48:31Z endpoint/platform snapshot unless listed above; only Tenstorrent's price was re-read at 23:30Z from c21, and no fresh snapshot for the rest exists at the 23:51Z memo time. All owner decisions in `deepseek-floor-decision.md` §4 remain pending.
+
+---
+
+## Round 6 — snapshot through 2026-12-16 18:15 UTC (not pooled with Rounds 1–5)
+
+This snapshot is frozen at **`2026-12-16T18:15:00Z`** for live OpenRouter management analytics (`POST /api/v1/analytics/query`), **`2026-12-16T18:09:35Z`** for the 47-endpoint 1214 snapshot (`openrouter_endpoints_1214_latest.json`), and **`2026-12-16T10:51:52Z`** for the latest host eBPF wire capture (`wire-usage.jsonl`, `n=1,398` Dec 16 OpenRouter events; all `request_id` empty pending host deploy of `69820b2`). Local and wire timing grains (`ebpf_wire`, `or-upstream`, platform 30m) are kept strictly separate.
+
+### Peak-window & endpoint-event verification (Dec 15 21:48Z → Dec 16 18:09Z)
+
+Parsing `/ctx/tokenbadger/openrouter_endpoint_events.jsonl` (isolating malformed line 1201, a truncated Dec 9 `1017` event) yields **70** `1214` events (`37 price_changed`, `16 status_changed`, `13 appeared`, `4 vanished`) spanning both Dec 16 peak windows (`01:00–04:00Z` and `06:00–10:00Z`):
+
+- **StepFun (`stepfun/fp8`) peak immunity confirmed:** Zero `price_changed` and zero `status_changed` events across the entire window. Price stayed flat at **`$0.075 / $0.0015 / $0.300`** per M (`$0.5807` fixed basket) through both peak windows, with `status=0`, `uptime_5m/30m/1d = 100/100/100`, platform 30m p50 **`634 ms` / `194 tok/s`** at `18:09Z`.
+- **Pareto (`pareto-inference/fp8`) & DeepSeek direct peak schedule:** Both fired `price_changed` at `01:16:47Z` (entering peak 1), `04:12:54Z` (exiting peak 1), `06:04:57Z` (entering peak 2), and `14:36:09Z` (off-peak `$0.5807`, peak ~$1.1614).
+- **Tenstorrent (`tenstorrent/fp8`) degradation:** Vanished at `14:36:09Z`, reappeared at `14:52:08Z`, hit `status_changed` at `17:48:37Z`, and at `18:09:35Z` is **`status=-5`**, `uptime_5m=0`, `uptime_30m=3.33%`, platform p50 **`12,305 ms` / `24 tok/s`** (`$0.3871` paper quote unusable).
+- **Other notable shifts:** `inferact-vllm` (unknown quant) repriced upward from `$0.961` to **`$1.5978`** (`0.058 / 0.0134 / 0.600`); `featherless/fp8` is active at `$0.7429` (`status=0`, `uptime_30m=100`); `streamlake/fp8` appeared at `$1.1614`; `morph/fp8` (`status=0`, `uptime_30m=100`, `$0.8468`) and `cohere/fp8` (`uptime_30m=93.3%`, `$0.8815`) showed elevated 30m platform latency at `18:09Z` (`3,210 ms / 54 tok/s` and `6,604.5 ms / 41 tok/s`).
+- **13 appeared / 4 vanished (`1214`):** Appeared: `io-net/fp8`, `morph/fast`, `together`, `modelrun/fp4`, `inferact-vllm/openrouter`, `streamlake`, `streamlake/fp8`, `baseten/fast`, `doubleword/fp4/us`, `doubleword/us/fast`, `reka`, `tenstorrent/fp8` (re-appeared), `together/spot`. Vanished: `streamlake` (replaced by `streamlake/fp8`), `io-net/fp8`, `tenstorrent/fp8` (transient), `primalabs/mxfp4`.
+
+### Live OpenRouter management analytics (Dec 15 full day & Dec 16 `00:00Z..18:15Z`, unpooled)
+
+| Window | Provider | Successes | Attempts (`total_request_count`) | Inferred fail | Cost USD | Prompt (cached) / Output |
+| :--- | :--- | ---: | ---: | ---: | ---: | :--- |
+| **Dec 16** (`00:00..18:15Z`) | **StepFun** | 1,312 | 1,321 | 9 (0.68%) | 1.3495 | 227.16M (216.87M) / 841,174 |
+| **Dec 16** (`00:00..18:15Z`) | **Morph** | 770 | 779 | 9 (1.16%) | 1.8052 | 300.73M (294.07M) / 640,776 |
+| **Dec 16** (`00:00..18:15Z`) | **Cohere** | 321 | 321 | 0 | 0.4472 | 29.64M (28.03M) / 431,798 |
+| **Dec 16** (`00:00..18:15Z`) | **CoreWeave** | 300 | 300 | 0 | 0.4298 | 20.41M (19.11M) / 295,302 |
+| **Dec 16** (`00:00..18:15Z`) | **Pareto Inference** | 288 | 289 | 1 (0.35%) | 0.3135 | 27.56M (26.39M) / 284,380 |
+| **Dec 16** (`00:00..18:15Z`) | **InferenceNet** | 198 | 198 | 0 | 0.2956 | 18.41M (17.93M) / 272,945 |
+| **Dec 16** (`00:00..18:15Z`) | **DeepInfra** | 113 | 63 *(lag)* | — | 0.1175 | 14.98M (14.30M) / 32,693 |
+| **Dec 16** (`00:00..18:15Z`) | **Makora** | 68 | 68 | 0 | 0.0840 | 4.38M (3.91M) / 42,985 |
+| **Dec 15** (full day) | **Morph** | 2,503 | 2,501 *(lag)* | — | 3.3015 | 510.90M (499.86M) / 1.744M |
+| **Dec 15** (full day) | **StepFun** | 1,667 | 1,693 | 26 (1.54%) | 1.2917 | 202.73M (194.37M) / 1.244M |
+| **Dec 15** (full day) | **DeepInfra** | 643 | 853 | **210 (24.6%)** | 0.5807 | 53.70M (50.39M) / 369,904 |
+| **Dec 15** (full day) | **Tenstorrent** | 24 | 87 | **63 (72.4%)** | 0.0120 | 0.55M (0.41M) / 6,469 |
+
+*(Note: `provider_5xx`/`gateway_5xx` and account-percentile `ttft`/`tps` returned HTTP 400 on `/api/v1/analytics/query` when combined with `total_request_count` or queried by those field names; `request_count` and `total_request_count` were queried in separate metric-family requests.)*
+
+### Wire (`ebpf_wire`) & local StepFun → Morph summary (Dec 16)
+
+- **Host eBPF wire (`ebpf_wire` grain, `wire-usage.jsonl`):** Dec 16 (`00:00Z..10:51Z`, `n=1,398` OpenRouter `1214` events): `1,389` HTTP 200, `9` status `0`, **0** explicit HTTP 429 or 451; TTFT p50/p90 **`833 / 1,533 ms`**, e2e p50/p90 **`2,016 / 5,312 ms`**, TPS p50 **`131.37 tok/s`**. (Late Dec 15 `>= 21:54:15Z`, `n=957`: `945` HTTP 200, `12` status `0`, TTFT p50/p90 `766 / 1,474 ms`, TPS p50 `152.94 tok/s`).
+- **StepFun / Morph Dec 16 traffic:** StepFun served `1,312` Dec 16 successes (`$1.3495`, ~`$0.00103`/req) and Morph served `770` successes (`$1.8052`, ~`$0.00234`/req) with 0 local 429/451 wire events observed in the captured wire window.
+
+### Confirmed-FP8 fixed basket (`18:09:35Z`) & Round 6 recommendation
+
+Fixed basket unchanged (`3,454,210` fresh / `72,516,600` cached / `709,578` output):
+- **Tenstorrent `tenstorrent/fp8`**: `$0.3871` — **gated / unusable** (`status=-5`, `uptime_30m=3.33%`, 72.4% Dec 15 inferred fail).
+- **StepFun `stepfun/fp8`**: **`$0.5807`** — **Primary Floor** (peak-immune across both Dec 16 peak windows, `status=0`, `100%` uptime, `634 ms` / `194 tok/s` platform, `0.68%` Dec 16 inferred fail).
+- **Pareto `pareto-inference/fp8`**: `$0.5807` off-peak / ~$1.1614 peak (`1,604 ms` / `78 tok/s` platform; slow off-peak twin).
+- **Featherless `featherless/fp8`**: `$0.7429` (`1,441 ms` / `101 tok/s`, needs matched worker validation).
+- **DeepInfra `deepinfra/fp8`**: `$0.7603` — **benched** (`24.6%` Dec 15 inferred fail).
+- **Morph `morph/fp8`**: **`$0.8468`** — **Curated Fallback** (clean Dec 15–16 volume, proven HTTP 200 on the StepFun-451 compaction prompt; `allow_fallbacks: false`).
+- **Cohere `cohere/fp8`** `$0.8815`, **Makora `makora/fp8`** `$0.9887`, **InferenceNet `inference-net/fp8[/us]`** `$1.1042`, **CoreWeave/Parasail/StreamLake FP8** `$1.1614`, **Crusoe `crusoe/fp8`** `$1.7234`.
+- **Recommendation:** Keep **`StepFun FP8 -> Morph FP8` (`allow_fallbacks: false`)** for Floor traffic (StepFun's peak immunity and `$0.5807` price held through both Dec 16 peak windows while Morph handles any 451 compaction block cleanly). Keep Tenstorrent and DeepInfra gated.

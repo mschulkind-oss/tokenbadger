@@ -118,47 +118,21 @@ Obsolete and superseded design docs (`quota-web-frontend.md`, `quota-web-fronten
    to recent activity.
 
 6. Apply the [floor comparison process](docs/research/effective-route-cost.md#repeatable-floor-comparison)
-   to metered routes, using the [December 15 evidence](docs/research/deepseek-floor-evidence.md).
+   to metered routes, using the [December 15–16 evidence](docs/research/deepseek-floor-evidence.md).
    Establish which continuations should have reused a warm prefix before comparing
    unexpected cold starts; unknowns stay unknown. Current scope is the newer
    DeepSeek release (1214), FP8 only; older releases are historical benchmarks,
-   not production candidates. The 11 original named FP8 DeepSeek 1214 routes were
-   staged at `36876f6afa` (commit `7b54181faf`); dotfiles `bea5abfee5` restored
-   Tenstorrent FP8 as a 12th named route (Pi selector `:tenstorrent-fp8`; Tillr
-   pool 12 named routes), for 14 Pi model IDs including two Floor twins that
-   inherit StepFun FP8 (`deepseek-floor` `twin_of = deepseek-1214-stepfun-fp8`;
-   `deepseek-floor-300k` `twin_of = deepseek-floor`). Stored config only;
-   deployment to running machines/jails is not asserted. Floor routing currently
-   remains StepFun-only (`DOTFILES-22` c22); the recommended Floor-only ordered
-   fallback `order=["stepfun/fp8","morph/fp8"]`, `allow_fallbacks:false` is
-   **pending owner decision and not implemented**, and the recommendation leaves
-   the named StepFun route single-provider (current config is single-provider).
-   No active 1017, FP4, MXFP4 or Batch routes are staged; 1017 is historical
-   only. DeepInfra remains benched (latest measured day flag 218/773 = 28.2%
-   inferred fail at Round 4, 21:02:43Z; management metrics not refreshed after
-   that); Tenstorrent remains gated after its 23:47Z bounded retest failed with
-   four explicit `upstream_provider_shared_pool`/`seat_deadline` HTTP 429s (zero
-   tokens/cost; prior 10/67 attempts = 85.1% inferred fail), so its $0.387 quote
-   is not usable in practice and it stays selectable only for an explicit future
-   retest; Parasail shows bursty 429s; Crusoe remains flagged (four explicit
-   429s at 20:37Z paused its worker). StepFun remains the provisional floor
-   candidate for normal traffic — ties Pareto at $0.581 known-FP8, ~399 ms /
-   ~203 tok/s platform at Round 5, +279 day generation successes, 122/122 clean
-   worker turns and 155/155 matched transport 200s (matched subset of 236 post-R4
-   HTTP 200 attempts) since Round 4, no new 429/outage — but deterministically
-   returned HTTP 451 `censorship_blocked` on one automatic-compaction prompt
-   (input-side moderation reproduced; `TOKENBADGER-25` open); whether other
-   compaction prompts trigger it is unknown. `allow_fallbacks:true` picked
-   uncurated Relace and is not acceptable. Inferact at $0.961 remains excluded
-   for unknown quantization. Makora is the throughput leader (InferenceNet has
-   lower TTFT) but costs ~$0.989; Pareto is the off-peak price twin, slow, with a
-   peak-doubling caveat (not re-tested at a peak boundary; next
-   2026-12-16T01:00Z); InferenceNet is fast but expensive on cached input;
-   CoreWeave is fast but expensive. Other routes' prices/status remain as of the
-   Round-5 21:48:31Z endpoint/platform snapshot; only Tenstorrent's price was
-   re-read at 23:30Z from c21; no fresh snapshot for the rest exists at the
-   23:51Z memo time. No new management analytics metrics or peak boundary
-   occurred after Round 5.
+   not production candidates. **Round 6 (2026-12-16 18:15Z) update:** Live
+   OpenRouter management analytics and 70 new `1214` endpoint events across both
+   Dec 16 peak windows (`01:00–04:00Z`, `06:00–10:00Z`) confirm **StepFun
+   `stepfun/fp8` is peak-immune** (zero price/status events; flat at `$0.5807`
+   fixed basket, `100%` uptime, `1,312/1,321` Dec 16 successes/attempts), while
+   Pareto doubled during both peak windows. Tenstorrent `tenstorrent/fp8` is
+   **unusable/gated** (`status=-5`, `uptime_30m=3.33%`, `12,305 ms` / `24 tok/s`,
+   `24/87` Dec 15 successes/attempts = `72.4%` inferred fail). Inferact (unknown
+   quant) repriced to `$1.5978`. **StepFun FP8 -> Morph FP8 (`allow_fallbacks:false`)**
+   remains the recommended Floor pair (StepFun for normal traffic; Morph `$0.8468`
+   proven 200 on the 451 compaction prompt; `770/779` Dec 16 successes/attempts).
    Do not rank providers by aggregate cache-hit share; shared-pool and task-mixed
    evidence stays directional until matched-work comparisons land.
 7. Repair recent-only Codex subscription calibration after the accounting work:
