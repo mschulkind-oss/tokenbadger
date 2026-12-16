@@ -1080,36 +1080,86 @@ test("non-SSE body over the buffer cap emits no record (no usage or id)", () => 
   assert.equal(out.length, 0);
 });
 
-// Pre-existing limitation: HTTP/1.1 framing compares declared byte counts with JS UTF-16 string lengths,
-// so properly byte-framed multibyte UTF-8 responses currently fail to parse. Documented here; not claimed fixed.
-test("multibyte UTF-8 byte framing boundary is a known pre-existing limitation", () => {
+test("multibyte UTF-8 HTTP/1.1 Content-Length and chunked SSE framing parse cleanly across keep-alive", () => {
   const parser = new LlmTapParser();
   const t0 = 1_765_000_790_000;
 
+  // 1. Non-streaming Content-Length with multibyte UTF-8 body
   parser.onTlsData({ dir: 0, pid: 1011, connId: 12, data: orReq(), tsMs: t0 });
   const body = JSON.stringify({
     id: OR_GEN_ID,
     model: "m-multibyte",
-    choices: [{ message: { content: "héllo—世界" } }],
+    choices: [{ message: { content: "héllo—世界→✓🚀" } }],
     usage: { prompt_tokens: 5, completion_tokens: 3 },
   });
   const resp =
     `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n` +
     `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`;
   const out1 = parser.onTlsData({ dir: 1, pid: 1011, connId: 12, data: resp, tsMs: t0 + 50 });
-  assert.equal(out1.length, 0);
+  assert.equal(out1.length, 1);
+  assertAllowlistOnly(out1[0]);
+  assert.equal(out1[0].request_id, OR_GEN_ID);
+  assert.equal(out1[0].input_tokens, 5);
+  assert.equal(out1[0].output_tokens, 3);
 
-  parser.onTlsData({ dir: 0, pid: 1012, connId: 13, data: orReq(), tsMs: t0 });
-  const sse =
-    `data: ${JSON.stringify({ id: OR_GEN_ID, model: "m-multibyte", choices: [{ delta: { content: "héllo—世界" } }] })}\n\n` +
-    `data: ${JSON.stringify({ model: "m-multibyte", usage: { prompt_tokens: 5, completion_tokens: 3 } })}\n\n` +
-    `data: [DONE]\n\n`;
-  const sseBytes = Buffer.from(sse, "utf8");
+  // 2. Chunked SSE with multibyte UTF-8 across 2 back-to-back keep-alive Copilot requests
+  const copilotReqBody = JSON.stringify({ messages: [{ role: "user", content: "fix — arrow → ✓" }] });
+  const copilotReq =
+    `POST /chat/completions HTTP/1.1\r\nHost: api.githubcopilot.com\r\n` +
+    `Content-Length: ${Buffer.byteLength(copilotReqBody)}\r\n\r\n${copilotReqBody}`;
+
+  for (let i = 0; i < 2; i++) {
+    const ts = t0 + i * 1000;
+    parser.onTlsData({ dir: 0, pid: 1012, connId: 13, data: Buffer.from(copilotReq, "utf8"), tsMs: ts, comm: "pi" });
+    const c1 = `data: ${JSON.stringify({ model: "gemini-4-neon", choices: [{ delta: { content: "héllo—世界→✓" } }] })}\n\n`;
+    const c2 = `data: ${JSON.stringify({ model: "gemini-4-neon", usage: { prompt_tokens: 100 + i, completion_tokens: 20 + i } })}\n\ndata: [DONE]\n\n`;
+    const b1 = Buffer.from(c1, "utf8");
+    const b2 = Buffer.from(c2, "utf8");
+    const wireResp = Buffer.concat([
+      Buffer.from(`HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nx-request-id: req-ka-${i}\r\n\r\n`, "latin1"),
+      Buffer.from(`${b1.length.toString(16)}\r\n`, "latin1"), b1, Buffer.from("\r\n", "latin1"),
+      Buffer.from(`${b2.length.toString(16)}\r\n`, "latin1"), b2, Buffer.from("\r\n0\r\n\r\n", "latin1"),
+    ]);
+    // Split mid-UTF-8 multibyte sequence to verify cross-packet reassembly too
+    const splitAt = wireResp.indexOf(0xe2) + 1;
+    assert.equal(parser.onTlsData({ dir: 1, pid: 1012, connId: 13, data: wireResp.subarray(0, splitAt), tsMs: ts + 30, comm: "pi" }).length, 0);
+    const out = parser.onTlsData({ dir: 1, pid: 1012, connId: 13, data: wireResp.subarray(splitAt), tsMs: ts + 80, comm: "pi" });
+    assert.equal(out.length, 1);
+    assertAllowlistOnly(out[0]);
+    assert.equal(out[0].provider, "github-copilot");
+    assert.equal(out[0].http_status, 200);
+    assert.equal(out[0].request_id, `req-ka-${i}`);
+    assert.equal(out[0].input_tokens, 100 + i);
+    assert.equal(out[0].output_tokens, 20 + i);
+  }
+});
+
+test("HTTP/1.1 keep-alive resyncs cleanly to next HTTP/1.1 200 OK after mid-body truncation", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_000_795_000;
+  const req = "POST /chat/completions HTTP/1.1\r\nHost: api.githubcopilot.com\r\nContent-Length: 2\r\n\r\n{}";
+
+  // Request 1 arrives, response 1 is truncated mid-chunked body (e.g. RingBuf drop)
+  parser.onTlsData({ dir: 0, pid: 1015, connId: 20, data: req, tsMs: t0, comm: "pi" });
+  parser.onTlsData({
+    dir: 1, pid: 1015, connId: 20,
+    data: "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nx-request-id: req-drop-1\r\n\r\n20\r\ndata: {\"partial\":true}",
+    tsMs: t0 + 20, comm: "pi",
+  });
+
+  // Request 2 arrives on same keep-alive socket, followed by clean Response 2
+  parser.onTlsData({ dir: 0, pid: 1015, connId: 20, data: req, tsMs: t0 + 500, comm: "pi" });
+  const c = `data: ${JSON.stringify({ model: "mai-code-2-flash", usage: { prompt_tokens: 77, completion_tokens: 11 } })}\n\ndata: [DONE]\n\n`;
   const resp2 =
-    `HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n` +
-    `${sseBytes.length.toString(16)}\r\n${sse}\r\n0\r\n\r\n`;
-  const out2 = parser.onTlsData({ dir: 1, pid: 1012, connId: 13, data: resp2, tsMs: t0 + 50 });
-  assert.equal(out2.length, 0);
+    `HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nx-request-id: req-recover-2\r\n\r\n` +
+    `${Buffer.byteLength(c).toString(16)}\r\n${c}\r\n0\r\n\r\n`;
+  const out = parser.onTlsData({ dir: 1, pid: 1015, connId: 20, data: resp2, tsMs: t0 + 560, comm: "pi" });
+  assert.equal(out.length, 1);
+  assertAllowlistOnly(out[0]);
+  assert.equal(out[0].http_status, 200);
+  assert.equal(out[0].request_id, "req-recover-2");
+  assert.equal(out[0].model, "mai-code-2-flash");
+  assert.equal(out[0].input_tokens, 77);
 });
 
 test("OpenRouter SSE keeps the first valid body generation ID and validates later candidates", () => {

@@ -109,7 +109,6 @@ function toUtf8String(chunk) {
 }
 
 function toLatin1String(chunk) {
-  if (typeof chunk === "string") return chunk;
   const bytes = toUint8Array(chunk);
   let out = "";
   for (let i = 0; i < bytes.length; i++) {
@@ -626,16 +625,10 @@ export class LlmTapParser {
 
     const emitted = [];
     if (conn.protocol === "http1") {
+      const text = toLatin1String(event.data);
       if (isWrite) {
-        this._feedRequest(conn, toUtf8String(event.data), tsMs);
+        this._feedRequest(conn, text, tsMs);
       } else {
-        const useLatin1 =
-          Boolean(conn.activeResp && conn.activeResp.isEventStream) ||
-          (event.data instanceof Uint8Array &&
-            toLatin1String(event.data.subarray(0, Math.min(event.data.length, 1024)))
-              .toLowerCase()
-              .includes("vnd.amazon.eventstream"));
-        const text = useLatin1 ? toLatin1String(event.data) : toUtf8String(event.data);
         this._feedResponse(conn, text, tsMs, emitted);
       }
       return emitted;
@@ -653,11 +646,11 @@ export class LlmTapParser {
 
     // Protocol not yet determined: auto-detect HTTP/2 preface vs HTTP/1.x.
     if (!isWrite) {
-      const textPreview = toUtf8String(event.data);
+      const textPreview = toLatin1String(event.data);
       if (textPreview.startsWith("HTTP/1.")) {
         conn.protocol = "http1";
         for (const pending of conn.pendingReadChunks) {
-          this._feedResponse(conn, toUtf8String(pending.bytes), pending.tsMs, emitted);
+          this._feedResponse(conn, toLatin1String(pending.bytes), pending.tsMs, emitted);
         }
         conn.pendingReadChunks = [];
         conn.pendingReadBytes = 0;
@@ -678,11 +671,11 @@ export class LlmTapParser {
     if (conn.prefaceBuf.length < HTTP2_PREFACE.length) {
       if (!isHttp2PrefacePrefix(conn.prefaceBuf)) {
         conn.protocol = "http1";
-        const text = toUtf8String(conn.prefaceBuf);
+        const text = toLatin1String(conn.prefaceBuf);
         conn.prefaceBuf = new Uint8Array(0);
         this._feedRequest(conn, text, tsMs);
         for (const pending of conn.pendingReadChunks) {
-          this._feedResponse(conn, toUtf8String(pending.bytes), pending.tsMs, emitted);
+          this._feedResponse(conn, toLatin1String(pending.bytes), pending.tsMs, emitted);
         }
         conn.pendingReadChunks = [];
         conn.pendingReadBytes = 0;
@@ -705,11 +698,11 @@ export class LlmTapParser {
       conn.pendingReadBytes = 0;
     } else {
       conn.protocol = "http1";
-      const text = toUtf8String(conn.prefaceBuf);
+      const text = toLatin1String(conn.prefaceBuf);
       conn.prefaceBuf = new Uint8Array(0);
       this._feedRequest(conn, text, tsMs);
       for (const pending of conn.pendingReadChunks) {
-        this._feedResponse(conn, toUtf8String(pending.bytes), pending.tsMs, emitted);
+        this._feedResponse(conn, toLatin1String(pending.bytes), pending.tsMs, emitted);
       }
       conn.pendingReadChunks = [];
       conn.pendingReadBytes = 0;
@@ -832,7 +825,7 @@ export class LlmTapParser {
         if (resp.isEventStream) {
           this._processEventStreamBytes(resp, ev.payload, ev.tsMs);
         } else {
-          const chunk = toUtf8String(ev.payload);
+          const chunk = toLatin1String(ev.payload);
           this._processBodyChunk(resp, chunk, ev.tsMs);
         }
         if (ev.endStream) {
@@ -862,7 +855,7 @@ export class LlmTapParser {
       this._processSseChunk(resp, "\n", resp.lastByteAtMs ?? Date.now());
     } else if (!resp.isSse && !resp.isEventStream && resp.bodyBuf.trim()) {
       try {
-        const obj = JSON.parse(resp.bodyBuf);
+        const obj = JSON.parse(toUtf8String(latin1ToBytes(resp.bodyBuf)));
         captureTopLevelGenerationId(resp, obj);
         extractUsageFromObject(obj, resp);
       } catch {
@@ -1004,9 +997,18 @@ export class LlmTapParser {
           break;
         }
 
-        const headerBlock = resp.buf.slice(0, hdrEnd);
+        let headerBlock = resp.buf.slice(0, hdrEnd);
         const leftover = resp.buf.slice(hdrEnd + 4);
         resp.buf = "";
+
+        // If a previous response on this keep-alive socket was truncated mid-body,
+        // resync to the start of the new HTTP/1.x status line instead of failing with status=0.
+        if (!headerBlock.startsWith("HTTP/1.")) {
+          const syncIdx = headerBlock.lastIndexOf("HTTP/1.");
+          if (syncIdx > 0) {
+            headerBlock = headerBlock.slice(syncIdx);
+          }
+        }
 
         const lines = headerBlock.split("\r\n");
         const statusLine = lines[0] || "";
@@ -1048,6 +1050,13 @@ export class LlmTapParser {
           pos = 0;
         }
       } else if (resp.phase === "body") {
+        // If a previous response was truncated mid-body (e.g. RingBuf drop) and a new
+        // HTTP/1.x status line begins on this keep-alive socket, finalize and resync cleanly.
+        if (text.startsWith("HTTP/1.", pos)) {
+          resp.truncated = true;
+          this._finalizeResponse(conn, emitted);
+          continue;
+        }
         if (resp.chunked) {
           const consumed = this._consumeChunkedBody(conn, resp, text.slice(pos), tsMs, emitted);
           pos += consumed;
@@ -1087,8 +1096,15 @@ export class LlmTapParser {
         const size = Number.parseInt(sizeLine, 16);
         idx = crlf + 2;
         if (!Number.isFinite(size) || size < 0) {
+          const syncIdx = resp.buf.indexOf("HTTP/1.", Math.max(0, idx - sizeLine.length - 2));
           resp.buf = "";
           this._finalizeResponse(conn, emitted);
+          if (syncIdx >= 0) {
+            const nextIdx = data.indexOf("HTTP/1.");
+            if (nextIdx >= 0) {
+              this._feedResponse(conn, data.slice(nextIdx), tsMs, emitted);
+            }
+          }
           return data.length;
         }
         if (size === 0) {
@@ -1175,7 +1191,7 @@ export class LlmTapParser {
       resp.sseTail = resp.sseTail.slice(nlIdx + 1);
 
       if (!line.startsWith("data:")) continue;
-      const payload = line.slice(5).trim();
+      const payload = toUtf8String(latin1ToBytes(line.slice(5))).trim();
       if (!payload) continue;
 
       if (resp.firstSseDataAtMs === null) {
@@ -1260,7 +1276,7 @@ export class LlmTapParser {
       this._processSseChunk(resp, "\n", resp.lastByteAtMs ?? Date.now());
     } else if (!resp.isSse && !resp.isEventStream && resp.bodyBuf.trim()) {
       try {
-        const obj = JSON.parse(resp.bodyBuf);
+        const obj = JSON.parse(toUtf8String(latin1ToBytes(resp.bodyBuf)));
         captureTopLevelGenerationId(resp, obj);
         extractUsageFromObject(obj, resp);
       } catch {
