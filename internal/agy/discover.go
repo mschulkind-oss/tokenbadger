@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/config"
@@ -37,25 +38,62 @@ func (d *fileDedup) addFile(path string, paths *[]string) {
 	}
 }
 
+func isStatuslineLogFile(name string) (base string, rotNum int, ok bool) {
+	if strings.HasSuffix(name, ".jsonl") {
+		return name, 0, true
+	}
+	idx := strings.LastIndex(name, ".jsonl.")
+	if idx <= 0 {
+		return "", 0, false
+	}
+	suffix := name[idx+len(".jsonl."):]
+	n, err := strconv.Atoi(suffix)
+	if err != nil || n <= 0 {
+		return "", 0, false
+	}
+	return name[:idx+len(".jsonl")], n, true
+}
+
 func (d *fileDedup) addJSONLDir(dir string, paths *[]string) {
 	info, err := os.Stat(dir)
 	if err != nil || !info.IsDir() {
 		return
 	}
-	var found []string
+	type jsonlEntry struct {
+		path   string
+		dir    string
+		base   string
+		rotNum int
+	}
+	var found []jsonlEntry
 	_ = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
 			return nil
 		}
-		if !strings.HasSuffix(entry.Name(), ".jsonl") {
+		base, rotNum, ok := isStatuslineLogFile(entry.Name())
+		if !ok {
 			return nil
 		}
-		found = append(found, path)
+		found = append(found, jsonlEntry{
+			path:   path,
+			dir:    filepath.Dir(path),
+			base:   base,
+			rotNum: rotNum,
+		})
 		return nil
 	})
-	sort.Strings(found)
-	for _, path := range found {
-		d.addFile(path, paths)
+	sort.Slice(found, func(i, j int) bool {
+		if found[i].dir != found[j].dir {
+			return found[i].dir < found[j].dir
+		}
+		if found[i].base != found[j].base {
+			return found[i].base < found[j].base
+		}
+		// Higher rotation suffix (.2, .1) is older than active (.jsonl = 0).
+		return found[i].rotNum > found[j].rotNum
+	})
+	for _, entry := range found {
+		d.addFile(entry.path, paths)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // All fixtures are invented synthetic payloads; no real payload data.
@@ -344,5 +345,24 @@ func TestIngestLiveShapedPayload(t *testing.T) {
 		if strings.Contains(rawOut, secret) {
 			t.Fatalf("emitted JSON leaked PII/path %q", secret)
 		}
+	}
+}
+
+func TestAGYStatuslineDerivesObservedAtFromQuotaReset(t *testing.T) {
+	line := `{"model":{"id":"Orchestrator (Neon)"},"conversation_id":"conv-live","context_window":{"current_usage":{"input_tokens":100}},"quota":{"3p-weekly":{"remaining_fraction":0,"reset_time":"2026-12-17T22:32:18Z","reset_in_seconds":97351}}}`
+	res := Ingest(strings.NewReader(line + "\n"))
+	if len(res.RawObservations) != 1 {
+		t.Fatalf("RawObservations = %d, want 1", len(res.RawObservations))
+	}
+	obs := res.RawObservations[0]
+	if obs.ObservedAt == nil {
+		t.Fatalf("ObservedAt is nil, want derived timestamp")
+	}
+	want := time.Date(2026, 12, 16, 19, 29, 47, 0, time.UTC)
+	if !obs.ObservedAt.Equal(want) {
+		t.Fatalf("ObservedAt = %s, want %s", obs.ObservedAt.UTC().Format(time.RFC3339), want.Format(time.RFC3339))
+	}
+	if res.Stats.UndatedPayloads != 0 {
+		t.Fatalf("UndatedPayloads = %d, want 0", res.Stats.UndatedPayloads)
 	}
 }

@@ -84,7 +84,7 @@ func TestLedgerReconcileMatrixJSONAndOut(t *testing.T) {
 
 	outFile := filepath.Join(t.TempDir(), "nested", "matrix.json")
 	env := defaultLedgerEnv()
-	env.scanLocal = func(config.Profile) local.Result {
+	env.scanLocal = func(config.Profile, string) local.Result {
 		return local.Result{
 			Observations: []local.Observation{
 				{Provider: "openrouter", ID: "gen-1", Time: time.Date(2026, 12, 16, 18, 15, 0, 0, time.UTC)},
@@ -155,7 +155,7 @@ func TestLedgerReconcileMatrixTableAndWindow(t *testing.T) {
 	stateDir := t.TempDir()
 
 	env := defaultLedgerEnv()
-	env.scanLocal = func(config.Profile) local.Result { return local.Result{} }
+	env.scanLocal = func(config.Profile, string) local.Result { return local.Result{} }
 	env.loadProfile = func(string) (config.Profile, error) {
 		return config.Profile{
 			Version:  1,
@@ -207,7 +207,7 @@ func TestLedgerReconcileMatrixGoodPeriodSinceAndReason(t *testing.T) {
 	}
 
 	env := defaultLedgerEnv()
-	env.scanLocal = func(config.Profile) local.Result { return local.Result{} }
+	env.scanLocal = func(config.Profile, string) local.Result { return local.Result{} }
 	env.loadProfile = func(string) (config.Profile, error) {
 		return config.Profile{
 			Version:  1,
@@ -278,7 +278,7 @@ func TestLedgerReconcileMatrixFetchedAtAndQuotaEdges(t *testing.T) {
 	}
 
 	env := defaultLedgerEnv()
-	env.scanLocal = func(config.Profile) local.Result {
+	env.scanLocal = func(config.Profile, string) local.Result {
 		return local.Result{
 			Observations: []local.Observation{
 				{Agent: "codex", SourceKind: "codex_session", Time: time.Date(2026, 12, 16, 18, 15, 0, 0, time.UTC)},
@@ -387,7 +387,7 @@ func TestLedgerReconcileMatrixOpenRouterBridge(t *testing.T) {
 	}
 
 	env := defaultLedgerEnv()
-	env.scanLocal = func(config.Profile) local.Result {
+	env.scanLocal = func(config.Profile, string) local.Result {
 		return local.Result{
 			Observations: []local.Observation{
 				{Provider: "openrouter", ID: "sess-1/turn-1", Time: time.Date(2026, 12, 16, 18, 15, 0, 0, time.UTC)},
@@ -433,5 +433,121 @@ func TestLedgerReconcileMatrixOpenRouterBridge(t *testing.T) {
 	allST := m.AllTime.Cell(reconcile.SourceSession, reconcile.SourceTracker)
 	if allST.RowTotal != 2 || allST.Matched != 2 || allST.Unmatched != 0 {
 		t.Fatalf("AllTime S->T = %+v, want RowTotal=2 Matched=2 Unmatched=0", allST)
+	}
+}
+
+func TestLedgerReconcileMatrixAntigravityQuotaEdges(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	stateDir := t.TempDir()
+
+	edgesPath := filepath.Join(stateDir, "quota_edges.jsonl")
+	edgesData := strings.Join([]string{
+		`{"plan":"antigravity","start_time":"2026-12-15T10:00:00Z","end_time":"2026-12-15T10:05:00Z"}`,
+		`{"plan":"antigravity","start_time":"2026-12-16T18:00:00Z","end_time":"2026-12-16T18:05:00Z"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(edgesPath, []byte(edgesData), 0o600); err != nil {
+		t.Fatalf("write quota_edges: %v", err)
+	}
+
+	env := defaultLedgerEnv()
+	env.scanLocal = func(config.Profile, string) local.Result {
+		return local.Result{
+			Observations: []local.Observation{
+				{Agent: "gemini", SourceKind: "gemini_antigravity_brain", Session: "conv-1", Time: time.Date(2026, 12, 15, 10, 5, 0, 0, time.UTC)},
+				{Agent: "gemini", SourceKind: "gemini_antigravity_brain", Session: "conv-2", Time: time.Date(2026, 12, 16, 18, 5, 0, 0, time.UTC)},
+			},
+		}
+	}
+	env.loadProfile = func(string) (config.Profile, error) {
+		return config.Profile{
+			Version:  1,
+			StateDir: stateDir,
+			Timezone: "UTC",
+		}, nil
+	}
+
+	var stdout, stderr bytes.Buffer
+	err := runLedger(context.Background(), env, []string{
+		"reconcile",
+		"--matrix",
+		"--provider", "antigravity",
+		"--format", "json",
+	}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("runLedger(--matrix antigravity) failed: %v (stderr=%s)", err, stderr.String())
+	}
+
+	var got []reconcile.ProviderMatrix
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatalf("unmarshal stdout JSON: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("len(got) = %d, want 1", len(got))
+	}
+	m := got[0]
+	sq := m.Overlap.Cell(reconcile.SourceSession, reconcile.SourceQuota)
+	if sq.RowTotal != 2 || sq.Matched != 2 || sq.Unmatched != 0 {
+		t.Fatalf("Antigravity Overlap S->Q = %+v, want RowTotal=2 Matched=2 Unmatched=0", sq)
+	}
+}
+
+func TestLedgerReconcileMatrixOpenRouterGenSlashSuffix(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	stateDir := t.TempDir()
+
+	genPath := filepath.Join(stateDir, "openrouter_generations.jsonl")
+	genData := `{"id":"gen-1797444900-abc","created_at":"2026-12-16T00:00:00Z"}` + "\n"
+	if err := os.WriteFile(genPath, []byte(genData), 0o600); err != nil {
+		t.Fatalf("write generations: %v", err)
+	}
+
+	wirePath := filepath.Join(stateDir, "wire-usage.jsonl")
+	wireData := `{"ts":"2026-12-16T18:15:00Z","provider":"openrouter","request_id":"gen-1797444900-abc"}` + "\n"
+	if err := os.WriteFile(wirePath, []byte(wireData), 0o600); err != nil {
+		t.Fatalf("write wire-usage: %v", err)
+	}
+
+	env := defaultLedgerEnv()
+	env.scanLocal = func(config.Profile, string) local.Result {
+		return local.Result{
+			Observations: []local.Observation{
+				{Provider: "openrouter", ID: "gen-1797444900-abc/deadbeef", Time: time.Date(2026, 12, 16, 18, 15, 0, 0, time.UTC)},
+			},
+		}
+	}
+	env.loadProfile = func(string) (config.Profile, error) {
+		return config.Profile{
+			Version:  1,
+			StateDir: stateDir,
+			Timezone: "UTC",
+		}, nil
+	}
+
+	var stdout, stderr bytes.Buffer
+	err := runLedger(context.Background(), env, []string{
+		"reconcile",
+		"--matrix",
+		"--provider", "openrouter",
+		"--format", "json",
+	}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("runLedger(--matrix openrouter) failed: %v (stderr=%s)", err, stderr.String())
+	}
+
+	var got []reconcile.ProviderMatrix
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatalf("unmarshal stdout JSON: %v", err)
+	}
+	m := got[0]
+	for _, pair := range [][2]reconcile.SourceCode{
+		{reconcile.SourceSession, reconcile.SourceProvider},
+		{reconcile.SourceProvider, reconcile.SourceSession},
+		{reconcile.SourceSession, reconcile.SourceWire},
+		{reconcile.SourceWire, reconcile.SourceSession},
+	} {
+		cell := m.Overlap.Cell(pair[0], pair[1])
+		if cell.RowTotal != 1 || cell.Matched != 1 || cell.Unmatched != 0 {
+			t.Fatalf("Overlap %s->%s = %+v, want RowTotal=1 Matched=1 Unmatched=0", pair[0], pair[1], cell)
+		}
 	}
 }

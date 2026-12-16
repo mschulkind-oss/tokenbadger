@@ -178,3 +178,34 @@ func TestAGYDiscoverStatuslineLogsXDGStateAndJailHomes(t *testing.T) {
 		t.Fatalf("expected hostLocalState once when XDG_STATE_HOME=~/.local/state, got %d in %v", countHost, got2)
 	}
 }
+
+func TestDiscoverStatuslineLogsIncludesRotatedOldestFirst(t *testing.T) {
+	dir := t.TempDir()
+	captureDir := filepath.Join(dir, "agy-capture")
+	if err := os.MkdirAll(captureDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	for _, name := range []string{"statusline.jsonl", "statusline.jsonl.1", "statusline.jsonl.2", "notes.txt"} {
+		if err := os.WriteFile(filepath.Join(captureDir, name), []byte("{}\n"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+
+	got, err := ResolveInputs([]string{captureDir})
+	if err != nil {
+		t.Fatalf("ResolveInputs: %v", err)
+	}
+	want := []string{
+		filepath.Join(captureDir, "statusline.jsonl.2"),
+		filepath.Join(captureDir, "statusline.jsonl.1"),
+		filepath.Join(captureDir, "statusline.jsonl"),
+	}
+	if len(got) != len(want) {
+		t.Fatalf("ResolveInputs = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("ResolveInputs[%d] = %q, want %q (all=%v)", i, got[i], want[i], got)
+		}
+	}
+}

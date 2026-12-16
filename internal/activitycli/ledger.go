@@ -79,7 +79,7 @@ type ledgerEnv struct {
 	// quota reads the retained quota readings; nil reads none.
 	quota          func(p config.Profile, now time.Time) quota.Snapshot
 	fetchProviders func(ctx context.Context, asOf time.Time) provider.Result
-	scanLocal      func(p config.Profile) local.Result
+	scanLocal      func(p config.Profile, agent string) local.Result
 }
 
 func defaultLedgerEnv() ledgerEnv {
@@ -114,12 +114,12 @@ func defaultLedgerEnv() ledgerEnv {
 		fetchProviders: func(ctx context.Context, asOf time.Time) provider.Result {
 			return (provider.Reader{}).Fetch(ctx, asOf)
 		},
-		scanLocal: func(p config.Profile) local.Result {
+		scanLocal: func(p config.Profile, agent string) local.Result {
 			cacheDir := ""
 			if p.StateDir != "" {
 				cacheDir = filepath.Join(p.StateDir, "local-cache")
 			}
-			return local.Scan(local.Options{CacheDir: cacheDir})
+			return local.Scan(local.Options{CacheDir: cacheDir, Agent: agent})
 		},
 		openStore: func(ctx context.Context, p config.Profile) (ledgerSyncStore, error) {
 			cat, err := price.Load(nil)

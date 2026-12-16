@@ -50,7 +50,7 @@ func ledgerReconcileMatrix(ctx context.Context, env ledgerEnv, p config.Profile,
 		return usageError("ledger reconcile --until must be at or after --since")
 	}
 
-	loader := newMatrixSourceLoader(ctx, env, p)
+	loader := newMatrixSourceLoader(ctx, env, p, singleProfileAgent(profiles))
 	defer loader.close()
 
 	matrices := make([]reconcile.ProviderMatrix, 0, len(profiles))
@@ -197,7 +197,8 @@ type matrixSourceLoader struct {
 	ctx     context.Context
 	profile config.Profile
 	state   string
-	scanFn  func(config.Profile) local.Result
+	agent   string
+	scanFn  func(config.Profile, string) local.Result
 	db      *sql.DB
 	dbErr   string
 
@@ -212,11 +213,28 @@ type matrixSourceLoader struct {
 	bridgeMap    map[string]string
 }
 
-func newMatrixSourceLoader(ctx context.Context, env ledgerEnv, p config.Profile) *matrixSourceLoader {
+func singleProfileAgent(profiles []reconcile.ProviderProfile) string {
+	if len(profiles) != 1 {
+		return ""
+	}
+	switch profiles[0].Provider {
+	case "antigravity":
+		return "gemini"
+	case "openai-codex":
+		return "codex"
+	case "openrouter":
+		return "pi"
+	default:
+		return ""
+	}
+}
+
+func newMatrixSourceLoader(ctx context.Context, env ledgerEnv, p config.Profile, agent string) *matrixSourceLoader {
 	l := &matrixSourceLoader{
 		ctx:     ctx,
 		profile: p,
 		state:   p.StateDir,
+		agent:   agent,
 		scanFn:  env.scanLocal,
 	}
 	dbPath := filepath.Join(p.StateDir, "ledger.sqlite")
@@ -259,9 +277,9 @@ func (l *matrixSourceLoader) close() {
 func (l *matrixSourceLoader) scanLocal() local.Result {
 	if !l.scannedLocal {
 		if l.scanFn != nil {
-			l.localRes = l.scanFn(l.profile)
+			l.localRes = l.scanFn(l.profile, l.agent)
 		} else {
-			l.localRes = local.Scan(local.Options{})
+			l.localRes = local.Scan(local.Options{Agent: l.agent})
 		}
 		l.scannedLocal = true
 	}
@@ -296,10 +314,7 @@ func (l *matrixSourceLoader) datasetsForProfile(prof reconcile.ProviderProfile) 
 			l.openRouterWire(),
 		}
 	case "antigravity":
-		return []reconcile.SourceDataset{
-			l.agySession(),
-			l.agyQuota(),
-		}
+		return l.agyDatasets()
 	case "openai-codex":
 		return []reconcile.SourceDataset{
 			l.codexSession(),
@@ -483,6 +498,65 @@ func (l *matrixSourceLoader) openRouterWire() reconcile.SourceDataset {
 		return reconcile.SourceDataset{Code: reconcile.SourceWire, Available: false, Unavailable: "wire-usage.jsonl not present", JoinKey: "request_id"}
 	}
 	return reconcile.SourceDataset{Code: reconcile.SourceWire, Available: true, JoinKey: "request_id", Records: recs}
+}
+
+func (l *matrixSourceLoader) agyDatasets() []reconcile.SourceDataset {
+	edgeRecs, hasEdges := l.agyQuotaEdges()
+	if hasEdges {
+		res := l.scanLocal()
+		var sRecs []reconcile.MatrixRecord
+		for _, obs := range res.Observations {
+			if obs.SourceKind != "gemini_antigravity_brain" || obs.Time.IsZero() {
+				continue
+			}
+			ts := obs.Time.UTC()
+			sRecs = append(sRecs, reconcile.MatrixRecord{ID: ts.Format("2006-01-02"), Timestamp: ts})
+		}
+
+		qRecs := append([]reconcile.MatrixRecord{}, edgeRecs...)
+		if agyRes, errMsg := l.scanAGYStatusline(); errMsg == "" {
+			for _, obs := range agyRes.RawObservations {
+				if obs.ObservedAt == nil || obs.ObservedAt.IsZero() {
+					continue
+				}
+				ts := obs.ObservedAt.UTC()
+				qRecs = append(qRecs, reconcile.MatrixRecord{ID: ts.Format("2006-01-02"), Timestamp: ts})
+			}
+		}
+
+		return []reconcile.SourceDataset{
+			{Code: reconcile.SourceSession, Available: true, JoinKey: "session_day", Records: sRecs},
+			{Code: reconcile.SourceQuota, Available: true, JoinKey: "session_day", Records: qRecs},
+		}
+	}
+
+	return []reconcile.SourceDataset{
+		l.agySession(),
+		l.agyQuota(),
+	}
+}
+
+func (l *matrixSourceLoader) agyQuotaEdges() ([]reconcile.MatrixRecord, bool) {
+	edgesPath := l.findFile("quota_edges.jsonl")
+	if edgesPath == "" {
+		return nil, false
+	}
+	recs, err := readJSONLRecords(edgesPath, []byte("antigravity"), func(raw matrixJSONLLine) (reconcile.MatrixRecord, bool) {
+		plan := strings.ToLower(strings.TrimSpace(raw.Plan))
+		prov := strings.ToLower(strings.TrimSpace(raw.Provider))
+		if !strings.Contains(plan, "antigravity") && !strings.Contains(prov, "antigravity") {
+			return reconcile.MatrixRecord{}, false
+		}
+		ts := firstNonZeroTimestamp(raw.EndTime, raw.StartTime, raw.Timestamp, raw.TS, raw.ObservedAt)
+		if ts.IsZero() {
+			return reconcile.MatrixRecord{}, false
+		}
+		return reconcile.MatrixRecord{ID: ts.UTC().Format("2006-01-02"), Timestamp: ts.UTC()}, true
+	})
+	if err != nil || len(recs) == 0 {
+		return nil, false
+	}
+	return recs, true
 }
 
 func (l *matrixSourceLoader) agySession() reconcile.SourceDataset {
@@ -679,6 +753,12 @@ func normalizeOpenRouterLocalID(id string) string {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return ""
+	}
+	if strings.HasPrefix(id, "gen-") {
+		if idx := strings.IndexByte(id, '/'); idx > 0 {
+			return id[:idx]
+		}
+		return id
 	}
 	return strings.ReplaceAll(id, "/", ":")
 }

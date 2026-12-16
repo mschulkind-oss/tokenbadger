@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"sort"
 	"strings"
@@ -293,9 +294,37 @@ func scanStatuslineLines(r io.Reader, res *Result, seen map[string]bool, records
 			continue
 		}
 		res.Stats.Parsed++
-		*records = append(*records, parsedStatuslineRecord{payload: p, line: line, dedupeKey: dedupeKey, observedAt: parseTime(receivedAt)})
+		observedAt := parseTime(receivedAt)
+		if observedAt == nil {
+			observedAt = deriveObservedAtFromQuota(p.Quota)
+		}
+		*records = append(*records, parsedStatuslineRecord{payload: p, line: line, dedupeKey: dedupeKey, observedAt: observedAt})
 	}
 	return sc.Err()
+}
+
+func deriveObservedAtFromQuota(quota map[string]statuslineQuotaEntry) *time.Time {
+	if len(quota) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(quota))
+	for k := range quota {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		entry := quota[k]
+		if entry.ResetInSeconds == nil || *entry.ResetInSeconds < 0 {
+			continue
+		}
+		resetAt := parseTime(entry.ResetTime)
+		if resetAt == nil {
+			continue
+		}
+		t := resetAt.Add(-time.Duration(math.Round(*entry.ResetInSeconds)) * time.Second).UTC()
+		return &t
+	}
+	return nil
 }
 
 // BuildModelAttributionIndex reads statusline JSONL from r and maps each
