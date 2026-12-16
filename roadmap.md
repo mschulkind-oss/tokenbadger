@@ -122,29 +122,43 @@ Obsolete and superseded design docs (`quota-web-frontend.md`, `quota-web-fronten
    Establish which continuations should have reused a warm prefix before comparing
    unexpected cold starts; unknowns stay unknown. Current scope is the newer
    DeepSeek release (1214), FP8 only; older releases are historical benchmarks,
-   not production candidates. All 11 named FP8 DeepSeek 1214 routes, including
-   Makora, are already staged in Dotfiles at HEAD `36876f6afa` (commit
-   `7b54181faf`); Pi also exposes two Floor twins that inherit StepFun FP8
-   (`:floor`, `:floor@300k`), for 13 Pi model IDs. Stored config only; deployment
-   to running machines/jails is not asserted. No active 1017, FP4, MXFP4 or
-   Batch routes are staged; 1017 is historical only. DeepInfra and
-   Tenstorrent are benched for the shared-pool 429 burst and their Dec 15 20:38Z
-   inferred-failure flags (28.8% and 85.1%), and Parasail shows bursty 429s.
-   Crusoe is now flagged too: four explicit 429s at 20:37Z paused its worker.
-   StepFun remains the provisional floor while more data is gathered; the owner
-   can decide when to move off provisional (ties Pareto at $0.581 known-FP8,
-   fastest platform latency among the two cheapest FP8 routes: Round 5 ~399 ms
-   / ~203 tok/s vs Pareto ~980 ms, and by 21:54Z accumulated +279 day generation
-   successes, 122/122 clean worker turns across 7 runs and 155/155 matched
-   transport 200s since Round 4, with no new 429/outage). Tenstorrent's 21:48Z
-   price cut makes it the cheapest confirmed-FP8 quote ($0.387 basket vs $0.581),
-   but with zero post-R4 traffic, the unchanged Round 4 85.1% inferred-failure
-   flag (10/67 attempts) and ~88 tok/s platform throughput it is a gated
-   challenger for a controlled matched retest, not the default; Inferact cut to
-   $0.961 but unknown quantization keeps it out of the confirmed-FP8 ranking;
-   Makora is the throughput leader (InferenceNet has lower TTFT) but costs
-   ~$0.989, Pareto is cheap but slow and peak-doubles, InferenceNet is fast but
-   expensive on cached input, and CoreWeave is fast but expensive.
+   not production candidates. The 11 original named FP8 DeepSeek 1214 routes were
+   staged at `36876f6afa` (commit `7b54181faf`); dotfiles `bea5abfee5` restored
+   Tenstorrent FP8 as a 12th named route (Pi selector `:tenstorrent-fp8`; Tillr
+   pool 12 named routes), for 14 Pi model IDs including two Floor twins that
+   inherit StepFun FP8 (`deepseek-floor` `twin_of = deepseek-1214-stepfun-fp8`;
+   `deepseek-floor-300k` `twin_of = deepseek-floor`). Stored config only;
+   deployment to running machines/jails is not asserted. Floor routing currently
+   remains StepFun-only (`DOTFILES-22` c22); the recommended Floor-only ordered
+   fallback `order=["stepfun/fp8","morph/fp8"]`, `allow_fallbacks:false` is
+   **pending owner decision and not implemented**, and the recommendation leaves
+   the named StepFun route single-provider (current config is single-provider).
+   No active 1017, FP4, MXFP4 or Batch routes are staged; 1017 is historical
+   only. DeepInfra remains benched (latest measured day flag 218/773 = 28.2%
+   inferred fail at Round 4, 21:02:43Z; management metrics not refreshed after
+   that); Tenstorrent remains gated after its 23:47Z bounded retest failed with
+   four explicit `upstream_provider_shared_pool`/`seat_deadline` HTTP 429s (zero
+   tokens/cost; prior 10/67 attempts = 85.1% inferred fail), so its $0.387 quote
+   is not usable in practice and it stays selectable only for an explicit future
+   retest; Parasail shows bursty 429s; Crusoe remains flagged (four explicit
+   429s at 20:37Z paused its worker). StepFun remains the provisional floor
+   candidate for normal traffic — ties Pareto at $0.581 known-FP8, ~399 ms /
+   ~203 tok/s platform at Round 5, +279 day generation successes, 122/122 clean
+   worker turns and 155/155 matched transport 200s (matched subset of 236 post-R4
+   HTTP 200 attempts) since Round 4, no new 429/outage — but deterministically
+   returned HTTP 451 `censorship_blocked` on one automatic-compaction prompt
+   (input-side moderation reproduced; `TOKENBADGER-25` open); whether other
+   compaction prompts trigger it is unknown. `allow_fallbacks:true` picked
+   uncurated Relace and is not acceptable. Inferact at $0.961 remains excluded
+   for unknown quantization. Makora is the throughput leader (InferenceNet has
+   lower TTFT) but costs ~$0.989; Pareto is the off-peak price twin, slow, with a
+   peak-doubling caveat (not re-tested at a peak boundary; next
+   2026-12-16T01:00Z); InferenceNet is fast but expensive on cached input;
+   CoreWeave is fast but expensive. Other routes' prices/status remain as of the
+   Round-5 21:48:31Z endpoint/platform snapshot; only Tenstorrent's price was
+   re-read at 23:30Z from c21; no fresh snapshot for the rest exists at the
+   23:51Z memo time. No new management analytics metrics or peak boundary
+   occurred after Round 5.
    Do not rank providers by aggregate cache-hit share; shared-pool and task-mixed
    evidence stays directional until matched-work comparisons land.
 7. Repair recent-only Codex subscription calibration after the accounting work:

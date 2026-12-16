@@ -26,7 +26,14 @@ OpenRouter account analytics through 17:25:37 UTC reported 945 Flash 1214 reques
 
 StepFun and Pareto quoted $0.581 on either release. Pareto 1017 repeatedly doubled and halved around the published boundaries; StepFun 1017 did not follow those changes on December 14–15. Inferact 1214 changed six times from 09:44 to 16:56 UTC, including five changes after the peak ended. At 17:28 its basket cost $1.062 versus Morph's $0.847. Check live prices before acting.
 
-See [the December 15 DeepSeek provider audit](./deepseek-floor-evidence.md) for personal reliability, peak pricing and verified-cold-cache limitations.
+See [the December 15 DeepSeek provider audit](./deepseek-floor-evidence.md) (including its post-Round-5 update) for personal reliability, peak pricing and verified-cold-cache limitations.
+
+### Later December 15 update (23:11–23:51 UTC)
+
+The snapshot above is historical (17:28 UTC). Later same-day evidence is in [the DeepSeek provider audit](./deepseek-floor-evidence.md) and its post-Round-5 update:
+- Dotfiles `bea5abfee5` restored Tenstorrent FP8 as a 12th named route (14 Pi model IDs including two Floor twins). Tenstorrent's 21:48:31Z quote is $0.387 on the fixed basket, but its 23:47Z bounded retest failed with four explicit `upstream_provider_shared_pool` / `seat_deadline` HTTP 429s (zero tokens/cost); it remains gated and is not a floor candidate.
+- StepFun returned deterministic HTTP 451 `censorship_blocked` on one automatic-compaction prompt (`TOKENBADGER-25`; `DOTFILES-22` c19), while normal-traffic evidence through Round 5 remains clean. The same prompt returned 200 via Morph with Floor order `["stepfun/fp8","morph/fp8"]` and `allow_fallbacks:false`; `allow_fallbacks:true` picked uncurated Relace and is not acceptable. The recommended Floor-only ordered fallback is **pending owner decision** and is not implemented; Floor currently remains StepFun-only (`DOTFILES-22` c22), and the named StepFun route is currently single-provider, with the recommendation leaving it single-provider (both part of the pending owner decision).
+- Inferact cut to $0.961 at 21:32:22Z (still unknown quant, excluded); no new management analytics query was made after Round 4 (21:02:43Z), so account attempt/inferred-failure/account-latency metrics are unrefreshed, and no peak boundary was crossed (next 2026-12-16T01:00Z), so 1214 peak repricing remains untested. Other routes' prices/status remain as of the Round-5 21:48:31Z endpoint/platform snapshot; only Tenstorrent's price was re-read at 23:30Z from `c21`; no fresh snapshot for the rest exists at the 23:51Z memo time.
 
 ## September 2026 evidence
 
