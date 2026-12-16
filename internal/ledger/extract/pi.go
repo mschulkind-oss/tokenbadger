@@ -98,10 +98,12 @@ type piRow struct {
 	Timestamp     string   `json:"timestamp"`
 	Cwd           string   `json:"cwd"`
 	ParentSession string   `json:"parentSession"`
-	Provider      string   `json:"provider"`
-	Model         string   `json:"model"`
-	ModelID       string   `json:"modelId"` // model_change rows
-	Usage         *piUsage `json:"usage"`
+	Provider         string              `json:"provider"`
+	Model            string              `json:"model"`
+	ModelID          string              `json:"modelId"` // model_change rows
+	Usage            *piUsage            `json:"usage"`
+	ResponseID       json.RawMessage     `json:"responseId"`
+	ProviderResponse *piProviderResponse `json:"providerResponse"`
 	Message       *struct {
 		Role             string              `json:"role"`
 		Model            string              `json:"model"`
@@ -174,6 +176,7 @@ func PiLine(ctx event.FileContext, line []byte) event.Line {
 			return event.Line{}
 		}
 		u, model, terminal = row.Usage, row.Model, true
+		requestID = piResponseRequestID(provider, row.ResponseID, row.ProviderResponse)
 		switch row.Type {
 		case piTypeCompaction:
 			kind = event.ResponseKindCompaction

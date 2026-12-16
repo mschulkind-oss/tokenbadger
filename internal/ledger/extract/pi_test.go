@@ -350,3 +350,46 @@ func TestPiOpenRouterResponseIDFallback(t *testing.T) {
 		})
 	}
 }
+
+func TestPiUsageAndCompactionProviderResponseRequestID(t *testing.T) {
+	cases := []struct {
+		name string
+		line string
+		want string
+		kind string
+	}{
+		{
+			name: "usage entry with x-request-id",
+			line: `{"type":"usage","id":"u1","kind":"title_helper","timestamp":"2026-12-16T06:00:00Z","provider":"github-copilot","model":"mai-code-2-flash","usage":{"input":400,"output":20},"providerResponse":{"captured":true,"status":200,"headers":{"x-request-id":"00000-usage-1"}}}`,
+			want: "00000-usage-1",
+			kind: "title_helper",
+		},
+		{
+			name: "compaction entry with x-request-id",
+			line: `{"type":"compaction","id":"c1","timestamp":"2026-12-16T06:01:00Z","provider":"github-copilot","model":"claude-haiku-5.5","usage":{"input":32000,"output":1800},"providerResponse":{"captured":true,"status":200,"headers":{"x-request-id":"00000-compact-1"}}}`,
+			want: "00000-compact-1",
+			kind: event.ResponseKindCompaction,
+		},
+		{
+			name: "branch_summary entry with openrouter responseId",
+			line: `{"type":"branch_summary","id":"b1","timestamp":"2026-12-16T06:02:00Z","provider":"openrouter","model":"deepseek/deepseek-v4.1-flash-1214","usage":{"input":500,"output":50},"responseId":"gen-1765000000-AbCdEf0123456789GhIjKlMnOpQrSt"}`,
+			want: "gen-1765000000-AbCdEf0123456789GhIjKlMnOpQrSt",
+			kind: event.ResponseKindBranchSummary,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l := PiLine(piCtx, []byte(tc.line))
+			if len(l.Responses) != 1 {
+				t.Fatalf("responses = %d, want 1 (%+v)", len(l.Responses), l)
+			}
+			r := l.Responses[0]
+			if r.RequestID != tc.want {
+				t.Errorf("RequestID = %q, want %q", r.RequestID, tc.want)
+			}
+			if r.Kind != tc.kind {
+				t.Errorf("Kind = %q, want %q", r.Kind, tc.kind)
+			}
+		})
+	}
+}
