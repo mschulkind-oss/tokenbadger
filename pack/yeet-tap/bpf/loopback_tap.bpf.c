@@ -27,14 +27,9 @@ struct {
 	__type(value, u8);
 } active_loopback_sks SEC(".maps");
 
-#define MAX_RECV_IOVS 4
-
 struct tcp_read_args {
 	u64 sk;
-	u8  nr_segs;
-	u8  _pad[7];
-	u64 bases[MAX_RECV_IOVS];
-	u32 lens[MAX_RECV_IOVS];
+	u64 buf;
 };
 
 struct {
@@ -62,47 +57,18 @@ static __always_inline struct iov_iter *msg_iter(struct msghdr *msg)
 	return (void *)msg + bpf_core_field_offset(struct msghdr, msg_iter);
 }
 
-static __always_inline bool capture_recv_iovs(struct msghdr *msg, struct tcp_read_args *a)
+static __always_inline u64 iter_base(struct msghdr *msg)
 {
 	struct iov_iter *it = msg_iter(msg);
 	u8 type = BPF_CORE_READ(it, iter_type);
 
 	if (type == bpf_core_enum_value(enum iter_type, ITER_UBUF)) {
-		u64 base = (u64)BPF_CORE_READ(it, ubuf);
-		u32 len  = (u32)BPF_CORE_READ(it, count);
-		if (!base || len == 0) {
-			return false;
-		}
-		a->nr_segs  = 1;
-		a->bases[0] = base;
-		a->lens[0]  = len;
-		return true;
+		return (u64)BPF_CORE_READ(it, ubuf);
 	}
 	if (type != bpf_core_enum_value(enum iter_type, ITER_IOVEC)) {
-		return false;
+		return 0;
 	}
-
-	const struct iovec *iov = iter_iov(it);
-	u64 nr = BPF_CORE_READ(it, nr_segs);
-	if (nr == 0) {
-		return false;
-	}
-	u8 saved = 0;
-#pragma unroll
-	for (int i = 0; i < MAX_RECV_IOVS; i++) {
-		if ((u64)i >= nr) {
-			break;
-		}
-		struct iovec v = {};
-		if (bpf_probe_read_kernel(&v, sizeof(v), &iov[i]) != 0) {
-			break;
-		}
-		a->bases[i] = (u64)v.iov_base;
-		a->lens[i]  = (u32)v.iov_len;
-		saved++;
-	}
-	a->nr_segs = saved;
-	return saved > 0;
+	return (u64)BPF_CORE_READ(iter_iov(it), iov_base);
 }
 
 static __always_inline bool is_loopback_addr(struct sock *sk)
@@ -230,7 +196,7 @@ int BPF_KPROBE(probe_tcp_sendmsg, struct sock *sk, struct msghdr *msg, u64 size)
 		bpf_map_update_elem(&active_loopback_sks, &sk_key, &one, BPF_ANY);
 	}
 #pragma unroll
-	for (int i = 0; i < 8; i++) {
+	for (int i = 0; i < 4; i++) {
 		if ((u64)i >= nr) {
 			break;
 		}
@@ -251,12 +217,15 @@ int BPF_KPROBE(probe_tcp_recvmsg_enter, struct sock *sk, struct msghdr *msg)
 	if (!is_loopback_bridge(sk)) {
 		return 0;
 	}
-	struct tcp_read_args a = {};
-	a.sk = (u64)sk;
-	if (!capture_recv_iovs(msg, &a)) {
+	u64 base = iter_base(msg);
+	if (!base) {
 		return 0;
 	}
 	u64 pid_tgid = bpf_get_current_pid_tgid();
+	struct tcp_read_args a = {
+		.sk  = (u64)sk,
+		.buf = base,
+	};
 	bpf_map_update_elem(&active_tcp_reads, &pid_tgid, &a, BPF_ANY);
 	return 0;
 }
@@ -265,28 +234,18 @@ SEC("kretprobe/tcp_recvmsg")
 int BPF_KRETPROBE(probe_tcp_recvmsg_exit)
 {
 	u64 pid_tgid = bpf_get_current_pid_tgid();
-	struct tcp_read_args *ap = bpf_map_lookup_elem(&active_tcp_reads, &pid_tgid);
-	if (!ap) {
+	struct tcp_read_args *a = bpf_map_lookup_elem(&active_tcp_reads, &pid_tgid);
+	if (!a) {
 		return 0;
 	}
-	struct tcp_read_args a = *ap;
+	u64 sk  = a->sk;
+	u64 buf = a->buf;
 	bpf_map_delete_elem(&active_tcp_reads, &pid_tgid);
 
 	s32 rc = (s32)PT_REGS_RC(ctx);
 	if (rc <= 0) {
 		return 0;
 	}
-	u32 remaining = (u32)rc;
-#pragma unroll
-	for (int i = 0; i < MAX_RECV_IOVS; i++) {
-		if (i >= a.nr_segs || remaining == 0) {
-			break;
-		}
-		u32 take = a.lens[i] < remaining ? a.lens[i] : remaining;
-		if (take > 0 && a.bases[i]) {
-			emit_tls_chunks(a.sk, a.bases[i], take, TLS_DIR_READ);
-		}
-		remaining -= take;
-	}
+	emit_tls_chunks(sk, buf, (u32)rc, TLS_DIR_READ);
 	return 0;
 }
