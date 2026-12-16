@@ -47,6 +47,10 @@ install-service: install
     tokenbadger quota plans --init
     tokenbadger quota service install --exec-path "${HOME}/.local/bin/tokenbadger" --yolo-host
     if [ -z "${YOLO_VERSION:-}" ] && command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+        if [ -f "${HOME}/.config/systemd/user/tokenbadger-yeet-tap.service" ] || (command -v yeet >/dev/null 2>&1 && command -v clang >/dev/null 2>&1); then
+            make -C pack/yeet-tap install-user
+            echo "✓ Built and installed pack/yeet-tap (BPF + JS + unit)"
+        fi
         systemctl --user daemon-reload
         if ! systemctl --user is-enabled --quiet tokenbadger.service 2>/dev/null; then
             systemctl --user enable tokenbadger.service >/dev/null
@@ -87,6 +91,9 @@ restart-service:
         restart_unit tokenbadger.service
         if systemctl --user is-active --quiet tokenbadger-activity.service 2>/dev/null || systemctl --user is-enabled --quiet tokenbadger-activity.service 2>/dev/null; then
             restart_unit tokenbadger-activity.service
+        fi
+        if [ -f "${HOME}/.config/systemd/user/tokenbadger-yeet-tap.service" ] || systemctl --user is-active --quiet tokenbadger-yeet-tap.service 2>/dev/null || systemctl --user is-enabled --quiet tokenbadger-yeet-tap.service 2>/dev/null; then
+            restart_unit tokenbadger-yeet-tap.service
         fi
     else
         echo "ℹ In container: staged unit at .yolo/durable/tokenbadger.service and installer at .yolo/durable/install-quota-service-host.sh"
