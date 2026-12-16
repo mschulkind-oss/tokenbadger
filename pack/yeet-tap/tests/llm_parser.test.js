@@ -1394,3 +1394,51 @@ test("local Go *.test / 15-char *.tes binaries talking to loopback mock servers 
   assert.equal(out.length, 1);
   assert.equal(out[0].model, "gemini-4-neon");
 });
+
+test("chunked SSE emits immediately on data: [DONE] without waiting for 0\\r\\n\\r\\n and preserves keep-alive", () => {
+  const parser = new LlmTapParser();
+  const enc = (s) => new TextEncoder().encode(s);
+  const t0 = 1765865300000;
+
+  const req1 = "POST /provider/github-copilot/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\n\r\n{}";
+  parser.onTlsData({ dir: 0, pid: 6300, connId: 3, data: enc(req1), tsMs: t0, comm: "pi" });
+
+  const sse1 =
+    'data: {"model":"gemini-4-neon","choices":[],"usage":{"prompt_tokens":120000,"completion_tokens":500,"prompt_tokens_details":{"cached_tokens":110000}}}\n\n' +
+    "data: [DONE]\n\n";
+  // Notice: NO trailing `0\r\n\r\n` chunk terminator yet!
+  const resp1 =
+    "HTTP/1.1 200 OK\r\n" +
+    "Content-Type: text/event-stream\r\n" +
+    "Transfer-Encoding: chunked\r\n" +
+    "x-request-id: 00000-done-immediate-1\r\n\r\n" +
+    `${Buffer.byteLength(sse1, "utf8").toString(16)}\r\n${sse1}\r\n`;
+
+  const out1 = parser.onTlsData({ dir: 1, pid: 6300, connId: 3, data: enc(resp1), tsMs: t0 + 200, comm: "pi" });
+  assert.equal(out1.length, 1, "should emit immediately on data: [DONE] without waiting for idle eviction");
+  assert.equal(out1[0].request_id, "00000-done-immediate-1");
+  assert.equal(out1[0].input_tokens, 120000);
+  assert.equal(out1[0].output_tokens, 500);
+  assert.equal(out1[0].cache_read_tokens, 110000);
+
+  // Follow-up keep-alive request where stray `0\r\n\r\n` from resp1 precedes resp2.
+  const req2 = "POST /provider/github-copilot/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\n\r\n{}";
+  parser.onTlsData({ dir: 0, pid: 6300, connId: 3, data: enc(req2), tsMs: t0 + 500, comm: "pi" });
+  const sse2 =
+    'data: {"model":"gemini-4-neon","choices":[],"usage":{"prompt_tokens":125000,"completion_tokens":250,"prompt_tokens_details":{"cached_tokens":120000}}}\n\n' +
+    "data: [DONE]\n\n";
+  const resp2 =
+    "0\r\n\r\n" +
+    "HTTP/1.1 200 OK\r\n" +
+    "Content-Type: text/event-stream\r\n" +
+    "Transfer-Encoding: chunked\r\n" +
+    "x-request-id: 00000-done-immediate-2\r\n\r\n" +
+    `${Buffer.byteLength(sse2, "utf8").toString(16)}\r\n${sse2}\r\n0\r\n\r\n`;
+
+  const out2 = parser.onTlsData({ dir: 1, pid: 6300, connId: 3, data: enc(resp2), tsMs: t0 + 700, comm: "pi" });
+  assert.equal(out2.length, 1);
+  assert.equal(out2[0].request_id, "00000-done-immediate-2");
+  assert.equal(out2[0].input_tokens, 125000);
+  assert.equal(out2[0].output_tokens, 250);
+  assert.equal(parser.stats.idleEvictedInBody, 0);
+});

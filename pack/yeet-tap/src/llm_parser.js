@@ -1218,6 +1218,19 @@ export class LlmTapParser {
         resp.chunkRemaining -= take;
         resp.bodyBytesSeen += take;
         this._processBodyChunk(resp, slice, tsMs);
+        if (resp.isSse && resp.streamDone) {
+          // Client SSE readers stop on `data: [DONE]` / `message_stop` without always reading
+          // the trailing `0\r\n\r\n` chunk terminator; finalize immediately instead of waiting
+          // for IDLE_EVICT_MS. Any trailing `\r\n0\r\n\r\n` is discarded cleanly by the header-phase guard.
+          const remaining = resp.buf.slice(idx);
+          resp.buf = "";
+          this._finalizeResponse(conn, emitted);
+          const nextHttp = remaining.indexOf("HTTP/1.");
+          if (nextHttp >= 0) {
+            this._feedResponse(conn, remaining.slice(nextHttp), tsMs, emitted);
+          }
+          return data.length;
+        }
         if (resp.chunkRemaining === 0) {
           resp.chunkState = "crlf";
         }
