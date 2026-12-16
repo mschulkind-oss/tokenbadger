@@ -92,19 +92,19 @@ func piResponseRequestID(provider string, responseID json.RawMessage, pr *piProv
 }
 
 type piRow struct {
-	Type          string   `json:"type"`
-	ID            string   `json:"id"`
-	Kind          string   `json:"kind"` // usage rows: e.g. compaction_failed
-	Timestamp     string   `json:"timestamp"`
-	Cwd           string   `json:"cwd"`
-	ParentSession string   `json:"parentSession"`
+	Type             string              `json:"type"`
+	ID               string              `json:"id"`
+	Kind             string              `json:"kind"` // usage rows: e.g. compaction_failed
+	Timestamp        string              `json:"timestamp"`
+	Cwd              string              `json:"cwd"`
+	ParentSession    string              `json:"parentSession"`
 	Provider         string              `json:"provider"`
 	Model            string              `json:"model"`
 	ModelID          string              `json:"modelId"` // model_change rows
 	Usage            *piUsage            `json:"usage"`
 	ResponseID       json.RawMessage     `json:"responseId"`
 	ProviderResponse *piProviderResponse `json:"providerResponse"`
-	Message       *struct {
+	Message          *struct {
 		Role             string              `json:"role"`
 		Model            string              `json:"model"`
 		Provider         string              `json:"provider"`
