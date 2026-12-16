@@ -7,11 +7,15 @@
 # system libssl names, deduplicated by (dev:ino) or canonical path.
 #
 # Environment:
-#   PROC_ROOT  Override /proc for deterministic testing (default: /proc).
+#   PROC_ROOT      Override /proc for deterministic testing (default: /proc).
+#   DISCOVER_HOME  Override $HOME for static node install discovery (default: $HOME).
+#   NIX_STORE_DIR  Override /nix/store for static Nix OpenSSL/Node discovery (default: /nix/store).
 
 set -eu
 
 PROC_ROOT="${PROC_ROOT:-/proc}"
+DISCOVER_HOME="${DISCOVER_HOME:-${HOME:-}}"
+NIX_STORE_DIR="${NIX_STORE_DIR:-/nix/store}"
 
 # Start with default system shared libraries resolved by yeetd.
 out="libssl.so.4,libssl.so.3,libssl.so.1.1"
@@ -69,5 +73,32 @@ for exe in "$PROC_ROOT"/[0-9]*/exe; do
       ;;
   esac
 done
+
+# 3. Boot-time static scan of well-known OpenSSL/Node install locations so
+#    tokenbadger-yeet-tap.service attaches even when started at boot before
+#    any podman-self jails or host pi sessions are running.
+if [ -n "$DISCOVER_HOME" ]; then
+  for bin in \
+    "$DISCOVER_HOME"/.local/share/yolo-jail/host-floor/node/*/bin/node \
+    "$DISCOVER_HOME"/.local/share/mise/installs/node/*/bin/node \
+    "$DISCOVER_HOME"/.nvm/versions/node/*/bin/node; do
+    [ -f "$bin" ] && [ -x "$bin" ] && add_target "$bin"
+  done
+fi
+
+if [ -d "$NIX_STORE_DIR" ]; then
+  for lib in "$NIX_STORE_DIR"/*-openssl-*/lib/libssl.so.3; do
+    case "$lib" in
+      *-dev/*|*-debug/*|*-man/*|*-doc/*) continue ;;
+    esac
+    [ -f "$lib" ] && add_target "$lib"
+  done
+  for bin in "$NIX_STORE_DIR"/*-nodejs-*/bin/node; do
+    case "$bin" in
+      *-dev/*|*-debug/*|*-man/*|*-doc/*) continue ;;
+    esac
+    [ -f "$bin" ] && [ -x "$bin" ] && add_target "$bin"
+  done
+fi
 
 printf '%s\n' "$out"

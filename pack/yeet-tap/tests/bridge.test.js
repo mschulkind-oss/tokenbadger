@@ -481,7 +481,7 @@ test("discover-ssl-targets.sh discovers Nix libssl and node binaries and dedupli
 
     const script = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../scripts/discover-ssl-targets.sh");
     const out = execFileSync("sh", [script], {
-      env: { ...process.env, PROC_ROOT: procRoot },
+      env: { ...process.env, PROC_ROOT: procRoot, DISCOVER_HOME: path.join(tmp, "empty-home"), NIX_STORE_DIR: path.join(tmp, "empty-nix") },
       encoding: "utf8",
     }).trim();
 
@@ -491,6 +491,32 @@ test("discover-ssl-targets.sh discovers Nix libssl and node binaries and dedupli
     assert.ok(!parts.includes(nixLibLink), `expected duplicate inode symlink ${nixLibLink} skipped in ${out}`);
     assert.ok(parts.includes(nodeBin), `expected ${nodeBin} in ${out}`);
     assert.ok(!parts.some((p) => p.includes("deleted")), `expected deleted mapping skipped in ${out}`);
+
+    // Cold-boot static scan (empty /proc): still finds host-floor node, mise node, and Nix OpenSSL/Node.
+    const emptyProc = path.join(tmp, "empty-proc");
+    const fakeHome = path.join(tmp, "home");
+    const fakeNix = path.join(tmp, "nix-store");
+    const hostFloorNode = path.join(fakeHome, ".local/share/yolo-jail/host-floor/node/v24.21.0/bin/node");
+    const miseNode = path.join(fakeHome, ".local/share/mise/installs/node/26.13.1/bin/node");
+    const nixSsl = path.join(fakeNix, "abc-openssl-3.5.9/lib/libssl.so.3");
+    const nixSslDev = path.join(fakeNix, "abc-openssl-3.5.9-dev/lib/libssl.so.3");
+    const nixNode = path.join(fakeNix, "def-nodejs-slim-24.22.2/bin/node");
+    fs.mkdirSync(emptyProc, { recursive: true });
+    for (const p of [hostFloorNode, miseNode, nixSsl, nixSslDev, nixNode]) {
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, "");
+      fs.chmodSync(p, 0o755);
+    }
+    const bootOut = execFileSync("sh", [script], {
+      env: { ...process.env, PROC_ROOT: emptyProc, DISCOVER_HOME: fakeHome, NIX_STORE_DIR: fakeNix },
+      encoding: "utf8",
+    }).trim();
+    const bootParts = bootOut.split(",");
+    assert.ok(bootParts.includes(hostFloorNode), `expected ${hostFloorNode} in ${bootOut}`);
+    assert.ok(bootParts.includes(miseNode), `expected ${miseNode} in ${bootOut}`);
+    assert.ok(bootParts.includes(nixSsl), `expected ${nixSsl} in ${bootOut}`);
+    assert.ok(bootParts.includes(nixNode), `expected ${nixNode} in ${bootOut}`);
+    assert.ok(!bootParts.includes(nixSslDev), `expected -dev output skipped in ${bootOut}`);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
