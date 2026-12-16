@@ -114,7 +114,8 @@ static __always_inline bool is_loopback_bridge(struct sock *sk)
 }
 
 // Detect ephemeral loopback LLM bridge requests on their first POST line:
-//   "POST /provider/" | "POST /chat/comp" | "POST /responses" | "POST /v1/messag" | "POST /v1/chat/" | "POST /v1/respon"
+//   "POST /provider/" (e.g. YOLO_PI_COPILOT_BRIDGE_URL=http://127.0.0.1:<port>/provider/github-copilot/...)
+// Intentionally narrow so local Go httptest mock servers (/v1/messages, /chat/completions) are not captured.
 static __always_inline bool is_loopback_llm_post(u64 base, u32 len)
 {
 	if (!base || len < 15) {
@@ -124,31 +125,9 @@ static __always_inline bool is_loopback_llm_post(u64 base, u32 len)
 	if (bpf_probe_read_user(p, 15, (const void *)base) != 0) {
 		return false;
 	}
-	if (p[0] != 'P' || p[1] != 'O' || p[2] != 'S' || p[3] != 'T' || p[4] != ' ' || p[5] != '/') {
-		return false;
-	}
-	// POST /provider/
-	if (p[6] == 'p' && p[7] == 'r' && p[8] == 'o' && p[9] == 'v' &&
-	    p[10] == 'i' && p[11] == 'd' && p[12] == 'e' && p[13] == 'r' && p[14] == '/') {
-		return true;
-	}
-	// POST /chat/comp
-	if (p[6] == 'c' && p[7] == 'h' && p[8] == 'a' && p[9] == 't' && p[10] == '/' &&
-	    p[11] == 'c' && p[12] == 'o' && p[13] == 'm' && p[14] == 'p') {
-		return true;
-	}
-	// POST /responses
-	if (p[6] == 'r' && p[7] == 'e' && p[8] == 's' && p[9] == 'p' &&
-	    p[10] == 'o' && p[11] == 'n' && p[12] == 's' && p[13] == 'e' && p[14] == 's') {
-		return true;
-	}
-	// POST /v1/{messages,chat/,responses}
-	if (p[6] == 'v' && p[7] == '1' && p[8] == '/') {
-		if (p[9] == 'm' && p[10] == 'e' && p[11] == 's' && p[12] == 's') return true;
-		if (p[9] == 'c' && p[10] == 'h' && p[11] == 'a' && p[12] == 't' && p[13] == '/') return true;
-		if (p[9] == 'r' && p[10] == 'e' && p[11] == 's' && p[12] == 'p') return true;
-	}
-	return false;
+	return p[0] == 'P' && p[1] == 'O' && p[2] == 'S' && p[3] == 'T' && p[4] == ' ' && p[5] == '/' &&
+	       p[6] == 'p' && p[7] == 'r' && p[8] == 'o' && p[9] == 'v' &&
+	       p[10] == 'i' && p[11] == 'd' && p[12] == 'e' && p[13] == 'r' && p[14] == '/';
 }
 
 SEC("kprobe/tcp_sendmsg")

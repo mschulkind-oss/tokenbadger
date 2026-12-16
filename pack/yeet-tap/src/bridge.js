@@ -70,6 +70,19 @@ export async function attachTaps({
   const attached = [];
   const failures = [];
 
+  // Attach loopback plaintext tap first so local bridge traffic starts capturing in <1s
+  // instead of waiting behind slow multi-target OpenSSL uprobe attachment.
+  if (loopbackPorts.length > 0 && attachLoopbackTap) {
+    try {
+      await attachLoopbackTap(loopbackPorts, onTlsRecord);
+      attachedCount++;
+      attached.push(`loopback(${loopbackPorts.join(",")})`);
+      log(`[yeet-tap] attached loopback plaintext tap on port(s) ${loopbackPorts.join(",")}`);
+    } catch (err) {
+      failures.push(`loopback(${loopbackPorts.join(",")}): ${err?.message || err}`);
+    }
+  }
+
   for (const binary of binaries) {
     for (const spec of taps) {
       try {
@@ -80,17 +93,6 @@ export async function attachTaps({
       } catch (err) {
         failures.push(`${binary}/${spec.name}: ${err?.message || err}`);
       }
-    }
-  }
-
-  if (loopbackPorts.length > 0 && attachLoopbackTap) {
-    try {
-      await attachLoopbackTap(loopbackPorts, onTlsRecord);
-      attachedCount++;
-      attached.push(`loopback(${loopbackPorts.join(",")})`);
-      log(`[yeet-tap] attached loopback plaintext tap on port(s) ${loopbackPorts.join(",")}`);
-    } catch (err) {
-      failures.push(`loopback(${loopbackPorts.join(",")}): ${err?.message || err}`);
     }
   }
 

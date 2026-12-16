@@ -74,7 +74,7 @@ test("TLS_TAPS includes split rustls BPF object and attachTaps handles best-effo
     log: (msg) => logs1.push(msg),
   });
   assert.equal(res1.attachedCount, 3);
-  assert.deepEqual(res1.attached, ["libssl.so.3/classic", "libssl.so.3/ex", "loopback(8216)"]);
+  assert.deepEqual(res1.attached, ["loopback(8216)", "libssl.so.3/classic", "libssl.so.3/ex"]);
   assert.equal(res1.failures.length, 1);
   assert.match(res1.failures[0], /^libssl\.so\.3\/rustls: symbol not found/);
 
