@@ -21,6 +21,7 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/collect"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/price"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/wire"
+	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/provider"
 	quota "github.com/mschulkind-oss/tokenbadger/internal/quota/activity"
 	"github.com/mschulkind-oss/tokenbadger/internal/reconcile"
@@ -78,6 +79,7 @@ type ledgerEnv struct {
 	// quota reads the retained quota readings; nil reads none.
 	quota          func(p config.Profile, now time.Time) quota.Snapshot
 	fetchProviders func(ctx context.Context, asOf time.Time) provider.Result
+	scanLocal      func(p config.Profile) local.Result
 }
 
 func defaultLedgerEnv() ledgerEnv {
@@ -111,6 +113,13 @@ func defaultLedgerEnv() ledgerEnv {
 		},
 		fetchProviders: func(ctx context.Context, asOf time.Time) provider.Result {
 			return (provider.Reader{}).Fetch(ctx, asOf)
+		},
+		scanLocal: func(p config.Profile) local.Result {
+			cacheDir := ""
+			if p.StateDir != "" {
+				cacheDir = filepath.Join(p.StateDir, "local-cache")
+			}
+			return local.Scan(local.Options{CacheDir: cacheDir})
 		},
 		openStore: func(ctx context.Context, p config.Profile) (ledgerSyncStore, error) {
 			cat, err := price.Load(nil)
@@ -178,8 +187,10 @@ func runLedger(ctx context.Context, env ledgerEnv, args []string, stdout, stderr
 		bucket, timezone, groupBy, layout               string
 		outPath, since                                  string
 		billedFile, bedrockCE                           string
+		matrixProvider, matrixWindow                    string
+		matrixUntil, matrixReason                       string
 		threshold                                       = reconcile.DefaultThreshold
-		dryRun, jsonFlag, threeStream                   bool
+		dryRun, jsonFlag, threeStream, matrix           bool
 		defaultTimeout                                  = 10 * time.Second
 		wantFrom, wantWorkspace, wantSession, wantSerie bool
 	)
@@ -211,6 +222,13 @@ func runLedger(ctx context.Context, env ledgerEnv, args []string, stdout, stderr
 		f.StringVar(&billedFile, "billed-file", "", "Path to JSON billed buckets file for offline reconciliation")
 		f.StringVar(&bedrockCE, "bedrock-ce", "", "AWS Bedrock Cost Explorer JSON file path, or 'live' to query aws ce get-cost-and-usage")
 		f.BoolVar(&threeStream, "three-stream", false, "Compare session history (facts), host eBPF (wire_events), and provider billing independently")
+		f.BoolVar(&matrix, "matrix", false, "Build asymmetric per-provider reconciliation error matrices")
+		f.StringVar(&matrixProvider, "provider", "all", "Provider for --matrix (openrouter, antigravity, openai-codex, claude, bedrock, github-copilot, or all)")
+		f.StringVar(&matrixWindow, "window", string(reconcile.MatrixWindowOverlap), "Window for --matrix table rendering: overlap or all_time")
+		f.StringVar(&since, "since", "", "Optional good-period start for --matrix (YYYY-MM-DD or RFC3339)")
+		f.StringVar(&matrixUntil, "until", "", "Optional good-period end for --matrix (YYYY-MM-DD or RFC3339)")
+		f.StringVar(&matrixReason, "reason", "", "Optional explanation for explicit --since/--until good-period bounds")
+		f.StringVar(&outPath, "out", "", "Optional output JSON path for --matrix")
 		f.Float64Var(&threshold, "threshold", reconcile.DefaultThreshold, "Allowed relative drift threshold for tokens and cost")
 		f.BoolVar(&jsonFlag, "json", false, "Emit JSON output")
 	}
@@ -335,6 +353,9 @@ func runLedger(ctx context.Context, env ledgerEnv, args []string, stdout, stderr
 		return ledgerMerge(ctx, env, p, positional, dryRun, cf.format, stdout)
 	}
 	if command == "reconcile" {
+		if matrix {
+			return ledgerReconcileMatrix(ctx, env, p, matrixProvider, matrixWindow, since, matrixUntil, matrixReason, outPath, cf.format, stdout)
+		}
 		return ledgerReconcile(ctx, env, p, billedFile, bedrockCE, threeStream, threshold, cf.format, stdout)
 	}
 	if command == "series" && timezone == "" && p.Timezone != "" && p.Timezone != "Local" {
