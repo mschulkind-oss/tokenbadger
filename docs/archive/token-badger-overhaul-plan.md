@@ -1,12 +1,14 @@
 ---
 title: "The Token Badger overhaul in build order"
 date: 2026-10-14
-status: accepted
-stage: SHIPPED
+status: deprecated
+stage: SUPERSEDED
 planning-actions: none
-next: "Landed — the aggregation core ships as internal/aggregate, cmd/tokenbadger/breakdown.go and cmd/tokenbadger/insights.go"
+next: "Archived — superseded by docs/reference/tokenbadger-architecture.md and docs/reference/web-ui-redesign.md"
 depends-on: [token-badger-overhaul.md#OQ-1]
 ---
+
+> **Superseded (archived 2026-12-17):** Historical October 2026 build plan for [`token-badger-overhaul.md`](token-badger-overhaul.md), superseded by [`docs/reference/tokenbadger-architecture.md`](../reference/tokenbadger-architecture.md) and [`docs/reference/web-ui-redesign.md`](../reference/web-ui-redesign.md).
 
 # Plan: The Token Badger overhaul in build order
 
@@ -16,13 +18,13 @@ Precedence: the design wins on behavior, the tree wins on fact (cosmetic drift o
 
 **Stop and report; do not commit** when: a test does not fail the way the task predicted; a named file is dirty with someone else's work (note: `cmd/tokenbadger/web.go`, `web/static/*`, `web_test.go`, `internal/quota/session_cache.go` are dirty at stamp time — rebase tasks onto the landed state first); a named symbol is gone; the fix needs a file outside the task's fence; a gate fails outside the task's scope.
 
-OQ-1 (core placement) touches S2's paths only: default is a new package; if ruled otherwise, move the map rows. No task is blocked waiting — OQ-2/OQ-3 have measured-default leanings inside their tasks.
+[OQ-1](token-badger-overhaul.md#11-decision-ledger) (core placement) touches S2's paths only: default is a new package; if ruled otherwise, move the map rows. No task is blocked waiting — [OQ-2](token-badger-overhaul.md#11-decision-ledger)/[OQ-3](token-badger-overhaul.md#11-decision-ledger) have measured-default leanings inside their tasks.
 
 ## Map
 
 | Path | Change |
 | :--- | :--- |
-| `internal/aggregate/*.go` (new, default per OQ-1 leaning) | shared core: filter struct, period bucketing, dimension breakdowns, insights |
+| `internal/aggregate/*.go` (new, default per [OQ-1](token-badger-overhaul.md#11-decision-ledger) leaning) | shared core: filter struct, period bucketing, dimension breakdowns, insights |
 | `internal/aggregate/*_test.go` (new) | core unit tests + web↔CLI parity test |
 | `internal/local/local.go` (`Scan` and the file worker pool) | file worker pool + deterministic ordered merge |
 | `internal/local/cache.go` (`Collection`/`cachedLines`) | single-unmarshal fusion point; 256 KB session read buffer |
@@ -41,7 +43,7 @@ OQ-1 (core placement) touches S2's paths only: default is a new package; if rule
 ## Reuse
 
 - `Summarize` + `SummarizeSDK` (formerly `internal/report/report.go`, now `internal/derive/report.go`) — the core builds on these types, not beside them; mirror their `Field{value,units,unavailable}` shape for missing data.
-- `Collection.ElapsedMS` (`cmd/tokenbadger/collect.go:91`, `internal/local/cache.go` `Collection`) — S1's live benchmark reads this; no new timing plumbing.
+- `Collection.ElapsedMS` (`cmd/tokenbadger/collect.go:106`, `internal/local/cache.go` `Collection`) — S1's live benchmark reads this; no new timing plumbing.
 - `DeltaHub` poll/projection skeleton (`cmd/tokenbadger/websocket.go`) — S4 keeps the global-compute tick, adds per-client projection after it.
 - `fetch`/`render` split per tab (`cmd/tokenbadger/web/static/app.js`: `fetchQuota`/`renderQuota`, `fetchEdges`/`renderEdges`, … orchestrated by `fetchAll`) + WS delta patch pattern (`connectWebSocket`) — S3 mirrors for Explore views.
 - `session-cache query` flag set (`cmd/tokenbadger/quota.go`) — extend with `--json`, don't rewrite.
@@ -87,11 +89,11 @@ OQ-1 (core placement) touches S2's paths only: default is a new package; if rule
 - **Settled (D3+D8, do not re-open):** one core computing buckets/breakdowns/insights from `Result` + filter; `breakdown`/`insights` flags (`--group-by`, `--granularity`, `--since/--as-of`, `--repo/--model/--provider`, `--format json|text`); `session-cache query --json`; every touched subcommand prints real usage on flag error and answers `--help`; `stats` implemented or removed from usage text.
 - **Preconditions:** S1 landed (aggregates unchanged); `report.Summarize` signatures as at stamp.
 - **Tests first:** parity test — fixed `Result` fixture, core output ≡ `breakdown --format json` output ≡ Explore API JSON (exact bytes modulo key order); CLI tests for `--help`, bad-flag usage text, `--format text|json`, empty-result state. Red: `go test -run 'TestParity|TestBreakdownCLI' ./internal/aggregate/ ./cmd/tokenbadger/`.
-- **Change:** new core package (default; see OQ-1); `cmd/tokenbadger/breakdown.go`, `insights.go`; `main.go` registration; `quota.go` `--json` + `stats` resolution.
+- **Change:** new core package (default; see [OQ-1](token-badger-overhaul.md#11-decision-ledger)); `cmd/tokenbadger/breakdown.go`, `insights.go`; `main.go` registration; `quota.go` `--json` + `stats` resolution.
 - **Gates:** `go test ./internal/aggregate/ ./cmd/tokenbadger/ ./internal/report/`; `just check`; manual: `tokenbadger breakdown --help`, `tokenbadger insights --format text`, bad-flag invocation prints usage.
 - **Fences:** no `web.go`/static/WS changes beyond what the API needs; no `internal/local` behavior changes.
 - **Commit:** `feat(tokenbadger): shared aggregation core with breakdown/insights CLI`.
-- **Report:** red/green runs, OQ-1 placement used, parity-test output, `stats` fate.
+- **Report:** red/green runs, [OQ-1](token-badger-overhaul.md#11-decision-ledger) placement used, parity-test output, `stats` fate.
 
 ### Task s3: Web Explore + router (after S2; consumes the core)
 
@@ -101,7 +103,7 @@ OQ-1 (core placement) touches S2's paths only: default is a new package; if rule
 - **Criteria:**
   - **c1:** Hash routes `#/explore?...` render W1→W2→W3 with breadcrumbs, exact repo match + disambiguation, inline definitions, and persistent coverage indicator.
 
-- **Settled (D2+D4+D9, do not re-open):** hash routes `#/explore?...` for W1→W2→W3 (§5 table); breadcrumbs every level; every refinable row/number a link; existing drilldowns fold into the chain (no modal dead ends); exact repo match + disambiguation; inline definitions; persistent coverage indicator; empty states naming the fix command.
+- **Settled (D2+D4+D9, do not re-open):** hash routes `#/explore?...` for W1→W2→W3 ([§5](token-badger-overhaul.md#5-explore-drilldown-and-hash-routing-d2-d4-d9) table); breadcrumbs every level; every refinable row/number a link; existing drilldowns fold into the chain (no modal dead ends); exact repo match + disambiguation; inline definitions; persistent coverage indicator; empty states naming the fix command.
 - **Preconditions:** S2 API stable; dirty `web.go`/static files reconciled with whoever owns them.
 - **Tests first:** `web_test.go` — Explore API golden JSON on fixture (≡ CLI JSON from S2 parity fixture); router test (hash ↔ state round-trip incl. back-button sequence); extend with handler tests for exact-match/disambiguation. Red: `go test -run 'TestExplore|TestHashRouter' ./cmd/tokenbadger/` (+ JS harness if the repo gains one — none exists at stamp; state that).
 - **Change:** `web.go` Explore handlers on core; `app.js` router + views; `index.html` shells.
@@ -125,7 +127,7 @@ OQ-1 (core placement) touches S2's paths only: default is a new package; if rule
 - **Gates:** `go test ./cmd/tokenbadger/`; `just check`; soak: multi-client run with one throttled client, hub tick latency observed flat.
 - **Fences:** REST endpoints untouched; no indexer changes.
 - **Commit:** `feat(ws): per-client subscriptions with bounded queues`.
-- **Report:** red/green, OQ-2 bound chosen with measured justification, soak observation.
+- **Report:** red/green, [OQ-2](token-badger-overhaul.md#11-decision-ledger) bound chosen with measured justification, soak observation.
 
 ### Task s5: Insights + polish (after S2 core, S3/S4 for surfacing; lands last)
 
@@ -135,14 +137,14 @@ OQ-1 (core placement) touches S2's paths only: default is a new package; if rule
 - **Criteria:**
   - **c1:** Five caveated insights (drivers, cache efficiency, mix shift, anomaly days, expensive sessions) are computed in the core and surfaced in W4 and `insights` CLI.
 
-- **Settled (D7+D9, do not re-open):** five insights (drivers, cache efficiency, mix shift, anomaly days, expensive sessions) from the core, shown in W4 + `insights`, each with cohort/coverage/era-split caveats inline; Era 2 default filter for OpenRouter stability claims; empty states with capture steps; `docs/qa` numbers for S1 live timings if OQ-3 rules C.
+- **Settled (D7+D9, do not re-open):** five insights (drivers, cache efficiency, mix shift, anomaly days, expensive sessions) from the core, shown in W4 + `insights`, each with cohort/coverage/era-split caveats inline; Era 2 default filter for OpenRouter stability claims; empty states with capture steps; `docs/qa` numbers for S1 live timings if [OQ-3](token-badger-overhaul.md#11-decision-ledger) rules C.
 - **Preconditions:** S2–S4 landed; era-split helper available (see `docs/reference/provider-routing-eras.md`).
 - **Tests first:** insight unit tests on fixture (drivers rank order, cache-write waste arithmetic, anomaly flag vs trailing median, era-split exclusion of Era 1 samples); golden `insights --format json` output. Red: `go test -run 'TestInsights' ./internal/aggregate/ ./cmd/tokenbadger/`.
 - **Change:** core insights + CLI formatting + W4 panel + definitions text.
 - **Gates:** `go test ./...`; `just check`; manual: each insight's caveat visible; Era 1-contaminated fixture correctly excluded/labeled.
 - **Fences:** no protocol, routing, or indexer changes.
 - **Commit:** `feat(tokenbadger): caveated insights in web and CLI`.
-- **Report:** red/green, caveat checklist per insight, OQ-3 numbers location.
+- **Report:** red/green, caveat checklist per insight, [OQ-3](token-badger-overhaul.md#11-decision-ledger) numbers location.
 
 **Build order.** S1 first (risk-free, proves measurement). S2 second (unblocks S3/S4/S5). S3 and S4 parallel-safe after S2 (disjoint hunks; say which lands first in the commits). S5 last. Each task is one commit; parallel tasks touch disjoint files.
 
@@ -151,10 +153,10 @@ OQ-1 (core placement) touches S2's paths only: default is a new package; if rule
 - Unit: determinism, allowlist-privacy, core bucket/breakdown/insight cases incl. empty/degenerate inputs, WS projection/backpressure/resume, CLI flag/help cases.
 - Integration: web↔CLI parity test (S2, kept green by S3/S5); Explore API golden; multi-client soak note (S4).
 - Tests to rewrite, not relax: any asserting substring repo match, unfiltered full-delta shape, or `invalid flags` behavior on touched subcommands — rewrite to the new contract.
-- Docs: this plan deleted at graduation; S1 live numbers into commit body (and QA doc iff OQ-3 → C); CLI `--help` text is the user doc (no separate man page); update any `docs/reference` page whose "only/always" claim the new routes invalidate.
-- Surfaces: `breakdown`/`insights` flags + `--help` text; `session-cache query --json`; WS `subscribe` envelope (document in code + design §7); hash-route format (document in code); no config keys, no migrations, no generated files.
+- Docs: this plan deleted at graduation; S1 live numbers into commit body (and QA doc iff [OQ-3](token-badger-overhaul.md#11-decision-ledger) → C); CLI `--help` text is the user doc (no separate man page); update any `docs/reference` page whose "only/always" claim the new routes invalidate.
+- Surfaces: `breakdown`/`insights` flags + `--help` text; `session-cache query --json`; WS `subscribe` envelope (document in code + design [§7](token-badger-overhaul.md#7-websocket-subscriptions-d6)); hash-route format (document in code); no config keys, no migrations, no generated files.
 - Cheap and theirs: in-memory container choices, helper factoring, error wording (past the required usage-text cases), canvas-vs-DOM chart internals (constraint: linked DOM rows regardless).
-- **Stop and ask** (blockers): any behavior choice contradicting D1–D9; any new network/disk I/O in the core (violates §4); any transcript-text field entering cache/URL (violates P8/P9); OQ-1 ruling flipping S2 paths mid-build.
+- **Stop and ask** (blockers): any behavior choice contradicting D1–D9; any new network/disk I/O in the core (violates [§4](token-badger-overhaul.md#4-shared-aggregation-core--the-choke-point)); any transcript-text field entering cache/URL (violates P8/P9); [OQ-1](token-badger-overhaul.md#11-decision-ledger) ruling flipping S2 paths mid-build.
 
 ## Don't
 
@@ -166,4 +168,4 @@ OQ-1 (core placement) touches S2's paths only: default is a new package; if rule
 ## Blockers
 
 - Dirty-tree overlap: `web.go`, `web/static/*`, `web_test.go`, `session_cache.go` have uncommitted work at stamp — reconcile before S3.
-- Live design questions: [OQ-1](token-badger-overhaul.md#OQ-1) (placement default given, re-point map rows if ruled otherwise), [OQ-2](token-badger-overhaul.md#OQ-2) (S4 measures, then rules), [OQ-3](token-badger-overhaul.md#OQ-3) (S1/S5 record numbers as ruled).
+- Settled design questions: [OQ-1](token-badger-overhaul.md#11-decision-ledger) (resolved 2026-10-14), [OQ-2](token-badger-overhaul.md#11-decision-ledger) (resolved 2026-10-14), [OQ-3](token-badger-overhaul.md#11-decision-ledger) (resolved 2026-10-14).

@@ -230,7 +230,7 @@ endpoint contract is [the internal CLI reference](docs/reference/internal-cli.md
 `subscribe` envelope (plans, repos, sections) after connect and receive only
 their projected deltas plus section snapshots; oversized edge bursts arrive
 with `truncated:true` and a `resume_edge_id` to continue from. See the
-[overhaul design](docs/design/token-badger-overhaul.md) for the contract.
+[overhaul design](docs/archive/token-badger-overhaul.md) for the historical contract.
 
 ### Priced dollars, tags, and the web read API
 

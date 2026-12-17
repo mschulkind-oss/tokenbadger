@@ -1,19 +1,19 @@
 ---
 title: "One aggregation core behind every Token Badger surface — the overhaul"
 date: 2026-10-14
-status: superseded
-stage: SHIPPED
+status: deprecated
+stage: SUPERSEDED
 tags: [design, tokenbadger, web, cli, indexer, websocket, insights]
 summary: "Token Badger overhaul: a shared aggregation core serving hash-routed Explore drilldown, CLI parity commands, filtered WebSocket subscriptions, a parallelized indexer, and caveated insights — vanilla JS, stdlib-only, no scope beyond docs."
 vantage:
   status-chip: true
 ---
 
-> **Superseded:** This historical October 2026 overhaul design has been superseded by [`docs/reference/tokenbadger-architecture.md`](../reference/tokenbadger-architecture.md) and [`docs/reference/web-ui-redesign.md`](../reference/web-ui-redesign.md).
+> **Superseded (archived 2026-12-17):** This historical October 2026 overhaul design has been superseded by [`docs/reference/tokenbadger-architecture.md`](../reference/tokenbadger-architecture.md) and [`docs/reference/web-ui-redesign.md`](../reference/web-ui-redesign.md). The body below is preserved as the historical record of the 2026-10-14 overhaul.
 
 # One aggregation core behind every Token Badger surface — the overhaul
 
-**Status:** Implemented 2026-10-14 (commits `262a2df`..`37ef80d` on `main`, on top of pre-overhaul base `a30ca34`). Verified against `1ad9094` (web routes in `cmd/tokenbadger/web.go` (`NewWebHandler`), WS hub in `cmd/tokenbadger/websocket.go` (`DeltaHub`), `local.Scan` in `internal/local/local.go`, `report.Summarize` in `internal/report/report.go`). Coordinator rulings D1–D9 settled 2026-10-14; three questions remain open ([§11](#11-open-questions)).
+**Status:** Implemented 2026-10-14 (commits `262a2df`..`37ef80d` on `main`, on top of pre-overhaul base `a30ca34`); superseded by [`docs/reference/tokenbadger-architecture.md`](../reference/tokenbadger-architecture.md) and [`docs/reference/web-ui-redesign.md`](../reference/web-ui-redesign.md). Coordinator rulings D1–D9 and [OQ-1](#11-decision-ledger)–[OQ-3](#11-decision-ledger) are settled and compacted into [§11](#11-decision-ledger).
 
 > **In short.** Every number Token Badger shows — web or CLI — comes from one shared aggregation core, so parity holds by construction; the web becomes a deep-linkable Explore drilldown over that core, the indexer gets faster without getting wrong, and the WebSocket stops shouting every delta at every client.
 
@@ -25,9 +25,9 @@ vantage:
 
 **Start at [§4](#4-shared-aggregation-core--the-choke-point)** — everything else falls out of it.
 
-**Needs your ruling:** [OQ-1](#OQ-1), [OQ-2](#OQ-2), [OQ-3](#OQ-3).
+**Needs your ruling:** None.
 
-**Reads with:** [`token-badger-overhaul-plan.md`](token-badger-overhaul-plan.md) (the build hand-off — file map, reuse, traps, S1–S5 gates; takes precedence on nothing, the design wins on behavior), [`../reference/provider-routing-eras.md`](../reference/provider-routing-eras.md) (era-split obligation for all insights), [`../qa/quota-token-attribution.md`](../qa/quota-token-attribution.md) (why the edge/session index lost its token totals and what is still open).
+**Reads with:** [`token-badger-overhaul-plan.md`](token-badger-overhaul-plan.md) (the build hand-off — file map, reuse, traps, S1–S5 gates; takes precedence on nothing, the design wins on behavior), [`../reference/provider-routing-eras.md`](../reference/provider-routing-eras.md) (era-split obligation for all insights).
 
 ---
 
@@ -45,7 +45,7 @@ Inherited web invariants (zero-token overhead, read-only GET/HEAD, zero content 
 
 - No framework, bundler, or npm step (D1); no SSR or server templates.
 - No persistent DB engine, no multi-user auth, no agent process control (inherited).
-- No new timing instrumentation: benchmarks reuse existing `Collection.ElapsedMS` (`cmd/tokenbadger/collect.go:91`) plus a new collector benchmark; no core-attempt activation changes.
+- No new timing instrumentation: benchmarks reuse existing `Collection.ElapsedMS` (`cmd/tokenbadger/collect.go:106`) plus a new collector benchmark; no core-attempt activation changes.
 - No causal claims across unmatched cohorts; no mixing of OpenRouter Era 1 / Era 2 samples (per `AGENTS.md`).
 - No `session-cache stats` rescue beyond deciding its fate (see [§8](#8-cli-parity--every-view-has-a-command), CLI-7).
 
@@ -72,7 +72,7 @@ One-writer rules: the indexer owns `Result`; the core owns aggregates (pure func
 
 ## 4. Shared aggregation core — the choke point
 
-A pure, side-effect-free package computing, at minimum: period bucketing (month/day/hour), breakdown by dimension (repo, model, provider, agent, role), top drivers, cache-efficiency stats, mix-shift series, anomaly days vs trailing median, expensive sessions. Inputs: `local.Result` (or current `report` inputs) + a filter struct (since/as-of, repo/model/provider/agent/role, granularity, group-by). Outputs: JSON-marshalable structs shared by web handlers and CLI formatters.
+A pure, side-effect-free package (originally shipped as `internal/aggregate`, later consolidated into `internal/derive/breakdown.go`) computing, at minimum: period bucketing (month/day/hour), breakdown by dimension (repo, model, provider, agent, role), top drivers, cache-efficiency stats, mix-shift series, anomaly days vs trailing median, expensive sessions. Inputs: `local.Result` (or current `report` inputs) + a filter struct (since/as-of, repo/model/provider/agent/role, granularity, group-by). Outputs: JSON-marshalable structs shared by web handlers and CLI formatters.
 
 Degenerate inputs: empty evidence → empty buckets with coverage explanation, never a zero that reads as "no usage". Filter matching nothing → explicit empty state naming the filter. Duplicate/conflicting observations → counted through existing `Duplicates`/`Conflicts` semantics, surfaced in coverage.
 
@@ -105,13 +105,13 @@ Trigger: hash change renders synchronously from the last snapshot/delta; data re
 
 Worker pool over **files**, deterministic merge (paths sorted; per-worker results merged in order into the existing dedup state), single-unmarshal fusion of `project()` into `consume()`, 256 KB read buffer on the session path (matching `core.go:438`). Discovery stays serial; workflow journal chain verification stays serial within each file. Before/after benchmarks required: a new collector benchmark plus live `collect` elapsed via `Collection.ElapsedMS`, warm and cold where feasible.
 
-Concurrency and ordering: two files never share mutable state (per-worker scratch, ordered merge); cache temp+rename stays per-path exclusive; fingerprint comparison logic untouched. Done looks like: identical aggregates on fixed input at 1 worker vs N (the determinism test), plus measured wall-clock improvement reported warm and cold.
+Concurrency and ordering: two files never share mutable state (per-worker scratch, ordered merge); cache temp+rename stays per-path exclusive; fingerprint comparison logic untouched. Done looks like: identical aggregates on fixed input at 1 worker vs N (the determinism test), plus measured wall-clock improvement reported warm and cold. Regressions are guarded by the committed fixture benchmark `BenchmarkCollectorScan` (`internal/local/s1_perf_test.go:173`), paired with live wall-clock timings from `Collection.ElapsedMS` (`cmd/tokenbadger/collect.go:106`).
 
 ## 7. WebSocket subscriptions (D6)
 
 Client `subscribe` envelope declares per-client filters (plans, repos, sections) after connect; server computes the global delta once per tick, then projects it per client (edges filtered, sessions narrowed to subscribed repos, `ByRole`/quota sections omitted unless subscribed). Section-scoped snapshots (`request_snapshot{section,...}`) replace full resends; per-client `seq` replaces the shared global for loss detection; bounded per-client send queue (write deadline, coalesce quota/session totals, drop-coalescible-first, cursor resync on overflow).
 
-Failure paths: slow client → coalesced deltas with `coalesced:true`, never stalled hub; cursor gap beyond buffer → section resync, never silent loss; log rotation/truncation → cursor reset by identity (not size alone), never silent miss. Heartbeat and cadence stay as today unless measurement justifies change; any change names its numbers.
+Failure paths: slow client → coalesced deltas with `coalesced:true`, never stalled hub; cursor gap beyond buffer → section resync, never silent loss; log rotation/truncation → cursor reset by identity (not size alone), never silent miss. Edge bursts are bounded by count (`maxEdgesPerMessage = 100` per message with `truncated:true` and `resume_edge_id`), and clients resume via `request_snapshot`. Heartbeat and cadence stay as today unless measurement justifies change; any change names its numbers.
 
 ## 8. CLI parity — every view has a command
 
@@ -125,67 +125,26 @@ Shared-core insights, shown in W4 and `insights`: top cost/token drivers by repo
 
 Inline definitions at point of use (term + one-line meaning, defined where used — not a separate glossary page to lose). Coverage and warnings surface in the UI chrome (a persistent coverage indicator, not a tab to discover). Empty states explain why (no evidence / filter excludes all / section unsubscribed / recording not enabled) and name the command or setting that changes it.
 
-## 11. Open questions
+## 11. Decision ledger
 
-1. 💬 **OQ-1: Where should the shared aggregation core live — new internal package or `internal/report` extension?**
+Coordinator rulings (D1–D9) and the three settled design questions below, all resolved 2026-10-14. Recorded here; the plan quotes them as **do not re-open**.
 
-   D3 settles that one core exists and both surfaces call it; the directory it lives in is still open.
+| ID | Ruling / Decision | Date | Settled in | Built |
+| :--- | :--- | :--- | :--- | :--- |
+| D1 | Keep vanilla-JS embedded SPA (no framework/bundler) | 2026-10-14 | [§2](#2-non-goals) | ✅ (later superseded by React shell in `frontend/`) |
+| D2 | Hash-based URL routing encoding view+filters (deep-linkable, back-button works, drilldown state in URL) | 2026-10-14 | [§5](#5-explore-drilldown-and-hash-routing-d2-d4-d9) | ✅ (later superseded by `web-url-state.md`) |
+| D3 | ONE shared aggregation core computing breakdowns/insights; BOTH web handlers and new CLI commands call it — parity by construction, plus a parity test | 2026-10-14 | [§4](#4-shared-aggregation-core--the-choke-point) | ✅ (`internal/derive/breakdown.go`) |
+| D4 | Unified Explore drilldown: period (month/day/hour) → bucket breakdown by dimension → filtered detail; breadcrumbs everywhere; every refinable number/row is a link | 2026-10-14 | [§5](#5-explore-drilldown-and-hash-routing-d2-d4-d9) | ✅ (later retired by R6 cleanup) |
+| D5 | Indexer: file-level worker pool with deterministic merge (sorted paths, ordered merge into dedup state), single-unmarshal fusion of `project()` into `consume()`, 256 KB read buffer; NEVER parallelize within a workflow hash chain; privacy allowlist invariant preserved; before/after benchmarks required | 2026-10-14 | [§6](#6-indexer-performance-d5) | ✅ (`internal/local/`) |
+| D6 | WebSocket: client `subscribe` envelope with per-client filters, server-side per-client projection, section-scoped snapshots, bounded per-client send queue with write deadline + coalescing, per-client seq; drop redundant whole-map fields unless subscribed; stdlib-only | 2026-10-14 | [§7](#7-websocket-subscriptions-d6) | ✅ (later retired during `internal/server/` convergence) |
+| D7 | Insights (shared core, web+CLI): top drivers, cache efficiency, mix shift, anomaly days, expensive sessions — each with honest caveats (coverage, nonadditive SDK views, era splits; do NOT mix OpenRouter eras) | 2026-10-14 | [§9](#9-insights-with-caveats-d7) | ✅ (`internal/derive/breakdown.go`, `cmd/tokenbadger/insights.go`) |
+| D8 | CLI parity: new `breakdown` and `insights` subcommands (filters + `--format json\|text`), `--json` for session-cache query, real usage text on flag errors / `--help` for every subcommand | 2026-10-14 | [§8](#8-cli-parity--every-view-has-a-command) | ✅ (`cmd/tokenbadger/breakdown.go`, `cmd/tokenbadger/insights.go`) |
+| D9 | Explainability: inline definitions where used, coverage/warning surfacing in UI, empty states that explain why | 2026-10-14 | [§10](#10-explainability-d9) | ✅ (superseded by R0 provenance component) |
+| OQ-1 | **B — new package `internal/aggregate`** for `BuildBreakdown`/`BuildInsights` and parity tests, keeping `internal/report` on collect/compare schema duties (designer/implementer resolution, later consolidated into `internal/derive/breakdown.go`) | 2026-10-14 | [§4](#4-shared-aggregation-core--the-choke-point) | ✅ (`internal/derive/breakdown.go`) |
+| OQ-2 | **A — count-based resync buffer**: `maxEdgesPerMessage = 100` caps `new_edges` per message with `truncated:true` + `resume_edge_id`; client resumes via `request_snapshot` (designer/implementer resolution) | 2026-10-14 | [§7](#7-websocket-subscriptions-d6) | ✅ (later retired during `internal/server/` convergence) |
+| OQ-3 | **C — both**: committed fixture benchmark `BenchmarkCollectorScan` (`internal/local/s1_perf_test.go:173`) guards CI regressions (`173783052 ns/op, 36159280 B/op, 447766 allocs/op` on 12-core i7-8700K); live wall-clock via `Collection.ElapsedMS` (`cmd/tokenbadger/collect.go:106`, ~110–150 s cold, ~0.3 s warm) (designer/implementer resolution) | 2026-10-14 | [§6](#6-indexer-performance-d5) | ✅ (`internal/local/s1_perf_test.go`, `cmd/tokenbadger/collect.go`) |
 
-   - **A — Extend `internal/report`.** Breakdown/insight types sit beside `Summary`/`SDKRequestSummary`; smallest import churn.
-   - **B — New package (e.g. `internal/aggregate`).** `internal/report` keeps collect/compare schema duties; the core gets its own API boundary and parity-test home.
-   - **C — Either, implementer's choice.** The design constrains the API shape and parity test, not the path.
-
-   <!-- vantage: question id=OQ-1 leaning="New package — the core's API boundary and parity test deserve a home distinct from collect/compare schema duties." -->
-
-   _Leaning:_ New package — the core's API boundary and parity test deserve a home distinct from collect/compare schema duties.
-
-   **Answer (2026-10-14):** **B — new package `internal/aggregate`.** `BuildBreakdown`/`BuildInsights` live beside the parity tests in `internal/aggregate`; `internal/report` keeps collect/compare schema duties.
-
-2. 💬 **OQ-2: What bounds the WS per-client resync buffer (edge-count cap vs byte cap vs time window)?**
-
-   D6 settles bounded queue + cursor resync; the bound's unit and default are open. Candidates: cap `new_edges` per message with `truncated:true` + `resume_edge_id` (count-based, simplest); byte cap (protects slow links against fat deltas); time window (matches quota pacing). Default magnitude unknown until the first steady-state measurement.
-
-   - **A — Count-based (N edges per message, cursor resume).**
-   - **B — Byte-based (per-message byte cap, section resync on overflow).**
-   - **C — Measure first, rule after S4 benchmarks.**
-
-   <!-- vantage: question id=OQ-2 leaning="Count-based with cursor resume — simplest to reason about, and the truncation signal is already in the proposal." -->
-
-   _Leaning:_ Count-based with cursor resume — simplest to reason about.
-
-   **Answer (2026-10-14):** **A — count-based.** `maxEdgesPerMessage = 100` caps `new_edges` per message with `truncated:true` + `resume_edge_id` (`cmd/tokenbadger/websocket.go:315-320,496-500`); the client resumes via `request_snapshot` (`cmd/tokenbadger/websocket.go:1319,1353`).
-
-3. 💬 **OQ-3: What is the indexer benchmark corpus and where do its numbers live?**
-
-   D5 requires before/after benchmarks (collector benchmark + live `Collection.ElapsedMS`, warm and cold). Open: which corpus (fixed fixture vs live stores), which worker counts are reported, and whether numbers land in a QA doc, the plan's gate output only, or both.
-
-   - **A — Fixed fixture benchmark in-tree + live elapsed in the S1 report.**
-   - **B — Live-store numbers only (music + all-stores, warm + cold).**
-   - **C — Both: fixture benchmark committed, live numbers in QA doc.**
-
-   <!-- vantage: question id=OQ-3 leaning="Both — the committed fixture benchmark guards regressions in CI while live warm/cold numbers prove the wall-clock claim." -->
-
-   _Leaning:_ Both — fixture benchmark for CI, live numbers for the wall-clock claim.
-
-   **Answer (2026-10-14):** **C — both.** Committed fixture benchmark `BenchmarkCollectorScan` over `internal/local/testdata/scanbench` (`internal/local/s1_perf_test.go:185`) guards regressions in CI; live wall-clock comes from `Collection.ElapsedMS` (`cmd/tokenbadger/collect.go:91`). Measured 2026-10-14: fixture `173783052 ns/op, 36159280 B/op, 447766 allocs/op` (12-core i7-8700K); live full-home scan ~110-150 s cold, ~0.3 s warm from the Explore snapshot.
-
-## 12. Decision ledger
-
-Coordinator rulings, settled 2026-10-14. Recorded here; the plan quotes them as **do not re-open**.
-
-| ID | Ruling | Date |
-| :--- | :--- | :--- |
-| D1 | Keep vanilla-JS embedded SPA (no framework/bundler) | 2026-10-14 |
-| D2 | Hash-based URL routing encoding view+filters (deep-linkable, back-button works, drilldown state in URL) | 2026-10-14 |
-| D3 | ONE shared aggregation core (new internal package or `internal/report` extension) computing breakdowns/insights; BOTH web handlers and new CLI commands call it — parity by construction, plus a parity test | 2026-10-14 |
-| D4 | Unified Explore drilldown: period (month/day/hour) → bucket breakdown by dimension → filtered detail; breadcrumbs everywhere; every refinable number/row is a link | 2026-10-14 |
-| D5 | Indexer: file-level worker pool with deterministic merge (sorted paths, ordered merge into dedup state), single-unmarshal fusion of `project()` into `consume()`, 256 KB read buffer; NEVER parallelize within a workflow hash chain; privacy allowlist invariant preserved; before/after benchmarks required | 2026-10-14 |
-| D6 | WebSocket: client `subscribe` envelope with per-client filters, server-side per-client projection, section-scoped snapshots, bounded per-client send queue with write deadline + coalescing, per-client seq; drop redundant whole-map fields unless subscribed; stdlib-only | 2026-10-14 |
-| D7 | Insights (shared core, web+CLI): top drivers, cache efficiency, mix shift, anomaly days, expensive sessions — each with honest caveats (coverage, nonadditive SDK views, era splits; do NOT mix OpenRouter eras) | 2026-10-14 |
-| D8 | CLI parity: new `breakdown` and `insights` subcommands (filters + `--format json\|text`), `--json` for session-cache query, real usage text on flag errors / `--help` for every subcommand | 2026-10-14 |
-| D9 | Explainability: inline definitions where used, coverage/warning surfacing in UI, empty states that explain why | 2026-10-14 |
-
-## 13. Evidence and references index
+## 12. Evidence and references index
 
 - **Scout reports (2026-10-14):** web inventory (Lane A), indexer pipeline/bottlenecks (Lane B), WS protocol map (Lane C), CLI/test parity gaps (Lane D) — subagent artifacts, task-{1,2,3,4}.md.
 - **Web server:** `cmd/tokenbadger/web.go` (`NewWebHandler`, which registers the full route map; embedded static serving via `http.FileServer(http.FS(web.FS()))`).
@@ -195,12 +154,12 @@ Coordinator rulings, settled 2026-10-14. Recorded here; the plan quotes them as 
 - **CLI/report:** `cmd/tokenbadger/main.go` (`run` dispatcher), `collect.go` (`Collection.ElapsedMS`), `quota.go` (`session-cache` usage text now lists only `scan`/`query`; `stats` was advertised but never implemented and was removed — see [§8](#8-cli-parity--every-view-has-a-command) CLI-7); `internal/report/report.go` (`Summary`/`Field` dims, `Summarize`, `SummarizeSDK`).
 - **Invariants:** `docs/reference/provider-routing-eras.md` (Era 1 vs Era 2, quota eras).
 
-## 14. As shipped (2026-10-14)
+## 13. As shipped (2026-10-14)
 
 Deltas from the proposal, all within the D1–D9 rulings:
 
 - **Snapshot cache 120 s + as-of badge.** Explore API serves one shared `local.Result` per 120 s TTL (`exploreSnapshotTTL`, `cmd/tokenbadger/explore.go`); snapshot age travels in the `X-Snapshot-At` response header (never in the parity-compared body) and the UI renders it as a "data as of …" badge. Cold full-home scan ~110–150 s; warm drilldown ~0.1–0.9 s.
 - **Role and model-type filters.** `aggregate.Filter` carries exact-match `Role` (`transcript` units bucket as `unassigned`) and `ModelType` (shared `quota.ClassifyModelType`: `gpt-6`, `deepseek`, `muse`, `claude`, `gemini`, `qwen`, `other`); both are CLI flags and API params, and `model-type` is a group-by dimension.
 - **Exact-repo param.** `GET /api/v1/sessions/repo` keeps substring matching by default but accepts `exact=1` to disable the fallback, with an explicit disambiguation state on multi-match.
-- **Handshake grace 250 ms.** The WS server waits up to `subscribeGracePeriod` (250 ms) for a `subscribe` before sending the initial snapshot; a late subscribe re-sends the projected snapshot (`cmd/tokenbadger/websocket.go:324-328,1437-1440`).
+- **Handshake grace 250 ms.** The WS server waited up to `subscribeGracePeriod` (250 ms) for a `subscribe` before sending the initial snapshot; a late subscribe re-sent the projected snapshot (in the then-`cmd/tokenbadger/websocket.go`, later retired during the `internal/server/` convergence).
 - **Parity proof.** CLI `breakdown` vs API `explore/breakdown` on identical scope+filter (September 2026, month/repo): 56008 additive units, identical per-bucket units and token totals. Live-month scopes drift by ~0.01% between snapshot instants from concurrent agent writes; the windowed `duplicates` caveat counts within-window on CLI vs full-snapshot on the server by design.
