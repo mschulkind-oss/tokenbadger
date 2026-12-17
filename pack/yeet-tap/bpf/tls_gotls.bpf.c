@@ -111,8 +111,7 @@ int uprobe_gotls_read_enter(struct pt_regs *ctx)
 	return 0;
 }
 
-SEC("uprobe")
-int uprobe_gotls_read_ret(struct pt_regs *ctx)
+static __always_inline int gotls_read_ret_impl(struct pt_regs *ctx)
 {
 	u64 g_ptr = go_g_ptr(ctx);
 	if (!g_ptr) {
@@ -137,3 +136,27 @@ int uprobe_gotls_read_ret(struct pt_regs *ctx)
 	emit_tls_chunks(conn_ptr, buf_ptr, (u32)n, TLS_DIR_READ);
 	return 0;
 }
+
+#define DEFINE_GOTLS_READ_RET(N) \
+	SEC("uprobe") \
+	int uprobe_gotls_read_ret_##N(struct pt_regs *ctx) \
+	{ \
+		return gotls_read_ret_impl(ctx); \
+	}
+
+DEFINE_GOTLS_READ_RET(0)
+DEFINE_GOTLS_READ_RET(1)
+DEFINE_GOTLS_READ_RET(2)
+DEFINE_GOTLS_READ_RET(3)
+DEFINE_GOTLS_READ_RET(4)
+DEFINE_GOTLS_READ_RET(5)
+DEFINE_GOTLS_READ_RET(6)
+DEFINE_GOTLS_READ_RET(7)
+DEFINE_GOTLS_READ_RET(8)
+DEFINE_GOTLS_READ_RET(9)
+DEFINE_GOTLS_READ_RET(10)
+DEFINE_GOTLS_READ_RET(11)
+DEFINE_GOTLS_READ_RET(12)
+DEFINE_GOTLS_READ_RET(13)
+DEFINE_GOTLS_READ_RET(14)
+DEFINE_GOTLS_READ_RET(15)

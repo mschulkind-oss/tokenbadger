@@ -49,7 +49,8 @@ export const GOTLS_TAP = Object.freeze({
   objFile: "tls_gotls.bpf.o",
   writeProg: "uprobe_gotls_write",
   readEnterProg: "uprobe_gotls_read_enter",
-  readRetProg: "uprobe_gotls_read_ret",
+  readRetProgPrefix: "uprobe_gotls_read_ret",
+  maxRetProbes: 16,
 });
 
 function parseOffset(raw, spec) {
