@@ -439,6 +439,9 @@ function buildAllowlistedRecord(conn, req, resp, procMeta) {
   }
   const providerRaw = detectProvider(req.host, req.path, resp._headersForDetect || {});
   let provider = ALLOWED_PROVIDERS.has(providerRaw) ? providerRaw : "unknown";
+  if (provider === "bedrock" && isLoopbackHost(req.host) && !String(req.path || "").startsWith("/provider/")) {
+    return null;
+  }
   if (provider === "unknown" && (procMeta.agent === "agy" || procMeta.comm.toLowerCase() === "agy")) {
     provider = "antigravity";
   }

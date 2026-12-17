@@ -1055,3 +1055,88 @@ test("mid-turn HTTP/2 DATA frame without preceding response HEADERS emits SSE re
   assert.equal(out[0].input_tokens, 500);
   assert.equal(out[0].output_tokens, 20);
 });
+
+test("HTTP/2 feedWrite resyncs after truncated DATA frame when next write starts with WINDOW_UPDATE + HEADERS", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_001_500_000;
+
+  // Stream 1 HEADERS + truncated 16 KiB DATA frame (simulates BPF 4 KiB request cap).
+  const req1Hdrs = makeFrame(
+    FRAME_HEADERS,
+    FLAG_END_HEADERS,
+    1,
+    concatBytes(
+      encodeHpackIndexed(3), // :method POST
+      encodeHpackLiteralInc("", "/model/global.openai.gpt-6.2-sol/converse-stream", 4),
+      encodeHpackLiteralInc("", "bedrock-runtime.us-east-1.amazonaws.com", 1),
+    ),
+  );
+  const partialDataHeader = new Uint8Array(9 + 100);
+  partialDataHeader[0] = 0x00;
+  partialDataHeader[1] = 0x40; // length = 16384
+  partialDataHeader[2] = 0x00;
+  partialDataHeader[3] = FRAME_DATA;
+  partialDataHeader[8] = 1; // stream 1
+
+  parser.onTlsData({
+    dir: "write",
+    pid: 5008,
+    connId: 1,
+    comm: "pi",
+    data: concatBytes(HTTP2_PREFACE, req1Hdrs, partialDataHeader),
+    tsMs: t0,
+  });
+
+  // Next turn arrives coalesced as WINDOW_UPDATE (type 0x08) + stream 3 HEADERS.
+  const winUpdate = makeFrame(0x08, 0, 0, new Uint8Array([0x00, 0x01, 0x00, 0x00]));
+  const req3Hdrs = makeFrame(
+    FRAME_HEADERS,
+    FLAG_END_HEADERS | FLAG_END_STREAM,
+    3,
+    concatBytes(
+      encodeHpackIndexed(3),
+      encodeHpackLiteralInc("", "/model/global.openai.gpt-6.2-sol/converse-stream", 4),
+      encodeHpackLiteralInc("", "bedrock-runtime.us-east-1.amazonaws.com", 1),
+    ),
+  );
+  parser.onTlsData({
+    dir: "write",
+    pid: 5008,
+    connId: 1,
+    comm: "pi",
+    data: concatBytes(winUpdate, req3Hdrs),
+    tsMs: t0 + 100,
+  });
+
+  // Stream 3 response arrives cleanly.
+  const resp3Hdrs = makeFrame(
+    FRAME_HEADERS,
+    FLAG_END_HEADERS,
+    3,
+    concatBytes(
+      encodeHpackIndexed(8), // :status 200
+      encodeHpackLiteralInc("x-amzn-requestid", "req-bedrock-h2-resync-3", 0),
+      encodeHpackLiteralInc("content-type", "application/json", 31),
+    ),
+  );
+  const resp3Body = makeFrame(
+    FRAME_DATA,
+    FLAG_END_STREAM,
+    3,
+    textEncoder.encode(JSON.stringify({ usage: { inputTokens: 2, outputTokens: 88, cacheReadInputTokens: 45000 } })),
+  );
+  const out = parser.onTlsData({
+    dir: "read",
+    pid: 5008,
+    connId: 1,
+    comm: "pi",
+    data: concatBytes(resp3Hdrs, resp3Body),
+    tsMs: t0 + 250,
+  });
+
+  assert.equal(out.length, 1);
+  assert.equal(out[0].provider, "bedrock");
+  assert.equal(out[0].model, "global.openai.gpt-6.2-sol");
+  assert.equal(out[0].request_id, "req-bedrock-h2-resync-3");
+  assert.equal(out[0].cache_read_tokens, 45000);
+});

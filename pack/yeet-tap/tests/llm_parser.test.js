@@ -1480,3 +1480,30 @@ test("detectProvider and LlmTapParser classify agy cloudcode-pa.googleapis.com a
   assert.equal(out[0].cache_read_tokens, 800);
   assert.equal(out[0].reasoning_tokens, 90);
 });
+
+test("suppresses loopback mock Bedrock calls while keeping real AWS Bedrock endpoints", () => {
+  const parser = new LlmTapParser();
+  const enc = (s) => new TextEncoder().encode(s);
+  const t0 = 1765865500000;
+  const body = JSON.stringify({ usage: { inputTokens: 100, outputTokens: 20 } });
+
+  const mockReq =
+    "POST /model/us.anthropic.fake-worker-v1%3A0/converse-stream HTTP/1.1\r\n" +
+    "Host: 127.0.0.1\r\nContent-Length: 2\r\n\r\n{}";
+  const resp =
+    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+    `Content-Length: ${Buffer.byteLength(body, "utf8")}\r\n\r\n${body}`;
+
+  parser.onTlsData({ dir: 0, pid: 7200, connId: 1, data: enc(mockReq), tsMs: t0, comm: "tillr-run" });
+  const mockOut = parser.onTlsData({ dir: 1, pid: 7200, connId: 1, data: enc(resp), tsMs: t0 + 10, comm: "tillr-run" });
+  assert.equal(mockOut.length, 0);
+
+  const realReq =
+    "POST /model/global.openai.gpt-6.2-sol/converse-stream HTTP/1.1\r\n" +
+    "Host: bedrock-runtime.us-east-1.amazonaws.com\r\nContent-Length: 2\r\n\r\n{}";
+  parser.onTlsData({ dir: 0, pid: 7201, connId: 2, data: enc(realReq), tsMs: t0 + 20, comm: "pi" });
+  const realOut = parser.onTlsData({ dir: 1, pid: 7201, connId: 2, data: enc(resp), tsMs: t0 + 30, comm: "pi" });
+  assert.equal(realOut.length, 1);
+  assert.equal(realOut[0].provider, "bedrock");
+  assert.equal(realOut[0].model, "global.openai.gpt-6.2-sol");
+});

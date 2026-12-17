@@ -471,7 +471,7 @@ export class Http2Connection {
     if (
       this.writeReader.buf.length > 0 &&
       looksLikeHttp2Frame(bytes) &&
-      (bytes[3] === FRAME_HEADERS || bytes[3] === FRAME_SETTINGS)
+      bytes[3] !== FRAME_DATA
     ) {
       const b = this.writeReader.buf;
       const pendingType = b.length >= 9 ? b[3] : -1;
