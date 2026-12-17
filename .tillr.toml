@@ -16,3 +16,5 @@ roadmaps = ["roadmap.md"]
 
 [push]
 what = "after-land"
+remote = "origin"
+ref = "main"
