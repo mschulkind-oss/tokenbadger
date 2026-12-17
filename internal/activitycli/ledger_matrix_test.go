@@ -454,6 +454,15 @@ func TestLedgerReconcileMatrixAntigravityQuotaEdges(t *testing.T) {
 		t.Fatalf("write quota_edges: %v", err)
 	}
 
+	wirePath := filepath.Join(stateDir, "wire-usage.jsonl")
+	wireData := strings.Join([]string{
+		`{"ts":"2026-12-15T10:05:00Z","provider":"antigravity","model":"gemini-4-neon"}`,
+		`{"ts":"2026-12-16T18:05:00Z","provider":"antigravity","model":"gemini-4-neon"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(wirePath, []byte(wireData), 0o600); err != nil {
+		t.Fatalf("write wire-usage: %v", err)
+	}
+
 	dbPath := filepath.Join(stateDir, "ledger.sqlite")
 	db, err := sql.Open("sqlite", dbPath)
 	if err != nil {
@@ -508,8 +517,8 @@ func TestLedgerReconcileMatrixAntigravityQuotaEdges(t *testing.T) {
 		t.Fatalf("len(got) = %d, want 1", len(got))
 	}
 	m := got[0]
-	for _, r := range []reconcile.SourceCode{reconcile.SourceSession, reconcile.SourceTracker, reconcile.SourceQuota} {
-		for _, c := range []reconcile.SourceCode{reconcile.SourceSession, reconcile.SourceTracker, reconcile.SourceQuota} {
+	for _, r := range []reconcile.SourceCode{reconcile.SourceSession, reconcile.SourceTracker, reconcile.SourceWire, reconcile.SourceQuota} {
+		for _, c := range []reconcile.SourceCode{reconcile.SourceSession, reconcile.SourceTracker, reconcile.SourceWire, reconcile.SourceQuota} {
 			if r == c {
 				continue
 			}

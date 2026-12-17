@@ -1228,3 +1228,81 @@ func TestParseWireEventLine_AntigravityProvider(t *testing.T) {
 		t.Fatalf("unexpected parsed event: %+v", ev)
 	}
 }
+
+func TestReconcileWireEvents_AntigravityEffortSuffixAndReasoningSplit(t *testing.T) {
+	ctx := context.Background()
+	dir := stateDir(t)
+	cat := testCatalog(t, "r1", "1")
+	s := openAt(t, dir, cat)
+	defer s.Close()
+
+	// Phase A Pass 2: Antigravity transcript records uncached input + cache_read,
+	// combined output+reasoning, and model effort suffix ("gemini-4-neon-medium"),
+	// while wire records total promptTokenCount (in+cr), split output/reasoning,
+	// and modelVersion ("gemini-4-neon").
+	c := fileCursor(t, s, event.Antigravity, "/p/transcript.jsonl", "ws", "s-agy", "", false)
+	k := event.RunKey{Harness: event.Antigravity, Session: "s-agy"}
+	ev1 := rsp{run: k, id: "m1", model: "gemini-4-neon-medium", at: t0, in: ip(2223), cr: ip(258690), out: ip(1125), terminal: true}.ev()
+	apply(t, s, c, rl(ev1))
+
+	wirePath := filepath.Join(dir, "wire-usage.jsonl")
+	lines := strings.Join([]string{
+		fmt.Sprintf(`{"schema_version":1,"event_id":"w-agy-a","at_ms":%d,"duration_ms":2000,"provider":"antigravity","model":"gemini-4-neon","request_id":"","input_tokens":260913,"output_tokens":588,"cache_read_tokens":258690,"reasoning_tokens":537,"timing_grain":"ebpf_wire","agent":"agy"}`, t0.UnixMilli()),
+		fmt.Sprintf(`{"schema_version":1,"event_id":"w-agy-delta","at_ms":%d,"duration_ms":1500,"provider":"antigravity","model":"gemini-4-neon","request_id":"","input_tokens":10500,"output_tokens":300,"cache_read_tokens":10000,"reasoning_tokens":200,"timing_grain":"ebpf_wire","agent":"agy"}`, t0.Add(30*time.Second).UnixMilli()),
+	}, "\n") + "\n"
+	if err := os.WriteFile(wirePath, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestWireJSONL(ctx, wirePath); err != nil {
+		t.Fatalf("IngestWireJSONL: %v", err)
+	}
+	rec1, err := s.ReconcileWireEvents(ctx)
+	if err != nil {
+		t.Fatalf("ReconcileWireEvents (pass 1): %v", err)
+	}
+	if rec1.MatchedHeuristic != 1 {
+		t.Fatalf("pass 1 MatchedHeuristic = %d, want 1", rec1.MatchedHeuristic)
+	}
+
+	// Delta Pass 2: wire event already checked, then fact arrives later.
+	ev2 := rsp{run: k, id: "m2", model: "gemini-4-neon-high", at: t0.Add(31 * time.Second), in: ip(500), cr: ip(10000), out: ip(500), terminal: true}.ev()
+	apply(t, s, c, rl(ev2))
+
+	rec2, err := s.ReconcileWireEvents(ctx)
+	if err != nil {
+		t.Fatalf("ReconcileWireEvents (pass 2): %v", err)
+	}
+	if rec2.MatchedHeuristic != 1 || rec2.UnloggedTotal != 0 {
+		t.Fatalf("pass 2 = %+v, want MatchedHeuristic=1 and UnloggedTotal=0", rec2)
+	}
+}
+
+func TestPriceWireEvent_AntigravitySplitsCacheAndAddsReasoning(t *testing.T) {
+	dir := stateDir(t)
+	cat := testCatalog(t, "r1", "10")
+	s := openAt(t, dir, cat)
+	defer s.Close()
+
+	// claude-test-1 has input=10, output=2, cache_read=1 per 1M tokens in testCatalog.
+	// With input_tokens=1000000 (includes 800000 cache_read), output_tokens=300000, reasoning_tokens=200000:
+	// uncached_in = 200000 * 10 = 2_000_000 USD*1e-6 -> 2e6 * 1e6 pico = 2_000_000_000_000 pico
+	// cache_read  = 800000 * 1  = 800_000   USD*1e-6 -> 800_000_000_000 pico
+	// out+reas    = 500000 * 2  = 1_000_000 USD*1e-6 -> 1_000_000_000_000 pico
+	// total = 3_800_000_000_000 pico ($3.80)
+	ev := &WireEvent{
+		Provider:        "antigravity",
+		Model:           "claude-test-1",
+		InputTokens:     1_000_000,
+		CacheReadTokens: 800_000,
+		OutputTokens:    300_000,
+		ReasoningTokens: 200_000,
+	}
+	s.priceWireEvent(ev)
+	if !ev.Priced {
+		t.Fatalf("expected Priced=true, got false")
+	}
+	const wantPico = int64(3_800_000_000_000)
+	if ev.CostPico != wantPico {
+		t.Fatalf("CostPico = %d, want %d", ev.CostPico, wantPico)
+	}
+}

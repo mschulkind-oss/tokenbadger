@@ -24,6 +24,8 @@ func HistoryRoots(workspaces []string, native map[string][]string) []Root {
 		{event.Claude, filepath.Join("home", "claude", "projects"), filepath.Join("unified-home", ".claude", "projects"), ""},
 		{event.Pi, filepath.Join("home", "pi", "agent", "sessions"), filepath.Join("unified-home", ".pi", "agent", "sessions"), ""},
 		{event.Pi, filepath.Join("home", "pi", "agent", "work-control"), filepath.Join("unified-home", ".pi", "agent", "work-control"), LayoutWorkControl},
+		{event.Antigravity, filepath.Join("home", "gemini", "antigravity-cli", "brain"), filepath.Join("unified-home", ".gemini", "antigravity-cli", "brain"), ""},
+		{event.Antigravity, filepath.Join("home", "gemini", "antigravity", "brain"), filepath.Join("unified-home", ".gemini", "antigravity", "brain"), ""},
 	}
 	for _, w := range workspaces {
 		if w == "" {

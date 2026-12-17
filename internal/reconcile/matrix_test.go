@@ -50,8 +50,8 @@ func TestSourceCatalogAndProviderProfiles(t *testing.T) {
 	if !ok {
 		t.Fatal("LookupProviderProfile(antigravity) = false, want true")
 	}
-	if !slices.Equal(agyProfile.Sources, []SourceCode{SourceSession, SourceTracker, SourceQuota}) {
-		t.Fatalf("antigravity sources = %v, want [S T Q]", agyProfile.Sources)
+	if !slices.Equal(agyProfile.Sources, []SourceCode{SourceSession, SourceTracker, SourceWire, SourceQuota}) {
+		t.Fatalf("antigravity sources = %v, want [S T W Q]", agyProfile.Sources)
 	}
 
 	codexProfile, ok := LookupProviderProfile("openai-codex")

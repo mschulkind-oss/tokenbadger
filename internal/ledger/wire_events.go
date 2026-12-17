@@ -590,8 +590,13 @@ func (s *Store) priceWireEvent(ev *WireEvent) {
 	cw := ev.CacheWriteTokens
 	// OpenAI / GitHub Copilot wire prompt_tokens includes cached_tokens; split
 	// uncached input so cache_read tokens are not charged at full input rates.
-	if (ev.Provider == "github-copilot" || ev.Provider == "openai") && cr > 0 && in >= cr {
+	// Antigravity / Gemini promptTokenCount also includes cachedContentTokenCount,
+	// and thinking tokens are billed at output rate separately from candidatesTokenCount.
+	if (ev.Provider == "github-copilot" || ev.Provider == "openai" || ev.Provider == "antigravity" || ev.Provider == "gemini") && cr > 0 && in >= cr {
 		in -= cr
+	}
+	if (ev.Provider == "antigravity" || ev.Provider == "gemini") && ev.ReasoningTokens > 0 {
+		out += ev.ReasoningTokens
 	}
 	req := price.Request{
 		Model:   ev.Model,
@@ -729,7 +734,13 @@ func wireHeuristicWindowMS(durationMS int64) int64 {
 // wireHeuristicModelKey normalizes minor version separators (e.g. "claude-haiku-5.5" <-> "claude-haiku-5-5")
 // so heuristic reconciliation matches transcripts and provider wire model IDs consistently.
 func wireHeuristicModelKey(model string) string {
-	return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(model)), ".", "-")
+	k := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(model)), ".", "-")
+	for _, suffix := range []string{"-minimal", "-medium", "-xhigh", "-high", "-low", "-max"} {
+		if strings.HasSuffix(k, suffix) {
+			return strings.TrimSuffix(k, suffix)
+		}
+	}
+	return k
 }
 
 func wireHeuristicModelsMatch(factModel, factWireModel, wireModel string) bool {
@@ -767,6 +778,7 @@ func (s *Store) ReconcileWireEvents(ctx context.Context) (ReconcileWireResult, e
 		input      int64
 		cacheRead  int64
 		output     int64
+		reasoning  int64
 	}
 
 	// --- Read phase (lock-free WAL snapshot on readDB) ---
@@ -788,7 +800,7 @@ func (s *Store) ReconcileWireEvents(ctx context.Context) (ReconcileWireResult, e
 
 	// Collect newly-ingested wire events (reconcile_checked = 0).
 	var unchecked []uncheckedEvent
-	rows, err := rdb.QueryContext(ctx, `SELECT event_id, request_id, at_ms, COALESCE(duration_ms, 0), model, input_tokens, cache_read_tokens, output_tokens
+	rows, err := rdb.QueryContext(ctx, `SELECT event_id, request_id, at_ms, COALESCE(duration_ms, 0), model, input_tokens, cache_read_tokens, output_tokens, reasoning_tokens
 FROM wire_events
 WHERE matched_fact_id IS NULL AND reconcile_checked = 0
 ORDER BY at_ms ASC, event_id ASC`)
@@ -797,7 +809,7 @@ ORDER BY at_ms ASC, event_id ASC`)
 	}
 	for rows.Next() {
 		var c uncheckedEvent
-		if err := rows.Scan(&c.eventID, &c.requestID, &c.atMS, &c.durationMS, &c.model, &c.input, &c.cacheRead, &c.output); err != nil {
+		if err := rows.Scan(&c.eventID, &c.requestID, &c.atMS, &c.durationMS, &c.model, &c.input, &c.cacheRead, &c.output, &c.reasoning); err != nil {
 			rows.Close()
 			return res, err
 		}
@@ -930,23 +942,24 @@ ORDER BY at_ms ASC, event_id ASC`, nr.requestID)
 			continue
 		}
 		windowMS := wireHeuristicWindowMS(c.durationMS)
-		wireModelKey := wireHeuristicModelKey(c.model)
-		frows, err := rdb.QueryContext(ctx, `SELECT f.id
+		frows, err := rdb.QueryContext(ctx, `SELECT f.id, COALESCE(f.model, ''), COALESCE(f.wire_model, '')
 FROM facts f
 WHERE f.at_ms IS NOT NULL
   AND f.at_ms >= ? AND f.at_ms <= ?
-  AND (replace(lower(f.model), '.', '-') = ? OR replace(lower(f.wire_model), '.', '-') = ?)
   AND (
     COALESCE(f.input, 0) = ?
     OR (COALESCE(f.input, 0) + COALESCE(f.cache_read, 0) = ? AND COALESCE(f.cache_read, 0) = ?)
   )
-  AND COALESCE(f.output, 0) = ?
+  AND (
+    COALESCE(f.output, 0) = ?
+    OR (? > 0 AND COALESCE(f.output, 0) = ?)
+  )
   AND (? = '' OR NOT EXISTS (
     SELECT 1 FROM requests r WHERE r.fact_id = f.id AND r.request_id != '' AND r.request_id != ?
   ))
   AND NOT EXISTS (SELECT 1 FROM wire_events w WHERE w.matched_fact_id = f.id)
 ORDER BY ABS(f.at_ms - ?) ASC, f.id ASC`,
-			c.atMS-windowMS, c.atMS+windowMS, wireModelKey, wireModelKey, c.input, c.input, c.cacheRead, c.output, c.requestID, c.requestID, c.atMS)
+			c.atMS-windowMS, c.atMS+windowMS, c.input, c.input, c.cacheRead, c.output, c.reasoning, c.output+c.reasoning, c.requestID, c.requestID, c.atMS)
 		if err != nil {
 			return res, err
 		}
@@ -954,11 +967,15 @@ ORDER BY ABS(f.at_ms - ?) ASC, f.id ASC`,
 		var found bool
 		for frows.Next() {
 			var fid int64
-			if err := frows.Scan(&fid); err != nil {
+			var fModel, fWireModel string
+			if err := frows.Scan(&fid, &fModel, &fWireModel); err != nil {
 				frows.Close()
 				return res, err
 			}
 			if _, used := claimedFacts[fid]; used {
+				continue
+			}
+			if !wireHeuristicModelsMatch(fModel, fWireModel, c.model) {
 				continue
 			}
 			picked = fid
@@ -1014,7 +1031,7 @@ ORDER BY f.id ASC`, lastFactID)
 			if _, used := claimedFacts[nf.id]; used {
 				continue
 			}
-			wrows, err := rdb.QueryContext(ctx, `SELECT event_id, at_ms, COALESCE(duration_ms, 0), model, input_tokens, cache_read_tokens, output_tokens
+			wrows, err := rdb.QueryContext(ctx, `SELECT event_id, at_ms, COALESCE(duration_ms, 0), model, input_tokens, cache_read_tokens, output_tokens, reasoning_tokens
 FROM wire_events INDEXED BY wire_events_unmatched
 WHERE matched_fact_id IS NULL AND reconcile_checked = 1
   AND at_ms >= ? AND at_ms <= ?
@@ -1029,8 +1046,8 @@ ORDER BY ABS(at_ms - ?) ASC, event_id ASC`,
 			var pickedEvent string
 			for wrows.Next() {
 				var eid, wmodel string
-				var wat, wdur, win, wcr, wout int64
-				if err := wrows.Scan(&eid, &wat, &wdur, &wmodel, &win, &wcr, &wout); err != nil {
+				var wat, wdur, win, wcr, wout, wreas int64
+				if err := wrows.Scan(&eid, &wat, &wdur, &wmodel, &win, &wcr, &wout, &wreas); err != nil {
 					wrows.Close()
 					return res, err
 				}
@@ -1047,7 +1064,7 @@ ORDER BY ABS(at_ms - ?) ASC, event_id ASC`,
 				if !wireHeuristicModelsMatch(nf.model, nf.wireModel, wmodel) {
 					continue
 				}
-				if nf.output != wout {
+				if nf.output != wout && !(wreas > 0 && nf.output == wout+wreas) {
 					continue
 				}
 				if nf.input != win && !(nf.input+nf.cacheRead == win && nf.cacheRead == wcr) {

@@ -35,6 +35,10 @@ func TestHistoryRootsSetupsDiscovered(t *testing.T) {
 		{filepath.Join(w, ".yolo/home/pi/agent/work-control"), event.Pi, w, w, LayoutWorkControl},
 		{filepath.Join(w, ".yolo/unified-home/.pi/agent/work-control"), event.Pi, w, w, LayoutWorkControl},
 		{filepath.Join(w, ".yolo/setups/beta/home/pi/agent/work-control"), event.Pi, w, w, LayoutWorkControl},
+		{filepath.Join(w, ".yolo/home/gemini/antigravity-cli/brain"), event.Antigravity, w, w, ""},
+		{filepath.Join(w, ".yolo/unified-home/.gemini/antigravity-cli/brain"), event.Antigravity, w, w, ""},
+		{filepath.Join(w, ".yolo/home/gemini/antigravity/brain"), event.Antigravity, w, w, ""},
+		{filepath.Join(w, ".yolo/unified-home/.gemini/antigravity/brain"), event.Antigravity, w, w, ""},
 		{"/native/c", event.Claude, "", "/native/c", ""},
 		{"/native/p", event.Pi, "", "/native/p", ""},
 	}
@@ -44,6 +48,41 @@ func TestHistoryRootsSetupsDiscovered(t *testing.T) {
 	for i := range want {
 		if got[i] != want[i] {
 			t.Fatalf("root %d: got %+v want %+v", i, got[i], want[i])
+		}
+	}
+}
+
+func TestHistoryRoots_AntigravityJailRoots(t *testing.T) {
+	w := tempDir(t)
+	setupCLI := filepath.Join(w, ".yolo", "setups", "gamma", "home", "gemini", "antigravity-cli", "brain")
+	setupApp := filepath.Join(w, ".yolo", "setups", "gamma", "home", "gemini", "antigravity", "brain")
+	for _, p := range []string{setupCLI, setupApp} {
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := HistoryRoots([]string{w}, map[string][]string{"antigravity": {"/native/agy"}})
+	var agy []Root
+	for _, r := range got {
+		if r.Harness == event.Antigravity {
+			agy = append(agy, r)
+		}
+	}
+	want := []Root{
+		{filepath.Join(w, ".yolo/home/gemini/antigravity-cli/brain"), event.Antigravity, w, w, ""},
+		{filepath.Join(w, ".yolo/unified-home/.gemini/antigravity-cli/brain"), event.Antigravity, w, w, ""},
+		{setupCLI, event.Antigravity, w, w, ""},
+		{filepath.Join(w, ".yolo/home/gemini/antigravity/brain"), event.Antigravity, w, w, ""},
+		{filepath.Join(w, ".yolo/unified-home/.gemini/antigravity/brain"), event.Antigravity, w, w, ""},
+		{setupApp, event.Antigravity, w, w, ""},
+		{"/native/agy", event.Antigravity, "", "/native/agy", ""},
+	}
+	if len(agy) != len(want) {
+		t.Fatalf("antigravity roots:\n got %+v\nwant %+v", agy, want)
+	}
+	for i := range want {
+		if agy[i] != want[i] {
+			t.Fatalf("root %d: got %+v want %+v", i, agy[i], want[i])
 		}
 	}
 }

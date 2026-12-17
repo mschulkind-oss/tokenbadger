@@ -676,6 +676,7 @@ func (l *matrixSourceLoader) agyDatasets() []reconcile.SourceDataset {
 		return []reconcile.SourceDataset{
 			{Code: reconcile.SourceSession, Available: true, JoinKey: "session_day", Records: sRecs},
 			l.agyTracker("session_day"),
+			l.agyWire("session_day"),
 			{Code: reconcile.SourceQuota, Available: true, JoinKey: "session_day", Records: qRecs},
 		}
 	}
@@ -683,8 +684,35 @@ func (l *matrixSourceLoader) agyDatasets() []reconcile.SourceDataset {
 	return []reconcile.SourceDataset{
 		l.agySession(),
 		l.agyTracker("conversation_id"),
+		l.agyWire("conversation_id"),
 		l.agyQuota(),
 	}
+}
+
+func (l *matrixSourceLoader) agyWire(joinKey string) reconcile.SourceDataset {
+	path := l.findFile("wire-usage.jsonl")
+	if path == "" {
+		return reconcile.SourceDataset{Code: reconcile.SourceWire, Available: false, Unavailable: "wire-usage.jsonl not present", JoinKey: joinKey}
+	}
+	recs, err := readJSONLRecords(path, []byte("antigravity"), func(raw matrixJSONLLine) (reconcile.MatrixRecord, bool) {
+		prov := strings.ToLower(strings.TrimSpace(raw.Provider))
+		if prov != "antigravity" && prov != "agy" {
+			return reconcile.MatrixRecord{}, false
+		}
+		ts := firstNonZeroTimestamp(raw.AtMs, raw.TS, raw.Timestamp, raw.ObservedAt)
+		if ts.IsZero() {
+			return reconcile.MatrixRecord{}, false
+		}
+		id := ts.UTC().Format("2006-01-02")
+		if joinKey == "conversation_id" && strings.TrimSpace(raw.RequestID) != "" {
+			id = strings.TrimSpace(raw.RequestID)
+		}
+		return reconcile.MatrixRecord{ID: id, Timestamp: ts.UTC()}, true
+	})
+	if err != nil {
+		return reconcile.SourceDataset{Code: reconcile.SourceWire, Available: false, Unavailable: err.Error(), JoinKey: joinKey}
+	}
+	return reconcile.SourceDataset{Code: reconcile.SourceWire, Available: true, JoinKey: joinKey, Records: recs}
 }
 
 func (l *matrixSourceLoader) agyTracker(joinKey string) reconcile.SourceDataset {

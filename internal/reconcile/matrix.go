@@ -99,9 +99,9 @@ func DefaultProviderProfiles() []ProviderProfile {
 		{
 			Provider:       "antigravity",
 			Setup:          "personal",
-			Sources:        []SourceCode{SourceSession, SourceTracker, SourceQuota},
+			Sources:        []SourceCode{SourceSession, SourceTracker, SourceWire, SourceQuota},
 			PrimaryJoinKey: "conversation_id",
-			Notes:          "Joined by conversation_id or UTC session_day across Antigravity brain transcripts (S), ledger SQLite antigravity facts (T), and agy-capture/quota_edges telemetry (Q). Yeet wire capture (W) is unavailable for agy because /home/agent/.local/bin/agy is a stripped Go binary using Go crypto/tls rather than libssl.",
+			Notes:          "Joined by conversation_id or UTC session_day across Antigravity brain transcripts (S), ledger SQLite antigravity facts (T), Go crypto/tls wire capture (W), and agy-capture/quota_edges telemetry (Q).",
 		},
 		{
 			Provider:       "openai-codex",
