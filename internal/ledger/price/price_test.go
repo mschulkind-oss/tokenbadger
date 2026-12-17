@@ -604,7 +604,7 @@ func TestCopilotRatesByExactModelID(t *testing.T) {
 		{"gemini-4-carbon", after, "12.1", false},
 		{"gemini-4-carbon", time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), "24.2", false},
 		{"gemini-4-argon", after, "12.1", false},
-		{"gemini-3.8-flash", time.Date(2026, 12, 31, 23, 59, 0, 0, time.UTC), "4.575", false},
+		{"gemini-3.8-flash", time.Date(2026, 12, 16, 23, 59, 0, 0, time.UTC), "4.575", false},
 		{"gpt-6.2-astra", after, "96.8", true},
 		{"gemini-4-neon", after, "18.15", false},
 		// MAI Code 2 and its Flash are promotional until 2027-05-17, then double; neither has a cache-write charge.
@@ -656,7 +656,7 @@ func TestCopilotUnpricedCases(t *testing.T) {
 	}{
 		// The promotional rates end and no later rate is known.
 		{"gemini-4-argon", "effective-rate-unknown", time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)},
-		{"gemini-3.8-flash", "effective-rate-unknown", time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)},
+		{"gemini-3.8-flash", "effective-rate-unknown", time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)},
 		// Copilot billed by token from 2026-06-01.
 		{"claude-opus-5.5", "effective-rate-unknown", time.Date(2026, 5, 31, 23, 59, 0, 0, time.UTC)},
 		// Only exact ids match: no Bedrock spelling, prefix or version suffix.
