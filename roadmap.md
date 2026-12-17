@@ -10,7 +10,7 @@ vantage:
 
 # Roadmap — tokenbadger
 
-**Reconciled 2026-12-17:** `tokenbadger` unifies offline agent usage collection, a persistent SQLite usage ledger, native subscription quota collectors, local `yeet.cx` eBPF wire-usage capture, pricing analytics, and a read-only web dashboard into one open-source binary. Priority order places unblocking dependencies first (user-derived `PPI` generalization before `run-summary`), followed by live reconciliation polish, downstream CLI contracts, and developer-loop hygiene.
+**Reconciled 2026-12-17:** `tokenbadger` unifies offline agent usage collection, a persistent SQLite usage ledger, native subscription quota collectors, local `yeet.cx` eBPF wire-usage capture, pricing analytics, and a read-only web dashboard into one open-source binary. Priority order places unblocking dependencies first (user-derived `PPI` generalization), followed by live reconciliation polish, downstream CLI contracts, and developer-loop hygiene.
 
 ---
 
@@ -30,15 +30,15 @@ vantage:
 | **Agent Efficiency & Resource Observatory** (`spend today --include-wire`, `performance --section wire\|breakdown\|cold-cache`, `ledger efficiency\|cold-cache`, `resource_samples`) | ✅ live | [`internal/ledger/efficiency.go`](internal/ledger/efficiency.go), [`internal/ledger/cold_cache.go`](internal/ledger/cold_cache.go), [`internal/ledger/resource_samples.go`](internal/ledger/resource_samples.go), [`internal/resstat/`](internal/resstat/), [`docs/reference/agent-efficiency-observatory.md`](docs/reference/agent-efficiency-observatory.md) |
 | **Web dashboard** (converged read-only `internal/server` + React/TypeScript `frontend/` shell: Today, Activity, Quota, Projects, Models, Cache, Coordination, Session detail) | ✅ live | [`cmd/tokenbadger/web.go`](cmd/tokenbadger/web.go), [`internal/server/`](internal/server/), [`frontend/`](frontend/), [`web/`](web/), [`docs/reference/web-ui-redesign.md`](docs/reference/web-ui-redesign.md) |
 | **Exact-commit pre-tag release gate & `prose-style` `CHANGELOG.md`** (`TOKENBADGER-12`, `43efcbc`) | ✅ live | [`CHANGELOG.md`](CHANGELOG.md), [`tools/release-gate/`](tools/release-gate/), [`docs/reference/release-process.md`](docs/reference/release-process.md) |
+| **One-shot hermetic run summary CLI** (`run-summary --home --format json\|text`, schema v1, `<5m` cold drops, unpooled TTFT, user-derived `PPI`) | ✅ live | [`cmd/tokenbadger/run_summary.go`](cmd/tokenbadger/run_summary.go), [`internal/derive/run_summary.go`](internal/derive/run_summary.go), [`docs/reference/run-summary-cli.md`](docs/reference/run-summary-cli.md) |
 
 ---
 
 ## P0: Core Accounting, PPI, and Wire Reconciliation
 
-1. [User-derived Personal Pricing Index (`PPI`) and stratified workload shapes](docs/design/personal-pricing-index-v2.md) ([implementation plan](docs/design/personal-pricing-index-v2-plan.md)) — unblocks `run-summary` and removes all baked-in personal token mixes, `sol-6.1` anchor, and `streamlake-floor` default card in favor of ledger-derived stratified shapes (`--since`, `--until`, `--role`, `--model`, `--harness`, `--workspace`), `tokenbadger pricing shape`, and the model-neutral `1:5:0.05:1.25` unit anchor.
-2. [One-shot `tokenbadger run-summary` CLI](docs/design/run-summary-cli.md) ([implementation plan](docs/design/run-summary-cli-plan.md)) — depends on #1 (`PPI` generalization); gives `SEATBENCH-2` (`TOKENBADGER-11`) a hermetic `--home --format json` rollup of tokens, cache (`Drop<5m`), unpooled TTFT, and user-derived `PPI` with explicit `null_reasons`.
-3. [Remaining `yeet-tap` and Antigravity reconciliation polish](docs/reference/yeet-wire-usage-stack.md) — price `gemini-4-*` rows in `wire_events`, add `+25–30s` lag handling in `quota correlate` (building on `R² = 0.978–0.985` at `+25s` on `53e82ce`), accumulate multi-hour float32 edges across Hydrogen/Neon/Carbon, and close statically-linked Bun/`claude` blind spots (`SYSADMIN-10`, `TOKENBADGER-11`).
-4. [Codex calibration reporting fix](internal/derive/calibration.go) — recognize `gpt-6.3-astra`, use the `$100` Codex subscription fee instead of Metamuse's, and emit honest uncalibrated status without fabricated fit statistics when recent attribution is empty.
+1. [User-derived Personal Pricing Index (`PPI`) and stratified workload shapes](docs/design/personal-pricing-index-v2.md) ([implementation plan](docs/design/personal-pricing-index-v2-plan.md)) — removes all baked-in personal token mixes, `sol-6.1` anchor, and `streamlake-floor` default card in favor of ledger-derived stratified shapes (`--since`, `--until`, `--role`, `--model`, `--harness`, `--workspace`), `tokenbadger pricing shape`, and the model-neutral `1:5:0.05:1.25` unit anchor.
+2. [Remaining `yeet-tap` and Antigravity reconciliation polish](docs/reference/yeet-wire-usage-stack.md) — price `gemini-4-*` rows in `wire_events`, add `+25–30s` lag handling in `quota correlate` (building on `R² = 0.978–0.985` at `+25s` on `53e82ce`), accumulate multi-hour float32 edges across Hydrogen/Neon/Carbon, and close statically-linked Bun/`claude` blind spots (`SYSADMIN-10`, `TOKENBADGER-11`).
+3. [Codex calibration reporting fix](internal/derive/calibration.go) — recognize `gpt-6.3-astra`, use the `$100` Codex subscription fee instead of Metamuse's, and emit honest uncalibrated status without fabricated fit statistics when recent attribution is empty.
 
 ## P1: Downstream CLI, Developer Loop, and Doc Hygiene
 

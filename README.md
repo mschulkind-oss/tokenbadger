@@ -208,7 +208,7 @@ tokenbadger run-summary --home /tmp/run-home --agent agy --ppi-shape-file shape.
 ```
 
 - **Flags:** `--home DIR` (repeatable, disables defaults), `--no-default-homes`, `--agent all|pi|claude|claude-projects|codex|copilot|gemini|agy`, `--ppi-shape run|none`, `--ppi-shape-file PATH` (incompatible with `--ppi-shape none`), `--ppi-anchor MODEL`, `--card-version VER`, `--since RFC3339`, `--as-of RFC3339`, `--format json|text`, `--help`.
-- **Exit codes:** `0` (`>= 1` additive observation), `1` (`0` additive observations; still writes valid JSON/text to stdout), `2` (invalid flags, unreadable shape file, unknown anchor/card, or encoding error; diagnostic on stderr).
+- **Exit codes:** `0` (`>= 1` additive observation), `1` (`0` additive observations; still writes valid JSON/text to stdout), `2` (invalid flags, unreadable shape file, unknown anchor/card, or encoding error; diagnostic on stderr). See [docs/reference/run-summary-cli.md](docs/reference/run-summary-cli.md) for the schema v1 contract and metric definitions.
 
 ### Explore aggregates: breakdown, insights, and the retained endpoints
 

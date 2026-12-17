@@ -20,7 +20,7 @@ vantage:
 
 **Needs your ruling:** None.
 
-**Reads with:** [`personal-pricing-index-v2-plan.md`](personal-pricing-index-v2-plan.md) (completed implementation plan, Tasks s1–s3), [`run-summary-cli.md`](run-summary-cli.md) (downstream consumer of `PPI` and `--ppi-shape-file`), [`docs/reference/personal-pricing-index.md`](../reference/personal-pricing-index.md) (original index arithmetic and MPI historical baseline), and [`docs/charter.md`](../charter.md) (open-source, zero-coupling boundary).
+**Reads with:** [`personal-pricing-index-v2-plan.md`](personal-pricing-index-v2-plan.md) (completed implementation plan, Tasks s1–s3), [`run-summary-cli.md`](../reference/run-summary-cli.md) (downstream consumer of `PPI` and `--ppi-shape-file`), [`docs/reference/personal-pricing-index.md`](../reference/personal-pricing-index.md) (original index arithmetic and MPI historical baseline), and [`docs/charter.md`](../charter.md) (open-source, zero-coupling boundary).
 
 ---
 

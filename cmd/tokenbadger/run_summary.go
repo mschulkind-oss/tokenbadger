@@ -1,3 +1,4 @@
+// Architecture and invariants: docs/reference/run-summary-cli.md
 package main
 
 import (

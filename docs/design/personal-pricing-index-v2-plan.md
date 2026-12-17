@@ -544,4 +544,4 @@ func TestPriceCatalogFallbackWithoutCard(t *testing.T) {
 - **Don't touch `tools/pricing_index.py` or `tests/test_pricing_index.py`:** those are historical Python reference scripts outside the Go binary (`docs/design/personal-pricing-index-v2.md` §7 scopes removal to `internal/pricing` and `cmd/tokenbadger`).
 - **Don't import `internal/pricing` from `internal/ledger`:** return `ledger.WorkloadShapeCounts` and convert to `pricing.WorkloadShape` in `cmd/tokenbadger/pricing.go` so `internal/ledger` stays decoupled.
 - **Don't hardcode role presets (`judge`, `builder`, `designer`, `workhorse`, `corpus`) anywhere in production Go code:** test fixtures belong exclusively in `*_test.go`.
-- **Don't implement `tokenbadger run-summary` here:** it is a separate downstream design (`docs/design/run-summary-cli.md`) that depends on this plan landing first.
+- **Don't implement `tokenbadger run-summary` here:** it is a separate downstream reference ([`run-summary-cli.md`](../reference/run-summary-cli.md)) that depends on this plan landing first.
