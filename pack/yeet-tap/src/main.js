@@ -145,6 +145,10 @@ async function main() {
     yeet.exit();
     return;
   }
+  const notableFailures = failures.filter((f) => !f.startsWith("libssl.so.1.1/"));
+  if (notableFailures.length > 0) {
+    console.error(`[yeet-tap] partial attach failures (${notableFailures.length}): ${notableFailures.join("; ")}`);
+  }
 
   // Keep the isolate alive while RingBuf subscriptions deliver events,
   // and emit compact content-free parser health counters to stderr every 60s.

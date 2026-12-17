@@ -42,23 +42,18 @@ add_target() {
 }
 
 # 1. Scan /proc/<pid>/maps for non-system libssl.so* (e.g. /nix/store/.../lib/libssl.so.3).
-for maps in "$PROC_ROOT"/[0-9]*/maps; do
-  [ -r "$maps" ] || continue
-  # Field 6+ is the pathname; ignore deleted mappings and non-absolute paths.
-  while IFS= read -r line; do
-    case "$line" in
-      *"/libssl.so"*)
-        case "$line" in
-          *"(deleted)"*) continue ;;
-        esac
-        # Extract from first '/' onward.
-        p="/${line#*/}"
-        case "$p" in
-          */libssl.so*) add_target "$p" ;;
-        esac
-        ;;
-    esac
-  done < "$maps" 2>/dev/null || true
+#    Use a single awk pass instead of a pure-shell line loop so hosts with hundreds of
+#    processes finish in milliseconds rather than hitting run-yeet-tap.py's 15s timeout.
+for p in $(awk '/\/libssl\.so/ && !/\(deleted\)/ {
+  idx = index($0, "/");
+  if (idx > 0) {
+    path = substr($0, idx);
+    if (!seen[path]++) print path;
+  }
+}' "$PROC_ROOT"/[0-9]*/maps 2>/dev/null || true); do
+  case "$p" in
+    */libssl.so*) add_target "$p" ;;
+  esac
 done
 
 # 2. Scan /proc/<pid>/exe for running node/nodejs binaries (mise, nvm, host-floor, etc.)

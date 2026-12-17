@@ -15,15 +15,33 @@ from pathlib import Path
 DEFAULT_SSL_BINS = "libssl.so.4,libssl.so.3,libssl.so.1.1"
 
 
-def _run_discover(cmd: list[str], fallback: str = "") -> str:
+def _run_discover(cmd: list[str], fallback: str = "", label: str = "") -> str:
     try:
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
         if res.returncode == 0:
             out = res.stdout.strip()
             if out:
                 return out
-    except Exception:
-        pass
+        elif label:
+            print(
+                f"[yeet-tap-supervisor] {label} exited {res.returncode}: {res.stderr.strip()}",
+                file=sys.stderr,
+                flush=True,
+            )
+    except subprocess.TimeoutExpired:
+        if label:
+            print(
+                f"[yeet-tap-supervisor] {label} timed out after 15s; using fallback",
+                file=sys.stderr,
+                flush=True,
+            )
+    except Exception as exc:
+        if label:
+            print(
+                f"[yeet-tap-supervisor] {label} failed: {exc}; using fallback",
+                file=sys.stderr,
+                flush=True,
+            )
     return fallback
 
 
@@ -110,7 +128,8 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, _handle_stop)
     signal.signal(signal.SIGINT, _handle_stop)
 
-    bins = _run_discover([ssl_script], fallback=DEFAULT_SSL_BINS) if os.path.exists(ssl_script) else DEFAULT_SSL_BINS
+    bins = _run_discover([ssl_script], fallback=DEFAULT_SSL_BINS, label="discover-ssl-targets.sh") if os.path.exists(ssl_script) else DEFAULT_SSL_BINS
+    print(f"[yeet-tap-supervisor] ssl targets: {bins}", file=sys.stderr, flush=True)
     initial_map = _discover_inode_paths(gotls_script, gotls_mod)
     attached_inodes = set(initial_map.keys())
     gotls = _run_discover([sys.executable, gotls_script, "--csv"])
