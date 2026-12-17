@@ -102,8 +102,9 @@ func TestBriefEnvelope(t *testing.T) {
 	if env.AgentLink.CLI == "" || !strings.HasPrefix(env.AgentLink.Endpoint, "/api/v1/brief?") {
 		t.Fatalf("agent_link = %+v", env.AgentLink)
 	}
-	if env.RateCardVersion == "" || env.SubscriptionModelVersion == "" {
-		t.Fatalf("rate card / subscription model version missing")
+	if env.RateCardVersion != "" || env.SubscriptionModelVersion == "" {
+		t.Fatalf("rate card / subscription model versions = %q/%q, want empty/non-empty",
+			env.RateCardVersion, env.SubscriptionModelVersion)
 	}
 	if len(env.Scope) == 0 {
 		t.Fatalf("scope missing")
@@ -126,6 +127,13 @@ func TestBriefEnvelope(t *testing.T) {
 	}
 	if len(env.Data.PeakConcurrency.Bins) != derive.SparklineBins {
 		t.Fatalf("bins = %d, want %d", len(env.Data.PeakConcurrency.Bins), derive.SparklineBins)
+	}
+	pinnedRec, pinnedEnv := getBrief(t, mux, "/api/v1/brief?since=2026-10-12T00:00:00Z&as_of=2026-10-12T08:00:00Z&card_version=streamlake-floor@2026-10-21")
+	if pinnedRec.Code != http.StatusOK {
+		t.Fatalf("pinned status = %d: %s", pinnedRec.Code, pinnedRec.Body.String())
+	}
+	if pinnedEnv.RateCardVersion != "streamlake-floor@2026-10-21" {
+		t.Fatalf("pinned rate_card_version = %q, want streamlake-floor@2026-10-21", pinnedEnv.RateCardVersion)
 	}
 }
 

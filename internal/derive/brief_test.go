@@ -50,7 +50,7 @@ func row(ts, repo, session, provider, model string, in, out, cached int64) local
 
 func card(t *testing.T) pricing.Card {
 	t.Helper()
-	c, err := pricing.ResolveCard(pricing.DefaultCardVersion)
+	c, err := pricing.ResolveCard("streamlake-floor@2026-10-21")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -103,13 +103,13 @@ func TestCostParityReportAndHTTP(t *testing.T) {
 	since := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
 	asOf := time.Date(2026, 10, 13, 0, 0, 0, 0, time.UTC)
 
-	rec, env := getCost(t, costMux(t, fixture, writeTagFixture(t), subs), costPath(since, asOf, ""))
+	rec, env := getCost(t, costMux(t, fixture, writeTagFixture(t), subs), costPath(since, asOf, "")+"&card_version=streamlake-floor@2026-10-21")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 	}
 	rep, code := derive.BuildPricedFromResult(context.Background(), fixture, false, false, asOf,
 		provider.Reader{}, derive.CostOptions{
-			Enabled: true, Filter: derive.Filter{Since: since, AsOf: asOf},
+			Enabled: true, CardVersion: "streamlake-floor@2026-10-21", Filter: derive.Filter{Since: since, AsOf: asOf},
 			Subscriptions: subs,
 		})
 	if code != 0 {

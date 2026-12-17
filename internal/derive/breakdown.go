@@ -329,7 +329,7 @@ func BuildBreakdown(res local.Result, f Filter) (Breakdown, error) {
 	if err := f.Validate(); err != nil {
 		return Breakdown{}, err
 	}
-	card, err := pricing.ResolveCard(f.CardVersion)
+	card, err := pricing.ResolveOptionalCard(f.CardVersion)
 	if err != nil {
 		return Breakdown{}, err
 	}
@@ -402,12 +402,12 @@ func BuildBreakdown(res local.Result, f Filter) (Breakdown, error) {
 		groups := make([]GroupRow, 0, len(b.groups))
 		for _, ga := range b.groups {
 			row := *ga.row
-			row.Cost = costTotalFromObservations(ga.obs, &card, f.Subscriptions)
+			row.Cost = costTotalFromObservations(ga.obs, card, f.Subscriptions)
 			if f.ThenBy != "" {
 				subs := make([]GroupRow, 0, len(ga.subs))
 				for _, sg := range ga.subs {
 					sr := sg.row
-					sr.Cost = costTotalFromObservations(sg.obs, &card, f.Subscriptions)
+					sr.Cost = costTotalFromObservations(sg.obs, card, f.Subscriptions)
 					subs = append(subs, sr)
 				}
 				sortGroupRows(subs)
@@ -419,7 +419,7 @@ func BuildBreakdown(res local.Result, f Filter) (Breakdown, error) {
 		out.Buckets = append(out.Buckets, Bucket{
 			Period: b.period, Start: b.start, End: b.end,
 			Units: b.units, Tokens: b.tokens,
-			Cost:   costTotalFromObservations(b.obs, &card, f.Subscriptions),
+			Cost:   costTotalFromObservations(b.obs, card, f.Subscriptions),
 			Groups: groups,
 		})
 	}

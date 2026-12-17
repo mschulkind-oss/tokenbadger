@@ -122,7 +122,7 @@ func runProjects(args []string, out, diag io.Writer) int {
 		scope.Since, scope.AsOf = from, to
 	}
 
-	card, err := pricing.ResolveCard(*cardVersion)
+	card, err := pricing.ResolveOptionalCard(*cardVersion)
 	if err != nil {
 		fmt.Fprintf(diag, "invalid --card-version: %v\n", err)
 		return 1
@@ -144,8 +144,8 @@ func runProjects(args []string, out, diag io.Writer) int {
 	ranking := derive.Projects(res, derive.Filter{
 		Since: scope.Since, AsOf: scope.AsOf,
 		Projects: scope.Projects, Models: scope.Models, Providers: scope.Providers,
-	}, &card, subs)
-	attachExplain(&ranking, &card, scope, scope.Since, scope.AsOf)
+	}, card, subs)
+	attachExplain(&ranking, card, scope, scope.Since, scope.AsOf)
 
 	if *format == "text" {
 		renderProjectsText(out, ranking)
@@ -161,9 +161,9 @@ func runProjects(args []string, out, diag io.Writer) int {
 		Matched: ranking.MatchedRows(), Limited: res.Limited || res.GapLimited,
 		Partial: false,
 		AsOf:    scope.AsOf, Scope: scope, Grain: grain, N: ranking.MatchedRows(), NUnit: "rows",
-		RateCardVersion: card.Version, SubscriptionModelVersion: pricing.SubscriptionModelVersion,
+		RateCardVersion: pricing.CardVersion(card), SubscriptionModelVersion: pricing.SubscriptionModelVersion,
 		TagScope:  scope.Tags,
-		AgentLink: &serve.AgentLink{CLI: projectsCLI(scope, scope.Since, scope.AsOf, card.Version), Endpoint: projectsEndpoint(scope, scope.Since, scope.AsOf, card.Version)},
+		AgentLink: &serve.AgentLink{CLI: projectsCLI(scope, scope.Since, scope.AsOf, pricing.CardVersion(card)), Endpoint: projectsEndpoint(scope, scope.Since, scope.AsOf, pricing.CardVersion(card))},
 	})
 	e := json.NewEncoder(out)
 	e.SetIndent("", "  ")

@@ -212,11 +212,11 @@ func buildReport(ctx context.Context, lr local.Result, opts local.Options, provi
 	homes, defaults := opts.Homes, !opts.NoDefaults
 	r := Report{AsOf: asOf.UTC().Format(time.RFC3339), Readiness: CaptureReadiness(lr), SchemaVersion: 3, GeneratedAt: asOf.UTC().Format(time.RFC3339), Scope: Scope{Homes: []string{}, Defaults: defaults, Providers: providers}, Sources: []ReportSource{}, Local: Local{CoreEvidence: lr.CoreEvidence, SDKRequestSummaries: SummarizeSDK(lr.SDKObservations), SDKObservations: lr.SDKObservations, Evidence: lr.Evidence, Collection: lr.Collection, WorkflowAgents: lr.WorkflowAgents, Summaries: []Summary{}, Coverage: lr.Coverage, Duplicates: lr.Duplicates, Conflicts: lr.Conflicts}, Reconciliation: []Finding{}, Warnings: lr.Warnings}
 	if cost.Enabled {
-		card, err := pricing.ResolveCard(cost.CardVersion)
+		card, err := pricing.ResolveOptionalCard(cost.CardVersion)
 		if err != nil {
 			return r, 1
 		}
-		roll := PriceRollup(lr, cost.Filter, &card, cost.Subscriptions)
+		roll := PriceRollup(lr, cost.Filter, card, cost.Subscriptions)
 		r.Local.Cost = &roll.Totals.Cost
 		r.Local.RateCardVersion = roll.CardVersion
 		r.Local.SubscriptionModelVersion = roll.SubscriptionModelVersion
@@ -486,7 +486,7 @@ func SummarizeSDK(rows []local.SDKObservation) []SDKRequestSummary {
 }
 
 func reconcileProviders(observations []local.Observation, p provider.Result, completeDays map[string]bool, cost CostOptions) reconcile.Result {
-	card, cardErr := pricing.ResolveCard(cost.CardVersion)
+	card, cardErr := pricing.ResolveOptionalCard(cost.CardVersion)
 
 	observed := make([]reconcile.ObservedBucket, 0, len(observations))
 	observedProviders := make(map[string]bool)
@@ -501,7 +501,7 @@ func reconcileProviders(observations []local.Observation, p provider.Result, com
 		observedProviders[prov] = true
 		var shadowCost *float64
 		if cardErr == nil {
-			c := pricing.Price(MixOf(o), &card, cost.Subscriptions)
+			c := pricing.Price(MixOf(o), card, cost.Subscriptions)
 			if c.Actual != nil {
 				v := *c.Actual
 				shadowCost = &v

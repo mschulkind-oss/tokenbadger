@@ -80,7 +80,7 @@ func serveCostPrice(w http.ResponseWriter, r *http.Request, cache *exploreSnapsh
 		return
 	}
 
-	card, err := pricing.ResolveCard(q.Get("card_version"))
+	card, err := pricing.ResolveOptionalCard(q.Get("card_version"))
 	if err != nil {
 		writeCostError(w, err.Error())
 		return
@@ -89,7 +89,7 @@ func serveCostPrice(w http.ResponseWriter, r *http.Request, cache *exploreSnapsh
 	roll := derive.PriceRollup(res, derive.Filter{
 		Since: since, AsOf: asOf,
 		Projects: scope.Projects, Models: scope.Models, Providers: scope.Providers,
-	}, &card, subs())
+	}, card, subs())
 
 	grain := roll.Grain
 	if grain == "" {
@@ -98,7 +98,7 @@ func serveCostPrice(w http.ResponseWriter, r *http.Request, cache *exploreSnapsh
 		// read rather than reporting "" (an envelope never reports "all").
 		grain = "transcript"
 	}
-	endpoint := costEndpoint(scope, since, asOf, card.Version)
+	endpoint := costEndpoint(scope, since, asOf, pricing.CardVersion(card))
 	// The envelope reports the window this handler priced, not the token the
 	// query parsed to, so a pinned lower bound is never reported as a preset.
 	reportScope := derive.ReportScopeOf(scope, since, asOf)
@@ -113,7 +113,7 @@ func serveCostPrice(w http.ResponseWriter, r *http.Request, cache *exploreSnapsh
 			CostUnknownN: roll.CostUnknownN, CostUnknownModels: roll.CostUnknownModels,
 			RegimeUnknownN: roll.RegimeUnknownN, Matched: roll.Matched, Grain: grain,
 		},
-		Explain: pricing.ExplainCost(roll.Cost, &card, nil, endpoint),
+		Explain: pricing.ExplainCost(roll.Cost, card, nil, endpoint),
 	}, serve.Params{
 		Coverage: res.Coverage, Warnings: warnings,
 		Matched: roll.Matched, Limited: res.Limited || res.GapLimited,
@@ -125,7 +125,7 @@ func serveCostPrice(w http.ResponseWriter, r *http.Request, cache *exploreSnapsh
 		AsOf:       asOf, Scope: reportScope, Grain: grain, N: roll.Matched, NUnit: "rows",
 		RateCardVersion: roll.CardVersion, SubscriptionModelVersion: roll.SubscriptionModelVersion,
 		TagScope:  reportScope.Tags,
-		AgentLink: &serve.AgentLink{CLI: costCLI(scope, since, asOf, card.Version), Endpoint: endpoint},
+		AgentLink: &serve.AgentLink{CLI: costCLI(scope, since, asOf, pricing.CardVersion(card)), Endpoint: endpoint},
 	})
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(env)

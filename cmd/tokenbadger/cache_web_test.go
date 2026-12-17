@@ -158,8 +158,8 @@ func TestCacheEnvelope(t *testing.T) {
 	if env.NUnit != "rows" || env.N == 0 || env.N != env.Matched {
 		t.Fatalf("n_unit=%q n=%d matched=%d", env.NUnit, env.N, env.Matched)
 	}
-	if env.RateCardVersion == "" {
-		t.Fatal("rate_card_version is empty")
+	if env.RateCardVersion != "" {
+		t.Fatalf("rate_card_version = %q, want empty when omitted", env.RateCardVersion)
 	}
 	if len(env.TagScope) != 0 {
 		t.Fatalf("tag_scope = %v, want empty", env.TagScope)
@@ -178,6 +178,13 @@ func TestCacheEnvelope(t *testing.T) {
 	if env.Data.Flapping.SessionsTotal != 2 || env.Data.Flapping.SessionsMultiProvider != 1 {
 		t.Fatalf("flapping lead = %d/%d, want 2 sessions / 1 multi-provider",
 			env.Data.Flapping.SessionsTotal, env.Data.Flapping.SessionsMultiProvider)
+	}
+	pinnedRec, pinnedEnv := getCache(t, mux, "/api/v1/cache?"+cacheWindow+"&card_version=streamlake-floor@2026-10-21")
+	if pinnedRec.Code != http.StatusOK {
+		t.Fatalf("pinned status = %d: %s", pinnedRec.Code, pinnedRec.Body.String())
+	}
+	if pinnedEnv.RateCardVersion != "streamlake-floor@2026-10-21" {
+		t.Fatalf("pinned rate_card_version = %q, want streamlake-floor@2026-10-21", pinnedEnv.RateCardVersion)
 	}
 }
 

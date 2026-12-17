@@ -81,7 +81,7 @@ func runCache(args []string, out, diag io.Writer) int {
 	subs := cacheSubscriptions()
 	tagsPath, generationsPath := cachePaths()
 
-	card, err := pricing.ResolveCard(*cardVersion)
+	card, err := pricing.ResolveOptionalCard(*cardVersion)
 	if err != nil {
 		fmt.Fprintf(diag, "invalid --card-version: %v\n", err)
 		return 1
@@ -95,7 +95,7 @@ func runCache(args []string, out, diag io.Writer) int {
 		Since: scope.Since, AsOf: scope.AsOf, CacheDir: *cacheDir, Revalidate: *full,
 	})
 
-	payload, resolved, code := buildCache(res, scope, scope.Since, scope.AsOf, &card, subs, tagsPath, generationsPath)
+	payload, resolved, code := buildCache(res, scope, scope.Since, scope.AsOf, card, subs, tagsPath, generationsPath)
 	if code != "" {
 		fmt.Fprintln(diag, code)
 		return 1
@@ -106,7 +106,7 @@ func runCache(args []string, out, diag io.Writer) int {
 		return 0
 	}
 
-	env := cacheEnvelope(payload, res, scope, resolved, &card)
+	env := cacheEnvelope(payload, res, scope, resolved, card)
 	e := json.NewEncoder(out)
 	e.SetIndent("", "  ")
 	if err := e.Encode(env); err != nil {

@@ -1411,8 +1411,6 @@ func CounterfactualsFromObservations(rows []local.Observation, baseCard *pricing
 	var resolvedBase pricing.CandidateCard
 	if baseCard != nil {
 		resolvedBase = baseCard.ToCandidateCard()
-	} else if c, err := pricing.ResolveCard(""); err == nil {
-		resolvedBase = c.ToCandidateCard()
 	}
 	if len(candidates) == 0 {
 		candidates = pricing.DefaultCandidateCards()

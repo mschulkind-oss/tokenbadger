@@ -630,6 +630,71 @@ func (u *UnifiedCatalog) ResolveAnchor(model string, at *time.Time) (PPIAnchor, 
 	}, nil
 }
 
+func stripVendorPrefix(model string) string {
+	for _, p := range []string{"anthropic.", "openai."} {
+		if strings.HasPrefix(model, p) {
+			return strings.TrimPrefix(model, p)
+		}
+	}
+	return model
+}
+
+// ResolveMeteredRate looks up an active metered catalog entry for model (and
+// optional route), returning its TokenRates. Exact model matches take precedence;
+// if none match, common vendor prefixes ("anthropic.", "openai.") are stripped
+// and compared. Ties break deterministically: exact route, "global" route,
+// "standard" tier, open-ended effective window, then lowest ID.
+func (u *UnifiedCatalog) ResolveMeteredRate(model, route string, at *time.Time) (TokenRates, bool) {
+	if u == nil || model == "" {
+		return TokenRates{}, false
+	}
+	var exact, stripped []NormalizedRate
+	normModel := stripVendorPrefix(model)
+	for _, r := range u.rates {
+		if r.Regime != RegimeMetered || r.Model == "" {
+			continue
+		}
+		if at != nil && !r.IsActiveAt(*at) {
+			continue
+		}
+		if r.Model == model {
+			exact = append(exact, r)
+		} else if stripVendorPrefix(r.Model) == normModel {
+			stripped = append(stripped, r)
+		}
+	}
+	candidates := exact
+	if len(candidates) == 0 {
+		candidates = stripped
+	}
+	if len(candidates) == 0 {
+		return TokenRates{}, false
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		a, b := candidates[i], candidates[j]
+		if route != "" {
+			aExactRoute, bExactRoute := a.Route == route, b.Route == route
+			if aExactRoute != bExactRoute {
+				return aExactRoute
+			}
+		}
+		aGlobal, bGlobal := a.Route == "global", b.Route == "global"
+		if aGlobal != bGlobal {
+			return aGlobal
+		}
+		aStd, bStd := a.Tier == "standard", b.Tier == "standard"
+		if aStd != bStd {
+			return aStd
+		}
+		aOpen, bOpen := a.EffectiveBefore == nil, b.EffectiveBefore == nil
+		if aOpen != bOpen {
+			return aOpen
+		}
+		return a.ID < b.ID
+	})
+	return candidates[0].ListRates, true
+}
+
 // CompareAll evaluates every rate entry that has identified effective rates
 // (and is active at `at`, if non-nil) on shape and anchor, returning results
 // sorted by PPI ascending, then ID ascending.

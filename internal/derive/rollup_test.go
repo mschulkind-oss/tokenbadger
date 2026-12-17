@@ -11,7 +11,7 @@ import (
 
 func streamlakeCard(t *testing.T) pricing.Card {
 	t.Helper()
-	c, err := pricing.ResolveCard(pricing.DefaultCardVersion)
+	c, err := pricing.ResolveCard("streamlake-floor@2026-10-21")
 	if err != nil {
 		t.Fatalf("ResolveCard: %v", err)
 	}

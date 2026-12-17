@@ -462,7 +462,7 @@ func TestCostTotalSeparatesGrainsAndPricesSubscriptions(t *testing.T) {
 		Models:         []string{"gpt-5.4"},
 		MeasuredAt:     &measured,
 	}}
-	b, err := BuildBreakdown(res, Filter{Granularity: "day", GroupBy: "repo", Subscriptions: subs})
+	b, err := BuildBreakdown(res, Filter{Granularity: "day", GroupBy: "repo", Subscriptions: subs, CardVersion: "streamlake-floor@2026-10-21"})
 	if err != nil {
 		t.Fatal(err)
 	}

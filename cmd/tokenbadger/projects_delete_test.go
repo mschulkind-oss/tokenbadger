@@ -116,7 +116,7 @@ func TestProjectsTotalsMatchReport(t *testing.T) {
 	pinProjectsFixture(t, res, subs)
 	mux := projectMux(t, res, "", subs)
 
-	_, env := getProjects(t, mux, "/api/v1/projects/summary?since=2026-10-10T00:00:00Z&as_of=2026-10-12T02:30:00Z")
+	_, env := getProjects(t, mux, "/api/v1/projects/summary?since=2026-10-10T00:00:00Z&as_of=2026-10-12T02:30:00Z&card_version=streamlake-floor@2026-10-21")
 	if env.Data.TotalBlendedCost == nil {
 		t.Fatal("endpoint total is null in the equality window")
 	}
@@ -127,7 +127,7 @@ func TestProjectsTotalsMatchReport(t *testing.T) {
 		t.Fatalf("unknown_rows = %d, want 0", env.Data.UnknownRows)
 	}
 
-	cli := projectRanking(t, runProjectsJSON(t, "--format", "json", "--since", "2026-10-10T00:00:00Z", "--as-of", "2026-10-12T02:30:00Z"))
+	cli := projectRanking(t, runProjectsJSON(t, "--format", "json", "--since", "2026-10-10T00:00:00Z", "--as-of", "2026-10-12T02:30:00Z", "--card-version", "streamlake-floor@2026-10-21"))
 	if cli.TotalBlendedCost == nil || *cli.TotalBlendedCost != *env.Data.TotalBlendedCost {
 		t.Fatalf("CLI total = %v, endpoint = %v", cli.TotalBlendedCost, env.Data.TotalBlendedCost)
 	}
@@ -138,7 +138,7 @@ func TestProjectsTotalsMatchReport(t *testing.T) {
 func TestProjectsNullTotalNamesReason(t *testing.T) {
 	res, subs := projectFixture()
 	mux := projectMux(t, res, "", subs)
-	_, env := getProjects(t, mux, "/api/v1/projects/summary?since=2026-10-10T00:00:00Z&as_of=2026-10-13T00:00:00Z")
+	_, env := getProjects(t, mux, "/api/v1/projects/summary?since=2026-10-10T00:00:00Z&as_of=2026-10-13T00:00:00Z&card_version=streamlake-floor@2026-10-21")
 	data := env.Data
 	if data.TotalBlendedCost != nil {
 		t.Fatalf("total = %v, want null", *data.TotalBlendedCost)
@@ -175,8 +175,8 @@ func TestProjectsEndpointMatchesCLI(t *testing.T) {
 	res, subs := projectFixture()
 	pinProjectsFixture(t, res, subs)
 	mux := projectMux(t, res, "", subs)
-	_, env := getProjects(t, mux, "/api/v1/projects/summary?since=2026-10-10T00:00:00Z&as_of=2026-10-13T00:00:00Z")
-	cli := projectRanking(t, runProjectsJSON(t, "--format", "json", "--since", "2026-10-10T00:00:00Z", "--as-of", "2026-10-13T00:00:00Z"))
+	_, env := getProjects(t, mux, "/api/v1/projects/summary?since=2026-10-10T00:00:00Z&as_of=2026-10-13T00:00:00Z&card_version=streamlake-floor@2026-10-21")
+	cli := projectRanking(t, runProjectsJSON(t, "--format", "json", "--since", "2026-10-10T00:00:00Z", "--as-of", "2026-10-13T00:00:00Z", "--card-version", "streamlake-floor@2026-10-21"))
 	want, err := json.Marshal(env.Data)
 	if err != nil {
 		t.Fatal(err)
@@ -198,9 +198,9 @@ func TestProjectsDeltaMatchesCLI(t *testing.T) {
 	res, subs := projectFixture()
 	pinProjectsFixture(t, res, subs)
 	mux := projectMux(t, res, "", subs)
-	const path = "/api/v1/projects/summary?since=2026-10-11T02:00:00Z&as_of=2026-10-12T02:00:00Z"
+	const path = "/api/v1/projects/summary?since=2026-10-11T02:00:00Z&as_of=2026-10-12T02:00:00Z&card_version=streamlake-floor@2026-10-21"
 	_, env := getProjects(t, mux, path)
-	cli := projectRanking(t, runProjectsJSON(t, "--format", "json", "--since", "2026-10-11T02:00:00Z", "--as-of", "2026-10-12T02:00:00Z"))
+	cli := projectRanking(t, runProjectsJSON(t, "--format", "json", "--since", "2026-10-11T02:00:00Z", "--as-of", "2026-10-12T02:00:00Z", "--card-version", "streamlake-floor@2026-10-21"))
 
 	endpoint := map[string]derive.ProjectRow{}
 	for _, row := range env.Data.Rows {
@@ -238,7 +238,7 @@ func TestProjectsCLITextUnknown(t *testing.T) {
 	res, subs := projectFixture()
 	pinProjectsFixture(t, res, subs)
 	var out, diag bytes.Buffer
-	if code := runProjects([]string{"--format", "text", "--since", "2026-10-10T00:00:00Z", "--as-of", "2026-10-13T00:00:00Z"}, &out, &diag); code != 0 {
+	if code := runProjects([]string{"--format", "text", "--since", "2026-10-10T00:00:00Z", "--as-of", "2026-10-13T00:00:00Z", "--card-version", "streamlake-floor@2026-10-21"}, &out, &diag); code != 0 {
 		t.Fatalf("exit %d: %s", code, diag.String())
 	}
 	text := out.String()

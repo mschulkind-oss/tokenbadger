@@ -3,7 +3,23 @@ package pricing
 import (
 	"sort"
 	"strings"
+	"sync"
 )
+
+var (
+	defaultCatOnce sync.Once
+	defaultCat     *UnifiedCatalog
+)
+
+func defaultCatalog() *UnifiedCatalog {
+	defaultCatOnce.Do(func() {
+		cat, err := DefaultUnifiedCatalog()
+		if err == nil {
+			defaultCat = cat
+		}
+	})
+	return defaultCat
+}
 
 // Labels are the only display names for the three components (design §3):
 // actual is metered, shadow is subscription priced by fee ÷ capacity, and
@@ -90,14 +106,22 @@ func Price(m Mix, card *Card, subs []Subscription) Cost {
 		case m.ReportedUSD != nil:
 			// The reported bill is the actual; the card is not added on top.
 			c.Actual, c.ActualBasis = f64(*m.ReportedUSD), BasisReported
-		case card == nil:
-			c.ActualNull = ReasonRateUnknown
 		case m.Input == nil || m.Output == nil || m.CacheRead == nil:
 			c.ActualNull = ReasonTokensUnknown
-		default:
+		case card != nil:
 			v := (float64(*m.Input)*card.InputPerM +
 				float64(*m.Output)*card.OutputPerM +
 				float64(*m.CacheRead)*card.CacheReadPerM) / 1e6
+			c.Actual, c.ActualBasis = f64(v), BasisCard
+		default:
+			rates, ok := defaultCatalog().ResolveMeteredRate(m.Model, m.Route, nil)
+			if !ok {
+				c.ActualNull = ReasonRateUnknown
+				break
+			}
+			v := (float64(*m.Input)*rates.InputPerM +
+				float64(*m.Output)*rates.OutputPerM +
+				float64(*m.CacheRead)*rates.CacheReadPerM) / 1e6
 			c.Actual, c.ActualBasis = f64(v), BasisCard
 		}
 		c.Blended = c.Actual

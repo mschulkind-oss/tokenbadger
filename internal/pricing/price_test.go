@@ -211,3 +211,36 @@ func TestExplainCarriesDisjointFormulaAndCapacity(t *testing.T) {
 		t.Fatalf("null_reasons = %v", e.NullReasons)
 	}
 }
+
+func TestPriceCatalogFallbackWithoutCard(t *testing.T) {
+	// Known catalog model resolves active rates when card == nil.
+	known := Mix{
+		Regime: RegimeMetered, Route: "bedrock", Model: "openai.gpt-6.1-sol",
+		Input: pi(1_000_000), Output: pi(1_000_000), CacheRead: pi(0),
+	}
+	c := Price(known, nil, nil)
+	if c.Actual == nil || c.Blended == nil {
+		t.Fatalf("expected catalog-priced actual for known model, got %+v", c)
+	}
+	near(t, c.Actual, 2.0+10.0, "catalog fallback actual for openai.gpt-6.1-sol")
+
+	// Known catalog model with missing tokens still returns tokens_unknown (no nil deref).
+	missingTok := Mix{
+		Regime: RegimeMetered, Route: "bedrock", Model: "openai.gpt-6.1-sol",
+		Input: pi(1_000_000), Output: nil, CacheRead: pi(0),
+	}
+	mt := Price(missingTok, nil, nil)
+	if mt.Actual != nil || mt.ActualNull != ReasonTokensUnknown {
+		t.Fatalf("expected nil/tokens_unknown for missing tokens, got %+v", mt)
+	}
+
+	// Unknown model still yields null with rate_unknown.
+	unknown := Mix{
+		Regime: RegimeMetered, Model: "mystery-1",
+		Input: pi(1_000_000), Output: pi(1_000_000), CacheRead: pi(0),
+	}
+	u := Price(unknown, nil, nil)
+	if u.Actual != nil || u.Blended != nil || u.ActualNull != ReasonRateUnknown {
+		t.Fatalf("expected nil/rate_unknown for unmapped model, got %+v", u)
+	}
+}

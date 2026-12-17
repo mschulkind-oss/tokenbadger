@@ -83,17 +83,17 @@ func TestCompareModelsBriefCounterfactualAndScheduleParity(t *testing.T) {
 	}
 
 	// 2. Run derive.Models and derive.Brief on the exact same observations & window.
-	card, err := pricing.ResolveCard("")
+	card, err := pricing.ResolveOptionalCard("")
 	if err != nil {
 		t.Fatal(err)
 	}
 	parity := 0.9814
 	f := derive.Filter{Since: since, AsOf: asOf}
 	res := local.Result{Observations: obs}
-	models := derive.Models(res, f, &card, nil, derive.ModelsInputs{
+	models := derive.Models(res, f, card, nil, derive.ModelsInputs{
 		ParityCacheHitRate: &parity,
 	})
-	brief := derive.Brief(res, f, &card, nil, derive.BriefInputs{})
+	brief := derive.Brief(res, f, card, nil, derive.BriefInputs{})
 
 	// 3. Verify identical Counterfactuals between compare CLI and ModelsPayload.
 	if cmp.Counterfactuals == nil {

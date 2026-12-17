@@ -159,8 +159,8 @@ func TestModelsEnvelope(t *testing.T) {
 		!strings.HasPrefix(env.AgentLink.Endpoint, "/api/v1/models?") {
 		t.Fatalf("agent_link = %+v", env.AgentLink)
 	}
-	if env.RateCardVersion == "" || env.SubscriptionModelVersion == "" {
-		t.Fatalf("versions = %q/%q", env.RateCardVersion, env.SubscriptionModelVersion)
+	if env.RateCardVersion != "" || env.SubscriptionModelVersion == "" {
+		t.Fatalf("versions = %q/%q, want empty/non-empty", env.RateCardVersion, env.SubscriptionModelVersion)
 	}
 	if len(env.Data.Sources) != 4 {
 		t.Fatalf("sources = %+v, want mix/ledger/waste/providers", env.Data.Sources)
@@ -178,6 +178,13 @@ func TestModelsEnvelope(t *testing.T) {
 	}
 	if env.Data.Readiness.Field == "" || env.Data.Readiness.Text == "" || len(env.Data.Readiness.Gaps) == 0 {
 		t.Fatalf("readiness = %+v, want field, text and a shipped gap", env.Data.Readiness)
+	}
+	pinnedRec, pinnedEnv := getModels(t, mux, "/api/v1/models?"+modelsWindow+"&grain=tokstats&sense=shadow&card_version=streamlake-floor@2026-10-21")
+	if pinnedRec.Code != http.StatusOK {
+		t.Fatalf("pinned status = %d: %s", pinnedRec.Code, pinnedRec.Body.String())
+	}
+	if pinnedEnv.RateCardVersion != "streamlake-floor@2026-10-21" {
+		t.Fatalf("pinned rate_card_version = %q, want streamlake-floor@2026-10-21", pinnedEnv.RateCardVersion)
 	}
 }
 

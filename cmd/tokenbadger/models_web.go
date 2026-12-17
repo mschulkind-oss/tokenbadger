@@ -54,18 +54,18 @@ func serveModels(w http.ResponseWriter, r *http.Request, cache *exploreSnapshotC
 		writeCostError(w, err.Error())
 		return
 	}
-	card, err := pricing.ResolveCard(q.Get("card_version"))
+	card, err := pricing.ResolveOptionalCard(q.Get("card_version"))
 	if err != nil {
 		writeCostError(w, err.Error())
 		return
 	}
-	models, resolved, code := buildModels(res, scope, since, asOf, grain, sense, &card, subs(),
+	models, resolved, code := buildModels(res, scope, since, asOf, grain, sense, card, subs(),
 		tagsPath, generationsPath)
 	if code != "" {
 		writeCostError(w, code)
 		return
 	}
-	env := modelsEnvelope(models, res, scope, resolved, &card, grain, sense)
+	env := modelsEnvelope(models, res, scope, resolved, card, grain, sense)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(env)
 }
@@ -166,7 +166,7 @@ func buildModels(res local.Result, scope uistate.Scope, since, asOf time.Time, g
 	// the text renderer.
 	resolved.SpeedGrain = inputs.Speed.Grain
 	inputs.Sense = sense
-	inputs.Sources = modelsSources(reportScope, resolved, grain, sense, card.Version)
+	inputs.Sources = modelsSources(reportScope, resolved, grain, sense, pricing.CardVersion(card))
 	// The readiness population is the window this build actually priced: a
 	// tag union narrows it below the requested bounds, and reading the
 	// requested ones would count observations no other number in the payload
@@ -365,11 +365,11 @@ func modelsEnvelope(m derive.ModelsPayload, res local.Result, scope uistate.Scop
 		// the transcript rollup's grain and never a pooled "all".
 		AsOf: resolved.AsOf, Scope: reportScope, Grain: resolved.SpeedGrain,
 		N: len(m.Ledger), NUnit: "models",
-		RateCardVersion: card.Version, SubscriptionModelVersion: pricing.SubscriptionModelVersion,
+		RateCardVersion: pricing.CardVersion(card), SubscriptionModelVersion: pricing.SubscriptionModelVersion,
 		TagScope: reportScope.Tags,
 		AgentLink: &serve.AgentLink{
-			CLI:      modelsCLI(reportScope, resolved.Since, resolved.AsOf, grain, sense, card.Version),
-			Endpoint: modelsEndpoint(reportScope, resolved.Since, resolved.AsOf, grain, sense, card.Version),
+			CLI:      modelsCLI(reportScope, resolved.Since, resolved.AsOf, grain, sense, pricing.CardVersion(card)),
+			Endpoint: modelsEndpoint(reportScope, resolved.Since, resolved.AsOf, grain, sense, pricing.CardVersion(card)),
 		},
 	})
 }
@@ -379,7 +379,7 @@ func modelsEnvelope(m derive.ModelsPayload, res local.Result, scope uistate.Scop
 // runModels call it, so hover/click cannot differ between the consumers.
 func attachModelsExplain(m *derive.ModelsPayload, card *pricing.Card, scope uistate.Scope, resolved modelsResolved, grain, sense string) {
 	cost := m.Priced()
-	e := pricing.ExplainCost(cost, card, nil, modelsEndpoint(scope, resolved.Since, resolved.AsOf, grain, sense, card.Version))
+	e := pricing.ExplainCost(cost, card, nil, modelsEndpoint(scope, resolved.Since, resolved.AsOf, grain, sense, pricing.CardVersion(card)))
 	if m.WindowCost.Blended == nil {
 		for _, reason := range cost.Unknown {
 			e.NullReasons["blended"] = reason

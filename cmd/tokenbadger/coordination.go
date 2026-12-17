@@ -134,7 +134,7 @@ func runCoordination(args []string, out, diag io.Writer) int {
 	}
 
 	subs := coordinationSubscriptions()
-	card, err := pricing.ResolveCard(*cardVersion)
+	card, err := pricing.ResolveOptionalCard(*cardVersion)
 	if err != nil {
 		fmt.Fprintf(diag, "invalid --card-version: %v\n", err)
 		return 1
@@ -147,7 +147,7 @@ func runCoordination(args []string, out, diag io.Writer) int {
 		Homes: sourceHomes(roots, *noDefaults, *project), NoDefaults: true,
 		Since: scope.Since, AsOf: scope.AsOf, CacheDir: *cache, Revalidate: *full,
 	})
-	payload, resolved, code := buildCoordination(res, scope, scope.Since, scope.AsOf, &card, subs, coordinationTagsPath())
+	payload, resolved, code := buildCoordination(res, scope, scope.Since, scope.AsOf, card, subs, coordinationTagsPath())
 	if code != "" {
 		fmt.Fprintln(diag, code)
 		return 1
@@ -161,7 +161,7 @@ func runCoordination(args []string, out, diag io.Writer) int {
 		renderCoordinationText(out, payload, *view, *runKey)
 		return 0
 	}
-	env := coordinationEnvelope(payload, res, scope, resolved, &card, *view, *runKey)
+	env := coordinationEnvelope(payload, res, scope, resolved, card, *view, *runKey)
 	if env == nil {
 		fmt.Fprintln(diag, "view_invalid")
 		return 1

@@ -49,17 +49,17 @@ func serveCache(w http.ResponseWriter, r *http.Request, cache *exploreSnapshotCa
 		writeCostError(w, err.Error())
 		return
 	}
-	card, err := pricing.ResolveCard(q.Get("card_version"))
+	card, err := pricing.ResolveOptionalCard(q.Get("card_version"))
 	if err != nil {
 		writeCostError(w, err.Error())
 		return
 	}
-	payload, resolved, code := buildCache(res, scope, since, asOf, &card, subs(), tagsPath, generationsPath)
+	payload, resolved, code := buildCache(res, scope, since, asOf, card, subs(), tagsPath, generationsPath)
 	if code != "" {
 		writeCostError(w, code)
 		return
 	}
-	env := cacheEnvelope(payload, res, scope, resolved, &card)
+	env := cacheEnvelope(payload, res, scope, resolved, card)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(env)
 }
@@ -165,7 +165,7 @@ func buildCache(res local.Result, scope uistate.Scope, since, asOf time.Time,
 	}
 
 	reportScope := derive.ReportScopeOf(scope, resolved.Since, resolved.AsOf)
-	inputs.Sources = cacheSources(reportScope, resolved, card.Version)
+	inputs.Sources = cacheSources(reportScope, resolved, pricing.CardVersion(card))
 
 	return derive.Cache(res, f, card, subs, inputs), resolved, ""
 }
@@ -232,11 +232,11 @@ func cacheEnvelope(p derive.CachePayload, res local.Result, scope uistate.Scope,
 		Partial:    resolved.Partial,
 		AsOf:       resolved.AsOf, Scope: reportScope, Grain: grain,
 		N: p.MatchedRows(), NUnit: "rows",
-		RateCardVersion: card.Version, SubscriptionModelVersion: pricing.SubscriptionModelVersion,
+		RateCardVersion: pricing.CardVersion(card), SubscriptionModelVersion: pricing.SubscriptionModelVersion,
 		TagScope: reportScope.Tags,
 		AgentLink: &serve.AgentLink{
-			CLI:      cacheCLI(reportScope, resolved.Since, resolved.AsOf, card.Version),
-			Endpoint: cacheEndpoint(reportScope, resolved.Since, resolved.AsOf, card.Version),
+			CLI:      cacheCLI(reportScope, resolved.Since, resolved.AsOf, pricing.CardVersion(card)),
+			Endpoint: cacheEndpoint(reportScope, resolved.Since, resolved.AsOf, pricing.CardVersion(card)),
 		},
 	})
 }

@@ -11,7 +11,7 @@ vantage:
 
 # Personal Pricing Index
 
-**Status:** CURRENT — method updated 2026-11-13. This is a **reference**: it records the method, workload-profile policy, and computed tables. A row is a price comparison at a stated workload, not a recommendation.
+**Status:** HISTORICAL BASELINE (MPI, November 2026) — superseded for public CLI/API use by [`personal-pricing-index-v2.md`](../design/personal-pricing-index-v2.md). This **reference** preserves the original November 2026 `MPI` personal baseline tables and arithmetic; the public `tokenbadger pricing index` and `tokenbadger pricing shape` commands compute `PPI` from user-derived workload shapes normalized against `UnitPPIAnchor()` (`$1 / $5 / $0.05 / $1.25`). A row is a price comparison at a stated workload, not a recommendation.
 
 ## 1. Why an index
 

@@ -48,10 +48,11 @@ func TestCacheEndpointMatchesCLI(t *testing.T) {
 	mux := cacheMux(t, res, tagsPath, generationsPath, subs)
 
 	for _, tc := range []struct {
-		name         string
-		query        string
-		cliArgs      []string
-		wantTagScope []string
+		name            string
+		query           string
+		cliArgs         []string
+		wantTagScope    []string
+		wantCardVersion string
 	}{
 		{
 			name:  "custom range",
@@ -69,6 +70,15 @@ func TestCacheEndpointMatchesCLI(t *testing.T) {
 				"--tag", "streamlake-pinned", "--no-default-homes",
 			},
 			wantTagScope: []string{"streamlake-pinned"},
+		},
+		{
+			name:  "pinned card",
+			query: "range=custom&since=2026-10-01T00:00:00Z&as_of=2026-10-13T00:00:00Z&card_version=streamlake-floor@2026-10-21",
+			cliArgs: []string{
+				"--format", "json", "--since", "2026-10-01T00:00:00Z", "--as-of", "2026-10-13T00:00:00Z",
+				"--card-version", "streamlake-floor@2026-10-21", "--no-default-homes",
+			},
+			wantCardVersion: "streamlake-floor@2026-10-21",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -98,9 +108,12 @@ func TestCacheEndpointMatchesCLI(t *testing.T) {
 			}
 			// Carried, not merely equal: a fact missing from both sides would
 			// pass a bare comparison.
-			if served.Stale == nil || served.RateCardVersion == "" || len(served.AgentLink) == 0 {
+			if served.Stale == nil || len(served.AgentLink) == 0 {
 				t.Fatalf("envelope facts absent: stale=%s rate_card_version=%q agent_link=%s",
 					served.Stale, served.RateCardVersion, served.AgentLink)
+			}
+			if served.RateCardVersion != tc.wantCardVersion {
+				t.Fatalf("rate_card_version = %q, want %q", served.RateCardVersion, tc.wantCardVersion)
 			}
 			if !bytes.Equal(compactJSON(t, served.Stale), compactJSON(t, cli.Stale)) ||
 				served.RateCardVersion != cli.RateCardVersion ||

@@ -46,12 +46,12 @@ func serveBrief(w http.ResponseWriter, r *http.Request, cache *exploreSnapshotCa
 		writeCostError(w, err.Error())
 		return
 	}
-	card, err := pricing.ResolveCard(q.Get("card_version"))
+	card, err := pricing.ResolveOptionalCard(q.Get("card_version"))
 	if err != nil {
 		writeCostError(w, err.Error())
 		return
 	}
-	brief, resolved, warnings, partial, code := buildBrief(res, scope, since, asOf, &card, subs(),
+	brief, resolved, warnings, partial, code := buildBrief(res, scope, since, asOf, card, subs(),
 		tagsPath, generationsPath)
 	if code != "" {
 		writeCostError(w, code)
@@ -62,7 +62,7 @@ func serveBrief(w http.ResponseWriter, r *http.Request, cache *exploreSnapshotCa
 	// inputs agree between the two consumers for one window (acceptance
 	// check 4).
 	reportScope := derive.ReportScopeOf(scope, resolved.Since, resolved.AsOf)
-	attachBriefExplain(&brief, &card, reportScope, resolved)
+	attachBriefExplain(&brief, card, reportScope, resolved)
 
 	grain := brief.EvidenceGrain()
 	if grain == "" {
@@ -78,11 +78,11 @@ func serveBrief(w http.ResponseWriter, r *http.Request, cache *exploreSnapshotCa
 		Partial:    partial,
 		AsOf:       resolved.AsOf, Scope: reportScope, Grain: grain,
 		N: len(brief.Events), NUnit: "events",
-		RateCardVersion: card.Version, SubscriptionModelVersion: pricing.SubscriptionModelVersion,
+		RateCardVersion: pricing.CardVersion(card), SubscriptionModelVersion: pricing.SubscriptionModelVersion,
 		TagScope: reportScope.Tags,
 		AgentLink: &serve.AgentLink{
-			CLI:      briefCLI(reportScope, resolved.Since, resolved.AsOf, card.Version),
-			Endpoint: briefEndpoint(reportScope, resolved.Since, resolved.AsOf, card.Version),
+			CLI:      briefCLI(reportScope, resolved.Since, resolved.AsOf, pricing.CardVersion(card)),
+			Endpoint: briefEndpoint(reportScope, resolved.Since, resolved.AsOf, pricing.CardVersion(card)),
 		},
 	})
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -195,7 +195,7 @@ func dayOf(t time.Time) time.Time {
 // runBrief call it, so hover/click cannot differ between the consumers.
 func attachBriefExplain(brief *derive.BriefPayload, card *pricing.Card, scope uistate.Scope, resolved briefResolved) {
 	cost := brief.Priced()
-	e := pricing.ExplainCost(cost, card, nil, briefEndpoint(scope, resolved.Since, resolved.AsOf, card.Version))
+	e := pricing.ExplainCost(cost, card, nil, briefEndpoint(scope, resolved.Since, resolved.AsOf, pricing.CardVersion(card)))
 	if brief.Totals.BlendedCost.Blended == nil {
 		for _, reason := range cost.Unknown {
 			e.NullReasons["blended"] = reason

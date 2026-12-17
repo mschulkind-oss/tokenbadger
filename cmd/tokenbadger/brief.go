@@ -127,7 +127,7 @@ func runBrief(args []string, out, diag io.Writer) int {
 	subs := briefSubscriptions()
 	tagsPath, generationsPath := briefPaths()
 
-	card, err := pricing.ResolveCard(*cardVersion)
+	card, err := pricing.ResolveOptionalCard(*cardVersion)
 	if err != nil {
 		fmt.Fprintf(diag, "invalid --card-version: %v\n", err)
 		return 1
@@ -144,7 +144,7 @@ func runBrief(args []string, out, diag io.Writer) int {
 		Since: scanSince, AsOf: scanAsOf, CacheDir: *cache, Revalidate: *full,
 	})
 
-	brief, resolved, _, partial, code := buildBrief(res, scope, scope.Since, scope.AsOf, &card, subs,
+	brief, resolved, _, partial, code := buildBrief(res, scope, scope.Since, scope.AsOf, card, subs,
 		tagsPath, generationsPath)
 	if code != "" {
 		fmt.Fprintln(diag, code)
@@ -154,7 +154,7 @@ func runBrief(args []string, out, diag io.Writer) int {
 	// flags parsed to: a tag window can narrow either bound, and the endpoint
 	// already spells the result this way (acceptance check 4).
 	reportScope := derive.ReportScopeOf(scope, resolved.Since, resolved.AsOf)
-	attachBriefExplain(&brief, &card, reportScope, resolved)
+	attachBriefExplain(&brief, card, reportScope, resolved)
 
 	if *format == "text" {
 		renderBriefText(out, brief)
@@ -171,11 +171,11 @@ func runBrief(args []string, out, diag io.Writer) int {
 		Partial: partial,
 		AsOf:    resolved.AsOf, Scope: reportScope, Grain: grain,
 		N: len(brief.Events), NUnit: "events",
-		RateCardVersion: card.Version, SubscriptionModelVersion: pricing.SubscriptionModelVersion,
+		RateCardVersion: pricing.CardVersion(card), SubscriptionModelVersion: pricing.SubscriptionModelVersion,
 		TagScope: reportScope.Tags,
 		AgentLink: &serve.AgentLink{
-			CLI:      briefCLI(reportScope, resolved.Since, resolved.AsOf, card.Version),
-			Endpoint: briefEndpoint(reportScope, resolved.Since, resolved.AsOf, card.Version),
+			CLI:      briefCLI(reportScope, resolved.Since, resolved.AsOf, pricing.CardVersion(card)),
+			Endpoint: briefEndpoint(reportScope, resolved.Since, resolved.AsOf, pricing.CardVersion(card)),
 		},
 	})
 	e := json.NewEncoder(out)

@@ -30,9 +30,6 @@ type Card struct {
 	CacheReadPerM float64
 }
 
-// DefaultCardVersion pins the card a request gets when it names none (PA-1).
-const DefaultCardVersion = "streamlake-floor@2026-10-21"
-
 // Card versions are pinned in cards.go, not read from
 // data/rate-cards/latest.json: that artifact is a fetched marketplace dump
 // with no stable identity and no subscription rows, and a deep link must be
@@ -58,16 +55,35 @@ func CardVersions() []string {
 	return out
 }
 
-// ResolveCard returns the pinned card for a version; empty means the
-// default. An unknown version is an error, never a silent default: a deep
-// link that pins a card must fail loudly when the card is gone.
+// ResolveCard returns the pinned card for an explicit version. Empty or
+// unknown versions return an error: callers that allow an omitted card should
+// use ResolveOptionalCard instead.
 func ResolveCard(version string) (Card, error) {
-	if version == "" {
-		version = DefaultCardVersion
-	}
 	c, ok := cards[version]
 	if !ok {
 		return Card{}, fmt.Errorf("card_version_unknown: %s", version)
 	}
 	return c, nil
+}
+
+// ResolveOptionalCard resolves a pinned card when version is non-empty, or
+// returns (nil, nil) when version is omitted so callers fall back to the
+// unified catalog.
+func ResolveOptionalCard(version string) (*Card, error) {
+	if version == "" {
+		return nil, nil
+	}
+	c, err := ResolveCard(version)
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+// CardVersion returns card.Version, or "" when card is nil.
+func CardVersion(card *Card) string {
+	if card == nil {
+		return ""
+	}
+	return card.Version
 }

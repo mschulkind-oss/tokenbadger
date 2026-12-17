@@ -119,17 +119,17 @@ func serveCoordination(w http.ResponseWriter, r *http.Request, cache *exploreSna
 		writeCostError(w, err.Error())
 		return
 	}
-	card, err := pricing.ResolveCard(q.Get("card_version"))
+	card, err := pricing.ResolveOptionalCard(q.Get("card_version"))
 	if err != nil {
 		writeCostError(w, err.Error())
 		return
 	}
-	payload, resolved, code := buildCoordination(res, scope, since, asOf, &card, subs(), tagsPath)
+	payload, resolved, code := buildCoordination(res, scope, since, asOf, card, subs(), tagsPath)
 	if code != "" {
 		writeCostError(w, code)
 		return
 	}
-	env := coordinationEnvelope(payload, res, scope, resolved, &card, view, runKey)
+	env := coordinationEnvelope(payload, res, scope, resolved, card, view, runKey)
 	if env == nil {
 		_, code := CoordinationView(payload, view, runKey)
 		if code == "unknown_run" {
@@ -231,11 +231,11 @@ func coordinationEnvelope(payload derive.CoordinationPayload, res local.Result, 
 		Partial:    resolved.Partial || res.Limited || res.GapLimited,
 		AsOf:       resolved.AsOf, Scope: reportScope, Grain: grain,
 		N: len(payload.Runs), NUnit: "runs",
-		RateCardVersion: card.Version, SubscriptionModelVersion: pricing.SubscriptionModelVersion,
+		RateCardVersion: pricing.CardVersion(card), SubscriptionModelVersion: pricing.SubscriptionModelVersion,
 		TagScope: reportScope.Tags,
 		AgentLink: &serve.AgentLink{
-			CLI:      coordinationCLI(reportScope, resolved.Since, resolved.AsOf, card.Version, view, runKey),
-			Endpoint: coordinationEndpoint(reportScope, resolved.Since, resolved.AsOf, card.Version, view, runKey),
+			CLI:      coordinationCLI(reportScope, resolved.Since, resolved.AsOf, pricing.CardVersion(card), view, runKey),
+			Endpoint: coordinationEndpoint(reportScope, resolved.Since, resolved.AsOf, pricing.CardVersion(card), view, runKey),
 		},
 	})
 	return &env

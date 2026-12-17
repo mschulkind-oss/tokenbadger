@@ -166,7 +166,7 @@ func TestProjectsNoSecrets(t *testing.T) {
 func TestProjectsRowExplain(t *testing.T) {
 	res, subs := projectFixture()
 	mux := projectMux(t, res, "", subs)
-	_, env := getProjects(t, mux, "/api/v1/projects/summary")
+	_, env := getProjects(t, mux, "/api/v1/projects/summary?card_version=streamlake-floor@2026-10-21")
 	if len(env.Data.Rows) == 0 {
 		t.Fatal("no rows")
 	}
@@ -180,7 +180,7 @@ func TestProjectsRowExplain(t *testing.T) {
 		if !strings.Contains(row.Explain.Inputs, "project="+row.Repo) {
 			t.Fatalf("row %q inputs = %q, want project=%s", row.Repo, row.Explain.Inputs, row.Repo)
 		}
-		if row.Explain.CardVersion == "" || row.Explain.SubscriptionModelVersion == "" {
+		if row.Explain.CardVersion != "streamlake-floor@2026-10-21" || row.Explain.SubscriptionModelVersion == "" {
 			t.Fatalf("row %q explain versions = %q/%q", row.Repo, row.Explain.CardVersion, row.Explain.SubscriptionModelVersion)
 		}
 		if row.BlendedCost == nil {
@@ -189,6 +189,19 @@ func TestProjectsRowExplain(t *testing.T) {
 			if row.Explain.NullReasons["blended"] != pricing.ReasonRegimeUnknown {
 				t.Fatalf("row %q null reasons = %v, want blended=regime_unknown", row.Repo, row.Explain.NullReasons)
 			}
+		}
+	}
+
+	_, omitted := getProjects(t, mux, "/api/v1/projects/summary")
+	for _, row := range omitted.Data.Rows {
+		if row.Explain == nil {
+			t.Fatalf("omitted row %q has no explain", row.Repo)
+		}
+		if row.Explain.CardVersion != "" {
+			t.Fatalf("omitted row %q card_version = %q, want empty", row.Repo, row.Explain.CardVersion)
+		}
+		if row.Repo == "alpha" && (row.BlendedCost != nil || row.Explain.NullReasons["blended"] != pricing.ReasonRateUnknown) {
+			t.Fatalf("omitted synthetic row alpha = cost=%v reasons=%v, want nil/%s", row.BlendedCost, row.Explain.NullReasons, pricing.ReasonRateUnknown)
 		}
 	}
 }

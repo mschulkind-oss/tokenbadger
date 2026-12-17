@@ -128,7 +128,7 @@ func runSession(args []string, out, diag io.Writer) int {
 	}
 
 	subs := sessionSubscriptions()
-	card, err := pricing.ResolveCard(*cardVersion)
+	card, err := pricing.ResolveOptionalCard(*cardVersion)
 	if err != nil {
 		fmt.Fprintf(diag, "invalid --card-version: %v\n", err)
 		return 1
@@ -140,7 +140,7 @@ func runSession(args []string, out, diag io.Writer) int {
 	tagsPath := sessionTagsPath()
 
 	if *key != "" {
-		payload, resolved, code := buildSessionDetail(res, scope, scope.Since, scope.AsOf, &card, subs, tagsPath, *key, *grain)
+		payload, resolved, code := buildSessionDetail(res, scope, scope.Since, scope.AsOf, card, subs, tagsPath, *key, *grain)
 		if code != "" {
 			fmt.Fprintln(diag, code)
 			return 1
@@ -151,14 +151,14 @@ func runSession(args []string, out, diag io.Writer) int {
 		}
 		e := json.NewEncoder(out)
 		e.SetIndent("", "  ")
-		if err := e.Encode(sessionDetailEnvelope(payload, res, scope, resolved, &card, *key)); err != nil {
+		if err := e.Encode(sessionDetailEnvelope(payload, res, scope, resolved, card, *key)); err != nil {
 			fmt.Fprintln(diag, "output failed")
 			return 1
 		}
 		return 0
 	}
 
-	payload, resolved, code := buildSessions(res, scope, scope.Since, scope.AsOf, &card, subs, tagsPath, at)
+	payload, resolved, code := buildSessions(res, scope, scope.Since, scope.AsOf, card, subs, tagsPath, at)
 	if code != "" {
 		fmt.Fprintln(diag, code)
 		return 1
@@ -169,7 +169,7 @@ func runSession(args []string, out, diag io.Writer) int {
 	}
 	e := json.NewEncoder(out)
 	e.SetIndent("", "  ")
-	if err := e.Encode(sessionListEnvelope(payload, res, scope, resolved, &card, at)); err != nil {
+	if err := e.Encode(sessionListEnvelope(payload, res, scope, resolved, card, at)); err != nil {
 		fmt.Fprintln(diag, "output failed")
 		return 1
 	}

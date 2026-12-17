@@ -51,7 +51,7 @@ func modelRow(t *testing.T, ts, repo, model, provider, session string, in, out, 
 //	row 3 00:20 beta  deepseek-floor      streamlake s2 in30 out10 cache10
 func modelsFixture(t *testing.T) (local.Result, Filter, pricing.Card, []pricing.Subscription) {
 	t.Helper()
-	card, err := pricing.ResolveCard("")
+	card, err := pricing.ResolveCard("streamlake-floor@2026-10-21")
 	if err != nil {
 		t.Fatalf("card: %v", err)
 	}
@@ -663,5 +663,26 @@ func TestModelsEndpointHealthPassthrough(t *testing.T) {
 	emptyPayload := Models(res, f, &card, nil, ModelsInputs{})
 	if emptyPayload.EndpointHealth.Rows == nil {
 		t.Fatal("endpoint_health.Rows should be non-nil empty slice")
+	}
+}
+
+func TestCounterfactualsFromObservationsNilBaseCard(t *testing.T) {
+	obs := []local.Observation{
+		modelRow(t, "2026-10-10T00:10:00Z", "alpha", "deepseek-v4.1-flash", "openrouter", "s1", 1000, 200, 5000),
+	}
+	suite := CounterfactualsFromObservations(obs, nil, nil, nil)
+	if suite.NullReason != pricing.ReasonRateUnknown {
+		t.Fatalf("NullReason = %q, want %q", suite.NullReason, pricing.ReasonRateUnknown)
+	}
+	if suite.BaselineCard != "" {
+		t.Fatalf("BaselineCard = %q, want empty", suite.BaselineCard)
+	}
+	if len(suite.Candidates) == 0 {
+		t.Fatal("expected non-empty Candidates")
+	}
+	for _, c := range suite.Candidates {
+		if c.VsBaselinePct != nil || c.SavingsUSD != nil {
+			t.Fatalf("candidate should have nil baseline comparisons when baseCard is nil, got %+v", c)
+		}
 	}
 }

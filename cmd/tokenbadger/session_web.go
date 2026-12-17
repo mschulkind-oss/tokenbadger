@@ -54,18 +54,18 @@ func serveSessions(w http.ResponseWriter, r *http.Request, cache *exploreSnapsho
 		writeCostError(w, err.Error())
 		return
 	}
-	card, err := pricing.ResolveCard(q.Get("card_version"))
+	card, err := pricing.ResolveOptionalCard(q.Get("card_version"))
 	if err != nil {
 		writeCostError(w, err.Error())
 		return
 	}
-	payload, resolved, code := buildSessions(res, scope, since, asOf, &card, subs(), tagsPath, activeAt)
+	payload, resolved, code := buildSessions(res, scope, since, asOf, card, subs(), tagsPath, activeAt)
 	if code != "" {
 		writeCostError(w, code)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(sessionListEnvelope(payload, res, scope, resolved, &card, activeAt))
+	_ = json.NewEncoder(w).Encode(sessionListEnvelope(payload, res, scope, resolved, card, activeAt))
 }
 
 func serveSessionDetail(w http.ResponseWriter, r *http.Request, cache *exploreSnapshotCache, tagsPath string, subs func() []pricing.Subscription, key string) {
@@ -81,12 +81,12 @@ func serveSessionDetail(w http.ResponseWriter, r *http.Request, cache *exploreSn
 		writeCostError(w, err.Error())
 		return
 	}
-	card, err := pricing.ResolveCard(q.Get("card_version"))
+	card, err := pricing.ResolveOptionalCard(q.Get("card_version"))
 	if err != nil {
 		writeCostError(w, err.Error())
 		return
 	}
-	payload, resolved, code := buildSessionDetail(res, scope, since, asOf, &card, subs(), tagsPath, key, q.Get("grain"))
+	payload, resolved, code := buildSessionDetail(res, scope, since, asOf, card, subs(), tagsPath, key, q.Get("grain"))
 	if code != "" {
 		if code == derive.ErrUnknownSession.Error() {
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -98,7 +98,7 @@ func serveSessionDetail(w http.ResponseWriter, r *http.Request, cache *exploreSn
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(sessionDetailEnvelope(payload, res, scope, resolved, &card, key))
+	_ = json.NewEncoder(w).Encode(sessionDetailEnvelope(payload, res, scope, resolved, card, key))
 }
 
 // parseAtParam reads the page-local `at` instant. An unparseable one is a
@@ -200,11 +200,11 @@ func sessionListEnvelope(payload derive.SessionsPayload, res local.Result, scope
 		Partial:    resolved.Partial || res.Limited || res.GapLimited,
 		AsOf:       resolved.AsOf, Scope: reportScope, Grain: grain,
 		N: len(payload.Rows), NUnit: "sessions",
-		RateCardVersion: card.Version, SubscriptionModelVersion: pricing.SubscriptionModelVersion,
+		RateCardVersion: pricing.CardVersion(card), SubscriptionModelVersion: pricing.SubscriptionModelVersion,
 		TagScope: reportScope.Tags,
 		AgentLink: &serve.AgentLink{
-			CLI:      sessionListCLI(reportScope, resolved.Since, resolved.AsOf, card.Version, at),
-			Endpoint: sessionListEndpoint(reportScope, resolved.Since, resolved.AsOf, card.Version, at),
+			CLI:      sessionListCLI(reportScope, resolved.Since, resolved.AsOf, pricing.CardVersion(card), at),
+			Endpoint: sessionListEndpoint(reportScope, resolved.Since, resolved.AsOf, pricing.CardVersion(card), at),
 		},
 	})
 	return env
@@ -224,11 +224,11 @@ func sessionDetailEnvelope(payload derive.SessionPayload, res local.Result, scop
 		Partial:    resolved.Partial || res.Limited || res.GapLimited,
 		AsOf:       resolved.AsOf, Scope: reportScope, Grain: grain,
 		N: len(payload.Requests), NUnit: "requests",
-		RateCardVersion: card.Version, SubscriptionModelVersion: pricing.SubscriptionModelVersion,
+		RateCardVersion: pricing.CardVersion(card), SubscriptionModelVersion: pricing.SubscriptionModelVersion,
 		TagScope: reportScope.Tags,
 		AgentLink: &serve.AgentLink{
-			CLI:      sessionDetailCLI(reportScope, resolved.Since, resolved.AsOf, card.Version, key, payload.Header.Grain),
-			Endpoint: sessionDetailEndpoint(reportScope, resolved.Since, resolved.AsOf, card.Version, key, payload.Header.Grain),
+			CLI:      sessionDetailCLI(reportScope, resolved.Since, resolved.AsOf, pricing.CardVersion(card), key, payload.Header.Grain),
+			Endpoint: sessionDetailEndpoint(reportScope, resolved.Since, resolved.AsOf, pricing.CardVersion(card), key, payload.Header.Grain),
 		},
 	})
 	return env

@@ -7,16 +7,25 @@ import (
 	"testing"
 )
 
-// TestResolveCardDefaultAndBogus: empty means the default; an unknown
-// version fails loudly so a deep link that pins a card cannot silently
-// price with another one.
-func TestResolveCardDefaultAndBogus(t *testing.T) {
-	c, err := ResolveCard("")
-	if err != nil || c.Version != DefaultCardVersion {
-		t.Fatalf("ResolveCard(\"\") = %+v, %v", c, err)
+// TestResolveCardExplicitAndOptional: empty string fails ResolveCard (no silent
+// default card), ResolveOptionalCard("") returns (nil, nil), CardVersion(nil) is
+// empty, and an unknown version still fails loudly.
+func TestResolveCardExplicitAndOptional(t *testing.T) {
+	if _, err := ResolveCard(""); err == nil {
+		t.Fatal("ResolveCard(\"\") should fail without a silent default card")
 	}
-	if _, err := ResolveCard("nope@2026-01-01"); err == nil {
+	if c, err := ResolveOptionalCard(""); err != nil || c != nil {
+		t.Fatalf("ResolveOptionalCard(\"\") = %+v, %v; want nil, nil", c, err)
+	}
+	if v := CardVersion(nil); v != "" {
+		t.Fatalf("CardVersion(nil) = %q, want empty", v)
+	}
+	if _, err := ResolveOptionalCard("nope@2026-01-01"); err == nil {
 		t.Fatal("unknown card version resolved")
+	}
+	c, err := ResolveOptionalCard("kilo@2026-10-21")
+	if err != nil || c == nil || CardVersion(c) != "kilo@2026-10-21" {
+		t.Fatalf("ResolveOptionalCard(kilo) = %+v, %v", c, err)
 	}
 	versions := CardVersions()
 	if len(versions) < 2 {

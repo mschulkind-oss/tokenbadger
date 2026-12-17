@@ -19,7 +19,7 @@ func TestEnvelopeCarriesEveryKey(t *testing.T) {
 		Profile: "personal",
 		Scope:   uistate.Scope{Profile: "personal", Range: uistate.Range24h, Harnesses: []string{"pi"}, Tags: []string{"streamlake-pinned"}},
 		Grain:   "sdk", N: 3, NUnit: "sessions",
-		RateCardVersion:          pricing.DefaultCardVersion,
+		RateCardVersion:          "streamlake-floor@2026-10-21",
 		SubscriptionModelVersion: pricing.SubscriptionModelVersion,
 		TagScope:                 []string{"streamlake-pinned"},
 		AgentLink:                &AgentLink{CLI: "tokenbadger report --show-cost", Endpoint: "/api/v1/costs/price"},

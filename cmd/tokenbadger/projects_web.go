@@ -59,7 +59,7 @@ func serveProjects(w http.ResponseWriter, r *http.Request, cache *exploreSnapsho
 		return
 	}
 
-	card, err := pricing.ResolveCard(q.Get("card_version"))
+	card, err := pricing.ResolveOptionalCard(q.Get("card_version"))
 	if err != nil {
 		writeCostError(w, err.Error())
 		return
@@ -68,8 +68,8 @@ func serveProjects(w http.ResponseWriter, r *http.Request, cache *exploreSnapsho
 	ranking := derive.Projects(res, derive.Filter{
 		Since: since, AsOf: asOf,
 		Projects: scope.Projects, Models: scope.Models, Providers: scope.Providers,
-	}, &card, subs())
-	attachExplain(&ranking, &card, scope, since, asOf)
+	}, card, subs())
+	attachExplain(&ranking, card, scope, since, asOf)
 
 	grain := ranking.EvidenceGrain()
 	if grain == "" {
@@ -78,7 +78,7 @@ func serveProjects(w http.ResponseWriter, r *http.Request, cache *exploreSnapsho
 		// read rather than reporting "" (an envelope never reports "all").
 		grain = "transcript"
 	}
-	endpoint := projectsEndpoint(scope, since, asOf, card.Version)
+	endpoint := projectsEndpoint(scope, since, asOf, pricing.CardVersion(card))
 	// The envelope reports the window this handler priced, not the token the
 	// query parsed to, so a pinned lower bound is never reported as a preset.
 	reportScope := derive.ReportScopeOf(scope, since, asOf)
@@ -96,9 +96,9 @@ func serveProjects(w http.ResponseWriter, r *http.Request, cache *exploreSnapsho
 		SDKLimited: false,
 		Partial:    len(tagWarnings) > 0,
 		AsOf:       asOf, Scope: reportScope, Grain: grain, N: ranking.MatchedRows(), NUnit: "rows",
-		RateCardVersion: card.Version, SubscriptionModelVersion: pricing.SubscriptionModelVersion,
+		RateCardVersion: pricing.CardVersion(card), SubscriptionModelVersion: pricing.SubscriptionModelVersion,
 		TagScope:  reportScope.Tags,
-		AgentLink: &serve.AgentLink{CLI: projectsCLI(scope, since, asOf, card.Version), Endpoint: endpoint},
+		AgentLink: &serve.AgentLink{CLI: projectsCLI(scope, since, asOf, pricing.CardVersion(card)), Endpoint: endpoint},
 	})
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(env)
@@ -112,7 +112,7 @@ func attachExplain(ranking *derive.ProjectRanking, card *pricing.Card, scope uis
 	for i := range ranking.Rows {
 		row := &ranking.Rows[i]
 		cost := row.Priced()
-		e := pricing.ExplainCost(cost, card, nil, projectRowEndpoint(scope, row.Repo, since, asOf, card.Version))
+		e := pricing.ExplainCost(cost, card, nil, projectRowEndpoint(scope, row.Repo, since, asOf, pricing.CardVersion(card)))
 		if row.BlendedCost == nil {
 			// A priced component can coexist with a null blended when an
 			// unclassifiable row poisons the rollup; name that reason so the

@@ -111,7 +111,7 @@ type Comparison struct {
 // actual(metered)+shadow(subscription) rule every other dollar uses, never
 // a per-cohort price.
 func compareCost(in local.ComparisonInput, o CompareOptions) (*pricing.Cost, string, string) {
-	card, err := pricing.ResolveCard(o.CardVersion)
+	card, err := pricing.ResolveOptionalCard(o.CardVersion)
 	if err != nil {
 		return nil, "", ""
 	}
@@ -122,8 +122,8 @@ func compareCost(in local.ComparisonInput, o CompareOptions) (*pricing.Cost, str
 		}
 		mixes = append(mixes, MixOf(req.Observation))
 	}
-	totals := pricing.Rollup(mixes, &card, nil)
-	return &totals.Cost, card.Version, pricing.SubscriptionModelVersion
+	totals := pricing.Rollup(mixes, card, nil)
+	return &totals.Cost, pricing.CardVersion(card), pricing.SubscriptionModelVersion
 }
 
 func compareCounterfactualAndSchedule(in local.ComparisonInput, o CompareOptions) (*pricing.CounterfactualSuite, []pricing.PeakScheduleExposure) {
@@ -134,10 +134,7 @@ func compareCounterfactualAndSchedule(in local.ComparisonInput, o CompareOptions
 		}
 		obs = append(obs, req.Observation)
 	}
-	var cardPtr *pricing.Card
-	if c, err := pricing.ResolveCard(o.CardVersion); err == nil {
-		cardPtr = &c
-	}
+	cardPtr, _ := pricing.ResolveOptionalCard(o.CardVersion)
 	cf := CounterfactualsFromObservations(obs, cardPtr, nil, o.ParityCacheHitRate)
 	pk := PeakScheduleExposuresFromObservations(obs)
 	return &cf, pk

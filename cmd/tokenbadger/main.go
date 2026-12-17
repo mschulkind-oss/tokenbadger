@@ -218,7 +218,7 @@ func runWithInput(args []string, in io.Reader, out, diag io.Writer, reader provi
 	since := fs.String("since", "", "inclusive request lower bound")
 	clock := fs.String("as-of", "", "UTC reporting time")
 	showCost := fs.Bool("show-cost", false, "price the window with the pinned card and configured subscription capacity (token totals stay unfiltered)")
-	cardVersion := fs.String("card-version", "", "pinned rate card version for --show-cost (default streamlake-floor@2026-10-21)")
+	cardVersion := fs.String("card-version", "", "pinned rate card version override for --show-cost (default: unified catalog)")
 	tagScope := fs.String("tag", "", "tag scope for the cost block (comma separated); intersects the window")
 	modelScope := fs.String("model", "", "model scope for the cost block (comma separated); token totals stay unfiltered")
 	providerScope := fs.String("provider", "", "provider scope for the cost block (comma separated); token totals stay unfiltered")

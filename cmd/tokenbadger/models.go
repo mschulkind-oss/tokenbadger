@@ -125,7 +125,7 @@ func runModels(args []string, out, diag io.Writer) int {
 	subs := modelsSubscriptions()
 	tagsPath, generationsPath := modelsPaths()
 
-	card, err := pricing.ResolveCard(*cardVersion)
+	card, err := pricing.ResolveOptionalCard(*cardVersion)
 	if err != nil {
 		fmt.Fprintf(diag, "invalid --card-version: %v\n", err)
 		return 1
@@ -140,7 +140,7 @@ func runModels(args []string, out, diag io.Writer) int {
 	})
 
 	models, resolved, code := buildModels(res, scope, scope.Since, scope.AsOf, *grain, *sense,
-		&card, subs, tagsPath, generationsPath)
+		card, subs, tagsPath, generationsPath)
 	if code != "" {
 		fmt.Fprintln(diag, code)
 		return 1
@@ -151,7 +151,7 @@ func runModels(args []string, out, diag io.Writer) int {
 		return 0
 	}
 
-	env := modelsEnvelope(models, res, scope, resolved, &card, *grain, *sense)
+	env := modelsEnvelope(models, res, scope, resolved, card, *grain, *sense)
 	e := json.NewEncoder(out)
 	e.SetIndent("", "  ")
 	if err := e.Encode(env); err != nil {

@@ -763,11 +763,11 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 			if err != nil {
 				return nil, err
 			}
-			card, err := pricing.ResolveCard("")
+			card, err := pricing.ResolveOptionalCard("")
 			if err != nil {
 				return nil, err
 			}
-			brief, _, warnings, partial, code := buildBrief(res, scope, since, asOf, &card, subsFn(), tagsPath, generationsPath)
+			brief, _, warnings, partial, code := buildBrief(res, scope, since, asOf, card, subsFn(), tagsPath, generationsPath)
 			if code != "" {
 				return &server.TodayBriefData{Warnings: warnings, Partial: partial}, nil
 			}
