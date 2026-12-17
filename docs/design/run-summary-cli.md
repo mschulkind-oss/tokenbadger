@@ -3,7 +3,7 @@ title: "One-Shot Run Summary CLI (`tokenbadger run-summary`)"
 date: 2026-12-17
 status: accepted
 stage: DECIDED
-next: "Align SEATBENCH-2 with the updated ppi_* and --ppi-shape flags, then implement after personal-pricing-index-v2.md lands"
+next: "Implement Tasks s1-s2 in run-summary-cli-plan.md after personal-pricing-index-v2.md lands; align SEATBENCH-2 with ppi_* and --ppi-shape flags"
 depends-on: [personal-pricing-index-v2.md]
 tags: [design, cli, summary, ppi, pricing, performance, offline]
 summary: "Specifies a generic, offline, one-shot CLI (tokenbadger run-summary --home <dir> --format json) that computes normalized token, cache, unpooled TTFT, and user-derived PPI pricing rollups over an isolated agent home without baked-in personal presets."
@@ -23,7 +23,7 @@ vantage:
 
 **Needs your ruling:** None.
 
-**Reads with:** [`personal-pricing-index-v2.md`](personal-pricing-index-v2.md) (user-derived `PPI` and model-neutral unit anchor), [`docs/charter.md`](../charter.md) (generic public boundary and non-eval-harness rule), and [`docs/reference/performance-analytics.md`](../reference/performance-analytics.md) (strict unpooled timing grains).
+**Reads with:** [`run-summary-cli-plan.md`](run-summary-cli-plan.md) (completed implementation plan, Tasks s1–s2), [`personal-pricing-index-v2.md`](personal-pricing-index-v2.md) (user-derived `PPI` and model-neutral unit anchor), [`docs/charter.md`](../charter.md) (generic public boundary and non-eval-harness rule), and [`docs/reference/performance-analytics.md`](../reference/performance-analytics.md) (strict unpooled timing grains).
 
 ---
 

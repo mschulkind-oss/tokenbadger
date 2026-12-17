@@ -7,16 +7,16 @@ planning-actions: none
 next: "After personal-pricing-index-v2.md lands, start Task s1 (derive.BuildRunSummary + parity tests)"
 depends-on: [run-summary-cli.md, personal-pricing-index-v2.md]
 tags: [plan, cli, summary, ppi, pricing, performance, offline]
-summary: "Implementation hand-off for tokenbadger run-summary grounded against commit fe9fa88: pure derive.BuildRunSummary core (s1) and hermetic CLI + docs (s2)."
+summary: "Implementation hand-off for tokenbadger run-summary grounded against commit 7b83bd1: pure derive.BuildRunSummary core (s1) and hermetic CLI + docs (s2)."
 vantage:
   status-chip: true
 ---
 
 # Plan: One-Shot Run Summary CLI (`tokenbadger run-summary`)
 
-**Status:** 2026-12-17. Completed against the tree, written against `fe9fa88`.
+**Status:** 2026-12-17. Completed against the tree, written against `7b83bd1`.
 **Design:** [`run-summary-cli.md`](run-summary-cli.md).
-**Upstream dependency:** [`personal-pricing-index-v2.md`](personal-pricing-index-v2.md) (unbuilt at `fe9fa88`; supplies `PPIAnchor`, `UnitPPIAnchor()`, `ComputePPI()`, and removal of `DefaultCardVersion`).
+**Upstream dependency:** [`personal-pricing-index-v2.md`](personal-pricing-index-v2.md) (unbuilt at `7b83bd1`; supplies `PPIAnchor`, `UnitPPIAnchor()`, `ComputePPI()`, and removal of `DefaultCardVersion`).
 
 Precedence: the design doc wins on behavior, the tree wins on fact (cosmetic drift only), and this file is advice and is the first thing to be wrong. Never twist code to match an overtaken plan.
 
@@ -56,7 +56,7 @@ Precedence: the design doc wins on behavior, the tree wins on fact (cosmetic dri
 
 ## Traps
 
-1. **`personal-pricing-index-v2.md` is unbuilt at `fe9fa88`.** `internal/pricing/mpi.go` still exports `MPIAnchor`/`DefaultMPIAnchor`/`ComputeMPI` and `internal/pricing/card.go:34` still has `DefaultCardVersion`. **Constraint:** do not build `run-summary` against `MPI` symbols or `DefaultCardVersion`; stop if `personal-pricing-index-v2.md` has not landed.
+1. **`personal-pricing-index-v2.md` is unbuilt at `7b83bd1`.** `internal/pricing/mpi.go` still exports `MPIAnchor`/`DefaultMPIAnchor`/`ComputeMPI` and `internal/pricing/card.go:34` still has `DefaultCardVersion`. **Constraint:** do not build `run-summary` against `MPI` symbols or `DefaultCardVersion`; stop if `personal-pricing-index-v2.md` has not landed.
 2. **`derive.PriceRollup` refuses mixed grains (`internal/derive/rollup.go`).** When matched observations span more than one `Observation.Grain` (e.g., `request` + `session`), `PriceRollup` sets `ActualNull = "mixed_grains_not_pooled"` and `ShadowNull = "mixed_grains_not_pooled"`. Do not bypass `PriceRollup` or pool grains; propagate its `ActualNull`/`ShadowNull` into `null_reasons`.
 3. **`--card-version` empty must pass `card = nil` to `derive.PriceRollup`.** Only call `pricing.ResolveCard(ver)` when `--card-version` is non-empty (exit `2` on unknown card). When empty, pass `nil` so metered rows use `ReportedUSD` when present and `rate_unknown` otherwise, while PPI uses `pricing.DefaultUnifiedCatalog()`.
 4. **`BuildTTFTDecomposition` gates per-cell rows on `MinMedianN = 5` (`internal/derive/speed_ttft.go`).** Use `BuildTTFTDecomposition` + `PickGrain` (using `g.Coverage.NTimed`) to pick the single populated grain, then compute `ttft_ms_p50`/`ttft_ms_p90` over all valid timed samples in that single grain via `collectGrain(res, picked)` + `f.matchesSpeedSample` + `speedPair`. This preserves strict unpooled grain selection while still reporting TTFT on short (`< 5` turn) or multi-model runs in one grain.
@@ -349,7 +349,7 @@ Precedence: the design doc wins on behavior, the tree wins on fact (cosmetic dri
   - `cmd/tokenbadger/main.go`: add `if len(args) > 0 && args[0] == "run-summary" { return runRunSummary(args[1:], out, diag) }` near `:153` and append `| run-summary` to the usage line at `:157`.
   - `cmd/tokenbadger/run_summary_test.go` (new): above tests plus `--no-default-homes` with no `--home` (exit `1`), `--agent agy` filtering, invalid `--card-version` / `--ppi-anchor` / `--since` / `--as-of` / malformed shape file (exit `2`), and CLI↔`derive.BuildRunSummary` parity test.
   - `README.md`: add a concise `tokenbadger run-summary` section with flags and exit codes.
-  - `docs/design/run-summary-cli.md`: mark Decision Ledger D1–D5 `Built` as `Yes` and update frontmatter `stage: BUILT`.
+  - `docs/design/run-summary-cli.md`: mark Decision Ledger D1–D5 `Built` as `Yes`, update frontmatter `stage: BUILT`, and record a `MEASURED:` clause on the `**Status:**` line.
 
 - **Gates:**
   - `go test -race -v -run TestRunSummaryCLI ./cmd/tokenbadger/`
@@ -367,7 +367,7 @@ Precedence: the design doc wins on behavior, the tree wins on fact (cosmetic dri
   - Integration (`cmd/tokenbadger/run_summary_test.go`): exit `0`/`1`/`2`, temp-`HOME` hermeticity (no host config read, no files written), `--no-default-homes`, `--agent agy`, `--ppi-shape-file`, `--ppi-anchor`, `--card-version`, `--format json|text`, `--help`, CLI↔core JSON parity.
 - **Docs updated / checked:**
   - Update `README.md` (document `run-summary` flags, examples, exit codes) and `docs/design/run-summary-cli.md` (Decision Ledger `Built: Yes`, `stage: BUILT`).
-  - Checked overlapping reference docs at `fe9fa88`: `docs/reference/usage-report.md` (scoped specifically to `tokenbadger report`), `docs/reference/performance-analytics.md` (timing grain boundaries remain unchanged), and `docs/reference/personal-pricing-index.md` (owned by `personal-pricing-index-v2.md`) — no false "only" claims created by adding `run-summary`.
+  - Checked overlapping reference docs at `7b83bd1`: `docs/reference/usage-report.md` (scoped specifically to `tokenbadger report`), `docs/reference/performance-analytics.md` (timing grain boundaries remain unchanged), and `docs/reference/personal-pricing-index.md` (owned by `personal-pricing-index-v2.md`) — no false "only" claims created by adding `run-summary`.
 - **CLI surface:** `cmd/tokenbadger/main.go` (`runWithInput` root usage string), `run-summary --help` output, exit codes `0`/`1`/`2`.
 - **Norms enforced mechanically:** `just check-ci` (gofmt, go vet, staticcheck, unit/CLI tests).
 - **Cheap and yours:** exact column layout of `--format text` (compact key-value + `by_model` table via `text/tabwriter`), internal helper decomposition inside `internal/derive/run_summary.go`, and tie-break order among equal-tier catalog entries for the same `(model, provider)` as long as it is deterministic by `ID`.
