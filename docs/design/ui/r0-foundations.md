@@ -9,14 +9,15 @@ out of scope (parent Decision `51cdf2c1`).
 
 Grounding: parent doc [`docs/reference/web-experienced-user.md`](../../reference/web-experienced-user.md) ([Principles](../../reference/web-experienced-user.md#principles-and-honesty-invariants),
 [global chrome & constants](../../reference/web-experienced-user.md#global-chrome-and-design-system-constants), [settled rulings](../../reference/web-experienced-user.md#settled-rulings-and-provenance), honesty invariants);
-`docs/research/ux-research-synthesis-2026-10-20.md` [§3](../../research/ux-research-synthesis-2026-10-20.md#3-data-reality-per-question) (data reality);
+UX research synthesis (2026-10-20, pre-release, not in repo; data reality);
 `docs/reference/price-model.md` (repricer, null-never-zero, blended cost);
 existing surfaces `cmd/tokenbadger/explore.go` (query params + snapshot),
 `cmd/tokenbadger/collect.go` / `requests.go` (coverage/warnings/limited
 envelope), `cmd/tokenbadger/performance_web.go` + `performance.go`
 (per-grain endpoints), `cmd/tokenbadger/web.go` (route patterns),
-`cmd/tokenbadger/web/static/index.html:27-62,110-135` + `url_state.js:12-26`
-(current tabs, hidden coverage, partial URL state).
+and the then-live legacy static frontend (`index.html` tabs and hidden coverage
+plus `url_state.js` partial URL state; retired in `60954ea` when the web UI
+converged on the React shell in `frontend/`).
 
 
 **Design-system framing (PD).** R0 is the design-system slice: shared chrome, constants, and components are designed artifacts decided in R0's design brief. Surfaces (R1+) implement against them and may not re-decide them during implementation. Where a label could follow tokens or money, it follows the host surface's primary ranking metric, as specified here.
@@ -156,7 +157,7 @@ versions (rate-card version for metered components; subscription-model
 version for shadow). The UI displays blended, labeled, and drills to
 components. Pinned starting cards for metered pricing: StreamLake floor
 ($0.150 uncached input / $0.003 cached / $0.600 output) and Kilo
-($0.30 / $1.20 / $0.006) per synthesis [§3](../../research/ux-research-synthesis-2026-10-20.md#3-data-reality-per-question)(a);
+($0.30 / $1.20 / $0.006) per the pre-release UX research synthesis;
 card versions live in `docs/reference/rate-cards.md`. This section
 implements the parent derivation catalog ([`web-experienced-user.md`](../../reference/web-experienced-user.md#backend-derivation-pipeline-and-catalog));
 it does not redefine it.
@@ -164,7 +165,7 @@ it does not redefine it.
 **Unknown = null.** Unavailable token fields or unmatched models/rates
 price to **null, never 0**. Subscription usage prices to *shadow*, not
 null ([price-model](../../reference/price-model.md#principles-and-invariants);
-synthesis [§3](../../research/ux-research-synthesis-2026-10-20.md#3-data-reality-per-question)(a)). Aggregates skip nulls and count them
+the pre-release UX research synthesis). Aggregates skip nulls and count them
 (`cost_unknown_n`, `cost_unknown_models[]`); a fully-unknown total renders
 "cost unknown" ([§7](#7-states-inherited-by-every-surface)). SDK and transcript evidence are never summed into one
 total (honesty invariant).
@@ -195,14 +196,14 @@ One shared component (server partial + JS renderer), mandatory on every
 panel — no panel ships without it (parent [global chrome](../../reference/web-experienced-user.md#global-chrome-and-design-system-constants)). Two lines:
 
 **Freshness strip** (chrome-level, always visible, never collapsible;
-replaces today's `display:none` coverage at `index.html:167-171`):
+replaces the retired legacy static `index.html` `display:none` coverage block):
 
 - Fields: `as_of` (HH:MM local + date), `coverage_pct`, `partial?`,
   per-source staleness notes.
 - Rendering: `as of 14:32 · coverage 97%` + only applicable extras:
   `· partial` (exit-2 evidence retained, never silent), `· generations
   log: Oct 13 (stale)` — stale sources named, never reading as zero
-  (Principle 7; synthesis [§3](../../research/ux-research-synthesis-2026-10-20.md#3-data-reality-per-question)(h): read-only mount quota-live /
+  (Principle 7; pre-release UX research synthesis: read-only mount quota-live /
   generations-stale).
 
 
@@ -305,7 +306,7 @@ exit-2 partials set `partial:true` and stay visible ([§7](#7-states-inherited-b
 | Partial | exit-2 evidence, capped scans, capped cohorts | data shown + `partial` in freshness strip + reason in provenance `title` |
 | Unknown | null price/thinking/usage (unmatched model, unmeasured capacity, uncollected field) | `unknown` with reason (`cost unknown · 2 models, rate unknown`); never 0 |
 | Stale | any backing log older than its freshness bound (e.g. generations Oct-13 on the mount) | named in freshness strip (`generations log: Oct 13 (stale)`); stale figures never presented as current zeros |
-| Unready | comparison not claimable (thinking unknown n=…, unmatched cohorts, missing join key) | readiness text naming the missing field + capture step, in place of the number (parent [Models surface](../../reference/web-experienced-user.md#five-surfaces-and-shared-session-drill) Readiness slot; synthesis [§4](../../research/ux-research-synthesis-2026-10-20.md#4-cross-cutting-tensions)) |
+| Unready | comparison not claimable (thinking unknown n=…, unmatched cohorts, missing join key) | readiness text naming the missing field + capture step, in place of the number (parent [Models surface](../../reference/web-experienced-user.md#five-surfaces-and-shared-session-drill) Readiness slot; pre-release UX research synthesis) |
 
 Honesty invariants (parent [principles and honesty invariants](../../reference/web-experienced-user.md#principles-and-honesty-invariants), binding on all slices): grains never pooled
 and always named; differently-tagged regimes never blended; SDK +
