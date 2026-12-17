@@ -63,11 +63,54 @@ func includeDefaultHomes(explicit homes, noDefaults bool) bool {
 	return !noDefaults && len(explicit) == 0
 }
 
+func printRootHelp(w io.Writer) {
+	fmt.Fprint(w, `Usage:
+  tokenbadger <command> [flags]
+
+Offline token, spend, performance, and quota accounting for local coding agents.
+
+Commands:
+  spend         Billed spend table by project or model
+  brief         Windowed spend, top projects, concurrency, and events
+  report        Generate a local usage and cost report
+  collect       Emit schema-3 offline request evidence
+  ledger        Inspect and sync the SQLite usage ledger
+  activity      Live read-only activity observation
+  performance   Speed, context, TTFT, and provider analytics
+  quota         Quota daemon, status, and plan correlation
+  doctor        Check store health and configuration
+  paths         Show resolved config, data, state, and cache paths
+  web           Start the local web dashboard
+  version       Print version information
+
+More commands:
+  agy, breakdown, cache, compare, config, coordination, insights, models,
+  openrouter, pricing, profile, projects, requests, routes, session, sources,
+  tags, verdict
+
+Flags:
+  -h, --help      Show this help message and exit
+  -V, --version   Show version information and exit
+
+Examples:
+  tokenbadger spend --days 7
+  tokenbadger brief --range 24h --format text
+  tokenbadger paths --json
+  tokenbadger doctor --help
+
+Run 'tokenbadger <command> --help' for command-specific flags.
+`)
+}
+
 func run(args []string, out, diag io.Writer, reader provider.Reader) int {
 	return runWithInput(args, os.Stdin, out, diag, reader)
 }
 
 func runWithInput(args []string, in io.Reader, out, diag io.Writer, reader provider.Reader) int {
+	if len(args) > 0 && (args[0] == "--help" || args[0] == "-h") {
+		printRootHelp(out)
+		return 0
+	}
 	if len(args) > 0 && (args[0] == "--version" || args[0] == "-V" || args[0] == "version") {
 		fmt.Fprintf(out, "tokenbadger %s\n", buildinfo.Version())
 		return 0

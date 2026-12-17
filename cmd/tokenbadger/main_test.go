@@ -198,3 +198,50 @@ func TestCollectConflictingRequestViewsNonadditive(t *testing.T) {
 		})
 	}
 }
+
+func TestRootHelpAndUnknownCommand(t *testing.T) {
+	for _, flag := range []string{"--help", "-h"} {
+		t.Run(flag, func(t *testing.T) {
+			var out, diag bytes.Buffer
+			code := run([]string{flag}, &out, &diag, provider.Reader{})
+			if code != 0 {
+				t.Fatalf("run(%q) exit = %d, want 0 (diag: %s)", flag, code, diag.String())
+			}
+			if diag.Len() != 0 {
+				t.Fatalf("run(%q) unexpected stderr: %q", flag, diag.String())
+			}
+			got := out.String()
+			if !strings.Contains(got, "Usage:") {
+				t.Fatalf("run(%q) stdout missing Usage: section: %q", flag, got)
+			}
+			if !strings.Contains(got, "Examples:") {
+				t.Fatalf("run(%q) stdout missing Examples: section: %q", flag, got)
+			}
+			exampleCount := 0
+			for _, line := range strings.Split(got, "\n") {
+				if strings.HasPrefix(strings.TrimSpace(line), "tokenbadger ") {
+					exampleCount++
+				}
+			}
+			if exampleCount < 2 {
+				t.Fatalf("run(%q) expected at least 2 runnable examples, got %d in:\n%s", flag, exampleCount, got)
+			}
+		})
+	}
+
+	for _, args := range [][]string{{}, {"unknown-command"}} {
+		t.Run(fmt.Sprint(args), func(t *testing.T) {
+			var out, diag bytes.Buffer
+			code := run(args, &out, &diag, provider.Reader{})
+			if code == 0 {
+				t.Fatalf("run(%v) exit = 0, want nonzero", args)
+			}
+			if out.Len() != 0 {
+				t.Fatalf("run(%v) unexpected stdout: %q", args, out.String())
+			}
+			if !strings.Contains(diag.String(), "usage:") {
+				t.Fatalf("run(%v) stderr missing usage: %q", args, diag.String())
+			}
+		})
+	}
+}
