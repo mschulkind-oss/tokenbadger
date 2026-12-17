@@ -77,6 +77,7 @@ install-user: bpf
 	cp -f $(BPF_OBJS) "$(INSTALL_DIR)/bin/"
 	install -m 0755 scripts/discover-ssl-targets.sh "$(INSTALL_DIR)/scripts/discover-ssl-targets.sh"
 	install -m 0755 scripts/discover-gotls-targets.py "$(INSTALL_DIR)/scripts/discover-gotls-targets.py"
+	install -m 0755 scripts/run-yeet-tap.py "$(INSTALL_DIR)/scripts/run-yeet-tap.py"
 	sed -e 's|@YEET_BIN@|$(YEET_BIN)|g' -e 's|@INSTALL_DIR@|$(INSTALL_DIR)|g' \
 		tokenbadger-yeet-tap.service.in > "$(SYSTEMD_USER_DIR)/$(UNIT_NAME)"
 	@echo "Installed frozen tap to $(INSTALL_DIR) and unit to $(SYSTEMD_USER_DIR)/$(UNIT_NAME)"

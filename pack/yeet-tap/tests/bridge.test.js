@@ -592,19 +592,20 @@ test("discover-gotls-targets.py discovers fresh workspace agy binaries and dedup
     const wsDup = path.join(fakeHome, "code", "ws-dup");
 
     const freshAgy = path.join(wsFresh, ".yolo/setups/podman-self/home/local/bin/agy");
+    const unifiedAgy = path.join(wsFresh, ".yolo/unified-home/.local/bin/agy");
     const oldAgy = path.join(wsOld, ".yolo/setups/podman-self/home/local/bin/agy");
     const dupAgy = path.join(wsDup, ".yolo/setups/podman-self/home/local/bin/agy");
 
-    for (const p of [freshAgy, oldAgy]) {
+    for (const p of [freshAgy, unifiedAgy, oldAgy]) {
       fs.mkdirSync(path.dirname(p), { recursive: true });
-      fs.writeFileSync(p, "fake-agy");
+      fs.writeFileSync(p, `fake-agy-${path.basename(path.dirname(p))}`);
       fs.chmodSync(p, 0o755);
     }
     fs.mkdirSync(path.dirname(dupAgy), { recursive: true });
     fs.linkSync(freshAgy, dupAgy);
 
-    // Backdate oldAgy by 14 days
-    const oldTime = new Date(Date.now() - 14 * 86400 * 1000);
+    // Backdate oldAgy by 15 days (beyond 14-day default)
+    const oldTime = new Date(Date.now() - 15 * 86400 * 1000);
     fs.utimesSync(oldAgy, oldTime, oldTime);
 
     const discPath = path.join(fakeHome, ".local/state/tokenbadger/discovery.json");
@@ -624,8 +625,97 @@ test("discover-gotls-targets.py discovers fresh workspace agy binaries and dedup
     }).trim();
     const lines = out.split("\n").filter(Boolean);
     assert.ok(lines.includes(freshAgy), `expected ${freshAgy} in ${out}`);
+    assert.ok(lines.includes(unifiedAgy), `expected ${unifiedAgy} in ${out}`);
     assert.ok(!lines.includes(oldAgy), `expected stale ${oldAgy} skipped in ${out}`);
     assert.ok(!lines.includes(dupAgy), `expected hardlink duplicate ${dupAgy} deduplicated in ${out}`);
+
+    const inodeOut = execFileSync("python3", [script, "--list-inodes"], {
+      env: { ...process.env, DISCOVER_HOME: fakeHome, PATH: "/usr/bin:/bin" },
+      encoding: "utf8",
+    }).trim();
+    const inodes = inodeOut.split("\n").filter(Boolean);
+    assert.equal(inodes.length, lines.length);
+    const freshStat = fs.statSync(freshAgy);
+    const unifiedStat = fs.statSync(unifiedAgy);
+    assert.ok(inodes.includes(`${freshStat.dev}:${freshStat.ino}`));
+    assert.ok(inodes.includes(`${unifiedStat.dev}:${unifiedStat.ino}`));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("run-yeet-tap.py reloads yeet when a new gotls inode appears", async () => {
+  const { spawn } = await import("node:child_process");
+  const baseDir = process.env.YOLO_DURABLE_DIR || path.dirname(fileURLToPath(import.meta.url));
+  const tmp = fs.mkdtempSync(path.join(baseDir, "yeet-supervisor-"));
+  try {
+    const mockYeet = path.join(tmp, "mock-yeet.sh");
+    const mockSsl = path.join(tmp, "mock-ssl.sh");
+    const mockGotls = path.join(tmp, "mock-gotls.py");
+    const stateFile = path.join(tmp, "discover-calls.txt");
+    const spawnsLog = path.join(tmp, "spawns.log");
+
+    fs.writeFileSync(
+      mockYeet,
+      `#!/bin/sh
+echo "$*" >> ${JSON.stringify(spawnsLog)}
+trap 'exit 0' TERM INT
+while true; do sleep 0.1; done
+`,
+    );
+    fs.writeFileSync(mockSsl, "#!/bin/sh\necho libssl.so.3\n");
+    fs.writeFileSync(
+      mockGotls,
+      `#!/usr/bin/env python3
+import sys
+state = ${JSON.stringify(stateFile)}
+if "--list-inodes" in sys.argv:
+    try:
+        n = int(open(state).read().strip())
+    except FileNotFoundError:
+        n = 0
+    n += 1
+    open(state, "w").write(str(n))
+    if n == 1:
+        print("1:100")
+    else:
+        print("1:100\\n1:200")
+elif "--csv" in sys.argv:
+    n = int(open(state).read().strip())
+    print("/bin/agy1@0x1@0x2@0x3" if n == 1 else "/bin/agy1@0x1@0x2@0x3,/bin/agy2@0x1@0x2@0x3")
+`,
+    );
+    for (const p of [mockYeet, mockSsl, mockGotls]) {
+      fs.chmodSync(p, 0o755);
+    }
+
+    const supervisor = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../scripts/run-yeet-tap.py");
+    const proc = spawn("python3", [
+      supervisor,
+      "--yeet-bin", mockYeet,
+      "--install-dir", tmp,
+      "--poll-seconds", "0.2",
+      "--ssl-discover", mockSsl,
+      "--gotls-discover", mockGotls,
+      "--main-js", path.join(tmp, "main.js"),
+    ]);
+
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      if (fs.existsSync(spawnsLog)) {
+        const lines = fs.readFileSync(spawnsLog, "utf8").trim().split("\n").filter(Boolean);
+        if (lines.length >= 2) break;
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+
+    proc.kill("SIGTERM");
+    await new Promise((resolve) => proc.on("exit", resolve));
+
+    const spawns = fs.readFileSync(spawnsLog, "utf8").trim().split("\n").filter(Boolean);
+    assert.ok(spawns.length >= 2, `expected reload (>=2 spawns), got ${spawns.length}: ${spawns}`);
+    assert.ok(spawns[0].includes("/bin/agy1@0x1@0x2@0x3") && !spawns[0].includes("agy2"), `unexpected first spawn: ${spawns[0]}`);
+    assert.ok(spawns[1].includes("/bin/agy2@0x1@0x2@0x3"), `expected second spawn with agy2: ${spawns[1]}`);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

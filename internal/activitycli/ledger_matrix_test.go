@@ -527,6 +527,72 @@ func TestLedgerReconcileMatrixAntigravityQuotaEdges(t *testing.T) {
 	}
 }
 
+func TestLedgerReconcileMatrixAntigravityCollectionPaths(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	stateDir := t.TempDir()
+	wsExplicit := t.TempDir()
+	colDir := t.TempDir()
+	wsFromCol := filepath.Join(colDir, "proj-a")
+
+	brainDir := filepath.Join(wsFromCol, ".yolo", "unified-home", ".gemini", "antigravity-cli", "brain", "conv-col", ".system_generated", "logs")
+	if err := os.MkdirAll(brainDir, 0o700); err != nil {
+		t.Fatalf("mkdir brainDir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(brainDir, "transcript.jsonl"), []byte(`{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-16T18:05:00Z","input_tokens":100,"output_tokens":20,"cache_read_tokens":50}`+"\n"), 0o600); err != nil {
+		t.Fatalf("write transcript.jsonl: %v", err)
+	}
+
+	dbPath := filepath.Join(stateDir, "ledger.sqlite")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	_, err = db.Exec(`
+		CREATE TABLE runs (id INTEGER PRIMARY KEY, harness TEXT NOT NULL, session_id TEXT NOT NULL, agent_id TEXT NOT NULL DEFAULT '');
+		CREATE TABLE facts (id INTEGER PRIMARY KEY, harness TEXT NOT NULL, response_id TEXT NOT NULL, run_id INTEGER NOT NULL, at_ms INTEGER, other_provider TEXT NOT NULL DEFAULT '');
+		CREATE TABLE wire_events (event_id TEXT PRIMARY KEY, provider TEXT NOT NULL, at_ms INTEGER NOT NULL, matched_fact_id INTEGER);
+		INSERT INTO runs (id, harness, session_id) VALUES (1, 'antigravity', 'conv-col');
+		INSERT INTO facts (id, harness, response_id, run_id, at_ms, other_provider) VALUES (1, 'antigravity', 'conv-col:step:1', 1, 1797444300000, 'antigravity');
+		INSERT INTO wire_events (event_id, provider, at_ms, matched_fact_id) VALUES ('w-col', 'antigravity', 1797444300000, 1);
+	`)
+	if err != nil {
+		t.Fatalf("seed sqlite: %v", err)
+	}
+	_ = db.Close()
+
+	env := defaultLedgerEnv()
+	env.loadProfile = func(string) (config.Profile, error) {
+		return config.Profile{
+			Version:         1,
+			StateDir:        stateDir,
+			Timezone:        "UTC",
+			Workspaces:      []string{wsExplicit},
+			CollectionPaths: []string{colDir},
+			NativeRoots:     map[string][]string{},
+		}, nil
+	}
+
+	var stdout, stderr bytes.Buffer
+	err = runLedger(context.Background(), env, []string{
+		"reconcile",
+		"--matrix",
+		"--provider", "antigravity",
+		"--format", "json",
+	}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("runLedger(--matrix antigravity) failed: %v (stderr=%s)", err, stderr.String())
+	}
+
+	var got []reconcile.ProviderMatrix
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatalf("unmarshal stdout JSON: %v", err)
+	}
+	cell := got[0].Overlap.Cell(reconcile.SourceTracker, reconcile.SourceSession)
+	if cell.RowTotal != 1 || cell.Matched != 1 || cell.Unmatched != 0 {
+		t.Fatalf("T->S via CollectionPaths = %+v, want RowTotal=1 Matched=1 Unmatched=0", cell)
+	}
+}
+
 func TestLedgerReconcileMatrixOpenRouterGenSlashSuffix(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	stateDir := t.TempDir()

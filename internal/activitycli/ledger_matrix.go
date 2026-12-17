@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mschulkind-oss/tokenbadger/internal/collector"
 	config "github.com/mschulkind-oss/tokenbadger/internal/config"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/collect"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/event"
@@ -654,21 +655,44 @@ func normalizeAntigravityRequestID(sessionID, responseID string) string {
 }
 
 func (l *matrixSourceLoader) agySessionSteps() reconcile.SourceDataset {
-	workspaces := append([]string(nil), l.profile.Workspaces...)
-	if len(workspaces) == 0 && len(l.profile.SourceRoots) > 0 {
-		for _, sr := range l.profile.SourceRoots {
-			ents, err := os.ReadDir(sr)
-			if err != nil {
+	var workspaces []string
+	seenWS := make(map[string]struct{})
+	addWS := func(ws string) {
+		ws = strings.TrimSpace(ws)
+		if ws == "" {
+			return
+		}
+		clean := filepath.Clean(ws)
+		if _, ok := seenWS[clean]; ok {
+			return
+		}
+		seenWS[clean] = struct{}{}
+		workspaces = append(workspaces, clean)
+	}
+	for _, ws := range l.profile.Workspaces {
+		addWS(ws)
+	}
+	if l.state != "" {
+		if snap, err := config.ReadDiscovery(l.state); err == nil {
+			for _, r := range snap.Roots {
+				if r.Kind == collector.WorkspaceRegistration && r.Workspace != "" {
+					addWS(r.Workspace)
+				}
+			}
+		}
+	}
+	for _, parent := range append(append([]string(nil), l.profile.CollectionPaths...), l.profile.SourceRoots...) {
+		ents, err := os.ReadDir(parent)
+		if err != nil {
+			continue
+		}
+		for _, ent := range ents {
+			if !ent.IsDir() {
 				continue
 			}
-			for _, ent := range ents {
-				if !ent.IsDir() {
-					continue
-				}
-				cand := filepath.Join(sr, ent.Name())
-				if _, err := os.Stat(filepath.Join(cand, ".yolo")); err == nil {
-					workspaces = append(workspaces, cand)
-				}
+			cand := filepath.Join(parent, ent.Name())
+			if _, err := os.Stat(filepath.Join(cand, ".yolo")); err == nil {
+				addWS(cand)
 			}
 		}
 	}
