@@ -1,3 +1,13 @@
+[charter]
+name = "git-lean"
+
+[workflows.default]
+build = "work-then-judge@v1"
+docs = "work-then-judge@v1"
+tricky = "work-then-judge@v1"
+plan = "work-then-judge@v1"
+design = "work-then-judge@v1"
+
 [lanes]
 express = 2
 
