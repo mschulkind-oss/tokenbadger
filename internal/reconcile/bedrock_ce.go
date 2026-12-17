@@ -39,9 +39,48 @@ type CostExplorerMetric struct {
 	Unit   string `json:"Unit"`
 }
 
+// CostExplorerDimensionValuesResponse models `aws ce get-dimension-values --output json`.
+type CostExplorerDimensionValuesResponse struct {
+	DimensionValues []struct {
+		Value string `json:"Value"`
+	} `json:"DimensionValues"`
+}
+
+// ParseBedrockCEServiceDimensions extracts all Bedrock-related SERVICE names from
+// an `aws ce get-dimension-values --dimension SERVICE --output json` payload,
+// including "Amazon Bedrock" and third-party marketplace editions such as
+// "Claude Opus 5.5 (Amazon Bedrock Edition)" and "OpenAI GPT-6.1 Sol (Amazon Bedrock Edition)".
+func ParseBedrockCEServiceDimensions(raw []byte) ([]string, error) {
+	var resp CostExplorerDimensionValuesResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, fmt.Errorf("parse bedrock cost explorer dimension values: %w", err)
+	}
+	seen := make(map[string]struct{}, len(resp.DimensionValues))
+	out := make([]string, 0, len(resp.DimensionValues))
+	for _, dv := range resp.DimensionValues {
+		v := strings.TrimSpace(dv.Value)
+		if v == "" || !isBedrockCEService(v) {
+			continue
+		}
+		if _, ok := seen[v]; ok {
+			continue
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+func isBedrockCEService(service string) bool {
+	lower := strings.ToLower(strings.TrimSpace(service))
+	return lower == "amazon bedrock" || strings.Contains(lower, "amazon bedrock edition") || strings.Contains(lower, "amazon bedrock")
+}
+
 // ParseBedrockCostExplorerJSON converts an AWS Cost Explorer GetCostAndUsage JSON
-// payload (filtered to Amazon Bedrock, grouped by USAGE_TYPE, SERVICE, or ungrouped)
-// into normalized daily BilledBucket rows for provider "bedrock".
+// payload (filtered to Amazon Bedrock services, grouped by USAGE_TYPE, SERVICE,
+// [SERVICE, USAGE_TYPE], or ungrouped) into normalized daily BilledBucket rows
+// for provider "bedrock".
 func ParseBedrockCostExplorerJSON(raw []byte) ([]BilledBucket, error) {
 	var resp CostExplorerResponse
 	if err := json.Unmarshal(raw, &resp); err != nil {
@@ -89,13 +128,27 @@ func ParseBedrockCostExplorerJSON(raw []byte) ([]BilledBucket, error) {
 			continue
 		}
 		for _, g := range period.Groups {
-			key := ""
-			if len(g.Keys) > 0 {
-				key = strings.TrimSpace(g.Keys[0])
+			var serviceName, usageType string
+			switch len(g.Keys) {
+			case 0:
+				// ungrouped
+			case 1:
+				k := strings.TrimSpace(g.Keys[0])
+				if isBedrockCEService(k) {
+					serviceName = k
+				} else {
+					usageType = k
+				}
+			default:
+				serviceName = strings.TrimSpace(g.Keys[0])
+				usageType = strings.TrimSpace(g.Keys[1])
 			}
 			cost, hasCost := parseCEMetricFloat(g.Metrics, "UnblendedCost", "NetUnblendedCost", "BlendedCost")
 			qty, hasQty := parseCEMetricFloat(g.Metrics, "UsageQuantity")
-			model, mult, isTokenUsage := normalizeBedrockUsageType(key)
+			model, mult, isTokenUsage := normalizeBedrockUsageType(usageType)
+			if model == "*" && serviceName != "" {
+				model = normalizeBedrockServiceName(serviceName)
+			}
 			var tokens int64
 			hasTokens := false
 			if hasQty && isTokenUsage && qty >= 0 {
@@ -185,25 +238,29 @@ func normalizeBedrockUsageType(usageType string) (model string, tokenMult float6
 	// Strip trailing token-class suffixes to group input/output/cache-read/cache-write
 	// lines under a single model slug for daily reconciliation.
 	for _, suffix := range []string{
-		"-cache-read-input-tokens-1m",
-		"-cache-read-input-tokens-1k",
-		"-cache-read-input-tokens",
-		"-cache-write-input-tokens-1m",
-		"-cache-write-input-tokens-1k",
-		"-cache-write-input-tokens",
-		"-cache-creation-input-tokens",
-		"-input-tokens-1m",
-		"-input-tokens-1k",
-		"-input-tokens",
-		"-output-tokens-1m",
-		"-output-tokens-1k",
-		"-output-tokens",
-		"-inputtoken-count",
-		"-outputtoken-count",
-		"-tokens",
+		"cache-read-input-tokens-1m",
+		"cache-read-input-tokens-1k",
+		"cache-read-input-tokens",
+		"cache-write-input-tokens-1m",
+		"cache-write-input-tokens-1k",
+		"cache-write-input-tokens",
+		"cache-creation-input-tokens",
+		"input-tokens-1m",
+		"input-tokens-1k",
+		"input-tokens",
+		"output-tokens-1m",
+		"output-tokens-1k",
+		"output-tokens",
+		"inputtoken-count",
+		"outputtoken-count",
+		"tokens",
 	} {
-		if strings.HasSuffix(lower, suffix) {
-			u = u[:len(u)-len(suffix)]
+		if lower == suffix {
+			u = ""
+			break
+		}
+		if strings.HasSuffix(lower, "-"+suffix) {
+			u = u[:len(u)-len(suffix)-1]
 			break
 		}
 	}
@@ -231,20 +288,86 @@ func isBedrockUsagePrefix(p string) bool {
 	return false
 }
 
-// FetchBedrockCostExplorer invokes the AWS CLI (`aws ce get-cost-and-usage`) for
-// Amazon Bedrock daily spend and usage between startDate (inclusive, YYYY-MM-DD)
-// and endDate (exclusive, YYYY-MM-DD). It never reads credential files directly.
+// normalizeBedrockServiceName maps a Cost Explorer SERVICE string such as
+// "Claude Opus 5.5 (Amazon Bedrock Edition)" or "OpenAI GPT-6.1 Sol (Amazon Bedrock Edition)"
+// into a compact lowercase model slug (or "*" for generic "Amazon Bedrock").
+func normalizeBedrockServiceName(service string) string {
+	s := strings.TrimSpace(service)
+	if s == "" || strings.EqualFold(s, "Amazon Bedrock") {
+		return "*"
+	}
+	lower := strings.ToLower(s)
+	if idx := strings.Index(lower, "(amazon bedrock"); idx >= 0 {
+		s = strings.TrimSpace(s[:idx])
+	}
+	if s == "" {
+		return "*"
+	}
+	fields := strings.Fields(strings.ToLower(s))
+	return strings.Join(fields, "-")
+}
+
+// DiscoverBedrockCEServices queries `aws ce get-dimension-values --dimension SERVICE`
+// for the given date window and returns all Bedrock services ("Amazon Bedrock" plus
+// any "*(Amazon Bedrock Edition)" third-party model services).
+func DiscoverBedrockCEServices(ctx context.Context, startDate, endDate string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, "aws", "ce", "get-dimension-values",
+		"--time-period", fmt.Sprintf("Start=%s,End=%s", startDate, endDate),
+		"--dimension", "SERVICE",
+		"--output", "json",
+	)
+	out, err := cmd.Output()
+	if err != nil {
+		if ee, ok := err.(*exec.ExitError); ok {
+			msg := strings.TrimSpace(string(ee.Stderr))
+			if msg != "" {
+				return nil, fmt.Errorf("aws ce get-dimension-values failed: %s", msg)
+			}
+		}
+		return nil, fmt.Errorf("aws ce get-dimension-values: %w", err)
+	}
+	services, err := ParseBedrockCEServiceDimensions(out)
+	if err != nil {
+		return nil, err
+	}
+	if len(services) == 0 {
+		return []string{"Amazon Bedrock"}, nil
+	}
+	return services, nil
+}
+
+// FetchBedrockCostExplorer invokes the AWS CLI (`aws ce get-dimension-values` +
+// `aws ce get-cost-and-usage`) for Amazon Bedrock daily spend and usage between
+// startDate (inclusive, YYYY-MM-DD) and endDate (exclusive, YYYY-MM-DD).
+// Third-party Bedrock models are billed in Cost Explorer under separate
+// "<Model> (Amazon Bedrock Edition)" SERVICE values, so we discover all Bedrock
+// services first and group by both SERVICE and USAGE_TYPE.
+// It never reads credential files directly.
 func FetchBedrockCostExplorer(ctx context.Context, startDate, endDate string) ([]BilledBucket, error) {
 	if strings.TrimSpace(startDate) == "" || strings.TrimSpace(endDate) == "" {
 		return nil, fmt.Errorf("bedrock cost explorer requires startDate and endDate (YYYY-MM-DD)")
 	}
-	filterJSON := `{"Dimensions":{"Key":"SERVICE","Values":["Amazon Bedrock"]}}`
+	services, err := DiscoverBedrockCEServices(ctx, startDate, endDate)
+	if err != nil {
+		return nil, err
+	}
+	filterPayload := map[string]any{
+		"Dimensions": map[string]any{
+			"Key":    "SERVICE",
+			"Values": services,
+		},
+	}
+	filterBytes, err := json.Marshal(filterPayload)
+	if err != nil {
+		return nil, fmt.Errorf("marshal bedrock cost explorer filter: %w", err)
+	}
 	cmd := exec.CommandContext(ctx, "aws", "ce", "get-cost-and-usage",
 		"--time-period", fmt.Sprintf("Start=%s,End=%s", startDate, endDate),
 		"--granularity", "DAILY",
 		"--metrics", "UnblendedCost", "UsageQuantity",
+		"--group-by", "Type=DIMENSION,Key=SERVICE",
 		"--group-by", "Type=DIMENSION,Key=USAGE_TYPE",
-		"--filter", filterJSON,
+		"--filter", string(filterBytes),
 		"--output", "json",
 	)
 	out, err := cmd.Output()

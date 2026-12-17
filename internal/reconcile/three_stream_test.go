@@ -168,3 +168,80 @@ func TestReconcileThreeStreams_OpenRouterProviderAndModelNormalization(t *testin
 		}
 	}
 }
+
+func TestParseBedrockCEServiceDimensions_DiscoversMarketplaceEditions(t *testing.T) {
+	raw := []byte(`{
+		"DimensionValues": [
+			{"Value": "Amazon Simple Storage Service"},
+			{"Value": "Amazon Bedrock"},
+			{"Value": "Claude Opus 5.5 (Amazon Bedrock Edition)"},
+			{"Value": "OpenAI GPT-6.1 Sol (Amazon Bedrock Edition)"},
+			{"Value": "Claude Opus 5.5 (Amazon Bedrock Edition)"},
+			{"Value": "AWS Cost Explorer"}
+		]
+	}`)
+	got, err := ParseBedrockCEServiceDimensions(raw)
+	if err != nil {
+		t.Fatalf("ParseBedrockCEServiceDimensions: %v", err)
+	}
+	want := []string{
+		"Amazon Bedrock",
+		"Claude Opus 5.5 (Amazon Bedrock Edition)",
+		"OpenAI GPT-6.1 Sol (Amazon Bedrock Edition)",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+func TestParseBedrockCostExplorerJSON_ServiceAndUsageTypeGroups(t *testing.T) {
+	raw := []byte(`{
+		"ResultsByTime": [
+			{
+				"TimePeriod": {"Start": "2026-12-16", "End": "2026-12-17"},
+				"Groups": [
+					{
+						"Keys": ["OpenAI GPT-6.1 Sol (Amazon Bedrock Edition)", "USE1-input-tokens-1K"],
+						"Metrics": {
+							"UnblendedCost": {"Amount": "2.00", "Unit": "USD"},
+							"UsageQuantity": {"Amount": "1000", "Unit": "N/A"}
+						}
+					},
+					{
+						"Keys": ["Claude Opus 5.5 (Amazon Bedrock Edition)", "USE1-ClaudeOpus5-5-output-tokens-1K"],
+						"Metrics": {
+							"UnblendedCost": {"Amount": "4.50", "Unit": "USD"},
+							"UsageQuantity": {"Amount": "225", "Unit": "N/A"}
+						}
+					}
+				]
+			}
+		]
+	}`)
+	buckets, err := ParseBedrockCostExplorerJSON(raw)
+	if err != nil {
+		t.Fatalf("ParseBedrockCostExplorerJSON: %v", err)
+	}
+	if len(buckets) != 2 {
+		t.Fatalf("len(buckets) = %d, want 2: %+v", len(buckets), buckets)
+	}
+	byModel := make(map[string]BilledBucket, len(buckets))
+	for _, b := range buckets {
+		byModel[b.Model] = b
+	}
+	if sol, ok := byModel["openai-gpt-6.1-sol"]; !ok {
+		t.Fatalf("missing openai-gpt-6.1-sol bucket in %+v", buckets)
+	} else if sol.CostUSD == nil || *sol.CostUSD != 2.00 || sol.Tokens == nil || *sol.Tokens != 1_000_000 {
+		t.Fatalf("openai-gpt-6.1-sol = %+v, want $2.00 / 1000000 tokens", sol)
+	}
+	if opus, ok := byModel["claudeopus5-5"]; !ok {
+		t.Fatalf("missing claudeopus5-5 bucket in %+v", buckets)
+	} else if opus.CostUSD == nil || *opus.CostUSD != 4.50 || opus.Tokens == nil || *opus.Tokens != 225_000 {
+		t.Fatalf("claudeopus5-5 = %+v, want $4.50 / 225000 tokens", opus)
+	}
+}
