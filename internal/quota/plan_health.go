@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -540,52 +542,13 @@ func (t *Tracker) PlanHealth(now time.Time) []PlanHealth {
 			registryIDs = append(registryIDs, p.ID)
 		}
 	}
+	since := now.Add(-PlanHealthFailAfter)
 	latest, _ := LatestRows(t.telemetryLog)
-	gaps, _ := readGapsFile(t.gapsLog, 0, "")
-	debug, _ := ReadProbeDebugRecords(t.debugLog, 0, "")
+	gaps, gapPlans, _ := readGapsForHealth(t.gapsLog, since)
+	debug, debugPlans, _ := readProbeDebugForHealth(t.debugLog, since)
 	lastSuccess, _ := LastSuccessfulReadings(t.telemetryLog)
-	plans := knownHealthPlans(registryIDs, latest, gaps, debug)
+	plans := knownHealthPlans(append(registryIDs, append(gapPlans, debugPlans...)...), latest, gaps, debug)
 	return ComputePlanHealth(now, plans, latest, lastSuccess, gaps, debug)
-}
-
-// readGapsFile scans a quota_gaps.jsonl path without a Tracker, for callers
-// (doctor, API helpers) that only have a durable directory.
-func readGapsFile(path string, limit int, planFilter string) ([]*CollectionGap, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	defer f.Close()
-
-	planFilter = NormalizePlanID(planFilter)
-
-	var gaps []*CollectionGap
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 1024*1024), 1024*1024)
-	for scanner.Scan() {
-		var gap CollectionGap
-		if err := json.Unmarshal(scanner.Bytes(), &gap); err == nil {
-			if gap.Plan != "" {
-				gap.Plan = NormalizePlanID(gap.Plan)
-			}
-			if planFilter == "" || gap.Plan == planFilter || gap.Plan == "" {
-				gaps = append(gaps, &gap)
-			}
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, err
-	}
-	for i, j := 0, len(gaps)-1; i < j; i, j = i+1, j-1 {
-		gaps[i], gaps[j] = gaps[j], gaps[i]
-	}
-	if limit > 0 && len(gaps) > limit {
-		gaps = gaps[:limit]
-	}
-	return gaps, nil
 }
 
 // PlanHealthReport is PlanHealthForDir's additive companion: the per-plan
@@ -639,107 +602,310 @@ func PlanHealthReportForDir(durableDir string, now time.Time) PlanHealthReport {
 	return report
 }
 
-// readProbeDebugForHealth streams quota_probe_debug.jsonl without retaining
-// payload_full or records older than since, keeping PlanHealthReportForDir O(1)
-// in recent failures even on multi-gigabyte debug logs.
-func readProbeDebugForHealth(path string, since time.Time) (recent []*ProbeDebugRecord, seenPlans []string, hasAny bool) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, nil, false
-	}
-	defer f.Close()
-
-	type probeDebugHealthRow struct {
-		Timestamp    time.Time `json:"timestamp"`
-		Plan         string    `json:"plan"`
-		Success      bool      `json:"success"`
-		Error        string    `json:"error"`
-		Stderr       string    `json:"stderr"`
-		PlansMissing []string  `json:"plans_missing"`
-	}
-
-	seen := map[string]struct{}{}
-	r := bufio.NewReaderSize(f, 1<<20)
-	for {
-		line, err := r.ReadBytes('\n')
-		if len(line) > 0 {
-			var row probeDebugHealthRow
-			if json.Unmarshal(line, &row) == nil {
-				hasAny = true
-				plan := NormalizePlanID(row.Plan)
-				if plan != "" {
-					seen[plan] = struct{}{}
-				}
-				for _, p := range row.PlansMissing {
-					if np := NormalizePlanID(p); np != "" {
-						seen[np] = struct{}{}
-					}
-				}
-				if !row.Success && !row.Timestamp.Before(since) {
-					recent = append(recent, &ProbeDebugRecord{
-						Timestamp:    row.Timestamp,
-						Plan:         plan,
-						Success:      false,
-						Error:        row.Error,
-						Stderr:       row.Stderr,
-						PlansMissing: row.PlansMissing,
-					})
-				}
-			}
-		}
-		if err != nil {
-			if err == io.EOF {
-				break
-			}
-			return nil, nil, false
-		}
-	}
-	for p := range seen {
-		seenPlans = append(seenPlans, p)
-	}
-	sort.Strings(seenPlans)
-	return recent, seenPlans, hasAny
+type probeDebugHealthRow struct {
+	Timestamp    time.Time `json:"timestamp"`
+	Plan         string    `json:"plan"`
+	Success      bool      `json:"success"`
+	Error        string    `json:"error"`
+	Stderr       string    `json:"stderr"`
+	PlansMissing []string  `json:"plans_missing"`
 }
 
-// readGapsForHealth streams quota_gaps.jsonl and retains only tick_skip markers
-// at or after since while tracking all plan names seen in the log.
-func readGapsForHealth(path string, since time.Time) (recent []*CollectionGap, seenPlans []string, hasAny bool) {
-	f, err := os.Open(path)
-	if err != nil {
+type probeDebugHealthCacheEntry struct {
+	dev, ino  uint64
+	mtime     int64
+	offset    int64
+	hasAny    bool
+	seen      map[string]struct{}
+	recent    []*ProbeDebugRecord
+	maxTS     time.Time
+	scanCount int
+}
+
+type gapsHealthCacheEntry struct {
+	dev, ino  uint64
+	mtime     int64
+	offset    int64
+	hasAny    bool
+	seen      map[string]struct{}
+	recent    []CollectionGap
+	maxTS     time.Time
+	scanCount int
+}
+
+type healthLogCache struct {
+	mu    sync.Mutex
+	debug map[string]*probeDebugHealthCacheEntry
+	gaps  map[string]*gapsHealthCacheEntry
+}
+
+func newHealthLogCache() *healthLogCache {
+	return &healthLogCache{
+		debug: map[string]*probeDebugHealthCacheEntry{},
+		gaps:  map[string]*gapsHealthCacheEntry{},
+	}
+}
+
+var defaultHealthLogCache = newHealthLogCache()
+
+const healthRecentPruneThreshold = 1024
+
+func pruneHealthRecent[T any](items []T, keep func(T) bool) []T {
+	kept := items[:0]
+	for _, item := range items {
+		if keep(item) {
+			kept = append(kept, item)
+		}
+	}
+	clear(items[len(kept):])
+	if cap(items) > 2*healthRecentPruneThreshold && cap(items) > 2*len(kept) {
+		shrunk := make([]T, len(kept))
+		copy(shrunk, kept)
+		return shrunk
+	}
+	return kept
+}
+
+// readLineReuse reads one '\n'-terminated (or EOF-terminated) line from r
+// without allocating when the line fits in r's internal buffer.
+func readLineReuse(r *bufio.Reader, scratch []byte) ([]byte, []byte, error) {
+	frag, err := r.ReadSlice('\n')
+	if err != bufio.ErrBufferFull {
+		return frag, scratch, err
+	}
+	scratch = append(scratch[:0], frag...)
+	for err == bufio.ErrBufferFull {
+		frag, err = r.ReadSlice('\n')
+		scratch = append(scratch, frag...)
+	}
+	return scratch, scratch, err
+}
+
+// readProbeDebugForHealth incrementally scans quota_probe_debug.jsonl without
+// retaining payload_full or unbounded history, keeping PlanHealthReportForDir
+// O(appended bytes) on multi-gigabyte debug logs.
+func readProbeDebugForHealth(path string, since time.Time) (recent []*ProbeDebugRecord, seenPlans []string, hasAny bool) {
+	return defaultHealthLogCache.readProbeDebug(path, since)
+}
+
+func (c *healthLogCache) readProbeDebug(path string, since time.Time) (recent []*ProbeDebugRecord, seenPlans []string, hasAny bool) {
+	path = filepath.Clean(path)
+	dev, ino, size, mtime, ok := telemetryFileIdentity(path)
+	if !ok {
 		return nil, nil, false
 	}
-	defer f.Close()
 
-	seen := map[string]struct{}{}
-	r := bufio.NewReaderSize(f, 256<<10)
-	for {
-		line, err := r.ReadBytes('\n')
-		if len(line) > 0 {
-			var gap CollectionGap
-			if json.Unmarshal(line, &gap) == nil {
-				hasAny = true
-				if gap.Plan != "" {
-					gap.Plan = NormalizePlanID(gap.Plan)
-					seen[gap.Plan] = struct{}{}
-				}
-				if gap.Kind == GapKindTickSkip && !gap.Timestamp.Before(since) {
-					g := gap
-					recent = append(recent, &g)
-				}
-			}
-		}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	e := c.debug[path]
+	reset := e == nil || e.dev != dev || e.ino != ino || size < e.offset || (size == e.offset && e.mtime != 0 && mtime != e.mtime)
+	if !reset && size > e.offset && e.offset > 0 && !newlineBefore(path, e.offset) {
+		reset = true
+	}
+	if reset {
+		e = &probeDebugHealthCacheEntry{seen: map[string]struct{}{}}
+		c.debug[path] = e
+	}
+
+	if size > e.offset || reset {
+		f, err := os.Open(path)
 		if err != nil {
-			if err == io.EOF {
-				break
-			}
+			delete(c.debug, path)
 			return nil, nil, false
 		}
+		if e.offset > 0 {
+			if _, err := f.Seek(e.offset, io.SeekStart); err != nil {
+				f.Close()
+				delete(c.debug, path)
+				return nil, nil, false
+			}
+		}
+		e.scanCount++
+		r := bufio.NewReaderSize(f, 1<<20)
+		var scratch []byte
+		pos := e.offset
+		nextPrune := 2 * healthRecentPruneThreshold
+		for {
+			var line []byte
+			line, scratch, err = readLineReuse(r, scratch)
+			if len(line) > 0 && (line[len(line)-1] == '\n' || err == io.EOF) {
+				var row probeDebugHealthRow
+				if json.Unmarshal(line, &row) == nil {
+					e.hasAny = true
+					plan := NormalizePlanID(row.Plan)
+					if plan != "" {
+						e.seen[plan] = struct{}{}
+					}
+					for _, p := range row.PlansMissing {
+						if np := NormalizePlanID(p); np != "" {
+							e.seen[np] = struct{}{}
+						}
+					}
+					if row.Timestamp.After(e.maxTS) {
+						e.maxTS = row.Timestamp
+					}
+					if !row.Success {
+						e.recent = append(e.recent, &ProbeDebugRecord{
+							Timestamp:    row.Timestamp,
+							Plan:         plan,
+							Success:      false,
+							Error:        row.Error,
+							Stderr:       row.Stderr,
+							PlansMissing: row.PlansMissing,
+						})
+						if len(e.recent) >= nextPrune && !e.maxTS.IsZero() {
+							cutoff := e.maxTS.Add(-2 * PlanHealthFailAfter)
+							e.recent = pruneHealthRecent(e.recent, func(rec *ProbeDebugRecord) bool {
+								return !rec.Timestamp.Before(cutoff)
+							})
+							if len(e.recent) >= nextPrune {
+								nextPrune = len(e.recent) + healthRecentPruneThreshold
+							}
+						}
+					}
+				}
+				pos += int64(len(line))
+			}
+			if err != nil {
+				if err == io.EOF {
+					break
+				}
+				f.Close()
+				delete(c.debug, path)
+				return nil, nil, false
+			}
+		}
+		f.Close()
+		e.offset = pos
+		e.dev, e.ino, e.mtime = dev, ino, mtime
+		if len(e.recent) > healthRecentPruneThreshold && !e.maxTS.IsZero() {
+			cutoff := e.maxTS.Add(-2 * PlanHealthFailAfter)
+			e.recent = pruneHealthRecent(e.recent, func(rec *ProbeDebugRecord) bool {
+				return !rec.Timestamp.Before(cutoff)
+			})
+		}
 	}
-	for p := range seen {
+
+	for _, rec := range e.recent {
+		if !rec.Timestamp.Before(since) {
+			cp := *rec
+			recent = append(recent, &cp)
+		}
+	}
+	seenPlans = make([]string, 0, len(e.seen))
+	for p := range e.seen {
 		seenPlans = append(seenPlans, p)
 	}
 	sort.Strings(seenPlans)
-	return recent, seenPlans, hasAny
+	return recent, seenPlans, e.hasAny
+}
+
+// readGapsForHealth incrementally scans quota_gaps.jsonl and retains only
+// recent tick_skip markers while tracking all plan names seen in the log.
+func readGapsForHealth(path string, since time.Time) (recent []*CollectionGap, seenPlans []string, hasAny bool) {
+	return defaultHealthLogCache.readGaps(path, since)
+}
+
+func (c *healthLogCache) readGaps(path string, since time.Time) (recent []*CollectionGap, seenPlans []string, hasAny bool) {
+	path = filepath.Clean(path)
+	dev, ino, size, mtime, ok := telemetryFileIdentity(path)
+	if !ok {
+		return nil, nil, false
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	e := c.gaps[path]
+	reset := e == nil || e.dev != dev || e.ino != ino || size < e.offset || (size == e.offset && e.mtime != 0 && mtime != e.mtime)
+	if !reset && size > e.offset && e.offset > 0 && !newlineBefore(path, e.offset) {
+		reset = true
+	}
+	if reset {
+		e = &gapsHealthCacheEntry{seen: map[string]struct{}{}}
+		c.gaps[path] = e
+	}
+
+	if size > e.offset || reset {
+		f, err := os.Open(path)
+		if err != nil {
+			delete(c.gaps, path)
+			return nil, nil, false
+		}
+		if e.offset > 0 {
+			if _, err := f.Seek(e.offset, io.SeekStart); err != nil {
+				f.Close()
+				delete(c.gaps, path)
+				return nil, nil, false
+			}
+		}
+		e.scanCount++
+		r := bufio.NewReaderSize(f, 256<<10)
+		var scratch []byte
+		pos := e.offset
+		nextPrune := 2 * healthRecentPruneThreshold
+		for {
+			var line []byte
+			line, scratch, err = readLineReuse(r, scratch)
+			if len(line) > 0 && (line[len(line)-1] == '\n' || err == io.EOF) {
+				var gap CollectionGap
+				if json.Unmarshal(line, &gap) == nil {
+					e.hasAny = true
+					if gap.Plan != "" {
+						gap.Plan = NormalizePlanID(gap.Plan)
+						e.seen[gap.Plan] = struct{}{}
+					}
+					if gap.Timestamp.After(e.maxTS) {
+						e.maxTS = gap.Timestamp
+					}
+					if gap.Kind == GapKindTickSkip {
+						e.recent = append(e.recent, gap)
+						if len(e.recent) >= nextPrune && !e.maxTS.IsZero() {
+							cutoff := e.maxTS.Add(-2 * PlanHealthFailAfter)
+							e.recent = pruneHealthRecent(e.recent, func(g CollectionGap) bool {
+								return !g.Timestamp.Before(cutoff)
+							})
+							if len(e.recent) >= nextPrune {
+								nextPrune = len(e.recent) + healthRecentPruneThreshold
+							}
+						}
+					}
+				}
+				pos += int64(len(line))
+			}
+			if err != nil {
+				if err == io.EOF {
+					break
+				}
+				f.Close()
+				delete(c.gaps, path)
+				return nil, nil, false
+			}
+		}
+		f.Close()
+		e.offset = pos
+		e.dev, e.ino, e.mtime = dev, ino, mtime
+		if len(e.recent) > healthRecentPruneThreshold && !e.maxTS.IsZero() {
+			cutoff := e.maxTS.Add(-2 * PlanHealthFailAfter)
+			e.recent = pruneHealthRecent(e.recent, func(g CollectionGap) bool {
+				return !g.Timestamp.Before(cutoff)
+			})
+		}
+	}
+
+	for _, g := range e.recent {
+		if !g.Timestamp.Before(since) {
+			cp := g
+			recent = append(recent, &cp)
+		}
+	}
+	seenPlans = make([]string, 0, len(e.seen))
+	for p := range e.seen {
+		seenPlans = append(seenPlans, p)
+	}
+	sort.Strings(seenPlans)
+	return recent, seenPlans, e.hasAny
 }
 
 // latestRowsForHealth returns the newest telemetry row per plan, with

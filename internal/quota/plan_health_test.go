@@ -480,3 +480,146 @@ func TestReadProbeDebugForHealthFiltersOldAndSkipsPayload(t *testing.T) {
 		t.Fatalf("seenPlans = %v, want 3 plans", seenPlans)
 	}
 }
+
+func TestHealthLogIncrementalCache(t *testing.T) {
+	dir := t.TempDir()
+	now := testHealthNow()
+	since := now.Add(-PlanHealthFailAfter)
+	cache := newHealthLogCache()
+
+	debugPath := filepath.Join(dir, "quota_probe_debug.jsonl")
+	gapsPath := filepath.Join(dir, "quota_gaps.jsonl")
+
+	d1 := fmt.Sprintf(`{"timestamp":%q,"kind":"attempt","plan":"claude","success":true}`+"\n", now.Add(-2*time.Minute).Format(time.RFC3339))
+	g1 := fmt.Sprintf(`{"kind":"tick_skip","plan":"claude","reason":"err1","timestamp":%q}`+"\n", now.Add(-2*time.Minute).Format(time.RFC3339))
+	if err := os.WriteFile(debugPath, []byte(d1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(gapsPath, []byte(g1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	recentD, seenD, hasD := cache.readProbeDebug(debugPath, since)
+	if !hasD || len(recentD) != 0 || len(seenD) != 1 || seenD[0] != "claude" {
+		t.Fatalf("first readProbeDebug = (%v, %v, %v)", recentD, seenD, hasD)
+	}
+	recentG, seenG, hasG := cache.readGaps(gapsPath, since)
+	if !hasG || len(recentG) != 1 || len(seenG) != 1 {
+		t.Fatalf("first readGaps = (%v, %v, %v)", recentG, seenG, hasG)
+	}
+
+	// Second read on unchanged files must not rescan.
+	_, _, _ = cache.readProbeDebug(debugPath, since)
+	_, _, _ = cache.readGaps(gapsPath, since)
+	cache.mu.Lock()
+	if got := cache.debug[filepath.Clean(debugPath)].scanCount; got != 1 {
+		cache.mu.Unlock()
+		t.Fatalf("debug scanCount after unchanged read = %d, want 1", got)
+	}
+	if got := cache.gaps[filepath.Clean(gapsPath)].scanCount; got != 1 {
+		cache.mu.Unlock()
+		t.Fatalf("gaps scanCount after unchanged read = %d, want 1", got)
+	}
+	cache.mu.Unlock()
+
+	// Append one failure/gap and verify incremental tail read picks it up.
+	d2 := fmt.Sprintf(`{"timestamp":%q,"kind":"attempt","plan":"deepseek","success":false,"error":"boom"}`+"\n", now.Add(-time.Minute).Format(time.RFC3339))
+	g2 := fmt.Sprintf(`{"kind":"tick_skip","plan":"deepseek","reason":"err2","timestamp":%q}`+"\n", now.Add(-time.Minute).Format(time.RFC3339))
+	fD, err := os.OpenFile(debugPath, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fD.WriteString(d2)
+	_ = fD.Close()
+	fG, err := os.OpenFile(gapsPath, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fG.WriteString(g2)
+	_ = fG.Close()
+
+	recentD, seenD, _ = cache.readProbeDebug(debugPath, since)
+	if len(recentD) != 1 || recentD[0].Plan != "deepseek" || len(seenD) != 2 {
+		t.Fatalf("after append readProbeDebug = (%+v, %v)", recentD, seenD)
+	}
+	recentG, seenG, _ = cache.readGaps(gapsPath, since)
+	if len(recentG) != 2 || len(seenG) != 2 {
+		t.Fatalf("after append readGaps = (%d, %v)", len(recentG), seenG)
+	}
+}
+
+func TestHealthLogCacheBoundsColdScanMemory(t *testing.T) {
+	dir := t.TempDir()
+	now := testHealthNow()
+	since := now.Add(-PlanHealthFailAfter)
+	cache := newHealthLogCache()
+
+	debugPath := filepath.Join(dir, "quota_probe_debug.jsonl")
+	gapsPath := filepath.Join(dir, "quota_gaps.jsonl")
+
+	var dbuf, gbuf strings.Builder
+	totalOld := 3 * healthRecentPruneThreshold
+	for i := 0; i < totalOld; i++ {
+		ts := now.Add(-14*24*time.Hour + time.Duration(i)*5*time.Minute).Format(time.RFC3339)
+		fmt.Fprintf(&dbuf, `{"timestamp":%q,"kind":"attempt","plan":"claude","success":false,"error":"old"}`+"\n", ts)
+		fmt.Fprintf(&gbuf, `{"kind":"tick_skip","plan":"claude","reason":"old","timestamp":%q}`+"\n", ts)
+	}
+	for i := 0; i < 2; i++ {
+		ts := now.Add(-time.Duration(2-i) * time.Minute).Format(time.RFC3339)
+		fmt.Fprintf(&dbuf, `{"timestamp":%q,"kind":"attempt","plan":"claude","success":false,"error":"recent"}`+"\n", ts)
+		fmt.Fprintf(&gbuf, `{"kind":"tick_skip","plan":"claude","reason":"recent","timestamp":%q}`+"\n", ts)
+	}
+	if err := os.WriteFile(debugPath, []byte(dbuf.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(gapsPath, []byte(gbuf.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	recentD, _, _ := cache.readProbeDebug(debugPath, since)
+	if len(recentD) != 2 {
+		t.Fatalf("readProbeDebug recent len = %d, want 2", len(recentD))
+	}
+	recentG, _, _ := cache.readGaps(gapsPath, since)
+	if len(recentG) != 2 {
+		t.Fatalf("readGaps recent len = %d, want 2", len(recentG))
+	}
+
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	de := cache.debug[filepath.Clean(debugPath)]
+	ge := cache.gaps[filepath.Clean(gapsPath)]
+	if len(de.recent) >= totalOld || cap(de.recent) > 2*healthRecentPruneThreshold {
+		t.Fatalf("debug cache not bounded: len=%d cap=%d", len(de.recent), cap(de.recent))
+	}
+	if len(ge.recent) >= totalOld || cap(ge.recent) > 2*healthRecentPruneThreshold {
+		t.Fatalf("gaps cache not bounded: len=%d cap=%d", len(ge.recent), cap(ge.recent))
+	}
+}
+
+func BenchmarkPlanHealthReportForDir(b *testing.B) {
+	dir := b.TempDir()
+	now := testHealthNow()
+	debugPath := filepath.Join(dir, "quota_probe_debug.jsonl")
+	telemPath := filepath.Join(dir, "quota_telemetry.jsonl")
+	payload := strings.Repeat("p", 4096)
+	var dbuf, tbuf strings.Builder
+	for i := 0; i < 2000; i++ {
+		ts := now.Add(-time.Duration(2000-i) * time.Minute).Format(time.RFC3339)
+		fmt.Fprintf(&dbuf, `{"timestamp":%q,"kind":"attempt","plan":"claude","success":true,"payload_full":%q}`+"\n", ts, payload)
+		fmt.Fprintf(&tbuf, `{"plan":"claude","timestamp":%q,"used_percent":10,"window_minutes":300}`+"\n", ts)
+	}
+	if err := os.WriteFile(debugPath, []byte(dbuf.String()), 0o644); err != nil {
+		b.Fatal(err)
+	}
+	if err := os.WriteFile(telemPath, []byte(tbuf.String()), 0o644); err != nil {
+		b.Fatal(err)
+	}
+	// Warm once so benchmark measures steady-state incremental reads.
+	_ = PlanHealthReportForDir(dir, now)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = PlanHealthReportForDir(dir, now)
+	}
+}

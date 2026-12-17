@@ -2,6 +2,7 @@ package quota
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -128,6 +129,42 @@ type telemetryRow struct {
 // writer emits) or a malformed amount leaves that one field unknown instead of
 // dropping the whole row; the row is still admitted for recency, for its
 // percent and timestamp, and for its other identity signals.
+type tolerantTime struct {
+	val *time.Time
+}
+
+func (t *tolerantTime) UnmarshalJSON(data []byte) error {
+	if len(data) == 0 || bytes.Equal(data, []byte("null")) || data[0] != '"' {
+		t.val = nil
+		return nil
+	}
+	var at time.Time
+	if json.Unmarshal(data, &at) == nil {
+		t.val = &at
+	} else {
+		t.val = nil
+	}
+	return nil
+}
+
+type tolerantFloat struct {
+	val *float64
+}
+
+func (f *tolerantFloat) UnmarshalJSON(data []byte) error {
+	if len(data) == 0 || bytes.Equal(data, []byte("null")) {
+		f.val = nil
+		return nil
+	}
+	var v float64
+	if json.Unmarshal(data, &v) == nil {
+		f.val = &v
+	} else {
+		f.val = nil
+	}
+	return nil
+}
+
 type telemetryScanRow struct {
 	Plan                string            `json:"plan"`
 	Timestamp           time.Time         `json:"timestamp"`
@@ -135,59 +172,29 @@ type telemetryScanRow struct {
 	WindowMinutes       int               `json:"window_minutes"`
 	RawText             string            `json:"raw_text"`
 	Windows             []telemetryWindow `json:"windows"`
-	ResetsAt            json.RawMessage   `json:"resets_at"`
-	BalanceUSD          json.RawMessage   `json:"balance_usd"`
-	UsedUSD             json.RawMessage   `json:"cost_usd"`
-	LimitUSD            json.RawMessage   `json:"limit_usd"`
+	ResetsAt            tolerantTime      `json:"resets_at"`
+	BalanceUSD          tolerantFloat     `json:"balance_usd"`
+	UsedUSD             tolerantFloat     `json:"cost_usd"`
+	LimitUSD            tolerantFloat     `json:"limit_usd"`
 	HeadlineWindowLabel string            `json:"headline_window_label"`
 }
 
 // row converts a decoded line into the summary row, keeping resets_at only
 // when it is a valid instant and each amount only when it is a number.
 func (s telemetryScanRow) row() telemetryRow {
-	r := telemetryRow{
+	return telemetryRow{
 		Plan:                s.Plan,
 		Timestamp:           s.Timestamp,
 		UsedPercent:         s.UsedPercent,
 		WindowMinutes:       s.WindowMinutes,
 		RawText:             s.RawText,
 		Windows:             s.Windows,
-		BalanceUSD:          optionalAmount(s.BalanceUSD),
-		UsedUSD:             optionalAmount(s.UsedUSD),
-		LimitUSD:            optionalAmount(s.LimitUSD),
+		ResetsAt:            s.ResetsAt.val,
+		BalanceUSD:          s.BalanceUSD.val,
+		UsedUSD:             s.UsedUSD.val,
+		LimitUSD:            s.LimitUSD.val,
 		HeadlineWindowLabel: s.HeadlineWindowLabel,
 	}
-	if at, ok := resetInstant(s.ResetsAt); ok {
-		r.ResetsAt = &at
-	}
-	return r
-}
-
-// resetInstant parses a raw resets_at value, reporting false for absent, null,
-// or malformed JSON.
-func resetInstant(raw json.RawMessage) (time.Time, bool) {
-	if len(raw) == 0 || string(raw) == "null" {
-		return time.Time{}, false
-	}
-	var at time.Time
-	if json.Unmarshal(raw, &at) != nil {
-		return time.Time{}, false
-	}
-	return at, true
-}
-
-// optionalAmount parses a raw monetary value, reporting nil for absent, null,
-// or malformed JSON: an amount the row cannot supply is unknown, never a
-// reason to drop the row that still carries its percent and window identity.
-func optionalAmount(raw json.RawMessage) *float64 {
-	if len(raw) == 0 || string(raw) == "null" {
-		return nil
-	}
-	var v float64
-	if json.Unmarshal(raw, &v) != nil {
-		return nil
-	}
-	return &v
 }
 
 // snapshot rebuilds the QuotaSnapshot slice IsQuotaReading and the latest-row
@@ -236,15 +243,15 @@ type telemetryWindow struct {
 // legacy-numeric rule. Rows that carry no per-window instant decode with a
 // nil ResetsAt and keep their pre-v4 classification.
 func (w *telemetryWindow) UnmarshalJSON(data []byte) error {
-	// The instant decodes as raw bytes (not *time.Time) so a non-string
-	// resets_at cannot fail the entry: only a valid instant is kept.
+	// The instant decodes via tolerantTime so a non-string resets_at cannot
+	// fail the entry: only a valid instant is kept.
 	var aux struct {
-		Label         string          `json:"label"`
-		UsedPercent   float64         `json:"used_percent"`
-		WindowMinutes int             `json:"window_minutes"`
-		NoPercent     bool            `json:"no_percent"`
-		Disabled      bool            `json:"disabled"`
-		ResetsAt      json.RawMessage `json:"resets_at"`
+		Label         string       `json:"label"`
+		UsedPercent   float64      `json:"used_percent"`
+		WindowMinutes int          `json:"window_minutes"`
+		NoPercent     bool         `json:"no_percent"`
+		Disabled      bool         `json:"disabled"`
+		ResetsAt      tolerantTime `json:"resets_at"`
 	}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
@@ -255,9 +262,7 @@ func (w *telemetryWindow) UnmarshalJSON(data []byte) error {
 		WindowMinutes: aux.WindowMinutes,
 		NoPercent:     aux.NoPercent,
 		Disabled:      aux.Disabled,
-	}
-	if at, ok := resetInstant(aux.ResetsAt); ok {
-		w.ResetsAt = &at
+		ResetsAt:      aux.ResetsAt.val,
 	}
 	return nil
 }
@@ -774,9 +779,12 @@ func scanTelemetryRowsInto(
 		return start, err
 	}
 	r := bufio.NewReaderSize(f, 1<<20)
+	var scratch []byte
+	var err error
 	pos := start
 	for {
-		line, err := r.ReadBytes('\n')
+		var line []byte
+		line, scratch, err = readLineReuse(r, scratch)
 		if len(line) > 0 && line[len(line)-1] == '\n' {
 			var scanned telemetryScanRow
 			if json.Unmarshal(line, &scanned) == nil {
@@ -1066,12 +1074,21 @@ func lastSuccessfulFromPlans(plans map[string][]telemetryRow) map[string]time.Ti
 	return out
 }
 
-// isQuotaReadingRow applies the one reading predicate to a cached row by
-// rebuilding the snapshot slice it reads. There is no row-local rule: the
-// identity half is the fields the scan retained, and the sentinel half is the
-// row's raw_text.
+// isQuotaReadingRow applies the one reading predicate to a cached row without
+// allocating a temporary QuotaSnapshot or copying Windows.
 func isQuotaReadingRow(r telemetryRow) bool {
-	return IsQuotaReading(r.snapshot())
+	if !r.Timestamp.IsZero() && strings.TrimSpace(r.RawText) == probeWarningGlyph {
+		return false
+	}
+	for _, w := range r.Windows {
+		if !w.NoPercent {
+			return true
+		}
+	}
+	if r.ResetsAt != nil || r.BalanceUSD != nil || r.UsedUSD != nil || r.LimitUSD != nil {
+		return true
+	}
+	return r.WindowMinutes != 0 || strings.TrimSpace(r.HeadlineWindowLabel) != ""
 }
 
 // windowSeriesFromPlans builds the per-window series for one canonical plan

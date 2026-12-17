@@ -65,11 +65,12 @@ var exploreScan = func(cacheDir string) local.Result {
 // every built snapshot as instantly stale, so each request nudges a
 // rescan. Only tests build a literal, and only to pin knobs explicitly.
 type exploreSnapshotCache struct {
-	mu  sync.Mutex
-	res local.Result
-	at  time.Time
-	dir string
-	ok  bool
+	mu      sync.Mutex
+	res     local.Result
+	at      time.Time
+	dir     string
+	ok      bool
+	started bool
 	// scan, when non-nil, overrides the package-level exploreScan for this
 	// cache. Production leaves it nil and keeps using exploreScan; tests pin
 	// their own fixture here so a cache's warmer never consults the shared
@@ -136,6 +137,9 @@ func (c *exploreSnapshotCache) startBackgroundRefresh(ctx context.Context, inter
 	if c.wake == nil {
 		c.wake = make(chan struct{}, 1)
 	}
+	c.mu.Lock()
+	c.started = true
+	c.mu.Unlock()
 	initialDelay := c.initialDelay
 	// Capture the scanner as well: a nil scan means the package-level
 	// exploreScan, and resolving that global inside the goroutine would let
@@ -174,9 +178,18 @@ func (c *exploreSnapshotCache) startBackgroundRefresh(ctx context.Context, inter
 				return
 			case <-c.wake:
 				refresh()
+				if interval > 0 {
+					timer.Reset(interval)
+				}
 			case <-timer.C:
 				timer.Reset(interval)
 				if active != nil && !active() {
+					c.mu.Lock()
+					if c.ok && interval > 0 && time.Since(c.at) >= 2*interval {
+						c.res = local.Result{}
+						c.ok = false
+					}
+					c.mu.Unlock()
 					continue
 				}
 				refresh()
@@ -227,11 +240,17 @@ func (c *exploreSnapshotCache) getWithTime() (local.Result, time.Time) {
 		// build, with nothing honest to serve yet, scans inline.
 		res, at := c.res, c.at
 		stale := time.Since(at) >= c.ttl
-		c.mu.Unlock()
-		if stale {
-			c.RefreshNow()
+		started := c.started
+		if stale && !started && c.wake == nil {
+			c.res = local.Result{}
+			c.ok = false
+		} else {
+			c.mu.Unlock()
+			if stale {
+				c.RefreshNow()
+			}
+			return res, at
 		}
-		return res, at
 	}
 	defer c.mu.Unlock()
 	c.res = c.scanEvidence()

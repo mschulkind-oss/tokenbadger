@@ -315,6 +315,9 @@ func TestGenerateUnit_LowPriorityScheduling(t *testing.T) {
 			if !strings.Contains(tc.unit, "\nCPUWeight=idle\n") {
 				t.Errorf("expected CPUWeight=idle in %s:\n%s", tc.name, tc.unit)
 			}
+			if !strings.Contains(tc.unit, "\nSlice=batch.slice\n") {
+				t.Errorf("expected Slice=batch.slice in %s:\n%s", tc.name, tc.unit)
+			}
 		})
 	}
 }

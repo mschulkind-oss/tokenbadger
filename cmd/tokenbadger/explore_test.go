@@ -553,3 +553,41 @@ func TestExploreScanEnforcesAccountingCacheDefaultAgeCap(t *testing.T) {
 		t.Fatalf("expected fresh accounting-cache entry to survive, err=%v", err)
 	}
 }
+
+func TestBackgroundRefreshEvictsIdleSnapshot(t *testing.T) {
+	scans := 0
+	scanFn := func(cacheDir string) local.Result {
+		scans++
+		return exploreFixtureResult()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	cache := &exploreSnapshotCache{
+		scan:         scanFn,
+		initialDelay: 10 * time.Millisecond,
+		ttl:          time.Hour,
+		res:          exploreFixtureResult(),
+		at:           time.Now().Add(-time.Hour),
+		ok:           true,
+	}
+	cache.startBackgroundRefresh(ctx, 20*time.Millisecond, func() bool { return false }, nil)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		cache.mu.Lock()
+		ok := cache.ok
+		n := len(cache.res.Observations)
+		cache.mu.Unlock()
+		if !ok && n == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("idle snapshot was not evicted (ok=%v, obs=%d)", ok, n)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if scans != 0 {
+		t.Fatalf("idle eviction triggered %d scans, want 0", scans)
+	}
+}

@@ -1278,3 +1278,45 @@ func TestTelemetryScanCacheBoundsLargeHistory(t *testing.T) {
 		t.Fatalf("reloaded lastSuccess = %v, want %v", lastSuccess2["openai-codex"], lastRealTS)
 	}
 }
+
+func BenchmarkTelemetryScanCacheColdScan(b *testing.B) {
+	dir := b.TempDir()
+	path := filepath.Join(dir, "quota_telemetry.jsonl")
+	now := time.Now().UTC().Truncate(time.Second)
+	var sb strings.Builder
+	for i := 0; i < 2000; i++ {
+		ts := now.Add(-time.Duration(2000-i) * time.Minute).Format(time.RFC3339)
+		fmt.Fprintf(&sb, `{"plan":"claude","timestamp":%q,"used_percent":15,"window_minutes":300,"resets_at":%q,"windows":[{"label":"5h","used_percent":15,"window_minutes":300,"resets_at":%q}]}`+"\n", ts, ts, ts)
+	}
+	if err := os.WriteFile(path, []byte(sb.String()), 0o644); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		c := NewTelemetryScanCache("")
+		if _, err := c.LastSuccessfulReadings(path); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkIsQuotaReadingRow(b *testing.B) {
+	now := time.Now().UTC()
+	row := telemetryRow{
+		Plan:          "claude",
+		Timestamp:     now,
+		UsedPercent:   12,
+		WindowMinutes: 300,
+		Windows: []telemetryWindow{
+			{Label: "5h", UsedPercent: 12, WindowMinutes: 300},
+		},
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if !isQuotaReadingRow(row) {
+			b.Fatal("expected reading")
+		}
+	}
+}
