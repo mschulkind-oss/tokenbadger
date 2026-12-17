@@ -438,7 +438,10 @@ function buildAllowlistedRecord(conn, req, resp, procMeta) {
     return null;
   }
   const providerRaw = detectProvider(req.host, req.path, resp._headersForDetect || {});
-  const provider = ALLOWED_PROVIDERS.has(providerRaw) ? providerRaw : "unknown";
+  let provider = ALLOWED_PROVIDERS.has(providerRaw) ? providerRaw : "unknown";
+  if (provider === "unknown" && (procMeta.agent === "agy" || procMeta.comm.toLowerCase() === "agy")) {
+    provider = "antigravity";
+  }
   const model = (resp.model || extractModelFromPath(provider, req.path) || "").trim().slice(0, 128);
   const scopedOpenRouter =
     provider === "openrouter" && req.path === "/api/v1/chat/completions" && isOpenRouterGenerationId(resp.bodyGenerationId);
@@ -774,16 +777,18 @@ export class LlmTapParser {
           conn.pendingReadBytes = 0;
           return emitted;
         }
-        conn.protocol = "http1";
-        this.stats.http1Conns++;
         const text = toLatin1String(conn.prefaceBuf);
         conn.prefaceBuf = new Uint8Array(0);
-        this._feedRequest(conn, text, tsMs);
-        for (const pending of conn.pendingReadChunks) {
-          this._feedResponse(conn, toLatin1String(pending.bytes), pending.tsMs, emitted);
+        if (/^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) /.test(text)) {
+          conn.protocol = "http1";
+          this.stats.http1Conns++;
+          this._feedRequest(conn, text, tsMs);
+          for (const pending of conn.pendingReadChunks) {
+            this._feedResponse(conn, toLatin1String(pending.bytes), pending.tsMs, emitted);
+          }
+          conn.pendingReadChunks = [];
+          conn.pendingReadBytes = 0;
         }
-        conn.pendingReadChunks = [];
-        conn.pendingReadBytes = 0;
       }
       return emitted;
     }
@@ -815,16 +820,18 @@ export class LlmTapParser {
       conn.pendingReadChunks = [];
       conn.pendingReadBytes = 0;
     } else {
-      conn.protocol = "http1";
-      this.stats.http1Conns++;
       const text = toLatin1String(conn.prefaceBuf);
       conn.prefaceBuf = new Uint8Array(0);
-      this._feedRequest(conn, text, tsMs);
-      for (const pending of conn.pendingReadChunks) {
-        this._feedResponse(conn, toLatin1String(pending.bytes), pending.tsMs, emitted);
+      if (/^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) /.test(text)) {
+        conn.protocol = "http1";
+        this.stats.http1Conns++;
+        this._feedRequest(conn, text, tsMs);
+        for (const pending of conn.pendingReadChunks) {
+          this._feedResponse(conn, toLatin1String(pending.bytes), pending.tsMs, emitted);
+        }
+        conn.pendingReadChunks = [];
+        conn.pendingReadBytes = 0;
       }
-      conn.pendingReadChunks = [];
-      conn.pendingReadBytes = 0;
     }
     return emitted;
   }
@@ -944,7 +951,17 @@ export class LlmTapParser {
           this._finalizeHttp2Stream(conn, ev.streamId, emitted);
         }
       } else if (ev.kind === "data") {
-        if (!stream || !stream.resp) continue;
+        if (!stream) {
+          stream = { req: createRequestState(ev.tsMs), resp: null, lastActivityMs: ev.tsMs };
+          conn.h2Streams.set(ev.streamId, stream);
+        }
+        if (!stream.resp) {
+          const resp = createResponseState();
+          resp.lastByteAtMs = ev.tsMs;
+          resp._headersForDetect = {};
+          resp.phase = "body";
+          stream.resp = resp;
+        }
         stream.lastActivityMs = ev.tsMs;
         const resp = stream.resp;
         resp.lastByteAtMs = ev.tsMs;
@@ -1364,6 +1381,11 @@ export class LlmTapParser {
     }
     if (resp.isEventStream) {
       this._processEventStreamBytes(resp, latin1ToBytes(chunk), tsMs);
+      return;
+    }
+    if (resp.bodyBuf.length === 0 && /^(?:\r?\n)*(?:data:|event:|: )/.test(chunk)) {
+      resp.isSse = true;
+      this._processSseChunk(resp, chunk, tsMs);
       return;
     }
 

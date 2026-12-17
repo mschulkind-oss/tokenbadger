@@ -20,6 +20,7 @@ import {
   HpackDecoder,
   Http2Connection,
   decodeHuffman,
+  looksLikeHttp2Frame,
 } from "../src/http2.js";
 import { ALLOWLIST_KEYS, LlmTapParser } from "../src/llm_parser.js";
 
@@ -923,4 +924,134 @@ test("HTTP/2 response on stream without parsed request HEADERS inherits conn.las
   assert.equal(out.length, 1);
   assert.equal(out[0].provider, "antigravity");
   assert.equal(out[0].input_tokens, 555);
+});
+
+test("mid-stream HTTP/2 SSE response without content-type or :authority recovers as antigravity for agy", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_002_600_000;
+
+  const out = parser.onTlsData({
+    dir: 1,
+    pid: 5005,
+    connId: 1,
+    comm: "agy",
+    data: concatBytes(
+      // :status: 200 (static idx 8) + unknown dynamic index 0xbe (standing in for content-type: text/event-stream)
+      makeFrame(FRAME_HEADERS, FLAG_END_HEADERS, 3, new Uint8Array([0x88, 0xbe])),
+      makeFrame(
+        FRAME_DATA,
+        FLAG_END_STREAM,
+        3,
+        textEncoder.encode(
+          'data: {"response":{"modelVersion":"gemini-4-hydrogen","usageMetadata":{"promptTokenCount":1200,"candidatesTokenCount":45}}}\n\n',
+        ),
+      ),
+    ),
+    tsMs: t0,
+  });
+
+  assert.equal(out.length, 1);
+  assert.equal(out[0].provider, "antigravity");
+  assert.equal(out[0].model, "gemini-4-hydrogen");
+  assert.equal(out[0].input_tokens, 1200);
+  assert.equal(out[0].output_tokens, 45);
+});
+
+test("mid-stream non-HTTP/1 write fragment does not permanently lock conn.protocol to http1", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_002_700_000;
+
+  parser.onTlsData({
+    dir: 0,
+    pid: 5006,
+    connId: 1,
+    comm: "agy",
+    data: textEncoder.encode('{"contents":[{"role":"user"}]}'),
+    tsMs: t0,
+  });
+
+  const out = parser.onTlsData({
+    dir: 1,
+    pid: 5006,
+    connId: 1,
+    comm: "agy",
+    data: concatBytes(
+      makeFrame(FRAME_HEADERS, FLAG_END_HEADERS, 5, encodeHpackIndexed(8)),
+      makeFrame(
+        FRAME_DATA,
+        FLAG_END_STREAM,
+        5,
+        textEncoder.encode(
+          'data: {"response":{"modelVersion":"gemini-4-hydrogen","usageMetadata":{"promptTokenCount":800,"candidatesTokenCount":30}}}\n\n',
+        ),
+      ),
+    ),
+    tsMs: t0 + 100,
+  });
+
+  assert.equal(parser.stats.http1Conns, 0);
+  assert.equal(out.length, 1);
+  assert.equal(out[0].provider, "antigravity");
+  assert.equal(out[0].input_tokens, 800);
+});
+
+test("looksLikeHttp2Frame accepts large DATA frames (>16 KiB) and enforces RFC control-frame lengths", () => {
+  // DATA frame with length = 65536 (0x010000), streamId = 3
+  assert.equal(
+    looksLikeHttp2Frame(new Uint8Array([0x01, 0x00, 0x00, FRAME_DATA, 0x00, 0x00, 0x00, 0x00, 0x03])),
+    true,
+  );
+  // PING frame with length = 8, streamId = 0
+  assert.equal(
+    looksLikeHttp2Frame(new Uint8Array([0x00, 0x00, 0x08, FRAME_PING, 0x00, 0x00, 0x00, 0x00, 0x00])),
+    true,
+  );
+  // PING frame with invalid length = 9
+  assert.equal(
+    looksLikeHttp2Frame(new Uint8Array([0x00, 0x00, 0x09, FRAME_PING, 0x00, 0x00, 0x00, 0x00, 0x00])),
+    false,
+  );
+  // SETTINGS frame with invalid length = 7 (not a multiple of 6)
+  assert.equal(
+    looksLikeHttp2Frame(new Uint8Array([0x00, 0x00, 0x07, FRAME_SETTINGS, 0x00, 0x00, 0x00, 0x00, 0x00])),
+    false,
+  );
+});
+
+test("mid-turn HTTP/2 DATA frame without preceding response HEADERS emits SSE record", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_002_800_000;
+
+  // Establish connection as HTTP/2 first.
+  parser.onTlsData({
+    dir: 0,
+    pid: 5007,
+    connId: 1,
+    comm: "agy",
+    data: HTTP2_PREFACE,
+    tsMs: t0,
+  });
+
+  // Stream 9 DATA arrives with END_STREAM without prior HEADERS on stream 9.
+  const out = parser.onTlsData({
+    dir: 1,
+    pid: 5007,
+    connId: 1,
+    comm: "agy",
+    data: makeFrame(
+      FRAME_DATA,
+      FLAG_END_STREAM,
+      9,
+      textEncoder.encode(
+        'data: {"response":{"modelVersion":"gemini-4-neon","usageMetadata":{"promptTokenCount":500,"candidatesTokenCount":20}}}\n\n',
+      ),
+    ),
+    tsMs: t0 + 50,
+  });
+
+  assert.equal(out.length, 1);
+  assert.equal(out[0].provider, "antigravity");
+  assert.equal(out[0].model, "gemini-4-neon");
+  assert.equal(out[0].input_tokens, 500);
+  assert.equal(out[0].output_tokens, 20);
 });

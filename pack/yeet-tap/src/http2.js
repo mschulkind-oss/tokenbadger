@@ -47,19 +47,33 @@ export function startsWithHttp2Preface(bytes) {
 export function looksLikeHttp2Frame(bytes) {
   if (!(bytes instanceof Uint8Array) || bytes.length < 9) return false;
   const length = (bytes[0] << 16) | (bytes[1] << 8) | bytes[2];
-  if (length > DEFAULT_MAX_FRAME_SIZE) return false;
   const type = bytes[3];
   if (type > FRAME_CONTINUATION) return false;
   if ((bytes[5] & 0x80) !== 0) return false;
   const streamId =
     (((bytes[5] & 0x7f) << 24) | (bytes[6] << 16) | (bytes[7] << 8) | bytes[8]) >>> 0;
-  if (type === FRAME_SETTINGS || type === FRAME_PING || type === FRAME_GOAWAY) {
-    return streamId === 0;
+  switch (type) {
+    case FRAME_DATA:
+      return streamId > 0 && length <= 1048576;
+    case FRAME_HEADERS:
+    case FRAME_CONTINUATION:
+    case FRAME_PUSH_PROMISE:
+      return streamId > 0 && length <= 65536;
+    case FRAME_PRIORITY:
+      return streamId > 0 && length === 5;
+    case FRAME_RST_STREAM:
+      return streamId > 0 && length === 4;
+    case FRAME_SETTINGS:
+      return streamId === 0 && length % 6 === 0 && length <= 60;
+    case FRAME_PING:
+      return streamId === 0 && length === 8;
+    case FRAME_GOAWAY:
+      return streamId === 0 && length >= 8 && length <= 4096;
+    case FRAME_WINDOW_UPDATE:
+      return length === 4;
+    default:
+      return false;
   }
-  if (type === FRAME_HEADERS || type === FRAME_DATA) {
-    return streamId > 0;
-  }
-  return true;
 }
 
 // RFC 7541 Appendix A: Static Table Definition (1-indexed; index 0 unused).
