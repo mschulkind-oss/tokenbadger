@@ -44,6 +44,24 @@ export function startsWithHttp2Preface(bytes) {
   return bytes instanceof Uint8Array && bytes.length >= HTTP2_PREFACE.length && isHttp2PrefacePrefix(bytes);
 }
 
+export function looksLikeHttp2Frame(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 9) return false;
+  const length = (bytes[0] << 16) | (bytes[1] << 8) | bytes[2];
+  if (length > DEFAULT_MAX_FRAME_SIZE) return false;
+  const type = bytes[3];
+  if (type > FRAME_CONTINUATION) return false;
+  if ((bytes[5] & 0x80) !== 0) return false;
+  const streamId =
+    (((bytes[5] & 0x7f) << 24) | (bytes[6] << 16) | (bytes[7] << 8) | bytes[8]) >>> 0;
+  if (type === FRAME_SETTINGS || type === FRAME_PING || type === FRAME_GOAWAY) {
+    return streamId === 0;
+  }
+  if (type === FRAME_HEADERS || type === FRAME_DATA) {
+    return streamId > 0;
+  }
+  return true;
+}
+
 // RFC 7541 Appendix A: Static Table Definition (1-indexed; index 0 unused).
 const STATIC_TABLE = [
   null,
@@ -315,7 +333,7 @@ export class HpackDecoder {
         const idx = this._readInt(bytes, state, 7);
         if (idx <= 0) break;
         const entry = this._lookup(idx);
-        if (!entry) break;
+        if (!entry) continue;
         headers.push([entry[0], entry[1]]);
       } else if ((first & 0xc0) === 0x40) {
         // 6.2.1: Literal Header Field with Incremental Indexing (01xxxxxx)
@@ -363,8 +381,9 @@ export class HpackDecoder {
 }
 
 export class Http2FrameReader {
-  constructor(maxBufferBytes = 256 * 1024) {
+  constructor(maxBufferBytes = 256 * 1024, discardIncompleteData = false) {
     this.maxBufferBytes = maxBufferBytes;
+    this.discardIncompleteData = discardIncompleteData;
     this.buf = new Uint8Array(0);
     this.truncated = false;
   }
@@ -426,8 +445,8 @@ function concatUint8Arrays(chunks) {
 export class Http2Connection {
   constructor(options = {}) {
     const maxBufferBytes = options.maxBufferBytes ?? 256 * 1024;
-    this.writeReader = new Http2FrameReader(maxBufferBytes);
-    this.readReader = new Http2FrameReader(maxBufferBytes);
+    this.writeReader = new Http2FrameReader(maxBufferBytes, true);
+    this.readReader = new Http2FrameReader(maxBufferBytes, false);
     this.writeHpack = new HpackDecoder();
     this.readHpack = new HpackDecoder();
     this.writeHeaderFrags = new Map(); // streamId -> { chunks: Uint8Array[], endStream: boolean }
@@ -435,6 +454,22 @@ export class Http2Connection {
   }
 
   feedWrite(bytes, tsMs) {
+    if (
+      this.writeReader.buf.length > 0 &&
+      looksLikeHttp2Frame(bytes) &&
+      (bytes[3] === FRAME_HEADERS || bytes[3] === FRAME_SETTINGS)
+    ) {
+      const b = this.writeReader.buf;
+      const pendingType = b.length >= 9 ? b[3] : -1;
+      const pendingLen = b.length >= 9 ? (b[0] << 16) | (b[1] << 8) | b[2] : 0;
+      const validPendingHeader =
+        (pendingType === FRAME_HEADERS || pendingType === FRAME_CONTINUATION) &&
+        pendingLen <= DEFAULT_MAX_FRAME_SIZE &&
+        b.length < 9 + pendingLen;
+      if (!validPendingHeader) {
+        this.writeReader.buf = new Uint8Array(0);
+      }
+    }
     return this._feedSide(bytes, tsMs, true);
   }
 

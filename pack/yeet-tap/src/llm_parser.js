@@ -6,11 +6,13 @@ import {
   HTTP2_PREFACE,
   Http2Connection,
   isHttp2PrefacePrefix,
+  looksLikeHttp2Frame,
   startsWithHttp2Preface,
 } from "./http2.js";
 
 export const MAX_CONN_BUFFER_BYTES = 256 * 1024; // 256 KiB per-connection cap
 export const IDLE_EVICT_MS = 300_000; // 5 minutes (covers long reasoning/thinking pauses)
+export const HTTP2_IDLE_EVICT_MS = 4 * 60 * 60 * 1000; // 4 hours for persistent HTTP/2 connections
 
 export const DEFAULT_AGENTS = Object.freeze([
   "claude",
@@ -507,6 +509,7 @@ export class LlmTapParser {
       options.maxSseLineBytes ??
       (options.maxConnBufferBytes != null ? options.maxConnBufferBytes : 1024 * 1024);
     this.idleEvictMs = options.idleEvictMs ?? IDLE_EVICT_MS;
+    this.http2IdleEvictMs = options.http2IdleEvictMs ?? HTTP2_IDLE_EVICT_MS;
     this.procs = new Map(); // pid -> { ppid, comm }
     this.conns = new Map(); // `${pid}:${connId}` -> connState
     this.stats = {
@@ -593,20 +596,29 @@ export class LlmTapParser {
   evictIdle(nowMs, emitted = null) {
     let evicted = 0;
     for (const [key, conn] of this.conns.entries()) {
-      if (nowMs - conn.lastActivityMs > this.idleEvictMs) {
-        if (emitted) {
-          if (conn.protocol === "http2") {
-            for (const streamId of Array.from(conn.h2Streams.keys())) {
-              const stream = conn.h2Streams.get(streamId);
-              if (stream && stream.resp && stream.resp.phase === "body") {
-                this.stats.idleEvictedInBody++;
-                this._finalizeHttp2Stream(conn, streamId, emitted);
-              }
+      if (conn.protocol === "http2") {
+        for (const streamId of Array.from(conn.h2Streams.keys())) {
+          const stream = conn.h2Streams.get(streamId);
+          const streamIdleMs = nowMs - (stream?.lastActivityMs ?? conn.lastActivityMs);
+          if (streamIdleMs > this.idleEvictMs) {
+            if (emitted && stream && stream.resp && stream.resp.phase === "body") {
+              this.stats.idleEvictedInBody++;
+              this._finalizeHttp2Stream(conn, streamId, emitted);
+            } else {
+              conn.h2Streams.delete(streamId);
             }
-          } else if (conn.activeResp && conn.activeResp.phase === "body") {
-            this.stats.idleEvictedInBody++;
-            this._finalizeResponse(conn, emitted);
           }
+        }
+        if (nowMs - conn.lastActivityMs > this.http2IdleEvictMs && conn.h2Streams.size === 0) {
+          this.conns.delete(key);
+          evicted++;
+        }
+        continue;
+      }
+      if (nowMs - conn.lastActivityMs > this.idleEvictMs) {
+        if (emitted && conn.activeResp && conn.activeResp.phase === "body") {
+          this.stats.idleEvictedInBody++;
+          this._finalizeResponse(conn, emitted);
         }
         this.conns.delete(key);
         evicted++;
@@ -637,6 +649,8 @@ export class LlmTapParser {
         activeResp: null,
         h2: null,
         h2Streams: new Map(),
+        lastHost: "",
+        lastPath: "",
       };
       this.conns.set(key, conn);
     } else {
@@ -721,6 +735,18 @@ export class LlmTapParser {
         this._feedResponse(conn, textPreview, tsMs, emitted);
       } else {
         const bytes = toUint8Array(event.data);
+        if (looksLikeHttp2Frame(bytes)) {
+          conn.protocol = "http2";
+          this.stats.http2Conns++;
+          conn.h2 = new Http2Connection({ maxBufferBytes: this.maxConnBufferBytes });
+          for (const pending of conn.pendingReadChunks) {
+            this._feedHttp2Read(conn, pending.bytes, pending.tsMs, emitted);
+          }
+          conn.pendingReadChunks = [];
+          conn.pendingReadBytes = 0;
+          this._feedHttp2Read(conn, bytes, tsMs, emitted);
+          return emitted;
+        }
         if (conn.pendingReadBytes + bytes.length <= this.maxConnBufferBytes) {
           conn.pendingReadChunks.push({ bytes, tsMs });
           conn.pendingReadBytes += bytes.length;
@@ -734,6 +760,20 @@ export class LlmTapParser {
 
     if (conn.prefaceBuf.length < HTTP2_PREFACE.length) {
       if (!isHttp2PrefacePrefix(conn.prefaceBuf)) {
+        if (looksLikeHttp2Frame(conn.prefaceBuf)) {
+          conn.protocol = "http2";
+          this.stats.http2Conns++;
+          conn.h2 = new Http2Connection({ maxBufferBytes: this.maxConnBufferBytes });
+          const initBytes = conn.prefaceBuf;
+          conn.prefaceBuf = new Uint8Array(0);
+          this._feedHttp2Write(conn, initBytes, tsMs);
+          for (const pending of conn.pendingReadChunks) {
+            this._feedHttp2Read(conn, pending.bytes, pending.tsMs, emitted);
+          }
+          conn.pendingReadChunks = [];
+          conn.pendingReadBytes = 0;
+          return emitted;
+        }
         conn.protocol = "http1";
         this.stats.http1Conns++;
         const text = toLatin1String(conn.prefaceBuf);
@@ -757,6 +797,18 @@ export class LlmTapParser {
       if (rest.length > 0) {
         this._feedHttp2Write(conn, rest, tsMs);
       }
+      for (const pending of conn.pendingReadChunks) {
+        this._feedHttp2Read(conn, pending.bytes, pending.tsMs, emitted);
+      }
+      conn.pendingReadChunks = [];
+      conn.pendingReadBytes = 0;
+    } else if (looksLikeHttp2Frame(conn.prefaceBuf)) {
+      conn.protocol = "http2";
+      this.stats.http2Conns++;
+      conn.h2 = new Http2Connection({ maxBufferBytes: this.maxConnBufferBytes });
+      const initBytes = conn.prefaceBuf;
+      conn.prefaceBuf = new Uint8Array(0);
+      this._feedHttp2Write(conn, initBytes, tsMs);
       for (const pending of conn.pendingReadChunks) {
         this._feedHttp2Read(conn, pending.bytes, pending.tsMs, emitted);
       }
@@ -805,9 +857,10 @@ export class LlmTapParser {
       if (ev.kind === "headers") {
         let stream = conn.h2Streams.get(ev.streamId);
         if (!stream) {
-          stream = { req: createRequestState(ev.tsMs), resp: null };
+          stream = { req: createRequestState(ev.tsMs), resp: null, lastActivityMs: ev.tsMs };
           conn.h2Streams.set(ev.streamId, stream);
         }
+        stream.lastActivityMs = ev.tsMs;
         const req = stream.req;
         for (const [rawName, rawVal] of ev.headers) {
           const k = rawName.toLowerCase();
@@ -822,12 +875,17 @@ export class LlmTapParser {
           }
           // All other headers (authorization, x-api-key, cookie, etc.) are dropped immediately.
         }
+        if (req.host) conn.lastHost = req.host;
+        if (req.path) conn.lastPath = req.path;
         req.phase = ev.endStream ? "done" : "body";
       } else if (ev.kind === "data") {
         // Request DATA bodies (prompts/messages) are discarded immediately.
         const stream = conn.h2Streams.get(ev.streamId);
-        if (stream && ev.endStream) {
-          stream.req.phase = "done";
+        if (stream) {
+          stream.lastActivityMs = ev.tsMs;
+          if (ev.endStream) {
+            stream.req.phase = "done";
+          }
         }
       } else if (ev.kind === "rst_stream") {
         const stream = conn.h2Streams.get(ev.streamId);
@@ -844,9 +902,10 @@ export class LlmTapParser {
       let stream = conn.h2Streams.get(ev.streamId);
       if (ev.kind === "headers") {
         if (!stream) {
-          stream = { req: createRequestState(ev.tsMs), resp: null };
+          stream = { req: createRequestState(ev.tsMs), resp: null, lastActivityMs: ev.tsMs };
           conn.h2Streams.set(ev.streamId, stream);
         }
+        stream.lastActivityMs = ev.tsMs;
         if (!stream.resp) {
           const resp = createResponseState();
           resp.lastByteAtMs = ev.tsMs;
@@ -886,6 +945,7 @@ export class LlmTapParser {
         }
       } else if (ev.kind === "data") {
         if (!stream || !stream.resp) continue;
+        stream.lastActivityMs = ev.tsMs;
         const resp = stream.resp;
         resp.lastByteAtMs = ev.tsMs;
         resp.bodyBytesSeen += ev.payload.length;
@@ -912,6 +972,8 @@ export class LlmTapParser {
     const stream = conn.h2Streams.get(streamId);
     if (!stream || !stream.resp) return;
     const { req, resp } = stream;
+    if (!req.host && conn.lastHost) req.host = conn.lastHost;
+    if (!req.path && conn.lastPath) req.path = conn.lastPath;
     resp.phase = "done";
 
     if (conn.h2 && (conn.h2.writeReader.truncated || conn.h2.readReader.truncated)) {

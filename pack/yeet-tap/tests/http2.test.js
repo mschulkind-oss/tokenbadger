@@ -659,3 +659,268 @@ test("HTTP/2 Bedrock ConverseStream AWS EventStream extracts tokens, model from 
   assert.equal(out[0].ttft_ms, 180);
   assert.equal(out[0].duration_ms, 900);
 });
+
+test("HpackDecoder skips unknown dynamic-table indices instead of aborting block", () => {
+  const dec = new HpackDecoder();
+  // Index 99 is not in static or dynamic table, followed by static :status 200 (8) and literal :authority.
+  const block = concatBytes(
+    encodeHpackIndexed(99),
+    encodeHpackIndexed(8),
+    encodeHpackLiteralInc(":authority", "daily-cloudcode-pa.googleapis.com", 1),
+  );
+  const headers = dec.decode(block);
+  assert.deepEqual(headers, [
+    [":status", "200"],
+    [":authority", "daily-cloudcode-pa.googleapis.com"],
+  ]);
+});
+
+test("persistent HTTP/2 connection survives >5m idle gap and prunes stale streams", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_001_000_000;
+
+  // Turn 1: establish HTTP/2 connection
+  parser.onTlsData({
+    dir: 0,
+    pid: 5001,
+    connId: 1,
+    comm: "agy",
+    data: concatBytes(
+      HTTP2_PREFACE,
+      makeFrame(
+        FRAME_HEADERS,
+        FLAG_END_HEADERS | FLAG_END_STREAM,
+        1,
+        concatBytes(
+          encodeHpackIndexed(3),
+          encodeHpackIndexed(7),
+          encodeHpackLiteralInc(":authority", "daily-cloudcode-pa.googleapis.com", 1),
+          encodeHpackLiteralInc(":path", "/v1internal:streamGenerateContent", 4),
+        ),
+      ),
+    ),
+    tsMs: t0,
+  });
+  const out1 = parser.onTlsData({
+    dir: 1,
+    pid: 5001,
+    connId: 1,
+    comm: "agy",
+    data: concatBytes(
+      makeFrame(
+        FRAME_HEADERS,
+        FLAG_END_HEADERS,
+        1,
+        concatBytes(encodeHpackIndexed(8), encodeHpackLiteralInc("content-type", "application/json", 31)),
+      ),
+      makeFrame(
+        FRAME_DATA,
+        FLAG_END_STREAM,
+        1,
+        textEncoder.encode(JSON.stringify({ modelVersion: "gemini-4-neon", usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 10 } })),
+      ),
+    ),
+    tsMs: t0 + 100,
+  });
+  assert.equal(out1.length, 1);
+  assert.equal(out1[0].provider, "antigravity");
+
+  // Turn 2 arrives 6 minutes later (> IDLE_EVICT_MS = 300s) without a new HTTP/2 preface.
+  const t1 = t0 + 360_000;
+  parser.onTlsData({
+    dir: 0,
+    pid: 5001,
+    connId: 1,
+    comm: "agy",
+    data: makeFrame(
+      FRAME_HEADERS,
+      FLAG_END_HEADERS | FLAG_END_STREAM,
+      3,
+      concatBytes(
+        encodeHpackIndexed(3),
+        encodeHpackIndexed(7),
+        encodeHpackIndexed(62), // dynamic :authority
+        encodeHpackIndexed(63), // dynamic :path
+      ),
+    ),
+    tsMs: t1,
+  });
+  const out2 = parser.onTlsData({
+    dir: 1,
+    pid: 5001,
+    connId: 1,
+    comm: "agy",
+    data: concatBytes(
+      makeFrame(FRAME_HEADERS, FLAG_END_HEADERS, 3, encodeHpackIndexed(8)),
+      makeFrame(
+        FRAME_DATA,
+        FLAG_END_STREAM,
+        3,
+        textEncoder.encode(JSON.stringify({ modelVersion: "gemini-4-neon", usageMetadata: { promptTokenCount: 200, candidatesTokenCount: 20 } })),
+      ),
+    ),
+    tsMs: t1 + 120,
+  });
+  assert.equal(out2.length, 1);
+  assert.equal(out2[0].provider, "antigravity");
+  assert.equal(out2[0].input_tokens, 200);
+});
+
+test("BPF-truncated write-side DATA frame does not desync next HTTP/2 HEADERS", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_001_500_000;
+
+  // Send preface + stream 1 HEADERS + truncated DATA frame (claims length=10000, only 50 bytes delivered).
+  const req1Hdrs = makeFrame(
+    FRAME_HEADERS,
+    FLAG_END_HEADERS,
+    1,
+    concatBytes(
+      encodeHpackIndexed(3),
+      encodeHpackIndexed(7),
+      encodeHpackLiteralInc(":authority", "daily-cloudcode-pa.googleapis.com", 1),
+      encodeHpackLiteralInc(":path", "/v1internal:streamGenerateContent", 4),
+    ),
+  );
+  const truncDataHdr = new Uint8Array(9 + 50);
+  truncDataHdr[0] = 0x00;
+  truncDataHdr[1] = 0x27;
+  truncDataHdr[2] = 0x10; // 10000 bytes
+  truncDataHdr[3] = FRAME_DATA;
+  truncDataHdr[4] = 0x00;
+  truncDataHdr[8] = 1; // stream 1
+
+  parser.onTlsData({
+    dir: 0,
+    pid: 5002,
+    connId: 1,
+    comm: "agy",
+    data: concatBytes(HTTP2_PREFACE, req1Hdrs, truncDataHdr),
+    tsMs: t0,
+  });
+
+  // Next turn (stream 3) arrives cleanly with its HEADERS frame.
+  parser.onTlsData({
+    dir: 0,
+    pid: 5002,
+    connId: 1,
+    comm: "agy",
+    data: makeFrame(
+      FRAME_HEADERS,
+      FLAG_END_HEADERS | FLAG_END_STREAM,
+      3,
+      concatBytes(encodeHpackIndexed(3), encodeHpackIndexed(7), encodeHpackIndexed(62), encodeHpackIndexed(63)),
+    ),
+    tsMs: t0 + 1000,
+  });
+  const out3 = parser.onTlsData({
+    dir: 1,
+    pid: 5002,
+    connId: 1,
+    comm: "agy",
+    data: concatBytes(
+      makeFrame(FRAME_HEADERS, FLAG_END_HEADERS, 3, encodeHpackIndexed(8)),
+      makeFrame(
+        FRAME_DATA,
+        FLAG_END_STREAM,
+        3,
+        textEncoder.encode(JSON.stringify({ modelVersion: "gemini-4-hydrogen", usageMetadata: { promptTokenCount: 333, candidatesTokenCount: 33 } })),
+      ),
+    ),
+    tsMs: t0 + 1100,
+  });
+  assert.equal(out3.length, 1);
+  assert.equal(out3[0].provider, "antigravity");
+  assert.equal(out3[0].input_tokens, 333);
+});
+
+test("mid-stream HTTP/2 connection without preface auto-detects as http2", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_002_000_000;
+
+  parser.onTlsData({
+    dir: 0,
+    pid: 5003,
+    connId: 1,
+    comm: "agy",
+    data: makeFrame(
+      FRAME_HEADERS,
+      FLAG_END_HEADERS | FLAG_END_STREAM,
+      5,
+      concatBytes(
+        encodeHpackIndexed(3),
+        encodeHpackIndexed(7),
+        encodeHpackLiteralInc(":authority", "daily-cloudcode-pa.googleapis.com", 1),
+        encodeHpackLiteralInc(":path", "/v1internal:streamGenerateContent", 4),
+      ),
+    ),
+    tsMs: t0,
+  });
+  const out = parser.onTlsData({
+    dir: 1,
+    pid: 5003,
+    connId: 1,
+    comm: "agy",
+    data: concatBytes(
+      makeFrame(FRAME_HEADERS, FLAG_END_HEADERS, 5, encodeHpackIndexed(8)),
+      makeFrame(
+        FRAME_DATA,
+        FLAG_END_STREAM,
+        5,
+        textEncoder.encode(JSON.stringify({ modelVersion: "gemini-4-neon", usageMetadata: { promptTokenCount: 444, candidatesTokenCount: 44 } })),
+      ),
+    ),
+    tsMs: t0 + 150,
+  });
+  assert.equal(out.length, 1);
+  assert.equal(out[0].provider, "antigravity");
+  assert.equal(out[0].input_tokens, 444);
+});
+
+test("HTTP/2 response on stream without parsed request HEADERS inherits conn.lastHost", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_002_500_000;
+
+  // Stream 1 sets conn.lastHost and conn.lastPath.
+  parser.onTlsData({
+    dir: 0,
+    pid: 5004,
+    connId: 1,
+    comm: "agy",
+    data: concatBytes(
+      HTTP2_PREFACE,
+      makeFrame(
+        FRAME_HEADERS,
+        FLAG_END_HEADERS | FLAG_END_STREAM,
+        1,
+        concatBytes(
+          encodeHpackIndexed(3),
+          encodeHpackIndexed(7),
+          encodeHpackLiteralInc(":authority", "daily-cloudcode-pa.googleapis.com", 1),
+          encodeHpackLiteralInc(":path", "/v1internal:streamGenerateContent", 4),
+        ),
+      ),
+    ),
+    tsMs: t0,
+  });
+  // Stream 7 response arrives without any write-side HEADERS for stream 7.
+  const out = parser.onTlsData({
+    dir: 1,
+    pid: 5004,
+    connId: 1,
+    comm: "agy",
+    data: concatBytes(
+      makeFrame(FRAME_HEADERS, FLAG_END_HEADERS, 7, encodeHpackIndexed(8)),
+      makeFrame(
+        FRAME_DATA,
+        FLAG_END_STREAM,
+        7,
+        textEncoder.encode(JSON.stringify({ modelVersion: "gemini-4-neon", usageMetadata: { promptTokenCount: 555, candidatesTokenCount: 55 } })),
+      ),
+    ),
+    tsMs: t0 + 200,
+  });
+  assert.equal(out.length, 1);
+  assert.equal(out[0].provider, "antigravity");
+  assert.equal(out[0].input_tokens, 555);
+});
