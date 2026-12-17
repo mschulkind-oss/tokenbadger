@@ -504,12 +504,13 @@ test("discover-ssl-targets.sh discovers Nix libssl and node binaries and dedupli
     const fakeHome = path.join(tmp, "home");
     const fakeNix = path.join(tmp, "nix-store");
     const hostFloorNode = path.join(fakeHome, ".local/share/yolo-jail/host-floor/node/v24.21.0/bin/node");
+    const jailMiseNode = path.join(fakeHome, ".local/share/yolo-jail/mise/installs/node/24/bin/node");
     const miseNode = path.join(fakeHome, ".local/share/mise/installs/node/26.13.1/bin/node");
     const nixSsl = path.join(fakeNix, "abc-openssl-3.5.9/lib/libssl.so.3");
     const nixSslDev = path.join(fakeNix, "abc-openssl-3.5.9-dev/lib/libssl.so.3");
     const nixNode = path.join(fakeNix, "def-nodejs-slim-24.22.2/bin/node");
     fs.mkdirSync(emptyProc, { recursive: true });
-    for (const p of [hostFloorNode, miseNode, nixSsl, nixSslDev, nixNode]) {
+    for (const p of [hostFloorNode, jailMiseNode, miseNode, nixSsl, nixSslDev, nixNode]) {
       fs.mkdirSync(path.dirname(p), { recursive: true });
       fs.writeFileSync(p, "");
       fs.chmodSync(p, 0o755);
@@ -520,6 +521,7 @@ test("discover-ssl-targets.sh discovers Nix libssl and node binaries and dedupli
     }).trim();
     const bootParts = bootOut.split(",");
     assert.ok(bootParts.includes(hostFloorNode), `expected ${hostFloorNode} in ${bootOut}`);
+    assert.ok(bootParts.includes(jailMiseNode), `expected ${jailMiseNode} in ${bootOut}`);
     assert.ok(bootParts.includes(miseNode), `expected ${miseNode} in ${bootOut}`);
     assert.ok(bootParts.includes(nixSsl), `expected ${nixSsl} in ${bootOut}`);
     assert.ok(bootParts.includes(nixNode), `expected ${nixNode} in ${bootOut}`);

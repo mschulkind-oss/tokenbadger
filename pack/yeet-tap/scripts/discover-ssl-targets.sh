@@ -80,6 +80,7 @@ done
 if [ -n "$DISCOVER_HOME" ]; then
   for bin in \
     "$DISCOVER_HOME"/.local/share/yolo-jail/host-floor/node/*/bin/node \
+    "$DISCOVER_HOME"/.local/share/yolo-jail/mise/installs/node/*/bin/node \
     "$DISCOVER_HOME"/.local/share/mise/installs/node/*/bin/node \
     "$DISCOVER_HOME"/.nvm/versions/node/*/bin/node; do
     [ -f "$bin" ] && [ -x "$bin" ] && add_target "$bin"
