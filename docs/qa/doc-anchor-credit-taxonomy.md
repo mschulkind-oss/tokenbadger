@@ -20,7 +20,7 @@ Measured over the docs tree at `f096132` **before this document existed**, so
 both columns describe the same 439 anchors. This document is itself full of
 anchors, so the census it prints is larger than 461 -- what has to hold is that
 the run ends at `no failures`. Read with `evaluate` unchanged and the credit
-paths instrumented (recipe in §7).
+paths instrumented (recipe in [§7](#7-re-running-the-measurement)).
 "Vacuous" means no check fired: the anchor names no declared symbol, quotes no
 output message, names no code-shaped token the cited file contains, and quotes
 no literal.
@@ -54,7 +54,7 @@ are `symbol_mismatch` (:698), `message_mismatch` (:812), `content_mismatch`
 | Constant | Value | Line | Reached by | What it decides |
 | --- | ---: | ---: | ---: | --- |
 | `SYMBOL_NEAR` | 10 | 400 | 7 anchors | declaration distance, after the neighbour and body credits. Re-measured this run at 10/5/3/2/1/0: **every setting gives the identical census on both corpora**, and the 7 distance-credited anchors fall back to the body credit at 2. Confirms item 98: inert, not load-bearing. |
-| `SYMBOL_NEIGHBOR` | 2 | 403 | 66 anchors (symbol) + all of the content and literal checks | the one tolerance that matters. Every content check is a "within 2 lines" test, so it is also what forgives an anchor 1-2 lines off its target -- including two of the eleven (§5). |
+| `SYMBOL_NEIGHBOR` | 2 | 403 | 66 anchors (symbol) + all of the content and literal checks | the one tolerance that matters. Every content check is a "within 2 lines" test, so it is also what forgives an anchor 1-2 lines off its target -- including two of the eleven ([§5](#5-the-eleven-one-by-one)). |
 | `MESSAGE_NEIGHBOR` | 3 | 406 | 5 anchors | a quoted message is credited 3 lines either side of the cited range; nothing else reads it. |
 | `MESSAGE_MIN_TOKENS` | 4 | 409 | 0 anchors alone | shape test for "is this quoted span an output message at all"; 5 anchors pass the test, all 5 match. |
 | `SYMBOL_WINDOW` | 25 | 396 | 0 | advisory only (`symbol_note`); never fails. |
@@ -80,7 +80,7 @@ exactly two anchors, and both are the drift:
 | Doc (line) | Cited | What the cited line was | Why it now fails |
 | --- | --- | --- | --- |
 | `docs/design/quota-web-frontend.md` (line 247) | `app.js` 2009 | `// "Calibrated 1% Steps" ribbon and the live delta path both read this one` | the sentence names `edgeCalibratedStepCount`, declared at 2015; the symbol check credits the 6-line distance, so only the content check can fail it, and it can only see the name once `function` counts as a declaration |
-| [item-verification-evidence-bundle.md:435](item-verification-evidence-bundle.md#L435) | `app.js` 2009 | same comment line | same drift, cited a second time |
+| `item-verification-evidence-bundle.md:435` (retired) | `app.js` 2009 | same comment line | same drift, cited a second time |
 
 Both are GENUINELY STALE: the declaration is at 2015, the anchors point at a
 comment six lines above it. Class methods (`NAME(...) {`) were measured in the
@@ -340,10 +340,10 @@ An anchor whose four booleans are all false is vacuous -- there are 245 of them.
 Each list below is the full set of currently passing anchors a candidate
 rule would fail, in the order the checker walks the tree. Every line was
 read against its cited line: all of them are LEGITIMATE TOLERANCE (a
-correct or acceptably adjacent citation), which is what the count in §4
+correct or acceptably adjacent citation), which is what the count in [§4](#4-candidate-rules-for-the-majority-case-251-vacuous-anchors)
 reports. The lists sit in a fenced block so this document's own gate does
 not read them as citations. D (1 hit) and E (13 hits) are not listed here
-because their hits are named in §4: D's single hit is the citation of a test's
+because their hits are named in [§4](#4-candidate-rules-for-the-majority-case-251-vacuous-anchors): D's single hit is the citation of a test's
 declaration line whose body wires the named route, and E's are the
 trailing-prose fragments.
 

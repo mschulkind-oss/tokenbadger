@@ -13,7 +13,7 @@ summary: "Reviewed public evidence supports the settled aggregate/daily/Usage-on
 
 > My recommendation is a bounded offline CSV CUR2 comparison at common evidenced aggregate dimensions. Neither invocation logs nor captured session IDs establish actual billed dollars per agent session.
 
-**Reads with:** [shipped system reference](../reference/offline-billing-backtest.md) and [synthetic QA qualification](../offline-billing-backtest-qa.md). This note owns public evidence, not real-data or host acceptance.
+**Reads with:** [shipped system reference](../reference/offline-billing-backtest.md) and synthetic QA qualification (retired). This note owns public evidence, not real-data or host acceptance.
 
 ## What the project already knows
 
@@ -90,4 +90,4 @@ AWS delivery documentation establishes manifest information, not the exact JSON 
 
 Actual account/service/SKU/model-version/unit mappings, cache-write TTL, tiers, route/pricing-region treatment, private rates/commitments, export settings, activated tags and local recorder coverage remain unknown. Caller, billing and routed-destination regions are distinct concepts. Neither unavailable account data nor disputed fine-grain allocation prevents building independent synthetic scaffolding after review; both prevent declaring a real cohort fully matched.
 
-No prices, real export/profile creation, live AWS/Parquet/API fallback, proportional session allocation, or historical tag backfill belong in the first implementation. Source-review rulings are retained in the [system rationale](../reference/offline-billing-backtest.md#why-its-this-way); [independent synthetic code acceptance](../offline-billing-backtest-qa.md) remains separate from this public research verdict and real-data qualification.
+No prices, real export/profile creation, live AWS/Parquet/API fallback, proportional session allocation, or historical tag backfill belong in the first implementation. Source-review rulings are retained in the [system rationale](../reference/offline-billing-backtest.md#why-its-this-way); independent synthetic code acceptance (retired) remains separate from this public research verdict and real-data qualification.
