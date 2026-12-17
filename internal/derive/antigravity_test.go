@@ -357,3 +357,34 @@ func TestAttributeAntigravityByWindow_ErrorsWhenWindowExceeds100Percent(t *testi
 		}
 	})
 }
+
+func TestAttributeAntigravity_25sLagAlignment(t *testing.T) {
+	p64 := func(v int64) *int64 { return &v }
+	base := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	reset := base.Add(5 * time.Hour)
+
+	edges := []*quota.EdgeRecord{
+		{Plan: "antigravity", EdgeID: "e1", StartTime: base, EndTime: base.Add(1 * time.Minute), DeltaPercent: 2, HeadlineWindowLabel: "Gemini", WindowMinutes: 300, ResetsAt: &reset},
+		{Plan: "antigravity", EdgeID: "e2", StartTime: base.Add(1 * time.Minute), EndTime: base.Add(2 * time.Minute), DeltaPercent: 5, HeadlineWindowLabel: "Gemini", WindowMinutes: 300, ResetsAt: &reset},
+	}
+	segments := []local.AntigravitySegment{
+		// Ran 12:00:40..12:00:50: unshifted it falls inside e1, but with +25s
+		// settlement lag (12:01:05..12:01:15) it aligns to e2.
+		{Session: "s-lagged", Model: "Gemini 4 Hydrogen", ReasoningLevel: "Medium", First: base.Add(40 * time.Second), Last: base.Add(50 * time.Second), Input: p64(1000), CacheRead: p64(4000), Output: p64(500)},
+	}
+
+	rep, err := AttributeAntigravityByWindow(edges, segments)
+	if err != nil {
+		t.Fatalf("AttributeAntigravityByWindow: %v", err)
+	}
+	if len(rep.Windows) != 1 {
+		t.Fatalf("windows = %d, want 1", len(rep.Windows))
+	}
+	w := rep.Windows[0]
+	if w.UnattributedEdges != 1 {
+		t.Fatalf("UnattributedEdges = %d, want 1 (e1 should have no matched segment after +25s lag shift)", w.UnattributedEdges)
+	}
+	if len(w.Models) != 1 || w.Models[0].Edges != 1 || w.Models[0].DeltaPercent != 5 || w.Models[0].Total != 5500 {
+		t.Fatalf("models = %+v, want 1 model matched to e2 (delta=5, total=5500)", w.Models)
+	}
+}

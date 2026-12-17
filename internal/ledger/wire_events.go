@@ -622,6 +622,14 @@ func (s *Store) priceWireEvent(ev *WireEvent) {
 		req.UnsplitDuration = ""
 		pr = s.cat.Price(req)
 	}
+	if !pr.Priced {
+		if base := stripWireEffortSuffix(ev.Model); strings.HasPrefix(base, "gemini-4-") {
+			r := req
+			r.Model = base
+			r.UnsplitDuration = "1h"
+			pr = s.cat.PriceRoute("copilot", r)
+		}
+	}
 	if pr.Priced {
 		ev.Priced = true
 		ev.CostPico = pr.CostPico
@@ -644,7 +652,7 @@ func (s *Store) RepriceUnpricedWireEvents(ctx context.Context) (int, error) {
 	if rdb == nil {
 		rdb = s.db
 	}
-	rows, err := rdb.QueryContext(ctx, `SELECT event_id, at_ms, provider, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens
+	rows, err := rdb.QueryContext(ctx, `SELECT event_id, at_ms, provider, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens
 FROM wire_events
 WHERE priced = 0 AND model != ''`)
 	if err != nil {
@@ -658,7 +666,7 @@ WHERE priced = 0 AND model != ''`)
 	var updates []updateRow
 	for rows.Next() {
 		var ev WireEvent
-		if err := rows.Scan(&ev.EventID, &ev.AtMS, &ev.Provider, &ev.Model, &ev.InputTokens, &ev.OutputTokens, &ev.CacheReadTokens, &ev.CacheWriteTokens); err != nil {
+		if err := rows.Scan(&ev.EventID, &ev.AtMS, &ev.Provider, &ev.Model, &ev.InputTokens, &ev.OutputTokens, &ev.CacheReadTokens, &ev.CacheWriteTokens, &ev.ReasoningTokens); err != nil {
 			rows.Close()
 			return 0, err
 		}
@@ -731,16 +739,20 @@ func wireHeuristicWindowMS(durationMS int64) int64 {
 	return int64(10_000) + durationMS
 }
 
-// wireHeuristicModelKey normalizes minor version separators (e.g. "claude-haiku-5.5" <-> "claude-haiku-5-5")
-// so heuristic reconciliation matches transcripts and provider wire model IDs consistently.
-func wireHeuristicModelKey(model string) string {
-	k := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(model)), ".", "-")
+func stripWireEffortSuffix(model string) string {
+	k := strings.ToLower(strings.TrimSpace(model))
 	for _, suffix := range []string{"-minimal", "-medium", "-xhigh", "-high", "-low", "-max"} {
 		if strings.HasSuffix(k, suffix) {
 			return strings.TrimSuffix(k, suffix)
 		}
 	}
 	return k
+}
+
+// wireHeuristicModelKey normalizes minor version separators (e.g. "claude-haiku-5.5" <-> "claude-haiku-5-5")
+// so heuristic reconciliation matches transcripts and provider wire model IDs consistently.
+func wireHeuristicModelKey(model string) string {
+	return stripWireEffortSuffix(strings.ReplaceAll(model, ".", "-"))
 }
 
 func wireHeuristicModelsMatch(factModel, factWireModel, wireModel string) bool {
@@ -1157,7 +1169,7 @@ ON CONFLICT (key) DO UPDATE SET value = excluded.value`, wireReconcileMaxFactMet
 	// Backfill previously unpriced wire_events once per catalog revision (e.g.
 	// after adding provider-route pricing for github-copilot).
 	if s.cat != nil {
-		wantRev := s.cat.Revision() + ":provider-route-v1"
+		wantRev := s.cat.Revision() + ":provider-route-v2"
 		var curRev string
 		_ = rdb.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = 'wire_reprice_catalog_rev'`).Scan(&curRev)
 		if curRev != wantRev {

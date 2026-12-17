@@ -315,6 +315,11 @@ func antigravityAttributionNotes(unattributedSegments int) []string {
 	return notes
 }
 
+// antigravityQuotaLag is the empirical +25s settlement lag between AGY brain
+// transcript step timestamps and the Antigravity quota meter edge where that
+// burn is observed.
+const antigravityQuotaLag = 25 * time.Second
+
 func matchAntigravitySegments(edges, burn []*quota.EdgeRecord, segments []local.AntigravitySegment) [][]*quota.EdgeRecord {
 	// edgesOf maps a segment index to the consumption edge(s) it is attributed to.
 	edgesOf := make([][]*quota.EdgeRecord, len(segments))
@@ -329,6 +334,8 @@ func matchAntigravitySegments(edges, burn []*quota.EdgeRecord, segments []local.
 		if first.IsZero() {
 			continue
 		}
+		first = first.Add(antigravityQuotaLag)
+		last = last.Add(antigravityQuotaLag)
 		for _, e := range burn {
 			if !first.Before(e.StartTime) && !last.After(e.EndTime) {
 				edgesOf[i] = []*quota.EdgeRecord{e}

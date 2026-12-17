@@ -1306,3 +1306,70 @@ func TestPriceWireEvent_AntigravitySplitsCacheAndAddsReasoning(t *testing.T) {
 		t.Fatalf("CostPico = %d, want %d", ev.CostPico, wantPico)
 	}
 }
+
+func TestPriceWireEvent_Gemini4AntigravityAndBackfill(t *testing.T) {
+	ctx := context.Background()
+	dir := stateDir(t)
+	cat := embedded(t)
+	s := openAt(t, dir, cat)
+	defer s.Close()
+
+	// gemini-4-neon (published-2026-11-19): input $3/1M, output $15/1M, cache_read $0.15/1M.
+	// With provider="antigravity", input_tokens=1_000_000 (includes 800_000 cache_read),
+	// output_tokens=300_000, reasoning_tokens=200_000:
+	//   uncached_in = 200_000 * $3/1M     = $0.60
+	//   cache_read  = 800_000 * $0.15/1M  = $0.12
+	//   out+reas    = 500_000 * $15/1M    = $7.50
+	//   total = $8.22 = 8_220_000_000_000 pico
+	at := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC).UnixMilli()
+	wirePath := filepath.Join(dir, "wire-usage.jsonl")
+	lines := strings.Join([]string{
+		fmt.Sprintf(`{"schema_version":1,"event_id":"w-g4-neon","at_ms":%d,"provider":"antigravity","model":"gemini-4-neon","input_tokens":1000000,"output_tokens":300000,"cache_read_tokens":800000,"reasoning_tokens":200000,"timing_grain":"ebpf_wire","agent":"agy"}`, at),
+		fmt.Sprintf(`{"schema_version":1,"event_id":"w-g4-neon-med","at_ms":%d,"provider":"antigravity","model":"gemini-4-neon-medium","input_tokens":100000,"output_tokens":1000,"cache_read_tokens":50000,"reasoning_tokens":500,"timing_grain":"ebpf_wire","agent":"agy"}`, at+1000),
+		fmt.Sprintf(`{"schema_version":1,"event_id":"w-g4-hydro","at_ms":%d,"provider":"gemini","model":"gemini-4-hydrogen","input_tokens":100000,"output_tokens":1000,"cache_read_tokens":50000,"timing_grain":"ebpf_wire","agent":"gemini"}`, at+2000),
+		fmt.Sprintf(`{"schema_version":1,"event_id":"w-g4-carb","at_ms":%d,"provider":"antigravity","model":"gemini-4-carbon","input_tokens":100000,"output_tokens":1000,"cache_read_tokens":50000,"timing_grain":"ebpf_wire","agent":"agy"}`, at+3000),
+	}, "\n") + "\n"
+	if err := os.WriteFile(wirePath, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestWireJSONL(ctx, wirePath); err != nil {
+		t.Fatalf("IngestWireJSONL: %v", err)
+	}
+
+	cov, err := s.WireCoverageSummary(ctx, 0, 0)
+	if err != nil {
+		t.Fatalf("WireCoverageSummary: %v", err)
+	}
+	if cov.UnpricedUnlogged != 0 {
+		t.Fatalf("expected all gemini-4-* wire events to be priced, got unpriced=%d", cov.UnpricedUnlogged)
+	}
+
+	var neonPico int64
+	var neonRate string
+	if err := s.db.QueryRowContext(ctx, `SELECT cost_pico, rate_id FROM wire_events WHERE event_id = 'w-g4-neon'`).Scan(&neonPico, &neonRate); err != nil {
+		t.Fatal(err)
+	}
+	const wantNeonPico = int64(8_220_000_000_000)
+	if neonPico != wantNeonPico || neonRate == "" {
+		t.Fatalf("w-g4-neon cost_pico=%d rate_id=%q, want %d and non-empty rate_id", neonPico, neonRate, wantNeonPico)
+	}
+
+	// Simulate an older unpriced row and verify ReconcileWireEvents backfills it
+	// (including reasoning_tokens).
+	if _, err := s.db.ExecContext(ctx, `UPDATE wire_events SET priced = 0, cost_pico = 0, rate_id = '' WHERE event_id = 'w-g4-neon'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM meta WHERE key = 'wire_reprice_catalog_rev'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReconcileWireEvents(ctx); err != nil {
+		t.Fatalf("ReconcileWireEvents: %v", err)
+	}
+	var backfilledPico int64
+	if err := s.db.QueryRowContext(ctx, `SELECT cost_pico FROM wire_events WHERE event_id = 'w-g4-neon'`).Scan(&backfilledPico); err != nil {
+		t.Fatal(err)
+	}
+	if backfilledPico != wantNeonPico {
+		t.Fatalf("backfilled w-g4-neon cost_pico = %d, want %d", backfilledPico, wantNeonPico)
+	}
+}
