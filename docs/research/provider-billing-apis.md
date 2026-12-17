@@ -188,7 +188,7 @@ Whether to provision any new credential in order to move a provider from Tier 2/
 
 ## Open questions
 
-1. 💬 **OQ-R1: Provision provider credentials for reconciliation, or accept local-only estimates for v1?**
+1. ✅ **OQ-R1: Provision provider credentials for reconciliation, or accept local-only estimates for v1?**
 
    The matrix above leaves only one provider whose dollar API might be reachable with a credential a single operator could mint: GitHub Copilot, and only if a fine-grained PAT or GitHub App user token with `Plan:read` can call the user-level billing endpoints — which the jail's `gho_` OAuth token likely cannot. Anthropic and OpenAI expose dollars only to organisation Admin keys, and the three metered providers actually in play here (Kilo, Cerebras and z.ai) document no usage endpoint at all. So this choice decides whether a reconciliation module is built in v1 and whether Copilot is the one place a local estimate can be validated end-to-end, or whether v1 ships with shadow cost as its only number.
 

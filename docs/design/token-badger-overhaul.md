@@ -1,13 +1,15 @@
 ---
 title: "One aggregation core behind every Token Badger surface — the overhaul"
 date: 2026-10-14
-status: implemented
+status: superseded
 stage: SHIPPED
 tags: [design, tokenbadger, web, cli, indexer, websocket, insights]
 summary: "Token Badger overhaul: a shared aggregation core serving hash-routed Explore drilldown, CLI parity commands, filtered WebSocket subscriptions, a parallelized indexer, and caveated insights — vanilla JS, stdlib-only, no scope beyond docs."
 vantage:
   status-chip: true
 ---
+
+> **Superseded:** This historical October 2026 overhaul design has been superseded by [`docs/reference/tokenbadger-architecture.md`](../reference/tokenbadger-architecture.md) and [`docs/reference/web-ui-redesign.md`](../reference/web-ui-redesign.md).
 
 # One aggregation core behind every Token Badger surface — the overhaul
 
