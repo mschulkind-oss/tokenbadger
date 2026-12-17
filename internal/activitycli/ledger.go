@@ -186,7 +186,7 @@ func runLedger(ctx context.Context, env ledgerEnv, args []string, stdout, stderr
 		harness, sinceModel, repriceAs                  string
 		model, role, channel, columns                   string
 		bucket, timezone, groupBy, layout               string
-		outPath, since                                  string
+		outPath, since, sessionsCSV                     string
 		billedFile, bedrockCE                           string
 		matrixProvider, matrixWindow                    string
 		matrixUntil, matrixReason                       string
@@ -194,6 +194,7 @@ func runLedger(ctx context.Context, env ledgerEnv, args []string, stdout, stderr
 		dryRun, jsonFlag, threeStream, matrix           bool
 		defaultTimeout                                  = 10 * time.Second
 		wantFrom, wantWorkspace, wantSession, wantSerie bool
+		batchIDs                                        []string
 	)
 	switch command {
 	case "sync", "export", "merge", "reconcile":
@@ -244,6 +245,7 @@ func runLedger(ctx context.Context, env ledgerEnv, args []string, stdout, stderr
 		f.StringVar(&harness, "harness", "", "claude or pi")
 		f.StringVar(&sinceModel, "since-model", "", "Start at the main run's first response on this model")
 		f.StringVar(&repriceAs, "reprice-as", "", "Add a labeled same-token scenario at this model's rates")
+		f.StringVar(&sessionsCSV, "sessions", "", "Comma-separated session IDs for batch lookup")
 	}
 	if wantSerie {
 		f.StringVar(&bucket, "bucket", "", "minute, 5min, 15min, hour or day")
@@ -265,8 +267,16 @@ func runLedger(ctx context.Context, env ledgerEnv, args []string, stdout, stderr
 	}
 	switch command {
 	case "session":
-		if len(positional) != 1 {
-			return usageError("session requires exactly one session id")
+		if sessionsCSV != "" {
+			if len(positional) > 0 {
+				return usageError("session cannot combine positional session id with --sessions")
+			}
+			batchIDs, err = parseSessionBatchIDs(sessionsCSV)
+			if err != nil {
+				return usageError(err.Error())
+			}
+		} else if len(positional) != 1 {
+			return usageError("session requires exactly one session id or --sessions")
 		}
 	case "merge":
 		if len(positional) == 0 {
@@ -399,6 +409,37 @@ func runLedger(ctx context.Context, env ledgerEnv, args []string, stdout, stderr
 			return emit(stdout, cf.format, v, err, func() error { return renderCoordinators(stdout, v, loc) })
 		}
 	case "session":
+		if len(batchIDs) > 0 {
+			queries := make([]wire.SessionQuery, 0, len(batchIDs))
+			for _, id := range batchIDs {
+				q, err := env.parse.session(id, values)
+				if err != nil {
+					return refusal(command, err)
+				}
+				queries = append(queries, q)
+			}
+			run = func(r ledgerReader) error {
+				out := batchSessions{Sessions: make([]wire.Session, 0, len(queries))}
+				for _, q := range queries {
+					v, err := r.Session(ctx, q)
+					if err != nil {
+						var we *wire.Error
+						if errors.As(err, &we) && (we.Status == 400 || we.Status == 404) {
+							out.Errors = append(out.Errors, batchSessionError{
+								SessionID: q.Session,
+								Status:    we.Status,
+								Code:      we.Code,
+							})
+							continue
+						}
+						return err
+					}
+					out.Sessions = append(out.Sessions, v)
+				}
+				return emit(stdout, cf.format, out, nil, func() error { return renderBatchSessions(stdout, out, loc) })
+			}
+			break
+		}
 		q, err := env.parse.session(positional[0], values)
 		if err != nil {
 			return refusal(command, err)
@@ -432,6 +473,38 @@ func runLedger(ctx context.Context, env ledgerEnv, args []string, stdout, stderr
 	}
 	defer closeReader()
 	return finish(command, run(r))
+}
+
+type batchSessions struct {
+	Sessions []wire.Session      `json:"sessions"`
+	Errors   []batchSessionError `json:"errors,omitempty"`
+}
+
+type batchSessionError struct {
+	SessionID string `json:"sessionId"`
+	Status    int    `json:"status"`
+	Code      string `json:"code"`
+}
+
+func parseSessionBatchIDs(raw string) ([]string, error) {
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	seen := make(map[string]struct{}, len(parts))
+	for _, part := range parts {
+		id := strings.TrimSpace(part)
+		if id == "" {
+			return nil, errors.New("sessions must not contain empty session id")
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	if len(out) == 0 {
+		return nil, errors.New("sessions requires at least one session id")
+	}
+	return out, nil
 }
 
 // parseInterspersed parses flags that may come before or after positionals.

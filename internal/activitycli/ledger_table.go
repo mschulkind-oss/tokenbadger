@@ -226,6 +226,30 @@ func renderRange(w io.Writer, r wire.Range, loc *time.Location) {
 	kv(w, [][2]string{{"from", timeCell(r.From, loc)}, {"to", timeCell(r.To, loc)}, {"source", orDash(r.Source)}})
 }
 
+func renderBatchSessions(w io.Writer, b batchSessions, loc *time.Location) error {
+	for i, s := range b.Sessions {
+		if i > 0 {
+			fmt.Fprintln(w)
+		}
+		if err := renderSession(w, s, loc); err != nil {
+			return err
+		}
+	}
+	if len(b.Errors) > 0 {
+		if len(b.Sessions) > 0 {
+			fmt.Fprintln(w)
+		}
+		fmt.Fprintln(w, "ERRORS")
+		t := newTable(w)
+		row(t, "SESSION", "STATUS", "CODE")
+		for _, e := range b.Errors {
+			row(t, e.SessionID, fmt.Sprintf("%d", e.Status), e.Code)
+		}
+		t.Flush()
+	}
+	return nil
+}
+
 func renderSession(w io.Writer, s wire.Session, loc *time.Location) error {
 	fmt.Fprintf(w, "session %s  harness %s  workspace %s\n\n", s.SessionID, s.Harness, orDash(s.Workspace))
 	renderRange(w, s.Range, loc)

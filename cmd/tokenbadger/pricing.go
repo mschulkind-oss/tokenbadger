@@ -25,6 +25,7 @@ const pricingUsage = `tokenbadger pricing — unified cross-channel pricing inde
 
 Usage:
   tokenbadger pricing index [--json] [--profile <name|path>] [--shape workhorse|corpus] [--as-of RFC3339]
+  tokenbadger pricing export [--json]
   tokenbadger pricing work-import --file <path> [--format auto|json|csv] [--provider <name>] [--json]
   tokenbadger pricing experiment --account <id> [--max-requests 36] [--max-windows 1] [--model <model>] [--endpoint <endpoint>] [--prompt-sizes 4000,16000,32000] [--output-sizes 64,512] [--dry-run] [--json]
 `
@@ -49,6 +50,13 @@ type pricingIndexOutput struct {
 	SubscriptionQuotas []pricingSubscriptionRow       `json:"subscription_quotas,omitempty"`
 }
 
+type pricingExportOutput struct {
+	Currency  string                   `json:"currency"`
+	PerTokens int64                    `json:"per_tokens"`
+	Count     int                      `json:"count"`
+	Rates     []pricing.NormalizedRate `json:"rates"`
+}
+
 func runPricing(args []string, out, diag io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprint(diag, pricingUsage)
@@ -57,6 +65,8 @@ func runPricing(args []string, out, diag io.Writer) int {
 	switch args[0] {
 	case "index":
 		return runPricingIndex(args[1:], out, diag)
+	case "export":
+		return runPricingExport(args[1:], out, diag)
 	case "work-import":
 		return runPricingWorkImport(args[1:], out, diag)
 	case "experiment":
@@ -180,6 +190,61 @@ func runPricingIndex(args []string, out, diag io.Writer) int {
 
 	renderPricingIndexTable(out, payload)
 	return 0
+}
+
+func runPricingExport(args []string, out, diag io.Writer) int {
+	fs := flag.NewFlagSet("pricing export", flag.ContinueOnError)
+	fs.SetOutput(diag)
+	jsonFlag := fs.Bool("json", false, "output JSON")
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintln(diag, "pricing export: unexpected positional arguments")
+		return 1
+	}
+	cat, err := pricing.DefaultUnifiedCatalog()
+	if err != nil {
+		fmt.Fprintf(diag, "pricing export: %v\n", err)
+		return 1
+	}
+	rates := cat.Rates()
+	payload := pricingExportOutput{
+		Currency:  "USD",
+		PerTokens: 1_000_000,
+		Count:     len(rates),
+		Rates:     rates,
+	}
+	if *jsonFlag {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(payload); err != nil {
+			fmt.Fprintf(diag, "pricing export: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+	renderPricingExportTable(out, rates)
+	return 0
+}
+
+func renderPricingExportTable(out io.Writer, rates []pricing.NormalizedRate) {
+	tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tSOURCE\tPROVIDER\tMODEL\tROUTE\tTIER\tREGIME\tINPUT\tOUTPUT\tCACHE_READ")
+	for _, r := range rates {
+		route := r.Route
+		if route == "" {
+			route = "-"
+		}
+		tier := r.Tier
+		if tier == "" {
+			tier = "-"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%.4f\t%.4f\t%.4f\n",
+			r.ID, r.Source, r.Provider, r.Model, route, tier, r.Regime,
+			r.ListRates.InputPerM, r.ListRates.OutputPerM, r.ListRates.CacheReadPerM)
+	}
+	tw.Flush()
 }
 
 func parsePricingAsOf(raw string) (time.Time, error) {

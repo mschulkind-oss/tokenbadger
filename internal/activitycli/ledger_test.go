@@ -136,7 +136,7 @@ func testProfile(t *testing.T) config.Profile {
 	return config.Profile{Version: 1, StateDir: dir, Timezone: "UTC"}
 }
 
-func testEnv(t *testing.T, f *fakeLedger, s *seen) ledgerEnv {
+func testEnv(t *testing.T, f ledgerReader, s *seen) ledgerEnv {
 	t.Helper()
 	p := testProfile(t)
 	return ledgerEnv{
@@ -242,6 +242,9 @@ func TestLedgerUsageErrorsExitTwo(t *testing.T) {
 		"bad format":      {"status", "--format", "yaml"},
 		"missing id":      {"session", "--from", "x"},
 		"two ids":         {"session", "a", "b"},
+		"sessions+pos":    {"session", "--sessions", "a,b", "c"},
+		"empty sessions":  {"session", "--sessions", " , "},
+		"blank item":      {"session", "--sessions", "a,,b"},
 		"extra argument":  {"status", "extra"},
 		"unknown flag":    {"coverage", "--bogus"},
 		"flag on wrong":   {"status", "--from", "x"},
@@ -606,5 +609,85 @@ func TestLedgerReconcile_BedrockCostExplorerThreeStream(t *testing.T) {
 	}
 	if len(res.Buckets) != 1 || res.Buckets[0].Class != reconcile.ClassAligned {
 		t.Fatalf("got %+v, want 1 aligned bedrock bucket", res)
+	}
+}
+
+type batchFakeLedger struct {
+	*fakeLedger
+	byID map[string]wire.Session
+	errs map[string]error
+}
+
+func (b *batchFakeLedger) Session(ctx context.Context, q wire.SessionQuery) (wire.Session, error) {
+	if err, ok := b.errs[q.Session]; ok {
+		return wire.Session{}, err
+	}
+	if s, ok := b.byID[q.Session]; ok {
+		return s, nil
+	}
+	return wire.Session{}, &wire.Error{Status: 404, Code: "session-not-found"}
+}
+
+func TestLedgerSessionBatch(t *testing.T) {
+	base := newFakeLedger()
+	s1 := base.session
+	s1.SessionID = "s1"
+	s2 := base.session
+	s2.SessionID = "s2"
+	s2.Harness = "pi"
+
+	bf := &batchFakeLedger{
+		fakeLedger: base,
+		byID:       map[string]wire.Session{"s1": s1, "s2": s2},
+		errs:       map[string]error{},
+	}
+	var s seen
+	out, _, err := runCmd(t, testEnv(t, bf, &s), "session", "--sessions", "s1, s2, s1", "--format", "json")
+	if err != nil {
+		t.Fatalf("batch session json failed: %v", err)
+	}
+	var got batchSessions
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("unmarshal batchSessions: %v\n%s", err, out)
+	}
+	if len(got.Sessions) != 2 || got.Sessions[0].SessionID != "s1" || got.Sessions[1].SessionID != "s2" {
+		t.Fatalf("unexpected sessions: %+v", got.Sessions)
+	}
+	if len(got.Errors) != 0 {
+		t.Fatalf("unexpected errors: %+v", got.Errors)
+	}
+
+	// Partial 404 returns found sessions and per-session errors.
+	out, _, err = runCmd(t, testEnv(t, bf, &s), "session", "--sessions", "s1,missing", "--format", "json")
+	if err != nil {
+		t.Fatalf("batch session partial 404 failed: %v", err)
+	}
+	var partial batchSessions
+	if err := json.Unmarshal([]byte(out), &partial); err != nil {
+		t.Fatalf("unmarshal partial batchSessions: %v\n%s", err, out)
+	}
+	if len(partial.Sessions) != 1 || partial.Sessions[0].SessionID != "s1" {
+		t.Fatalf("unexpected partial sessions: %+v", partial.Sessions)
+	}
+	if len(partial.Errors) != 1 || partial.Errors[0].SessionID != "missing" || partial.Errors[0].Status != 404 || partial.Errors[0].Code != "session-not-found" {
+		t.Fatalf("unexpected partial errors: %+v", partial.Errors)
+	}
+
+	// Table format renders all found sessions and errors.
+	out, _, err = runCmd(t, testEnv(t, bf, &s), "session", "--sessions", "s1,missing")
+	if err != nil {
+		t.Fatalf("batch session table failed: %v", err)
+	}
+	for _, want := range []string{"session s1", "ERRORS", "missing", "session-not-found"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("batch table missing %q:\n%s", want, out)
+		}
+	}
+
+	// Non-refusal error aborts with exit 1.
+	bf.errs["boom"] = errors.New("database locked")
+	_, _, err = runCmd(t, testEnv(t, bf, &s), "session", "--sessions", "s1,boom", "--format", "json")
+	if exitCode(t, err) != 1 {
+		t.Fatalf("expected exit 1 on runtime error, got %v", err)
 	}
 }

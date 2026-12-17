@@ -468,3 +468,62 @@ func TestPricingExperimentOfflineExecution(t *testing.T) {
 		}
 	}
 }
+
+func TestPricingExportJSON(t *testing.T) {
+	var out, diag bytes.Buffer
+	code := run([]string{"pricing", "export", "--json"}, &out, &diag, provider.Reader{})
+	if code != 0 {
+		t.Fatalf("pricing export --json failed (%d): %s", code, diag.String())
+	}
+	var payload pricingExportOutput
+	if err := json.Unmarshal(out.Bytes(), &payload); err != nil {
+		t.Fatalf("unmarshal export json: %v\n%s", err, out.String())
+	}
+	if payload.Currency != "USD" || payload.PerTokens != 1_000_000 {
+		t.Fatalf("unexpected currency/per_tokens: %+v", payload)
+	}
+	if payload.Count == 0 || payload.Count != len(payload.Rates) {
+		t.Fatalf("count=%d len(rates)=%d, want >0 and equal", payload.Count, len(payload.Rates))
+	}
+	sources := map[pricing.SourceKind]int{}
+	for _, r := range payload.Rates {
+		if r.ID == "" || r.Model == "" || r.Provider == "" {
+			t.Fatalf("rate missing required identity fields: %+v", r)
+		}
+		sources[r.Source]++
+	}
+	for _, src := range []pricing.SourceKind{
+		pricing.SourceBedrock,
+		pricing.SourceCopilot,
+		pricing.SourceClaudeSubscription,
+		pricing.SourceRateCard,
+	} {
+		if sources[src] == 0 {
+			t.Fatalf("expected at least one rate for source %q, got counts %+v", src, sources)
+		}
+	}
+}
+
+func TestPricingExportTableAndValidation(t *testing.T) {
+	var out, diag bytes.Buffer
+	code := run([]string{"pricing", "export"}, &out, &diag, provider.Reader{})
+	if code != 0 {
+		t.Fatalf("pricing export table failed (%d): %s", code, diag.String())
+	}
+	for _, want := range []string{"ID", "SOURCE", "PROVIDER", "MODEL", "INPUT", "OUTPUT", "bedrock"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("table output missing %q:\n%s", want, out.String())
+		}
+	}
+
+	for _, args := range [][]string{
+		{"pricing", "export", "extra"},
+		{"pricing", "export", "--bogus"},
+	} {
+		out.Reset()
+		diag.Reset()
+		if code := run(args, &out, &diag, provider.Reader{}); code != 1 {
+			t.Fatalf("%v = %d, want 1", args, code)
+		}
+	}
+}
