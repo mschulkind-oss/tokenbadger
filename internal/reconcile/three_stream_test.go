@@ -206,17 +206,17 @@ func TestParseBedrockCostExplorerJSON_ServiceAndUsageTypeGroups(t *testing.T) {
 				"TimePeriod": {"Start": "2026-12-16", "End": "2026-12-17"},
 				"Groups": [
 					{
-						"Keys": ["OpenAI GPT-6.1 Sol (Amazon Bedrock Edition)", "USE1-input-tokens-1K"],
+						"Keys": ["OpenAI GPT-6.2 Sol (Amazon Bedrock Edition)", "USE1-MP:USE1_input_tokens_global_standard-Units"],
 						"Metrics": {
 							"UnblendedCost": {"Amount": "2.00", "Unit": "USD"},
-							"UsageQuantity": {"Amount": "1000", "Unit": "N/A"}
+							"UsageQuantity": {"Amount": "1.0", "Unit": "1M tokens"}
 						}
 					},
 					{
-						"Keys": ["Claude Opus 5.5 (Amazon Bedrock Edition)", "USE1-ClaudeOpus5-5-output-tokens-1K"],
+						"Keys": ["Claude Opus 5.5 (Amazon Bedrock Edition)", "USE1-MP:USE1_OutputTokenCount-Units"],
 						"Metrics": {
 							"UnblendedCost": {"Amount": "4.50", "Unit": "USD"},
-							"UsageQuantity": {"Amount": "225", "Unit": "N/A"}
+							"UsageQuantity": {"Amount": "0.225", "Unit": "1M tokens"}
 						}
 					}
 				]
@@ -234,14 +234,14 @@ func TestParseBedrockCostExplorerJSON_ServiceAndUsageTypeGroups(t *testing.T) {
 	for _, b := range buckets {
 		byModel[b.Model] = b
 	}
-	if sol, ok := byModel["openai-gpt-6.1-sol"]; !ok {
-		t.Fatalf("missing openai-gpt-6.1-sol bucket in %+v", buckets)
+	if sol, ok := byModel["openai-gpt-6.2-sol"]; !ok {
+		t.Fatalf("missing openai-gpt-6.2-sol bucket in %+v", buckets)
 	} else if sol.CostUSD == nil || *sol.CostUSD != 2.00 || sol.Tokens == nil || *sol.Tokens != 1_000_000 {
-		t.Fatalf("openai-gpt-6.1-sol = %+v, want $2.00 / 1000000 tokens", sol)
+		t.Fatalf("openai-gpt-6.2-sol = %+v, want $2.00 / 1000000 tokens", sol)
 	}
-	if opus, ok := byModel["claudeopus5-5"]; !ok {
-		t.Fatalf("missing claudeopus5-5 bucket in %+v", buckets)
+	if opus, ok := byModel["claude-opus-5.5"]; !ok {
+		t.Fatalf("missing claude-opus-5.5 bucket in %+v", buckets)
 	} else if opus.CostUSD == nil || *opus.CostUSD != 4.50 || opus.Tokens == nil || *opus.Tokens != 225_000 {
-		t.Fatalf("claudeopus5-5 = %+v, want $4.50 / 225000 tokens", opus)
+		t.Fatalf("claude-opus-5.5 = %+v, want $4.50 / 225000 tokens", opus)
 	}
 }

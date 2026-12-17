@@ -144,10 +144,16 @@ func ParseBedrockCostExplorerJSON(raw []byte) ([]BilledBucket, error) {
 				usageType = strings.TrimSpace(g.Keys[1])
 			}
 			cost, hasCost := parseCEMetricFloat(g.Metrics, "UnblendedCost", "NetUnblendedCost", "BlendedCost")
-			qty, hasQty := parseCEMetricFloat(g.Metrics, "UsageQuantity")
+			qty, qtyUnit, hasQty := parseCEMetricFloatWithUnit(g.Metrics, "UsageQuantity")
 			model, mult, isTokenUsage := normalizeBedrockUsageType(usageType)
-			if model == "*" && serviceName != "" {
-				model = normalizeBedrockServiceName(serviceName)
+			if unitMult, ok := tokenUnitMultiplier(qtyUnit); ok {
+				mult = unitMult
+				isTokenUsage = true
+			}
+			if serviceName != "" {
+				if svcModel := normalizeBedrockServiceName(serviceName); svcModel != "*" {
+					model = svcModel
+				}
 			}
 			var tokens int64
 			hasTokens := false
@@ -191,18 +197,38 @@ func ParseBedrockCostExplorerJSON(raw []byte) ([]BilledBucket, error) {
 }
 
 func parseCEMetricFloat(m map[string]CostExplorerMetric, names ...string) (float64, bool) {
+	v, _, ok := parseCEMetricFloatWithUnit(m, names...)
+	return v, ok
+}
+
+func parseCEMetricFloatWithUnit(m map[string]CostExplorerMetric, names ...string) (float64, string, bool) {
 	if len(m) == 0 {
-		return 0, false
+		return 0, "", false
 	}
 	for _, name := range names {
 		if v, ok := m[name]; ok && strings.TrimSpace(v.Amount) != "" {
 			f, err := strconv.ParseFloat(strings.TrimSpace(v.Amount), 64)
 			if err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
-				return f, true
+				return f, strings.TrimSpace(v.Unit), true
 			}
 		}
 	}
-	return 0, false
+	return 0, "", false
+}
+
+func tokenUnitMultiplier(unit string) (float64, bool) {
+	u := strings.ToLower(strings.TrimSpace(unit))
+	if u == "" || !strings.Contains(u, "token") {
+		return 0, false
+	}
+	switch {
+	case strings.Contains(u, "1m") || strings.Contains(u, "million"):
+		return 1_000_000, true
+	case strings.Contains(u, "1k") || strings.Contains(u, "thousand"):
+		return 1_000, true
+	default:
+		return 1, true
+	}
 }
 
 // normalizeBedrockUsageType maps an AWS Bedrock Cost Explorer USAGE_TYPE string
@@ -314,7 +340,6 @@ func DiscoverBedrockCEServices(ctx context.Context, startDate, endDate string) (
 	cmd := exec.CommandContext(ctx, "aws", "ce", "get-dimension-values",
 		"--time-period", fmt.Sprintf("Start=%s,End=%s", startDate, endDate),
 		"--dimension", "SERVICE",
-		"--output", "json",
 	)
 	out, err := cmd.Output()
 	if err != nil {
@@ -365,10 +390,8 @@ func FetchBedrockCostExplorer(ctx context.Context, startDate, endDate string) ([
 		"--time-period", fmt.Sprintf("Start=%s,End=%s", startDate, endDate),
 		"--granularity", "DAILY",
 		"--metrics", "UnblendedCost", "UsageQuantity",
-		"--group-by", "Type=DIMENSION,Key=SERVICE",
-		"--group-by", "Type=DIMENSION,Key=USAGE_TYPE",
+		"--group-by", "Type=DIMENSION,Key=SERVICE", "Type=DIMENSION,Key=USAGE_TYPE",
 		"--filter", string(filterBytes),
-		"--output", "json",
 	)
 	out, err := cmd.Output()
 	if err != nil {
