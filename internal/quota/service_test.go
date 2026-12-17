@@ -292,3 +292,29 @@ func TestGenerateUnit_OpenAICodexGrantIsOptIn(t *testing.T) {
 		}
 	}
 }
+
+func TestGenerateUnit_LowPriorityScheduling(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, tc := range []struct {
+		name string
+		unit string
+	}{
+		{
+			name: "GenerateUnit",
+			unit: GenerateUnit("%h/.local/bin/tokenbadger", 120),
+		},
+		{
+			name: "GenerateUnitWithOptions_Direct",
+			unit: GenerateUnitWithOptions(UnitOptions{ExecPath: "%h/.local/bin/tokenbadger", IntervalSec: 120, UseYoloHost: false}),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !strings.Contains(tc.unit, "\nNice=15\n") {
+				t.Errorf("expected Nice=15 in %s:\n%s", tc.name, tc.unit)
+			}
+			if !strings.Contains(tc.unit, "\nCPUWeight=idle\n") {
+				t.Errorf("expected CPUWeight=idle in %s:\n%s", tc.name, tc.unit)
+			}
+		})
+	}
+}

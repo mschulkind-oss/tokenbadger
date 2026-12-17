@@ -66,8 +66,9 @@ func runQuota(args []string, out, diag io.Writer) int {
 			interval = 15 * time.Minute
 		}
 		autoSyncer := provider.NewAutoSyncer(provider.SyncOptions{
-			DurableDir: reg.DurableDir(),
-			Reconcile:  userCfg.OpenRouter.ReconcileOnSync,
+			DurableDir:  reg.DurableDir(),
+			Reconcile:   userCfg.OpenRouter.ReconcileOnSync,
+			ScanOptions: defaultProviderSyncScanOptions(),
 		}, interval)
 		autoSyncer.SetResultHandler(func(sum *provider.SyncSummary, err error) {
 			if sum != nil && sum.Status == "success" {

@@ -538,3 +538,16 @@ func TestRunQuotaEdgesTokensColumn(t *testing.T) {
 		}
 	})
 }
+
+func TestDefaultProviderSyncScanOptionsUsesCacheDir(t *testing.T) {
+	cacheRoot := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheRoot)
+	t.Setenv("TOKENBADGER_CACHE_DIR", "")
+	opts := defaultProviderSyncScanOptions()
+	if opts == nil || opts.CacheDir == "" {
+		t.Fatalf("expected non-empty CacheDir, got %+v", opts)
+	}
+	if !strings.HasPrefix(opts.CacheDir, cacheRoot) {
+		t.Fatalf("expected CacheDir under %q, got %q", cacheRoot, opts.CacheDir)
+	}
+}

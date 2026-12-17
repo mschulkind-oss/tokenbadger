@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/mschulkind-oss/tokenbadger/internal/config"
+	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/provider"
 )
 
@@ -218,6 +220,7 @@ func runOpenRouterSync(args []string, out, diag io.Writer, reader provider.Reade
 		Reconcile:     *reconcileFlag,
 		DurableDir:    durableDir,
 		Observations:  reader.Observations,
+		ScanOptions:   defaultProviderSyncScanOptions(),
 		OpenRouterURL: targetURL,
 		Lookup:        reader.Lookup,
 		Client:        client,
@@ -549,4 +552,14 @@ func runOpenRouterTiming(args []string, out, diag io.Writer, reader provider.Rea
 	}
 	fmt.Fprint(out, buf.String())
 	return 0
+}
+
+// defaultProviderSyncScanOptions enables the per-file local.Scan cache during
+// OpenRouter reconciliation so periodic ticks do not re-parse unchanged history.
+func defaultProviderSyncScanOptions() *local.Options {
+	cacheDir, _ := config.ResolveCacheDir("")
+	if cacheDir == "" {
+		return nil
+	}
+	return &local.Options{CacheDir: cacheDir}
 }

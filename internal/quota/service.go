@@ -173,6 +173,8 @@ After=network.target
 
 [Service]
 Type=simple
+Nice=15
+CPUWeight=idle
 WorkingDirectory=%s
 Environment="PATH=%%h/.local/bin:%%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
 Environment="TOKENBADGER_DB_DIR=%s"

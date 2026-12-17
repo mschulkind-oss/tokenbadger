@@ -451,3 +451,32 @@ func TestComputePlanHealthIgnoresTickSummarySuccess(t *testing.T) {
 		}
 	}
 }
+
+func TestReadProbeDebugForHealthFiltersOldAndSkipsPayload(t *testing.T) {
+	dir := t.TempDir()
+	now := testHealthNow()
+	since := now.Add(-PlanHealthFailAfter)
+	hugePayload := strings.Repeat("x", 16*1024)
+	debugPath := filepath.Join(dir, "quota_probe_debug.jsonl")
+	lines := []string{
+		fmt.Sprintf(`{"timestamp":%q,"kind":"attempt","plan":"claude","success":false,"error":"old fail","payload_full":%q}`, now.Add(-2*time.Hour).Format(time.RFC3339), hugePayload),
+		fmt.Sprintf(`{"timestamp":%q,"kind":"attempt","plan":"deepseek","success":true,"payload_full":%q}`, now.Add(-2*time.Minute).Format(time.RFC3339), hugePayload),
+		fmt.Sprintf(`{"timestamp":%q,"kind":"attempt","plan":"openai-codex","success":false,"error":"recent fail","payload_full":%q}`, now.Add(-2*time.Minute).Format(time.RFC3339), hugePayload),
+	}
+	if err := os.WriteFile(debugPath, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	recent, seenPlans, hasAny := readProbeDebugForHealth(debugPath, since)
+	if !hasAny {
+		t.Fatal("expected hasAny=true")
+	}
+	if len(recent) != 1 || recent[0].Plan != "openai-codex" || recent[0].Error != "recent fail" {
+		t.Fatalf("unexpected recent records: %+v", recent)
+	}
+	if recent[0].PayloadFull != "" {
+		t.Fatalf("expected PayloadFull to be omitted, got %d bytes", len(recent[0].PayloadFull))
+	}
+	if len(seenPlans) != 3 {
+		t.Fatalf("seenPlans = %v, want 3 plans", seenPlans)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1214,5 +1215,66 @@ func TestTelemetryScanCacheLoadFromDiskRefreshesActiveMtime(t *testing.T) {
 	}
 	if time.Since(st.ModTime()) > time.Hour {
 		t.Fatalf("expected active snapshot mtime to be refreshed on loadFromDisk, got %v", st.ModTime())
+	}
+}
+
+func TestTelemetryScanCacheBoundsLargeHistory(t *testing.T) {
+	_, path, cacheDir := telemetryCacheTmp(t)
+	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	total := telemetryCompactThreshold + 1000
+	lines := make([]string, 0, total+1)
+	var lastRealTS time.Time
+	for i := 0; i < total; i++ {
+		ts := base.Add(time.Duration(i) * time.Minute)
+		lastRealTS = ts
+		pct := float64(i % 100)
+		lines = append(lines, fmt.Sprintf(`{"plan":"openai-codex","timestamp":"%s","used_percent":%.0f,"window_minutes":300,"source":"t"}`, ts.Format(time.RFC3339), pct))
+	}
+	sentinelTS := lastRealTS.Add(time.Minute)
+	lines = append(lines, fmt.Sprintf(`{"plan":"openai-codex","timestamp":"%s","used_percent":0,"source":"t","raw_text":"⚠"}`, sentinelTS.Format(time.RFC3339)))
+	writeTelemetryAt(t, path, lines)
+
+	c := NewTelemetryScanCache(cacheDir)
+	lastSuccess, err := c.LastSuccessfulReadings(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !lastSuccess["openai-codex"].Equal(lastRealTS) {
+		t.Fatalf("lastSuccess = %v, want %v", lastSuccess["openai-codex"], lastRealTS)
+	}
+	latest, err := c.LatestRows(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if latest["openai-codex"] == nil || !latest["openai-codex"].Timestamp.Equal(sentinelTS) {
+		t.Fatalf("latest = %+v, want sentinel at %v", latest["openai-codex"], sentinelTS)
+	}
+	series, err := c.WindowSeriesForPlan(path, "openai-codex", time.Time{}, MaxWindowSeriesPoints)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(series) != 1 || len(series[0].Points) > MaxWindowSeriesPoints {
+		t.Fatalf("unexpected series shape: %+v", series)
+	}
+	gotLastPt := series[0].Points[len(series[0].Points)-1]
+	if gotLastPt.Timestamp != lastRealTS.UTC().Format(time.RFC3339) {
+		t.Fatalf("newest series point = %q, want %q", gotLastPt.Timestamp, lastRealTS.UTC().Format(time.RFC3339))
+	}
+
+	c.mu.Lock()
+	keptRows := len(c.entries[filepath.Clean(path)].plans["openai-codex"])
+	c.mu.Unlock()
+	if keptRows >= telemetryCompactThreshold {
+		t.Fatalf("expected bounded in-memory rows < %d, got %d", telemetryCompactThreshold, keptRows)
+	}
+
+	// Reload from persisted v5 snapshot.
+	c2 := NewTelemetryScanCache(cacheDir)
+	lastSuccess2, err := c2.LastSuccessfulReadings(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !lastSuccess2["openai-codex"].Equal(lastRealTS) {
+		t.Fatalf("reloaded lastSuccess = %v, want %v", lastSuccess2["openai-codex"], lastRealTS)
 	}
 }

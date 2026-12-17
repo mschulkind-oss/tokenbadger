@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strings"
@@ -610,11 +611,12 @@ func PlanHealthReportForDir(durableDir string, now time.Time) PlanHealthReport {
 	// Recency is the telemetry record; quota_state.json only fills in a plan
 	// the log no longer names (a rotated log or a failed append), so a
 	// sentinel-only run still looks like silence there.
+	since := now.Add(-PlanHealthFailAfter)
 	latest := latestRowsForHealth(durableDir)
-	gaps, _ := readGapsFile(durableDir+"/quota_gaps.jsonl", 0, "")
-	debug, _ := ReadProbeDebugRecords(durableDir+"/quota_probe_debug.jsonl", 0, "")
+	gaps, gapPlans, hasGaps := readGapsForHealth(durableDir+"/quota_gaps.jsonl", since)
+	debug, debugPlans, hasDebug := readProbeDebugForHealth(durableDir+"/quota_probe_debug.jsonl", since)
 	lastSuccess, _ := LastSuccessfulReadings(durableDir + "/quota_telemetry.jsonl")
-	report.Evidence = len(latest) > 0 || len(gaps) > 0 || len(debug) > 0
+	report.Evidence = len(latest) > 0 || hasGaps || hasDebug
 
 	// The known set is the registry's ENABLED plans plus every plan the durable
 	// evidence still names (a plan removed from the registry keeps its history
@@ -627,14 +629,117 @@ func PlanHealthReportForDir(durableDir string, now time.Time) PlanHealthReport {
 			registryIDs = append(registryIDs, p.ID)
 		}
 	}
-	report.KnownPlans = canonicalPlanIDs(knownHealthPlans(registryIDs, latest, gaps, debug))
+	report.KnownPlans = canonicalPlanIDs(knownHealthPlans(append(registryIDs, append(gapPlans, debugPlans...)...), latest, gaps, debug))
 
 	// Health is evaluated on the evidence-bearing plans only (as before): a
 	// plan with no row of its own stays absent, so enabling one plan never
 	// fails the others.
-	evidencePlans := knownHealthPlans(nil, latest, gaps, debug)
+	evidencePlans := knownHealthPlans(append(gapPlans, debugPlans...), latest, gaps, debug)
 	report.Health = ComputePlanHealth(now, evidencePlans, latest, lastSuccess, gaps, debug)
 	return report
+}
+
+// readProbeDebugForHealth streams quota_probe_debug.jsonl without retaining
+// payload_full or records older than since, keeping PlanHealthReportForDir O(1)
+// in recent failures even on multi-gigabyte debug logs.
+func readProbeDebugForHealth(path string, since time.Time) (recent []*ProbeDebugRecord, seenPlans []string, hasAny bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, false
+	}
+	defer f.Close()
+
+	type probeDebugHealthRow struct {
+		Timestamp    time.Time `json:"timestamp"`
+		Plan         string    `json:"plan"`
+		Success      bool      `json:"success"`
+		Error        string    `json:"error"`
+		Stderr       string    `json:"stderr"`
+		PlansMissing []string  `json:"plans_missing"`
+	}
+
+	seen := map[string]struct{}{}
+	r := bufio.NewReaderSize(f, 1<<20)
+	for {
+		line, err := r.ReadBytes('\n')
+		if len(line) > 0 {
+			var row probeDebugHealthRow
+			if json.Unmarshal(line, &row) == nil {
+				hasAny = true
+				plan := NormalizePlanID(row.Plan)
+				if plan != "" {
+					seen[plan] = struct{}{}
+				}
+				for _, p := range row.PlansMissing {
+					if np := NormalizePlanID(p); np != "" {
+						seen[np] = struct{}{}
+					}
+				}
+				if !row.Success && !row.Timestamp.Before(since) {
+					recent = append(recent, &ProbeDebugRecord{
+						Timestamp:    row.Timestamp,
+						Plan:         plan,
+						Success:      false,
+						Error:        row.Error,
+						Stderr:       row.Stderr,
+						PlansMissing: row.PlansMissing,
+					})
+				}
+			}
+		}
+		if err != nil {
+			if err == io.EOF {
+				break
+			}
+			return nil, nil, false
+		}
+	}
+	for p := range seen {
+		seenPlans = append(seenPlans, p)
+	}
+	sort.Strings(seenPlans)
+	return recent, seenPlans, hasAny
+}
+
+// readGapsForHealth streams quota_gaps.jsonl and retains only tick_skip markers
+// at or after since while tracking all plan names seen in the log.
+func readGapsForHealth(path string, since time.Time) (recent []*CollectionGap, seenPlans []string, hasAny bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, false
+	}
+	defer f.Close()
+
+	seen := map[string]struct{}{}
+	r := bufio.NewReaderSize(f, 256<<10)
+	for {
+		line, err := r.ReadBytes('\n')
+		if len(line) > 0 {
+			var gap CollectionGap
+			if json.Unmarshal(line, &gap) == nil {
+				hasAny = true
+				if gap.Plan != "" {
+					gap.Plan = NormalizePlanID(gap.Plan)
+					seen[gap.Plan] = struct{}{}
+				}
+				if gap.Kind == GapKindTickSkip && !gap.Timestamp.Before(since) {
+					g := gap
+					recent = append(recent, &g)
+				}
+			}
+		}
+		if err != nil {
+			if err == io.EOF {
+				break
+			}
+			return nil, nil, false
+		}
+	}
+	for p := range seen {
+		seenPlans = append(seenPlans, p)
+	}
+	sort.Strings(seenPlans)
+	return recent, seenPlans, hasAny
 }
 
 // latestRowsForHealth returns the newest telemetry row per plan, with

@@ -52,9 +52,16 @@ const (
 	// IsQuotaReading exactly as ingest does; v4 adds each window entry's own
 	// resets_at so per-window series can key window instances (a malformed
 	// per-window instant is dropped while the window is kept, exactly like the
-	// row-level legacy-numeric rule). Any other version is ignored and
+	// row-level legacy-numeric rule); v5 stores O(plans) latest/last_success
+	// maps and bounds per-plan series history. Any other version is ignored and
 	// the source rescanned rather than read through a narrower row shape.
-	telemetryCacheVersion = 4
+	telemetryCacheVersion = 5
+	// telemetryCompactThreshold bounds per-plan row retention in memory and on
+	// disk so an append-only telemetry log cannot grow the cache unboundedly.
+	// When a plan reaches telemetryCompactThreshold rows, older rows beyond
+	// telemetryKeepRecentRows are stride-compacted to MaxWindowSeriesPoints.
+	telemetryCompactThreshold = 8192
+	telemetryKeepRecentRows   = 2048
 	// telemetryCacheDirName is the private cache subdirectory under the
 	// resolved XDG cache directory.
 	telemetryCacheDirName = "quota-cache"
@@ -261,8 +268,10 @@ type telemetrySummary struct {
 	mtime    int64
 	// offset is the byte offset just past the last fully-read line; only
 	// complete (newline-terminated) lines are ever consumed.
-	offset int64
-	plans  map[string][]telemetryRow
+	offset      int64
+	plans       map[string][]telemetryRow
+	latest      map[string]telemetryRow
+	lastSuccess map[string]time.Time
 	// persistedOffset is the source offset the on-disk snapshot covers, with
 	// havePersisted telling whether one exists.
 	persistedOffset int64
@@ -271,13 +280,15 @@ type telemetrySummary struct {
 
 // telemetrySummaryDisk is the on-disk snapshot format. Derived data only.
 type telemetrySummaryDisk struct {
-	Version int                       `json:"version"`
-	Path    string                    `json:"path"`
-	Dev     uint64                    `json:"dev"`
-	Ino     uint64                    `json:"ino"`
-	Mtime   int64                     `json:"mtime"`
-	Offset  int64                     `json:"offset"`
-	Plans   map[string][]telemetryRow `json:"plans"`
+	Version     int                       `json:"version"`
+	Path        string                    `json:"path"`
+	Dev         uint64                    `json:"dev"`
+	Ino         uint64                    `json:"ino"`
+	Mtime       int64                     `json:"mtime"`
+	Offset      int64                     `json:"offset"`
+	Plans       map[string][]telemetryRow `json:"plans"`
+	Latest      map[string]telemetryRow   `json:"latest,omitempty"`
+	LastSuccess map[string]time.Time      `json:"last_success,omitempty"`
 }
 
 // TelemetryScanCache holds derived telemetry summaries keyed by source path.
@@ -577,7 +588,11 @@ func (c *TelemetryScanCache) LastSuccessfulReadings(telemetryPath string) (map[s
 	if err != nil {
 		return nil, err
 	}
-	return lastSuccessfulFromPlans(sum.plans), nil
+	out := make(map[string]time.Time, len(sum.lastSuccess))
+	for plan, at := range sum.lastSuccess {
+		out[plan] = at
+	}
+	return out, nil
 }
 
 // LatestRows returns the newest telemetry row per plan id from the shared scan,
@@ -593,21 +608,12 @@ func (c *TelemetryScanCache) LatestRows(telemetryPath string) (map[string]*Quota
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[string]*QuotaSnapshot, len(sum.plans))
-	for plan, rows := range sum.plans {
-		var newest *telemetryRow
-		for i := range rows {
-			if rows[i].Timestamp.IsZero() {
-				continue
-			}
-			if newest == nil || rows[i].Timestamp.After(newest.Timestamp) {
-				newest = &rows[i]
-			}
-		}
-		if newest == nil {
+	out := make(map[string]*QuotaSnapshot, len(sum.latest))
+	for plan, row := range sum.latest {
+		if row.Timestamp.IsZero() {
 			continue
 		}
-		snap := newest.snapshot()
+		snap := row.snapshot()
 		snap.Plan = plan
 		out[plan] = snap
 	}
@@ -643,7 +649,11 @@ func (c *TelemetryScanCache) summaryLocked(path string) (*telemetrySummary, bool
 	if !ok {
 		// Missing (pending first poll) or unreadable identity: report no
 		// rows rather than a stale summary.
-		return &telemetrySummary{plans: map[string][]telemetryRow{}}, false, nil
+		return &telemetrySummary{
+			plans:       map[string][]telemetryRow{},
+			latest:      map[string]telemetryRow{},
+			lastSuccess: map[string]time.Time{},
+		}, false, nil
 	}
 
 	e := c.entries[path]
@@ -651,7 +661,11 @@ func (c *TelemetryScanCache) summaryLocked(path string) (*telemetrySummary, bool
 		if loaded := c.loadFromDisk(path, dev, ino, size, mtime); loaded != nil {
 			e = loaded
 		} else {
-			e = &telemetrySummary{plans: map[string][]telemetryRow{}}
+			e = &telemetrySummary{
+				plans:       map[string][]telemetryRow{},
+				latest:      map[string]telemetryRow{},
+				lastSuccess: map[string]time.Time{},
+			}
 			if err := c.scan(path, 0, e); err != nil {
 				return nil, false, err
 			}
@@ -666,6 +680,8 @@ func (c *TelemetryScanCache) summaryLocked(path string) (*telemetrySummary, bool
 		// and would be served stale (see the package comment), which is why the
 		// cache relies on the live log being append-only.
 		e.plans = map[string][]telemetryRow{}
+		e.latest = map[string]telemetryRow{}
+		e.lastSuccess = map[string]time.Time{}
 		e.offset = 0
 		e.havePersisted = false
 		if err := c.scan(path, 0, e); err != nil {
@@ -680,6 +696,8 @@ func (c *TelemetryScanCache) summaryLocked(path string) (*telemetrySummary, bool
 			// bytes before it were rewritten in place; rescan rather than graft
 			// rows. An append-only source always keeps this boundary.
 			e.plans = map[string][]telemetryRow{}
+			e.latest = map[string]telemetryRow{}
+			e.lastSuccess = map[string]time.Time{}
 			e.offset = 0
 			e.havePersisted = false
 			if err := c.scan(path, 0, e); err != nil {
@@ -713,13 +731,24 @@ func scanTelemetryFile(path string, start int64, e *telemetrySummary) error {
 	if err != nil {
 		if os.IsNotExist(err) {
 			e.plans = map[string][]telemetryRow{}
+			e.latest = map[string]telemetryRow{}
+			e.lastSuccess = map[string]time.Time{}
 			e.offset = 0
 			return nil
 		}
 		return err
 	}
 	defer f.Close()
-	off, err := scanTelemetryRows(f, start, e.plans)
+	if e.plans == nil {
+		e.plans = map[string][]telemetryRow{}
+	}
+	if e.latest == nil {
+		e.latest = map[string]telemetryRow{}
+	}
+	if e.lastSuccess == nil {
+		e.lastSuccess = map[string]time.Time{}
+	}
+	off, err := scanTelemetryRowsInto(f, start, e.plans, e.latest, e.lastSuccess, true)
 	if err != nil {
 		return err
 	}
@@ -730,6 +759,17 @@ func scanTelemetryFile(path string, start int64, e *telemetrySummary) error {
 // scanTelemetryRows parses newline-terminated telemetry rows from f starting
 // at start and appends derived rows into plans keyed by canonical plan id.
 func scanTelemetryRows(f *os.File, start int64, plans map[string][]telemetryRow) (int64, error) {
+	return scanTelemetryRowsInto(f, start, plans, nil, nil, false)
+}
+
+func scanTelemetryRowsInto(
+	f *os.File,
+	start int64,
+	plans map[string][]telemetryRow,
+	latest map[string]telemetryRow,
+	lastSuccess map[string]time.Time,
+	compact bool,
+) (int64, error) {
 	if _, err := f.Seek(start, io.SeekStart); err != nil {
 		return start, err
 	}
@@ -742,7 +782,29 @@ func scanTelemetryRows(f *os.File, start int64, plans map[string][]telemetryRow)
 			if json.Unmarshal(line, &scanned) == nil {
 				row := scanned.row()
 				canon := NormalizePlanID(row.Plan)
-				plans[canon] = append(plans[canon], row)
+				isReading := isQuotaReadingRow(row)
+				if latest != nil && !row.Timestamp.IsZero() {
+					if prev, ok := latest[canon]; !ok || row.Timestamp.After(prev.Timestamp) {
+						latest[canon] = row
+					}
+				}
+				if lastSuccess != nil && canon != "" && !row.Timestamp.IsZero() && isReading {
+					if prev, ok := lastSuccess[canon]; !ok || row.Timestamp.After(prev) {
+						lastSuccess[canon] = row.Timestamp
+					}
+				}
+				if compact {
+					if isReading {
+						row.RawText = ""
+						s := append(plans[canon], row)
+						if len(s) >= telemetryCompactThreshold {
+							s = compactTelemetryPlanRows(s)
+						}
+						plans[canon] = s
+					}
+				} else {
+					plans[canon] = append(plans[canon], row)
+				}
 			}
 			pos += int64(len(line))
 		}
@@ -753,6 +815,39 @@ func scanTelemetryRows(f *os.File, start int64, plans map[string][]telemetryRow)
 			return pos, err
 		}
 	}
+}
+
+// compactTelemetryPlanRows keeps the newest telemetryKeepRecentRows uncompacted
+// and stride-samples the older prefix down to MaxWindowSeriesPoints so
+// in-memory and on-disk telemetry summaries stay bounded.
+func compactTelemetryPlanRows(rows []telemetryRow) []telemetryRow {
+	if len(rows) < telemetryCompactThreshold || len(rows) <= telemetryKeepRecentRows {
+		return rows
+	}
+	cutoff := len(rows) - telemetryKeepRecentRows
+	prefix := rows[:cutoff]
+	recent := rows[cutoff:]
+	target := MaxWindowSeriesPoints
+	if target <= 0 {
+		target = 500
+	}
+	var compacted []telemetryRow
+	if len(prefix) <= target {
+		compacted = make([]telemetryRow, len(prefix)+len(recent))
+		copy(compacted, prefix)
+		copy(compacted[len(prefix):], recent)
+		return compacted
+	}
+	stride := (len(prefix) + target - 1) / target
+	compacted = make([]telemetryRow, 0, target+len(recent)+1)
+	for i := 0; i < len(prefix); i += stride {
+		compacted = append(compacted, prefix[i])
+	}
+	if compacted[len(compacted)-1].Timestamp != prefix[len(prefix)-1].Timestamp {
+		compacted = append(compacted, prefix[len(prefix)-1])
+	}
+	compacted = append(compacted, recent...)
+	return compacted
 }
 
 // telemetryFileIdentity returns the stat identity used for invalidation.
@@ -843,12 +938,38 @@ func (c *TelemetryScanCache) loadFromDisk(path string, dev, ino uint64, size, mt
 	if d.Plans == nil {
 		d.Plans = map[string][]telemetryRow{}
 	}
+	latest := map[string]telemetryRow{}
+	lastSuccess := map[string]time.Time{}
+	for plan, rows := range d.Plans {
+		for _, r := range rows {
+			if r.Timestamp.IsZero() {
+				continue
+			}
+			if prev, ok := latest[plan]; !ok || r.Timestamp.After(prev.Timestamp) {
+				latest[plan] = r
+			}
+			if plan != "" && isQuotaReadingRow(r) {
+				if prev, ok := lastSuccess[plan]; !ok || r.Timestamp.After(prev) {
+					lastSuccess[plan] = r.Timestamp
+				}
+			}
+		}
+	}
+	for plan, r := range d.Latest {
+		if r.Timestamp.IsZero() {
+			continue
+		}
+		if prev, ok := latest[plan]; !ok || r.Timestamp.After(prev.Timestamp) {
+			latest[plan] = r
+		}
+	}
 	if now := time.Now(); now.Sub(snapSt.ModTime()) >= telemetryTouchInterval {
 		_ = os.Chtimes(snapPath, now, now)
 	}
 	return &telemetrySummary{
 		dev: dev, ino: ino, mtime: mtime, offset: d.Offset,
-		plans: d.Plans, persistedOffset: d.Offset, havePersisted: true,
+		plans: d.Plans, latest: latest, lastSuccess: lastSuccess,
+		persistedOffset: d.Offset, havePersisted: true,
 	}
 }
 
@@ -864,6 +985,18 @@ func (c *TelemetryScanCache) persistLocked(path string, e *telemetrySummary) {
 	if e.havePersisted && e.offset-e.persistedOffset < telemetryCachePersistMinDelta {
 		return
 	}
+	// Only persist Latest entries that are newer than the last reading in Plans
+	// (e.g. a trailing sentinel row), keeping small snapshots compact.
+	var sentinelLatest map[string]telemetryRow
+	for plan, r := range e.latest {
+		if r.Timestamp.IsZero() || isQuotaReadingRow(r) {
+			continue
+		}
+		if sentinelLatest == nil {
+			sentinelLatest = map[string]telemetryRow{}
+		}
+		sentinelLatest[plan] = r
+	}
 	d := telemetrySummaryDisk{
 		Version: telemetryCacheVersion,
 		Path:    path,
@@ -872,6 +1005,7 @@ func (c *TelemetryScanCache) persistLocked(path string, e *telemetrySummary) {
 		Mtime:   e.mtime,
 		Offset:  e.offset,
 		Plans:   e.plans,
+		Latest:  sentinelLatest,
 	}
 	b, err := json.Marshal(d)
 	if err != nil {
