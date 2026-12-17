@@ -3,7 +3,7 @@ title: "User-Derived Personal Pricing Index (PPI) and Stratified Workload Shapes
 date: 2026-12-17
 status: accepted
 stage: DECIDED
-next: "Complete companion implementation plan against internal/pricing and cmd/tokenbadger, then implement D1-D5 before building tokenbadger run-summary"
+next: "Implement Tasks s1-s3 in personal-pricing-index-v2-plan.md (D1-D4) before building tokenbadger run-summary"
 tags: [design, pricing, ppi, workload-shape, cli]
 summary: "Generalizes the Personal Pricing Index (PPI) so zero personal token mixes, model anchors, or route cards remain baked into TokenBadger: every workload shape is derived from the user's own data (ledger slices by role/model/harness/workspace/window, current run, or external shape file) and normalized against a model-neutral 1:5:0.05:1.25 unit rate card."
 vantage:
@@ -20,7 +20,7 @@ vantage:
 
 **Needs your ruling:** None.
 
-**Reads with:** [`run-summary-cli.md`](run-summary-cli.md) (downstream consumer of `PPI` and `--ppi-shape-file`), [`docs/reference/personal-pricing-index.md`](../reference/personal-pricing-index.md) (original index arithmetic and MPI historical baseline), and [`docs/charter.md`](../charter.md) (open-source, zero-coupling boundary).
+**Reads with:** [`personal-pricing-index-v2-plan.md`](personal-pricing-index-v2-plan.md) (completed implementation plan, Tasks s1–s3), [`run-summary-cli.md`](run-summary-cli.md) (downstream consumer of `PPI` and `--ppi-shape-file`), [`docs/reference/personal-pricing-index.md`](../reference/personal-pricing-index.md) (original index arithmetic and MPI historical baseline), and [`docs/charter.md`](../charter.md) (open-source, zero-coupling boundary).
 
 ---
 
@@ -126,14 +126,3 @@ Add a lightweight read-only subcommand `tokenbadger pricing shape` accepting the
 | D2 | **Zero baked-in personal token mixes, model anchors, or route cards:** Derive shapes from user data or explicit input in runtime code, and refuse or emit `null` honestly when empty. | 2026-12-17 | [§2](#2-zero-baked-in-personal-data) | No |
 | D3 | **Model-neutral `$1 / $5 / $0.05 / $1.25` unit anchor:** Default `reference_index = 1.0` because it is collinear with standard multi-provider model pricing ratios, with optional `--anchor <model>`. | 2026-12-17 | [§3](#3-the-model-neutral-unit-anchor) | No |
 | D4 | **Stratified ledger shapes:** Support `--since`, `--until`, `--role`, `--model`, `--harness`, `--workspace`, and `--shape-file`, plus `tokenbadger pricing shape` export. | 2026-12-17 | [§4](#4-stratified-workload-shapes) | No |
-
----
-
-## Companion Plan Seed
-
-Surfaced during design (for the planner to expand against the tree before implementation):
-- `internal/pricing/mpi.go` (rename/replace `DefaultWorkhorseShape`, `DefaultCorpusShape`, `DefaultMPIAnchor`, `ComputeMPI` with `UnitPPIAnchor`, `ComputePPI`, `PPIAnchor`)
-- `internal/pricing/unified.go` and `internal/pricing/card.go` (remove `DefaultCardVersion = "streamlake-floor@2026-10-21"` fallback)
-- `cmd/tokenbadger/pricing.go` (stratified ledger query in `loadProfileWorkloadShape`, `--shape-file`, `--anchor`, and `pricing shape` subcommand)
-- `cmd/tokenbadger/openrouter_endpoints.go` (update `MPI` labels/fields to `PPI`)
-- Unit/CLI test fixtures in `internal/pricing/*_test.go` and `cmd/tokenbadger/pricing_test.go` (keep explicit test fixture shapes inside `*_test.go` only).

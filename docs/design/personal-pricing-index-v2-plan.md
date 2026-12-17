@@ -10,7 +10,7 @@ depends-on: [personal-pricing-index-v2.md]
 
 # Plan: User-Derived Personal Pricing Index (PPI) and Stratified Workload Shapes
 
-**Status:** 2026-12-17. Completed against the tree, written against `3d1c87f`.
+**Status:** 2026-12-17. Completed against the tree, written against `efaf440`.
 **Design:** [`personal-pricing-index-v2.md`](personal-pricing-index-v2.md).
 Precedence: the design wins on behavior, the tree wins on fact (cosmetic drift only), this file is advice and is the first thing to be wrong.
 
@@ -54,7 +54,7 @@ Precedence: the design wins on behavior, the tree wins on fact (cosmetic drift o
 
 - `(*ledger.Reader).begin(ctx)` (`internal/ledger/read.go:192`) and `ledgerPair(t)` (`internal/ledger/read_test.go:27`) — mirror `(*Reader).UsageRows` (`internal/ledger/read_usage.go:56`) for read-only snapshot transaction handling (`readErr` error wrapping) and test setup in `WorkloadShape`.
 - `ledgertest.WriteClaudeTree` (`internal/ledger/ledgertest/ledgertest.go`) and the profile+ledger test harness in `cmd/tokenbadger/pricing_test.go:169-217` — reuse for CLI `pricing index` and `pricing shape` integration tests.
-- `parsePricingAsOf` (`cmd/tokenbadger/pricing.go:185`) — reuse for `--since` and `--until` RFC3339/date parsing.
+- `parsePricingAsOf` (`cmd/tokenbadger/pricing.go:250`) — reuse for `--since` and `--until` RFC3339/date parsing.
 - `config.Load(profileSpec)` (`internal/config/profile.go:254`) — empty `profileSpec` already resolves the active/default profile via `ResolveProfile("")`; do not add separate default-profile plumbing.
 - `pricing.DefaultUnifiedCatalog()` (`internal/pricing/unified.go:505`) — pure over embedded `bedrockspend.Catalog`, `quotaweights.Embedded()`, and pinned `Card`s; safe to cache once via `sync.Once` inside `internal/pricing` for `Price()` catalog fallback.
 - `internal/provider` does not create an import cycle with `internal/pricing` (`internal/pricing` imports only stdlib, `bedrockspend`, and `internal/ledger/quotaweights`).
@@ -85,7 +85,7 @@ Precedence: the design wins on behavior, the tree wins on fact (cosmetic drift o
   - Read-only query over `facts` with composable `WHERE` filters (`since`, `until`, `role`, `model`, `harness`, `workspace`); zero writes to `ledger.sqlite`.
   - No hardcoded role list (`judge`, `builder`, `designer`, etc.); any string passed to `Role` filters directly.
   - Undated facts (`at_ms IS NULL`) are excluded when `Since` or `Until` is set, and included when both bounds are nil.
-- **Preconditions:** `go test ./internal/ledger` is green at `3d1c87f`. Stop and report if `facts` or `runs` schema differs from `internal/ledger/schema.sql:42-132`.
+- **Preconditions:** `go test ./internal/ledger` is green at `efaf440`. Stop and report if `facts` or `runs` schema differs from `internal/ledger/schema.sql:42-132`.
 - **Tests first:** Create `internal/ledger/workload_shape_test.go` with the full test below, then run `go test -run TestWorkloadShape ./internal/ledger` (red — `WorkloadShapeQuery` / `WorkloadShape` undefined).
 
 ```go
