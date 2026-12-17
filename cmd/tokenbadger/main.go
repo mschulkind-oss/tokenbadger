@@ -85,8 +85,8 @@ Commands:
 
 More commands:
   agy, breakdown, cache, compare, config, coordination, insights, models,
-  openrouter, pricing, profile, projects, requests, routes, session, sources,
-  tags, verdict
+  openrouter, pricing, profile, projects, requests, routes, run-summary, session,
+  sources, tags, verdict
 
 Flags:
   -h, --help      Show this help message and exit
@@ -196,8 +196,11 @@ func runWithInput(args []string, in io.Reader, out, diag io.Writer, reader provi
 	if len(args) > 0 && args[0] == "verdict" {
 		return runVerdict(args[1:], in, out, diag)
 	}
+	if len(args) > 0 && args[0] == "run-summary" {
+		return runRunSummary(args[1:], out, diag)
+	}
 	if len(args) == 0 || args[0] != "report" {
-		fmt.Fprintln(diag, "usage: tokenbadger collect | compare | report | spend | ledger | activity | requests | sources | routes | quota | agy | openrouter | web | config | paths | profile | pricing | verdict | tags | doctor | breakdown | projects | brief | models | cache | coordination | session | insights | performance")
+		fmt.Fprintln(diag, "usage: tokenbadger collect | compare | report | spend | ledger | activity | requests | sources | routes | quota | agy | openrouter | web | config | paths | profile | pricing | verdict | tags | doctor | breakdown | projects | brief | models | cache | coordination | session | insights | performance | run-summary")
 		return 1
 	}
 	fs := flag.NewFlagSet("report", flag.ContinueOnError)

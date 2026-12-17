@@ -2,8 +2,8 @@
 title: "One-Shot Run Summary CLI (`tokenbadger run-summary`)"
 date: 2026-12-17
 status: accepted
-stage: DECIDED
-next: "Implement Tasks s1-s2 in run-summary-cli-plan.md after personal-pricing-index-v2.md lands; align SEATBENCH-2 with ppi_* and --ppi-shape flags"
+stage: BUILT
+next: "Align SEATBENCH-2 with ppi_* and --ppi-shape flags"
 depends-on: [personal-pricing-index-v2.md]
 tags: [design, cli, summary, ppi, pricing, performance, offline]
 summary: "Specifies a generic, offline, one-shot CLI (tokenbadger run-summary --home <dir> --format json) that computes normalized token, cache, unpooled TTFT, and user-derived PPI pricing rollups over an isolated agent home without baked-in personal presets."
@@ -13,7 +13,7 @@ vantage:
 
 # One-Shot Run Summary CLI (`tokenbadger run-summary`)
 
-**Status:** 2026-12-17. Settled design, not yet implemented. Depends on [`personal-pricing-index-v2.md`](personal-pricing-index-v2.md) for the `PPI` types and model-neutral unit anchor.
+**Status:** 2026-12-17. Implemented in `internal/derive/run_summary.go` and `cmd/tokenbadger/run_summary.go`. MEASURED: `go test -race -v -run '^TestRunSummaryCLI' ./cmd/tokenbadger/` passes (exit `0`/`1`/`2`, temp-`HOME` isolation, `--agent agy`, `--ppi-shape*`, `--format text`, and JSON parity with `derive.BuildRunSummary`). Depends on [`personal-pricing-index-v2.md`](personal-pricing-index-v2.md) for the `PPI` types and model-neutral unit anchor.
 
 > **In short.** External benchmark and automation harnesses that run coding agents inside isolated `HOME` directories need one offline, content-free CLI command (`tokenbadger run-summary --home <dir> --format json`) that emits normalized tokens, cache health, unpooled timing, and `PPI` pricing rollups from TokenBadger's existing scanner and pricing core.
 
@@ -237,8 +237,8 @@ Every dotted key in `null_reasons` corresponds to a field whose value is `null` 
 
 | ID | Ruling / Decision | Date | Settled in | Built |
 | :--- | :--- | :--- | :--- | :--- |
-| D1 | **Dedicated `run-summary` subcommand:** One-shot, offline, hermetic CLI (`--home`, `--no-default-homes`, `--agent`, `--ppi-shape`, `--ppi-shape-file`, `--format json\|text`) rather than overloading `collect` or `report`. | 2026-12-11 | [§2](#2-cli-contract-and-exit-codes) | No |
-| D2 | **Exit codes `0`/`1`/`2`:** Exit `0` on `>= 1` additive observation (even with non-fatal warnings), `1` on zero observations (still emitting JSON), and `2` on invalid flags or runtime errors. | 2026-12-11 | [§2](#2-cli-contract-and-exit-codes) | No |
-| D3 | **`--agent agy` alias:** Scan the `gemini` store and filter to `SourceKind == "gemini_antigravity_brain"` without altering `local.Scan` storage layout. | 2026-12-11 | [§2](#2-cli-contract-and-exit-codes) | No |
-| D4 | **User-derived PPI and model-neutral unit anchor:** Default `--ppi-shape run` uses the run's own tokens, `--ppi-shape-file` accepts user-exported stratified shapes, and `--ppi-anchor` defaults to `UnitPPIAnchor()` (`1:5:0.05:1.25`). Notify `SEATBENCH-2` of the `ppi_*` / `--ppi-shape` naming update before building. | 2026-12-17 | [§2](#2-cli-contract-and-exit-codes), [§4.3](#43-pricing-and-user-derived-ppi) | No |
-| D5 | **Strict unpooled TTFT and `<5m` cold-drop semantics:** TTFT selects one grain via `derive.PickGrain` + `derive.BuildTTFTDecomposition`; `cold_drops` counts `<300s` same-session pairs with `totalPrompt >= 1024` and `cache_read == 0`, returning `null` when zero eligible pairs exist. | 2026-12-11 | [§4.1](#41-tokens-and-cache), [§4.2](#42-activity-and-unpooled-timing) | No |
+| D1 | **Dedicated `run-summary` subcommand:** One-shot, offline, hermetic CLI (`--home`, `--no-default-homes`, `--agent`, `--ppi-shape`, `--ppi-shape-file`, `--format json\|text`) rather than overloading `collect` or `report`. | 2026-12-11 | [§2](#2-cli-contract-and-exit-codes) | Yes |
+| D2 | **Exit codes `0`/`1`/`2`:** Exit `0` on `>= 1` additive observation (even with non-fatal warnings), `1` on zero observations (still emitting JSON), and `2` on invalid flags or runtime errors. | 2026-12-11 | [§2](#2-cli-contract-and-exit-codes) | Yes |
+| D3 | **`--agent agy` alias:** Scan the `gemini` store and filter to `SourceKind == "gemini_antigravity_brain"` without altering `local.Scan` storage layout. | 2026-12-11 | [§2](#2-cli-contract-and-exit-codes) | Yes |
+| D4 | **User-derived PPI and model-neutral unit anchor:** Default `--ppi-shape run` uses the run's own tokens, `--ppi-shape-file` accepts user-exported stratified shapes, and `--ppi-anchor` defaults to `UnitPPIAnchor()` (`1:5:0.05:1.25`). Notify `SEATBENCH-2` of the `ppi_*` / `--ppi-shape` naming update before building. | 2026-12-17 | [§2](#2-cli-contract-and-exit-codes), [§4.3](#43-pricing-and-user-derived-ppi) | Yes |
+| D5 | **Strict unpooled TTFT and `<5m` cold-drop semantics:** TTFT selects one grain via `derive.PickGrain` + `derive.BuildTTFTDecomposition`; `cold_drops` counts `<300s` same-session pairs with `totalPrompt >= 1024` and `cache_read == 0`, returning `null` when zero eligible pairs exist. | 2026-12-11 | [§4.1](#41-tokens-and-cache), [§4.2](#42-activity-and-unpooled-timing) | Yes |

@@ -198,6 +198,18 @@ Missing timing is omitted, not reported as zero. Compare like-sized prompts and
 outputs on the same model and route before attributing speed changes. See
 [agent instructions](AGENTS.md) for the default investigation procedure.
 
+### One-shot hermetic run summary (`run-summary`)
+
+For isolated agent homes (for example automated runs or benchmarks), `tokenbadger run-summary` performs a hermetic, read-only, single-pass rollup of tokens, canonical cache hit rate and `<5m` cold drops, unpooled TTFT, and user-derived PPI pricing without reading host user config or writing cache files:
+
+```bash
+tokenbadger run-summary --home /tmp/run-home --format json
+tokenbadger run-summary --home /tmp/run-home --agent agy --ppi-shape-file shape.json --format text
+```
+
+- **Flags:** `--home DIR` (repeatable, disables defaults), `--no-default-homes`, `--agent all|pi|claude|claude-projects|codex|copilot|gemini|agy`, `--ppi-shape run|none`, `--ppi-shape-file PATH` (incompatible with `--ppi-shape none`), `--ppi-anchor MODEL`, `--card-version VER`, `--since RFC3339`, `--as-of RFC3339`, `--format json|text`, `--help`.
+- **Exit codes:** `0` (`>= 1` additive observation), `1` (`0` additive observations; still writes valid JSON/text to stdout), `2` (invalid flags, unreadable shape file, unknown anchor/card, or encoding error; diagnostic on stderr).
+
 ### Explore aggregates: breakdown, insights, and the retained endpoints
 
 One shared aggregation core (`internal/aggregate`) computes every number, so
