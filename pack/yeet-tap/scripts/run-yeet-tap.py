@@ -39,16 +39,33 @@ def _load_gotls_module(gotls_script: str):
         return None
 
 
-def _discover_inodes(gotls_script: str, mod: object | None) -> set[str]:
+def _discover_inode_paths(gotls_script: str, mod: object | None) -> dict[str, str]:
+    if mod is not None and hasattr(mod, "candidate_inode_paths"):
+        try:
+            return dict(mod.candidate_inode_paths())
+        except Exception:
+            pass
+    out = _run_discover([sys.executable, gotls_script, "--list-inode-paths"])
+    if out:
+        mapping: dict[str, str] = {}
+        for line in out.splitlines():
+            line = line.strip()
+            if not line or "\t" not in line:
+                continue
+            ino, path = line.split("\t", 1)
+            if ino.strip() and path.strip():
+                mapping[ino.strip()] = path.strip()
+        if mapping:
+            return mapping
     if mod is not None and hasattr(mod, "candidate_inodes"):
         try:
-            return {f"{dev}:{ino}" for dev, ino in mod.candidate_inodes()}
+            return {f"{dev}:{ino}": "" for dev, ino in mod.candidate_inodes()}
         except Exception:
             pass
     out = _run_discover([sys.executable, gotls_script, "--list-inodes"])
     if not out:
-        return set()
-    return {line.strip() for line in out.splitlines() if line.strip()}
+        return {}
+    return {line.strip(): "" for line in out.splitlines() if line.strip()}
 
 
 def _terminate_child(proc: subprocess.Popen[bytes] | subprocess.Popen[str]) -> None:
@@ -93,45 +110,72 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, _handle_stop)
     signal.signal(signal.SIGINT, _handle_stop)
 
-    while not stop_requested:
-        bins = _run_discover([ssl_script], fallback=DEFAULT_SSL_BINS) if os.path.exists(ssl_script) else DEFAULT_SSL_BINS
-        attached_inodes = _discover_inodes(gotls_script, gotls_mod)
-        gotls = _run_discover([sys.executable, gotls_script, "--csv"])
+    bins = _run_discover([ssl_script], fallback=DEFAULT_SSL_BINS) if os.path.exists(ssl_script) else DEFAULT_SSL_BINS
+    initial_map = _discover_inode_paths(gotls_script, gotls_mod)
+    attached_inodes = set(initial_map.keys())
+    gotls = _run_discover([sys.executable, gotls_script, "--csv"])
+    attached_specs = {s.strip() for s in gotls.split(",") if s.strip()} if gotls else set()
 
-        cmd = [args.yeet_bin, "run", "-T", main_js, "--binary", bins]
-        if gotls:
-            cmd.extend(["--gotls", gotls])
+    cmd = [args.yeet_bin, "run", "-T", main_js, "--binary", bins]
+    if gotls:
+        cmd.extend(["--gotls", gotls])
 
-        proc = subprocess.Popen(cmd)
-        try:
-            while not stop_requested:
-                rc = proc.poll()
+    main_proc = subprocess.Popen(cmd)
+    companions: list[subprocess.Popen[bytes] | subprocess.Popen[str]] = []
+    try:
+        while not stop_requested:
+            rc = main_proc.poll()
+            if rc is not None:
+                return rc
+
+            deadline = time.monotonic() + poll_secs
+            while not stop_requested and time.monotonic() < deadline:
+                rc = main_proc.poll()
                 if rc is not None:
                     return rc
+                time.sleep(min(0.5, max(0.05, deadline - time.monotonic())))
 
-                deadline = time.monotonic() + poll_secs
-                while not stop_requested and time.monotonic() < deadline:
-                    rc = proc.poll()
-                    if rc is not None:
-                        return rc
-                    time.sleep(min(0.5, max(0.05, deadline - time.monotonic())))
-
-                if stop_requested:
-                    break
-
-                current_inodes = _discover_inodes(gotls_script, gotls_mod)
-                new_inodes = current_inodes - attached_inodes
-                if new_inodes:
-                    print(
-                        f"[yeet-tap-supervisor] detected {len(new_inodes)} new gotls target inode(s); reloading yeet-tap",
-                        file=sys.stderr,
-                        flush=True,
-                    )
-                    _terminate_child(proc)
-                    break
-        finally:
             if stop_requested:
-                _terminate_child(proc)
+                break
+
+            companions = [c for c in companions if c.poll() is None]
+
+            current_map = _discover_inode_paths(gotls_script, gotls_mod)
+            new_inodes = set(current_map.keys()) - attached_inodes
+            if not new_inodes:
+                continue
+
+            new_paths = [current_map[ino] for ino in sorted(new_inodes) if current_map.get(ino)]
+            if new_paths:
+                raw_new = _run_discover([sys.executable, gotls_script, "--csv", *new_paths])
+                new_specs = [s.strip() for s in raw_new.split(",") if s.strip() and s.strip() not in attached_specs]
+            else:
+                raw_all = _run_discover([sys.executable, gotls_script, "--csv"])
+                new_specs = [s.strip() for s in raw_all.split(",") if s.strip() and s.strip() not in attached_specs]
+
+            attached_inodes.update(new_inodes)
+            if new_specs:
+                attached_specs.update(new_specs)
+                print(
+                    f"[yeet-tap-supervisor] detected {len(new_inodes)} new gotls target inode(s); hot-attaching additive yeet-tap",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                comp_cmd = [
+                    args.yeet_bin,
+                    "run",
+                    "-T",
+                    main_js,
+                    "--no-loopback",
+                    "--no-ssl",
+                    "--gotls",
+                    ",".join(new_specs),
+                ]
+                companions.append(subprocess.Popen(comp_cmd))
+    finally:
+        for comp in companions:
+            _terminate_child(comp)
+        _terminate_child(main_proc)
 
     return 0
 

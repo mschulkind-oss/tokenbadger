@@ -369,6 +369,11 @@ def default_candidate_paths(max_age_days: float = 1.0) -> list[str]:
             str(ws / ".yolo" / "unified-home" / ".local" / "bin" / "agy"),
             str(ws / ".yolo" / "home" / "local" / "bin" / "agy"),
         )
+        old_patterns = (
+            str(ws / ".yolo" / "setups" / "*" / "home" / "local" / "bin" / "agy.*.old"),
+            str(ws / ".yolo" / "unified-home" / ".local" / "bin" / "agy.*.old"),
+            str(ws / ".yolo" / "home" / "local" / "bin" / "agy.*.old"),
+        )
         for pattern in patterns:
             for match in glob.glob(pattern):
                 try:
@@ -379,10 +384,18 @@ def default_candidate_paths(max_age_days: float = 1.0) -> list[str]:
                 ws_by_inode.setdefault((st.st_dev, st.st_ino), real)
                 if max_age_secs <= 0 or (now - st.st_mtime) <= max_age_secs:
                     fresh_ws_bins.append((st.st_mtime, real))
+        for pattern in old_patterns:
+            for match in glob.glob(pattern):
+                try:
+                    real = os.path.realpath(match)
+                    st = os.stat(real)
+                except OSError:
+                    continue
+                ws_by_inode.setdefault((st.st_dev, st.st_ino), real)
 
     # Prioritize currently running /proc/<pid>/exe agy processes first (regardless
     # of binary mtime), preferring clean host workspace paths when inodes match.
-    proc = Path("/proc")
+    proc = Path(os.environ.get("PROC_ROOT") or "/proc")
     if proc.is_dir():
         for entry in proc.iterdir():
             if not entry.name.isdigit():
@@ -393,7 +406,7 @@ def default_candidate_paths(max_age_days: float = 1.0) -> list[str]:
             except OSError:
                 continue
             base = os.path.basename(target).split(" ")[0]
-            if base != "agy":
+            if base != "agy" and not base.startswith("agy."):
                 continue
             if os.path.isfile(target):
                 try:
@@ -427,6 +440,17 @@ def default_candidate_paths(max_age_days: float = 1.0) -> list[str]:
     return candidates
 
 
+def candidate_inode_paths(max_age_days: float = 1.0) -> dict[str, str]:
+    inode_paths: dict[str, str] = {}
+    for path in default_candidate_paths(max_age_days):
+        try:
+            st = os.stat(path)
+            inode_paths[f"{st.st_dev}:{st.st_ino}"] = path
+        except OSError:
+            continue
+    return inode_paths
+
+
 def candidate_inodes(max_age_days: float = 1.0) -> set[tuple[int, int]]:
     inodes: set[tuple[int, int]] = set()
     for path in default_candidate_paths(max_age_days):
@@ -445,6 +469,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-age-days", type=float, default=1.0, help="Only include workspace binaries modified within N days (0 = unlimited)")
     ap.add_argument("--list-candidates", action="store_true", help="Print candidate binary paths without ELF inspection")
     ap.add_argument("--list-inodes", action="store_true", help="Print candidate (dev:ino) pairs without ELF inspection")
+    ap.add_argument("--list-inode-paths", action="store_true", help="Print candidate (dev:ino<TAB>path) pairs without ELF inspection")
     args = ap.parse_args(argv)
 
     paths = [os.path.realpath(p) for p in args.binaries] if args.binaries else default_candidate_paths(args.max_age_days)
@@ -452,6 +477,19 @@ def main(argv: list[str] | None = None) -> int:
         if not paths:
             return 1
         print(",".join(paths) if args.csv else "\n".join(paths))
+        return 0
+
+    if args.list_inode_paths:
+        rows: list[str] = []
+        for path in paths:
+            try:
+                st = os.stat(path)
+                rows.append(f"{st.st_dev}:{st.st_ino}\t{path}")
+            except OSError:
+                continue
+        if not rows:
+            return 1
+        print("\n".join(rows))
         return 0
 
     if args.list_inodes:

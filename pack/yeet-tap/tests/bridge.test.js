@@ -644,7 +644,7 @@ test("discover-gotls-targets.py discovers fresh workspace agy binaries and dedup
   }
 });
 
-test("run-yeet-tap.py reloads yeet when a new gotls inode appears", async () => {
+test("run-yeet-tap.py hot-attaches new gotls inodes without restarting main yeet", async () => {
   const { spawn } = await import("node:child_process");
   const baseDir = process.env.YOLO_DURABLE_DIR || path.dirname(fileURLToPath(import.meta.url));
   const tmp = fs.mkdtempSync(path.join(baseDir, "yeet-supervisor-"));
@@ -713,9 +713,52 @@ elif "--csv" in sys.argv:
     await new Promise((resolve) => proc.on("exit", resolve));
 
     const spawns = fs.readFileSync(spawnsLog, "utf8").trim().split("\n").filter(Boolean);
-    assert.ok(spawns.length >= 2, `expected reload (>=2 spawns), got ${spawns.length}: ${spawns}`);
+    assert.ok(spawns.length >= 2, `expected hot-attach (>=2 spawns), got ${spawns.length}: ${spawns}`);
     assert.ok(spawns[0].includes("/bin/agy1@0x1@0x2@0x3") && !spawns[0].includes("agy2"), `unexpected first spawn: ${spawns[0]}`);
-    assert.ok(spawns[1].includes("/bin/agy2@0x1@0x2@0x3"), `expected second spawn with agy2: ${spawns[1]}`);
+    assert.ok(spawns[1].includes("--no-loopback"), `expected --no-loopback on companion: ${spawns[1]}`);
+    assert.ok(spawns[1].includes("--no-ssl"), `expected --no-ssl on companion: ${spawns[1]}`);
+    assert.ok(spawns[1].includes("/bin/agy2@0x1@0x2@0x3") && !spawns[1].includes("agy1"), `expected additive agy2 only on companion: ${spawns[1]}`);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("resolveTapArgs supports --no-ssl for additive gotls companions", () => {
+  const resolved = resolveTapArgs({
+    no_ssl: true,
+    no_loopback: true,
+    gotls: "/bin/agy@0x1@0x2@0x3",
+  });
+  assert.deepEqual(resolved.binaries, []);
+  assert.deepEqual(resolved.loopbackPorts, []);
+  assert.equal(resolved.gotlsTargets.length, 1);
+  assert.equal(resolved.gotlsTargets[0].binary, "/bin/agy");
+});
+
+test("discover-gotls-targets.py discovers running agy.*.old processes via PROC_ROOT", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const baseDir = process.env.YOLO_DURABLE_DIR || path.dirname(fileURLToPath(import.meta.url));
+  const tmp = fs.mkdtempSync(path.join(baseDir, "gotls-old-"));
+  try {
+    const fakeHome = path.join(tmp, "home");
+    const fakeProc = path.join(tmp, "proc");
+    const pidDir = path.join(fakeProc, "12345");
+    const binDir = path.join(tmp, "bin");
+    fs.mkdirSync(fakeHome, { recursive: true });
+    fs.mkdirSync(pidDir, { recursive: true });
+    fs.mkdirSync(binDir, { recursive: true });
+
+    const oldAgy = path.join(binDir, "agy.1797545617672648033.old");
+    fs.writeFileSync(oldAgy, "#!/bin/sh\n");
+    fs.chmodSync(oldAgy, 0o755);
+    fs.symlinkSync(oldAgy, path.join(pidDir, "exe"));
+
+    const script = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../scripts/discover-gotls-targets.py");
+    const out = execFileSync("python3", [script, "--list-candidates"], {
+      env: { ...process.env, DISCOVER_HOME: fakeHome, PROC_ROOT: fakeProc, PATH: "/usr/bin:/bin" },
+      encoding: "utf8",
+    });
+    assert.ok(out.includes(oldAgy), `expected ${oldAgy} in output: ${out}`);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

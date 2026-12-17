@@ -235,7 +235,8 @@ export function parseCsvArg(value) {
 
 export function resolveTapArgs(args = {}) {
   const binaries = parseCsvArg(args.binary);
-  const rawBinaries = binaries.length > 0 ? binaries : [...DEFAULT_SSL_BINARIES];
+  const disableSsl = args.no_ssl === true || args.ssl === false;
+  const rawBinaries = disableSsl ? binaries : binaries.length > 0 ? binaries : [...DEFAULT_SSL_BINARIES];
   const targetBinaries = [...new Set(rawBinaries)];
 
   let pid;
