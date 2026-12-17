@@ -233,16 +233,17 @@ lint-ci:
     sh scripts/test-changelog-section.sh
 
 # Run Go test suite (-p 1 avoids SQLite IO contention across ledger/usage packages)
+# with per-test timing: prints each test's duration and the slowest tests, and
+# keeps the raw `go test -json` stream in .test-metrics/last.json (gotestsum pinned).
 test *args:
-    go test -p 1 ./cmd/... ./internal/... ./web/... ./tools/release-gate/... {{args}}
-
-# Run the Go suite with per-test timing: prints the slowest tests and keeps the
-# raw `go test -json` stream in .test-metrics/last.json (gotestsum pinned).
-test-slow *args:
     mkdir -p .test-metrics
-    go run gotest.tools/gotestsum@v1.13.0 --jsonfile .test-metrics/last.json --format testname -- -p 1 ./cmd/... ./internal/... ./web/... {{args}}; rc=$?; just slowest; exit $rc
+    go run gotest.tools/gotestsum@v1.13.0 --jsonfile .test-metrics/last.json --format testname -- -p 1 ./cmd/... ./internal/... ./web/... ./tools/release-gate/... {{args}}; rc=$?; just slowest; exit $rc
 
-# Print the 20 slowest tests (over 1s) from the last `just test-slow` run.
+# Alias for `just test` (which now surfaces per-test timing directly).
+test-slow *args:
+    just test {{args}}
+
+# Print the 20 slowest tests (over 1s) from the last `just test` run.
 slowest:
     go run gotest.tools/gotestsum@v1.13.0 tool slowest --jsonfile .test-metrics/last.json --threshold 1s --num 20
 

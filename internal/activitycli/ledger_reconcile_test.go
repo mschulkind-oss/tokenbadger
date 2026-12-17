@@ -14,6 +14,7 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/event"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/price"
+	"github.com/mschulkind-oss/tokenbadger/internal/provider"
 	"github.com/mschulkind-oss/tokenbadger/internal/reconcile"
 )
 
@@ -298,7 +299,11 @@ func TestLedgerReconcileErrors(t *testing.T) {
 		{"s1", "r1", "kilo", "deepseek-chat", time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC), 100, 100, false},
 	})
 	var out bytes.Buffer
-	if err := ledgerCommand(context.Background(), []string{
+	env := defaultLedgerEnv()
+	env.fetchProviders = func(context.Context, time.Time) provider.Result {
+		return provider.Result{OpenRouter: provider.Account{Status: "unavailable"}}
+	}
+	if err := runLedger(context.Background(), env, []string{
 		"reconcile", "--profile", profilePath, "--json",
 	}, &out, &bytes.Buffer{}); err != nil {
 		t.Fatalf("expected exit 0 on no_provider_api, got %v", err)

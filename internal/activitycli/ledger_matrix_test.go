@@ -86,6 +86,7 @@ func TestLedgerReconcileMatrixJSONAndOut(t *testing.T) {
 
 	outFile := filepath.Join(t.TempDir(), "nested", "matrix.json")
 	env := defaultLedgerEnv()
+	env.skipHostAutoModeRoots = true
 	env.scanLocal = func(config.Profile, string) local.Result {
 		return local.Result{
 			Observations: []local.Observation{
@@ -282,6 +283,7 @@ func TestLedgerReconcileMatrixFetchedAtAndQuotaEdges(t *testing.T) {
 	}
 
 	env := defaultLedgerEnv()
+	env.skipHostAutoModeRoots = true
 	env.scanLocal = func(config.Profile, string) local.Result {
 		return local.Result{
 			Observations: []local.Observation{
@@ -692,6 +694,7 @@ func TestLedgerReconcileMatrixOpenRouterGenSlashSuffix(t *testing.T) {
 	}
 
 	env := defaultLedgerEnv()
+	env.skipHostAutoModeRoots = true
 	env.scanLocal = func(config.Profile, string) local.Result {
 		return local.Result{
 			Observations: []local.Observation{
@@ -806,6 +809,7 @@ func TestLedgerReconcileMatrixOpenRouterProtectedIdentityAndWireProvider(t *test
 	}
 
 	env := defaultLedgerEnv()
+	env.skipHostAutoModeRoots = true
 	env.scanLocal = func(config.Profile, string) local.Result {
 		return local.Result{
 			Observations: []local.Observation{
