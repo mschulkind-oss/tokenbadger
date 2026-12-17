@@ -73,18 +73,36 @@ restart-service:
                 systemctl --user status "$unit" --no-pager --lines=20 >&2 || true
                 exit 1
             fi
-            local pid exe
+            local pid exe cgroup cpid cexe
             pid="$(systemctl --user show -P MainPID "$unit")"
             if [ -n "$pid" ] && [ "$pid" != "0" ]; then
                 exe="$(readlink "/proc/$pid/exe" 2>/dev/null || true)"
                 case "$exe" in
-                    *" (deleted)")
-                        echo "ERROR: ${unit} (pid $pid) is still running a replaced binary:" >&2
+                    *"/tokenbadger (deleted)")
+                        echo "ERROR: ${unit} (pid $pid) is still running a replaced tokenbadger binary:" >&2
                         echo "       $exe" >&2
                         echo "       The restart did not take — the new build is NOT live." >&2
                         exit 1
                         ;;
+                    *" (deleted)")
+                        echo "WARN: ${unit} wrapper (pid $pid) is running a replaced binary: $exe" >&2
+                        ;;
                 esac
+            fi
+            cgroup="$(systemctl --user show -P ControlGroup "$unit" 2>/dev/null || true)"
+            if [ -n "$cgroup" ] && [ -r "/sys/fs/cgroup${cgroup}/cgroup.procs" ]; then
+                while read -r cpid; do
+                    [ -n "$cpid" ] || continue
+                    cexe="$(readlink "/proc/$cpid/exe" 2>/dev/null || true)"
+                    case "$cexe" in
+                        *"/tokenbadger (deleted)")
+                            echo "ERROR: ${unit} child (pid $cpid) is still running a replaced tokenbadger binary:" >&2
+                            echo "       $cexe" >&2
+                            echo "       The restart did not take — the new build is NOT live." >&2
+                            exit 1
+                            ;;
+                    esac
+                done < "/sys/fs/cgroup${cgroup}/cgroup.procs"
             fi
             echo "✓ ${unit} active (pid ${pid})"
         }
