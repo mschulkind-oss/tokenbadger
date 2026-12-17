@@ -10,11 +10,32 @@ from collections import defaultdict
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-# Models counted as "Cheap" (floor-tier sub-$0.10/Mtok seats)
-CHEAP_SUBSTRINGS = ("haiku", "-flash", "luna")
-# Primary frontier seat column
-FRONTIER_MATCH = "gemini-4-neon"
-FRONTIER_LABEL = "`neon`"
+# Exhaustive 4-tier MPI-band token mix (always sums to 100%):
+#   Frontier  (MPI >= 2.5): neon, opus, astra, fable
+#   Mid       (MPI 1.0-2.4): hydrogen, sonnet, sol, terra, carbon, argon, glm, kimi
+#   Workhorse (MPI 0.3-0.9): mai-code-2 (non-flash), gemini-*-flash (non-mai)
+#   Floor     (MPI < 0.3):   haiku, mai-code-2-flash, luna, mini, nano
+TIERS = ("frontier", "mid", "workhorse", "floor")
+
+
+def classify_tier(model: str, cpm_fallback: float = 0.0) -> str:
+    ml = (model or "").lower()
+    if any(k in ml for k in ("haiku", "mai-code-2-flash", "luna", "nano", "-mini")):
+        return "floor"
+    if any(k in ml for k in ("neon", "opus", "astra", "fable")):
+        return "frontier"
+    if "mai-code-2" in ml or ("flash" in ml and "mai" not in ml):
+        return "workhorse"
+    if any(k in ml for k in ("hydrogen", "sonnet", "sol", "terra", "carbon", "argon", "glm", "kimi", "pro")):
+        return "mid"
+    # Fallback by effective $/Mtok so the 4 tiers always partition 100% of tokens
+    if cpm_fallback >= 0.40:
+        return "frontier"
+    if cpm_fallback >= 0.16:
+        return "mid"
+    if cpm_fallback >= 0.05:
+        return "workhorse"
+    return "floor"
 
 # Sol 6.1 OpenRouter / Copilot anchor rates ($ per 1M tokens) for MPI 2.00
 SOL_IN = 2.0
@@ -50,15 +71,6 @@ def proj_name(ws: str | None) -> str:
     if name == ".dotfiles":
         return "~/.dotfiles"
     return name
-
-
-def is_cheap(model: str) -> bool:
-    ml = (model or "").lower()
-    return any(s in ml for s in CHEAP_SUBSTRINGS)
-
-
-def is_frontier(model: str) -> bool:
-    return FRONTIER_MATCH in (model or "").lower()
 
 
 def compute_sol_anchor_per_mtok(conn: sqlite3.Connection, now_ms: int) -> float:
@@ -129,7 +141,7 @@ def main() -> None:
 
     b_stats = defaultdict(lambda: {
         "turns": 0, "tok": 0, "cost": 0.0, "inp": 0, "cr": 0,
-        "frontier_tok": 0, "cheap_tok": 0,
+        "frontier": 0, "mid": 0, "workhorse": 0, "floor": 0,
     })
     m_stats = defaultdict(lambda: {"turns": 0, "tok": 0, "cost": 0.0, "inp": 0, "cr": 0})
     p_b = defaultdict(lambda: defaultdict(float))
@@ -162,10 +174,8 @@ def main() -> None:
         st["cost"] += cost
         st["inp"] += inp
         st["cr"] += cr
-        if is_frontier(model):
-            st["frontier_tok"] += tok
-        if is_cheap(model):
-            st["cheap_tok"] += tok
+        cpm_turn = (cost / (tok / 1e6)) if tok > 0 else 0.0
+        st[classify_tier(model, cpm_turn)] += tok
 
         ms = m_stats[model or "(unknown)"]
         ms["turns"] += 1
@@ -199,8 +209,8 @@ def main() -> None:
     best_idx = min(complete_cpms)[1] if complete_cpms else -1
 
     print(f"### {bmin}-Minute Spend & Efficiency Trend ({tz_abbr})\n")
-    print(f"| Window ({tz_abbr}) | Turns | Tokens | Spend | $/1M | Cache Hit | {FRONTIER_LABEL} % tok | Cheap % tok |")
-    print("|---|---:|---:|---:|---:|---:|---:|---:|")
+    print(f"| Window ({tz_abbr}) | Turns | Tokens | Spend | $/1M | Cache Hit | Frontier | Mid | Workhorse | Floor |")
+    print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     for i, bl in enumerate(b_labels):
         st = b_stats[bl]
         is_last = i == n_buckets - 1
@@ -210,8 +220,7 @@ def main() -> None:
         cpm = (st["cost"] / mtok) if mtok > 0 else 0.0
         denom = st["inp"] + st["cr"]
         chit = (100.0 * st["cr"] / denom) if denom > 0 else 0.0
-        fpct = (100.0 * st["frontier_tok"] / st["tok"]) if st["tok"] > 0 else 0.0
-        cpct = (100.0 * st["cheap_tok"] / st["tok"]) if st["tok"] > 0 else 0.0
+        pcts = [((100.0 * st[t] / st["tok"]) if st["tok"] > 0 else 0.0) for t in TIERS]
 
         spend_s = f"**${st['cost']:.1f}**"
         if is_last:
@@ -222,10 +231,10 @@ def main() -> None:
 
         cpm_s = f"**${cpm:.2f}**" if i == best_idx else f"${cpm:.2f}"
         chit_s = f"**{chit:.1f}%**" if i == best_idx else f"{chit:.1f}%"
-        fpct_s = f"**{fpct:.1f}%**" if i == best_idx else f"{fpct:.1f}%"
-        cpct_s = f"**{cpct:.1f}%**" if i == best_idx else f"{cpct:.1f}%"
+        tier_cols = [f"**{p:.1f}%**" if i == best_idx else f"{p:.1f}%" for p in pcts]
 
-        print(f"| {win} | {st['turns']:,} | {mtok:.1f}M | {spend_s} | {cpm_s} | {chit_s} | {fpct_s} | {cpct_s} |")
+        print(f"| {win} | {st['turns']:,} | {mtok:.1f}M | {spend_s} | {cpm_s} | {chit_s} | " + " | ".join(tier_cols) + " |")
+    print("\n*Token-share tiers (sum to 100%): **Frontier** (`neon`, `opus`, `astra`, `fable`) · **Mid** (`hydrogen`, `sonnet`, `sol`, `terra`) · **Workhorse** (`mai-code-2`) · **Floor** (`haiku`, `mai-code-2-flash`, `luna`).*")
 
     print(f"\n### Project Spend Matrix ($, {tz_abbr} {bmin}-Min Chunks)\n")
     col_hdrs = [f"{bl}{'*' if i == n_buckets - 1 else ''}" for i, bl in enumerate(b_labels)]
