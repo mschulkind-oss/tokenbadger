@@ -94,11 +94,11 @@ async function attachGotlsTap(spec, target, pid, onTlsRecord) {
       `${target.binary} has ${target.readRetOffsets.length} ret offsets (max ${spec.maxRetProbes})`
     );
   }
-  for (let i = 0; i < target.readRetOffsets.length; i++) {
+  for (let i = 0; i < spec.maxRetProbes; i++) {
     obj = obj.attach(`${spec.readRetProgPrefix}_${i}`, {
       kind: "uprobe",
       binary: target.binary,
-      offset: target.readRetOffsets[i],
+      offset: target.readRetOffsets[i] ?? target.readRetOffsets[0],
       ...pidOpt,
     });
   }

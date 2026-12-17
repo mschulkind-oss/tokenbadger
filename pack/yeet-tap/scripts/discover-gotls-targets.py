@@ -338,7 +338,7 @@ def _workspace_dirs(home: Path) -> list[Path]:
     return dirs
 
 
-def default_candidate_paths(max_age_days: float = 7.0) -> list[str]:
+def default_candidate_paths(max_age_days: float = 2.0) -> list[str]:
     home = Path(os.environ.get("DISCOVER_HOME") or str(Path.home()))
     seen_inodes: set[tuple[int, int]] = set()
     candidates: list[str] = []
@@ -406,7 +406,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("binaries", nargs="*", help="ELF binaries to inspect (defaults to agy on PATH / /proc / workspaces)")
     ap.add_argument("--csv", action="store_true", help="Join discovered specs with commas")
-    ap.add_argument("--max-age-days", type=float, default=7.0, help="Only include workspace binaries modified within N days (0 = unlimited)")
+    ap.add_argument("--max-age-days", type=float, default=2.0, help="Only include workspace binaries modified within N days (0 = unlimited)")
     ap.add_argument("--list-candidates", action="store_true", help="Print candidate binary paths without ELF inspection")
     args = ap.parse_args(argv)
 
