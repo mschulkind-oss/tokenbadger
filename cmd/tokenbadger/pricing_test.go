@@ -56,9 +56,9 @@ func TestPricingIndexFlagValidation(t *testing.T) {
 	}{
 		{name: "unknown flag", args: []string{"pricing", "index", "--bogus"}},
 		{name: "positional arg", args: []string{"pricing", "index", "extra"}, want: "unexpected positional arguments"},
-		{name: "invalid shape", args: []string{"pricing", "index", "--shape", "bogus"}, want: "invalid --shape"},
 		{name: "invalid as-of", args: []string{"pricing", "index", "--as-of", "not-a-date"}, want: "invalid --as-of"},
-		{name: "profile and shape", args: []string{"pricing", "index", "--profile", "work", "--shape", "corpus"}, want: "cannot combine --profile and --shape"},
+		{name: "invalid since", args: []string{"pricing", "index", "--since", "not-a-date"}, want: "invalid --since"},
+		{name: "invalid until", args: []string{"pricing", "index", "--until", "not-a-date"}, want: "invalid --until"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -74,16 +74,21 @@ func TestPricingIndexFlagValidation(t *testing.T) {
 }
 
 func TestPricingIndexTableOutput(t *testing.T) {
+	shapePath := filepath.Join(t.TempDir(), "shape.json")
+	if err := os.WriteFile(shapePath, []byte(`{"input":1000,"output":200,"cache_read":9000,"cache_write":500}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	var out, diag bytes.Buffer
-	code := run([]string{"pricing", "index", "--as-of", "2026-11-18T00:00:00Z"}, &out, &diag, provider.Reader{})
+	code := run([]string{"pricing", "index", "--shape-file", shapePath, "--as-of", "2026-11-18T00:00:00Z"}, &out, &diag, provider.Reader{})
 	if code != 0 {
 		t.Fatalf("pricing index table failed (%d): %s", code, diag.String())
 	}
 	got := out.String()
 	for _, want := range []string{
-		"Pricing Index (shape=workhorse, as_of=2026-11-18T00:00:00Z, anchor=sol-6.1@2.00)",
+		"Pricing Index (shape=shape_file, as_of=2026-11-18T00:00:00Z, anchor=unit-1x-5x-0.05x-1.25x@1.00)",
 		"Workload Mix:",
 		"SOURCE",
+		"PPI",
 		"EFF $/M",
 		"LIST $/M",
 		"bedrock",
@@ -102,19 +107,28 @@ func TestPricingIndexTableOutput(t *testing.T) {
 }
 
 func TestPricingIndexJSONOutput(t *testing.T) {
+	shapePath := filepath.Join(t.TempDir(), "shape.json")
+	if err := os.WriteFile(shapePath, []byte(`{"input":1000,"output":200,"cache_read":9000,"cache_write":500}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	var out, diag bytes.Buffer
-	code := run([]string{"pricing", "index", "--json", "--as-of", "2026-11-18T00:00:00Z"}, &out, &diag, provider.Reader{})
+	code := run([]string{"pricing", "index", "--shape-file", shapePath, "--json", "--as-of", "2026-11-18T00:00:00Z"}, &out, &diag, provider.Reader{})
 	if code != 0 {
 		t.Fatalf("pricing index json failed (%d): %s", code, diag.String())
+	}
+	for _, wantKey := range []string{`"shape_source"`, `"ppi_shape"`, `"ppi_anchor"`, `"ppi_index"`} {
+		if !strings.Contains(out.String(), wantKey) {
+			t.Fatalf("json output missing key %s:\n%s", wantKey, out.String())
+		}
 	}
 	var payload pricingIndexOutput
 	if err := json.Unmarshal(out.Bytes(), &payload); err != nil {
 		t.Fatalf("unmarshal json: %v\n%s", err, out.String())
 	}
-	if payload.ShapeSource != "workhorse" {
-		t.Fatalf("ShapeSource = %q, want workhorse", payload.ShapeSource)
+	if payload.ShapeSource != "shape_file" {
+		t.Fatalf("ShapeSource = %q, want shape_file", payload.ShapeSource)
 	}
-	if payload.Anchor.ModelKey != "sol-6.1" || payload.Anchor.ReferenceIndex != 2.0 {
+	if payload.Anchor.ModelKey != "unit-1x-5x-0.05x-1.25x" || payload.Anchor.ReferenceIndex != 1.0 {
 		t.Fatalf("unexpected anchor: %+v", payload.Anchor)
 	}
 	if len(payload.Comparisons) == 0 {
@@ -124,8 +138,8 @@ func TestPricingIndexJSONOutput(t *testing.T) {
 	seen := map[pricing.SourceKind]bool{}
 	for i, c := range payload.Comparisons {
 		seen[c.Source] = true
-		if i > 0 && payload.Comparisons[i-1].MPI > c.MPI {
-			t.Fatalf("comparisons not sorted by MPI ascending at %d: %v > %v", i, payload.Comparisons[i-1].MPI, c.MPI)
+		if i > 0 && payload.Comparisons[i-1].PPI > c.PPI {
+			t.Fatalf("comparisons not sorted by PPI ascending at %d: %v > %v", i, payload.Comparisons[i-1].PPI, c.PPI)
 		}
 	}
 	for _, src := range []pricing.SourceKind{
@@ -151,18 +165,18 @@ func TestPricingIndexJSONOutput(t *testing.T) {
 		}
 	}
 
-	// Verify --shape corpus changes the workload shape.
+	// Verify --anchor overrides the default unit anchor.
 	out.Reset()
 	diag.Reset()
-	if code := run([]string{"pricing", "index", "--json", "--shape", "corpus", "--as-of", "2026-11-18T00:00:00Z"}, &out, &diag, provider.Reader{}); code != 0 {
-		t.Fatalf("pricing index corpus json failed (%d): %s", code, diag.String())
+	if code := run([]string{"pricing", "index", "--shape-file", shapePath, "--anchor", "openai.gpt-6.1-sol", "--json", "--as-of", "2026-11-18T00:00:00Z"}, &out, &diag, provider.Reader{}); code != 0 {
+		t.Fatalf("pricing index --anchor failed (%d): %s", code, diag.String())
 	}
-	var corpusPayload pricingIndexOutput
-	if err := json.Unmarshal(out.Bytes(), &corpusPayload); err != nil {
-		t.Fatalf("unmarshal corpus json: %v", err)
+	var anchorPayload pricingIndexOutput
+	if err := json.Unmarshal(out.Bytes(), &anchorPayload); err != nil {
+		t.Fatalf("unmarshal anchor json: %v", err)
 	}
-	if corpusPayload.ShapeSource != "corpus" || corpusPayload.Shape == payload.Shape {
-		t.Fatalf("expected corpus shape to differ from workhorse: got %+v", corpusPayload.Shape)
+	if anchorPayload.Anchor.ModelKey != "openai.gpt-6.1-sol" || anchorPayload.Anchor.ReferenceIndex != 2.0 {
+		t.Fatalf("unexpected custom anchor: %+v", anchorPayload.Anchor)
 	}
 }
 
@@ -225,8 +239,8 @@ func TestPricingIndexProfileLedgerMix(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &payload); err != nil {
 		t.Fatalf("unmarshal profile json: %v\n%s", err, out.String())
 	}
-	if payload.ShapeSource != "profile" || payload.Profile != "work" {
-		t.Fatalf("unexpected profile metadata: %q / %q", payload.ShapeSource, payload.Profile)
+	if payload.ShapeSource != "ledger" || payload.Filters == nil || payload.Filters.Profile != "work" {
+		t.Fatalf("unexpected profile metadata: %q / %+v", payload.ShapeSource, payload.Filters)
 	}
 	if payload.Shape.TotalTokens() <= 0 {
 		t.Fatalf("expected positive observed token mix, got %+v", payload.Shape)
@@ -525,5 +539,143 @@ func TestPricingExportTableAndValidation(t *testing.T) {
 		if code := run(args, &out, &diag, provider.Reader{}); code != 1 {
 			t.Fatalf("%v = %d, want 1", args, code)
 		}
+	}
+}
+
+func TestPricingShapeAndIndexRoundTrip(t *testing.T) {
+	home := t.TempDir()
+	cfgHome := filepath.Join(home, "cfg")
+	stateHome := filepath.Join(home, "state")
+	ws := filepath.Join(home, "ws")
+	for _, dir := range []string{cfgHome, stateHome, ws} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	t.Setenv("XDG_STATE_HOME", stateHome)
+
+	claudeRoot := filepath.Join(ws, ".yolo", "home", "claude", "projects")
+	ledgertest.WriteClaudeTree(t, claudeRoot, time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC))
+
+	if err := config.Save("work", config.Profile{Version: 1, Timezone: "UTC", Workspaces: []string{ws}}); err != nil {
+		t.Fatalf("save profile: %v", err)
+	}
+	loaded, err := config.Load("work")
+	if err != nil {
+		t.Fatalf("load profile: %v", err)
+	}
+	cat, err := price.Load(nil)
+	if err != nil {
+		t.Fatalf("price.Load: %v", err)
+	}
+	store, err := ledger.Open(context.Background(), loaded.StateDir, cat)
+	if err != nil {
+		t.Fatalf("ledger.Open: %v", err)
+	}
+	c := collect.New(collect.Options{
+		Store:      store,
+		Roots:      func() []collect.Root { return collect.HistoryRoots([]string{ws}, nil) },
+		Workspaces: func() []string { return []string{ws} },
+		Pace:       false,
+	})
+	if _, err := c.Sync(context.Background()); err != nil {
+		store.Close()
+		t.Fatalf("collect.Sync: %v", err)
+	}
+	store.Close()
+
+	// Export stratified shape via `pricing shape`.
+	var out, diag bytes.Buffer
+	if code := run([]string{"pricing", "shape", "--profile", "work", "--role", "main"}, &out, &diag, provider.Reader{}); code != 0 {
+		t.Fatalf("pricing shape failed (%d): %s", code, diag.String())
+	}
+	var exported pricing.WorkloadShape
+	if err := json.Unmarshal(out.Bytes(), &exported); err != nil {
+		t.Fatalf("unmarshal pricing shape: %v\n%s", err, out.String())
+	}
+	if exported.TotalTokens() <= 0 {
+		t.Fatalf("expected positive exported shape, got %+v", exported)
+	}
+
+	// Feed exported shape into `pricing index --shape-file`.
+	shapePath := filepath.Join(home, "main-shape.json")
+	if err := os.WriteFile(shapePath, out.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	diag.Reset()
+	if code := run([]string{"pricing", "index", "--shape-file", shapePath, "--json", "--as-of", "2026-11-18T00:00:00Z"}, &out, &diag, provider.Reader{}); code != 0 {
+		t.Fatalf("pricing index --shape-file failed (%d): %s", code, diag.String())
+	}
+	var payload pricingIndexOutput
+	if err := json.Unmarshal(out.Bytes(), &payload); err != nil {
+		t.Fatalf("unmarshal pricing index: %v\n%s", err, out.String())
+	}
+	if payload.ShapeSource != "shape_file" || payload.Shape != exported {
+		t.Fatalf("round-trip shape mismatch: source=%q got=%+v want=%+v", payload.ShapeSource, payload.Shape, exported)
+	}
+	if payload.Anchor.ModelKey != "unit-1x-5x-0.05x-1.25x" || len(payload.Comparisons) == 0 {
+		t.Fatalf("unexpected anchor/comparisons: anchor=%+v len=%d", payload.Anchor, len(payload.Comparisons))
+	}
+
+	// Empty ledger slice exits 1 with settled diagnostic.
+	out.Reset()
+	diag.Reset()
+	if code := run([]string{"pricing", "index", "--profile", "work", "--role", "nonexistent", "--json"}, &out, &diag, provider.Reader{}); code != 1 {
+		t.Fatalf("empty ledger slice = %d, want 1 (diag=%q)", code, diag.String())
+	}
+	if !strings.Contains(diag.String(), "pricing index: no ledger facts match the requested slice") {
+		t.Fatalf("expected empty-slice diagnostic, got %q", diag.String())
+	}
+}
+
+func TestPricingIndexEmptyAndInvalidShapeFile(t *testing.T) {
+	dir := t.TempDir()
+	badJSON := filepath.Join(dir, "bad.json")
+	if err := os.WriteFile(badJSON, []byte(`{not-json`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	zeroShape := filepath.Join(dir, "zero.json")
+	if err := os.WriteFile(zeroShape, []byte(`{"input":0,"output":0,"cache_read":0,"cache_write":0}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{badJSON, zeroShape} {
+		var out, diag bytes.Buffer
+		if code := run([]string{"pricing", "index", "--shape-file", path}, &out, &diag, provider.Reader{}); code != 2 {
+			t.Fatalf("--shape-file %s = %d, want 2 (diag=%q)", path, code, diag.String())
+		}
+	}
+
+	// Mutually exclusive: --shape-file + --role
+	validShape := filepath.Join(dir, "valid.json")
+	if err := os.WriteFile(validShape, []byte(`{"input":1000,"output":200,"cache_read":9000,"cache_write":500}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, diag bytes.Buffer
+	if code := run([]string{"pricing", "index", "--shape-file", validShape, "--role", "main"}, &out, &diag, provider.Reader{}); code != 2 {
+		t.Fatalf("--shape-file + --role = %d, want 2 (diag=%q)", code, diag.String())
+	}
+
+	// Valid --shape-file with unit anchor succeeds
+	out.Reset()
+	diag.Reset()
+	if code := run([]string{"pricing", "index", "--shape-file", validShape, "--json", "--as-of", "2026-11-18T00:00:00Z"}, &out, &diag, provider.Reader{}); code != 0 {
+		t.Fatalf("pricing index --shape-file failed (%d): %s", code, diag.String())
+	}
+	var payload pricingIndexOutput
+	if err := json.Unmarshal(out.Bytes(), &payload); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if payload.ShapeSource != "shape_file" || payload.Anchor.ModelKey != "unit-1x-5x-0.05x-1.25x" {
+		t.Fatalf("unexpected payload metadata: source=%q anchor=%+v", payload.ShapeSource, payload.Anchor)
+	}
+
+	// Unknown --anchor exits 1
+	out.Reset()
+	diag.Reset()
+	if code := run([]string{"pricing", "index", "--shape-file", validShape, "--anchor", "no-such-model"}, &out, &diag, provider.Reader{}); code != 1 {
+		t.Fatalf("unknown --anchor = %d, want 1 (diag=%q)", code, diag.String())
 	}
 }

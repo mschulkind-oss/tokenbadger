@@ -99,7 +99,7 @@ func (r NormalizedRate) HasEffectiveRates() bool {
 }
 
 // NormalizedComparison is the result of evaluating a NormalizedRate on a
-// WorkloadShape and MPIAnchor, placing all sources on one comparable scale.
+// WorkloadShape and PPIAnchor, placing all sources on one comparable scale.
 type NormalizedComparison struct {
 	ID                 string     `json:"id"`
 	Source             SourceKind `json:"source"`
@@ -112,7 +112,7 @@ type NormalizedComparison struct {
 	EffectiveCostUSD   float64    `json:"effective_cost_usd"`
 	ListPerMUSD        float64    `json:"list_per_m_usd"`
 	EffectivePerMUSD   float64    `json:"effective_per_m_usd"`
-	MPI                float64    `json:"mpi"`
+	PPI                float64    `json:"ppi_index"`
 	VsAnchorRatio      float64    `json:"vs_anchor_ratio"`
 	DiscountFactor     *float64   `json:"discount_factor,omitempty"`
 	WeeklyUSDPer1Pct   *float64   `json:"weekly_usd_per_1pct,omitempty"`
@@ -121,7 +121,7 @@ type NormalizedComparison struct {
 
 // Compare evaluates r at shape against anchor. Returns an error if shape is
 // empty, anchor is invalid, or r has an unidentified subscription weight.
-func (r NormalizedRate) Compare(shape WorkloadShape, anchor MPIAnchor) (NormalizedComparison, error) {
+func (r NormalizedRate) Compare(shape WorkloadShape, anchor PPIAnchor) (NormalizedComparison, error) {
 	if r.EffectiveRates == nil {
 		return NormalizedComparison{}, fmt.Errorf("pricing: %s has no identified effective rates", r.ID)
 	}
@@ -133,7 +133,7 @@ func (r NormalizedRate) Compare(shape WorkloadShape, anchor MPIAnchor) (Normaliz
 	if err != nil {
 		return NormalizedComparison{}, err
 	}
-	mpi, err := ComputeMPI(*r.EffectiveRates, shape, anchor)
+	ppi, err := ComputePPI(*r.EffectiveRates, shape, anchor)
 	if err != nil {
 		return NormalizedComparison{}, err
 	}
@@ -152,8 +152,8 @@ func (r NormalizedRate) Compare(shape WorkloadShape, anchor MPIAnchor) (Normaliz
 		EffectiveCostUSD: effCost,
 		ListPerMUSD:      listPerM,
 		EffectivePerMUSD: effPerM,
-		MPI:              mpi,
-		VsAnchorRatio:    mpi / anchor.ReferenceIndex,
+		PPI:              ppi,
+		VsAnchorRatio:    ppi / anchor.ReferenceIndex,
 	}
 	if effCost > 0 && listCost > 0 {
 		d := listCost / effCost
@@ -472,9 +472,9 @@ func FromCard(c Card) NormalizedRate {
 	}
 }
 
-// FromMPIRateCard constructs a NormalizedRate for an OpenRouter or custom MPI
+// FromPPIRateCard constructs a NormalizedRate for an OpenRouter or custom PPI
 // rate card on the unified scale.
-func FromMPIRateCard(id string, source SourceKind, provider, model, route string, rates TokenRates) NormalizedRate {
+func FromPPIRateCard(id string, source SourceKind, provider, model, route string, rates TokenRates) NormalizedRate {
 	effRates := rates
 	regime := RegimeMetered
 	if source == SourceOpenRouter || source == SourceRateCard {
@@ -535,7 +535,7 @@ func NewUnifiedCatalog(rates ...NormalizedRate) *UnifiedCatalog {
 	return &UnifiedCatalog{rates: cp}
 }
 
-// Add appends additional NormalizedRate entries (such as OpenRouter/MPI cards).
+// Add appends additional NormalizedRate entries (such as OpenRouter/PPI cards).
 func (u *UnifiedCatalog) Add(rates ...NormalizedRate) {
 	u.rates = append(u.rates, rates...)
 }
@@ -572,12 +572,70 @@ func (u *UnifiedCatalog) Lookup(source SourceKind, model, route, tier string, at
 	return out
 }
 
+// ResolveAnchor looks up an active metered catalog entry for model and
+// returns a PPIAnchor whose ReferenceIndex is the model's list input price
+// (or 1.0 if InputPerM <= 0). Multi-route/tier matches break ties
+// deterministically: route == "global", tier == "standard", then lowest ID.
+func (u *UnifiedCatalog) ResolveAnchor(model string, at *time.Time) (PPIAnchor, error) {
+	if model == "" {
+		return PPIAnchor{}, fmt.Errorf("pricing: anchor model must not be empty (or omit --anchor for %s)", UnitPPIAnchor().ModelKey)
+	}
+	var candidates []NormalizedRate
+	availSet := make(map[string]struct{})
+	for _, r := range u.rates {
+		if r.Regime != RegimeMetered {
+			continue
+		}
+		if at != nil && !r.IsActiveAt(*at) {
+			continue
+		}
+		availSet[r.Model] = struct{}{}
+		if r.Model == model {
+			candidates = append(candidates, r)
+		}
+	}
+	if len(candidates) == 0 {
+		avail := make([]string, 0, len(availSet))
+		for m := range availSet {
+			avail = append(avail, m)
+		}
+		sort.Strings(avail)
+		if len(avail) > 8 {
+			avail = append(avail[:8], "...")
+		}
+		return PPIAnchor{}, fmt.Errorf("pricing: unknown anchor model %q (omit --anchor for %s; available metered models include: %v)",
+			model, UnitPPIAnchor().ModelKey, avail)
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		a, b := candidates[i], candidates[j]
+		aGlobal, bGlobal := a.Route == "global", b.Route == "global"
+		if aGlobal != bGlobal {
+			return aGlobal
+		}
+		aStd, bStd := a.Tier == "standard", b.Tier == "standard"
+		if aStd != bStd {
+			return aStd
+		}
+		return a.ID < b.ID
+	})
+	best := candidates[0]
+	refIdx := best.ListRates.InputPerM
+	if refIdx <= 0 {
+		refIdx = 1.0
+	}
+	return PPIAnchor{
+		ModelKey:       best.Model,
+		ReferenceIndex: refIdx,
+		Rates:          best.ListRates,
+	}, nil
+}
+
 // CompareAll evaluates every rate entry that has identified effective rates
 // (and is active at `at`, if non-nil) on shape and anchor, returning results
-// sorted by MPI ascending, then ID ascending.
-func (u *UnifiedCatalog) CompareAll(shape WorkloadShape, anchor MPIAnchor, at *time.Time) ([]NormalizedComparison, error) {
-	if shape.TotalTokens() <= 0 {
-		return nil, errors.New("pricing: workload shape has no positive token total")
+// sorted by PPI ascending, then ID ascending.
+func (u *UnifiedCatalog) CompareAll(shape WorkloadShape, anchor PPIAnchor, at *time.Time) ([]NormalizedComparison, error) {
+	if err := shape.Validate(); err != nil {
+		return nil, err
 	}
 	out := make([]NormalizedComparison, 0, len(u.rates))
 	for _, r := range u.rates {
@@ -594,8 +652,8 @@ func (u *UnifiedCatalog) CompareAll(shape WorkloadShape, anchor MPIAnchor, at *t
 		out = append(out, cmp)
 	}
 	sort.Slice(out, func(i, j int) bool {
-		if out[i].MPI != out[j].MPI {
-			return out[i].MPI < out[j].MPI
+		if out[i].PPI != out[j].PPI {
+			return out[i].PPI < out[j].PPI
 		}
 		return out[i].ID < out[j].ID
 	})

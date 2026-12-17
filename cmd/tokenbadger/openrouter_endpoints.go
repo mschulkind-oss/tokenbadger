@@ -143,8 +143,16 @@ func runOpenRouterEndpoints(args []string, out, diag io.Writer, reader provider.
 	if err != nil {
 		fmt.Fprintf(diag, "[%s] poll error: %v\n", time.Now().UTC().Format("15:04:05"), err)
 	} else {
-		fmt.Fprintf(out, "[%s] Initialized: %d endpoints found. (Top MPI: %s [%.4f])\n",
-			time.Now().UTC().Format("15:04:05"), len(endpoints), endpoints[0].Tag, endpoints[0].MPI)
+		topTag := "n/a"
+		topPPI := "n/a"
+		if len(endpoints) > 0 {
+			topTag = endpoints[0].Tag
+			if endpoints[0].PPI != nil {
+				topPPI = fmt.Sprintf("%.4f", *endpoints[0].PPI)
+			}
+		}
+		fmt.Fprintf(out, "[%s] Initialized: %d endpoints found. (Top PPI: %s [%s])\n",
+			time.Now().UTC().Format("15:04:05"), len(endpoints), topTag, topPPI)
 		if len(events) > 0 {
 			for _, ev := range events {
 				fmt.Fprintf(out, "  ⚡ [%s] %s: %s\n", strings.ToUpper(ev.EventType), ev.Tag, ev.Summary)
@@ -176,21 +184,23 @@ func runOpenRouterEndpoints(args []string, out, diag io.Writer, reader provider.
 			} else {
 				// Quiet heartbeat
 				topTag := "n/a"
-				topMPI := 0.0
+				topPPI := "n/a"
 				if len(eps) > 0 {
 					topTag = eps[0].Tag
-					topMPI = eps[0].MPI
+					if eps[0].PPI != nil {
+						topPPI = fmt.Sprintf("%.4f", *eps[0].PPI)
+					}
 				}
-				fmt.Fprintf(out, "[%s] OK: %d endpoints active (cheapest: %s @ MPI %.4f)\n", ts, len(eps), topTag, topMPI)
+				fmt.Fprintf(out, "[%s] OK: %d endpoints active (cheapest: %s @ PPI %s)\n", ts, len(eps), topTag, topPPI)
 			}
 		}
 	}
 }
 
 func renderEndpointsTable(out io.Writer, model string, endpoints []provider.EndpointInfo) {
-	fmt.Fprintf(out, "OpenRouter Providers for %s (%d active endpoints, sorted by MPI):\n", model, len(endpoints))
+	fmt.Fprintf(out, "OpenRouter Providers for %s (%d active endpoints, sorted by PPI):\n", model, len(endpoints))
 	fmt.Fprintf(out, "%-22s | %-15s | %9s | %9s | %9s | %7s | %8s | %7s | %6s\n",
-		"TAG", "PROVIDER", "IN $/M", "CR $/M", "OUT $/M", "MPI", "LAT(p50)", "SPEED", "STATUS")
+		"TAG", "PROVIDER", "IN $/M", "CR $/M", "OUT $/M", "PPI", "LAT(p50)", "SPEED", "STATUS")
 	fmt.Fprintln(out, strings.Repeat("-", 104))
 
 	hasIonstreamFlex := false
@@ -211,13 +221,18 @@ func renderEndpointsTable(out io.Writer, model string, endpoints []provider.Endp
 			statusStr = fmt.Sprintf("%d", ep.Status)
 		}
 
-		fmt.Fprintf(out, "%-22s | %-15s | $%8.4f | $%8.4f | $%8.4f | %7.4f | %8s | %7s | %6s\n",
+		ppiStr := "-"
+		if ep.PPI != nil {
+			ppiStr = fmt.Sprintf("%.4f", *ep.PPI)
+		}
+
+		fmt.Fprintf(out, "%-22s | %-15s | $%8.4f | $%8.4f | $%8.4f | %7s | %8s | %7s | %6s\n",
 			ep.Tag,
 			ep.ProviderName,
 			ep.PromptMtok,
 			ep.CacheReadMtok,
 			ep.CompletionMtok,
-			ep.MPI,
+			ppiStr,
 			latStr,
 			tpStr,
 			statusStr,

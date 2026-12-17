@@ -24,7 +24,8 @@ import (
 const pricingUsage = `tokenbadger pricing — unified cross-channel pricing index
 
 Usage:
-  tokenbadger pricing index [--json] [--profile <name|path>] [--shape workhorse|corpus] [--as-of RFC3339]
+  tokenbadger pricing index [--json] [--profile <name|path>] [--since RFC3339] [--until RFC3339] [--role <role>] [--model <model>] [--harness <harness>] [--workspace <path>] [--shape-file <path>] [--anchor <model>] [--as-of RFC3339]
+  tokenbadger pricing shape [--profile <name|path>] [--since RFC3339] [--until RFC3339] [--role <role>] [--model <model>] [--harness <harness>] [--workspace <path>]
   tokenbadger pricing export [--json]
   tokenbadger pricing work-import --file <path> [--format auto|json|csv] [--provider <name>] [--json]
   tokenbadger pricing experiment --account <id> [--max-requests 36] [--max-windows 1] [--model <model>] [--endpoint <endpoint>] [--prompt-sizes 4000,16000,32000] [--output-sizes 64,512] [--dry-run] [--json]
@@ -40,12 +41,22 @@ type pricingSubscriptionRow struct {
 	Weekly               *pricing.QuotaBarMetrics `json:"weekly,omitempty"`
 }
 
+type pricingSliceFilters struct {
+	Profile   string `json:"profile,omitempty"`
+	Since     string `json:"since,omitempty"`
+	Until     string `json:"until,omitempty"`
+	Role      string `json:"role,omitempty"`
+	Model     string `json:"model,omitempty"`
+	Harness   string `json:"harness,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
+}
+
 type pricingIndexOutput struct {
 	ShapeSource        string                         `json:"shape_source"`
-	Profile            string                         `json:"profile,omitempty"`
+	Filters            *pricingSliceFilters           `json:"filters,omitempty"`
 	AsOf               time.Time                      `json:"as_of"`
-	Shape              pricing.WorkloadShape          `json:"shape"`
-	Anchor             pricing.MPIAnchor              `json:"anchor"`
+	Shape              pricing.WorkloadShape          `json:"ppi_shape"`
+	Anchor             pricing.PPIAnchor              `json:"ppi_anchor"`
 	Comparisons        []pricing.NormalizedComparison `json:"comparisons"`
 	SubscriptionQuotas []pricingSubscriptionRow       `json:"subscription_quotas,omitempty"`
 }
@@ -65,6 +76,8 @@ func runPricing(args []string, out, diag io.Writer) int {
 	switch args[0] {
 	case "index":
 		return runPricingIndex(args[1:], out, diag)
+	case "shape":
+		return runPricingShape(args[1:], out, diag)
 	case "export":
 		return runPricingExport(args[1:], out, diag)
 	case "work-import":
@@ -80,12 +93,98 @@ func runPricing(args []string, out, diag io.Writer) int {
 	}
 }
 
+type pricingLedgerFlags struct {
+	profile   *string
+	since     *string
+	until     *string
+	role      *string
+	model     *string
+	harness   *string
+	workspace *string
+}
+
+func registerPricingLedgerFlags(fs *flag.FlagSet) pricingLedgerFlags {
+	return pricingLedgerFlags{
+		profile:   fs.String("profile", "", "profile name or path (defaults to active profile)"),
+		since:     fs.String("since", "", "include ledger facts at or after RFC3339 or YYYY-MM-DD"),
+		until:     fs.String("until", "", "include ledger facts strictly before RFC3339 or YYYY-MM-DD"),
+		role:      fs.String("role", "", "filter ledger facts by role or agent_type"),
+		model:     fs.String("model", "", "filter ledger facts by model"),
+		harness:   fs.String("harness", "", "filter ledger facts by harness"),
+		workspace: fs.String("workspace", "", "filter ledger facts by workspace"),
+	}
+}
+
+func (f pricingLedgerFlags) toQuery() (ledger.WorkloadShapeQuery, *pricingSliceFilters, error) {
+	q := ledger.WorkloadShapeQuery{
+		Role:      strings.TrimSpace(*f.role),
+		Model:     strings.TrimSpace(*f.model),
+		Harness:   strings.TrimSpace(*f.harness),
+		Workspace: strings.TrimSpace(*f.workspace),
+	}
+	if strings.TrimSpace(*f.since) != "" {
+		t, err := parsePricingAsOf(*f.since)
+		if err != nil {
+			return q, nil, fmt.Errorf("invalid --since %q: %w", *f.since, err)
+		}
+		q.Since = &t
+	}
+	if strings.TrimSpace(*f.until) != "" {
+		t, err := parsePricingAsOf(*f.until)
+		if err != nil {
+			return q, nil, fmt.Errorf("invalid --until %q: %w", *f.until, err)
+		}
+		q.Until = &t
+	}
+	filters := &pricingSliceFilters{
+		Profile:   strings.TrimSpace(*f.profile),
+		Since:     strings.TrimSpace(*f.since),
+		Until:     strings.TrimSpace(*f.until),
+		Role:      q.Role,
+		Model:     q.Model,
+		Harness:   q.Harness,
+		Workspace: q.Workspace,
+	}
+	return q, filters, nil
+}
+
+func runPricingShape(args []string, out, diag io.Writer) int {
+	fs := flag.NewFlagSet("pricing shape", flag.ContinueOnError)
+	fs.SetOutput(diag)
+	lf := registerPricingLedgerFlags(fs)
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintln(diag, "pricing shape: unexpected positional arguments")
+		return 1
+	}
+	q, _, err := lf.toQuery()
+	if err != nil {
+		fmt.Fprintf(diag, "pricing shape: %v\n", err)
+		return 1
+	}
+	shape, err := loadProfileWorkloadShape(context.Background(), *lf.profile, q)
+	if err != nil {
+		fmt.Fprintf(diag, "pricing shape: %v\n", err)
+		return 1
+	}
+	enc := json.NewEncoder(out)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(shape); err != nil {
+		fmt.Fprintf(diag, "pricing shape: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
 func runPricingIndex(args []string, out, diag io.Writer) int {
 	fs := flag.NewFlagSet("pricing index", flag.ContinueOnError)
 	fs.SetOutput(diag)
 	jsonFlag := fs.Bool("json", false, "output JSON")
-	profileFlag := fs.String("profile", "", "compare against a profile's observed ledger mix")
-	shapeFlag := fs.String("shape", "", "baseline workload shape: workhorse or corpus (default workhorse)")
+	lf := registerPricingLedgerFlags(fs)
+	shapeFileFlag := fs.String("shape-file", "", "path to JSON WorkloadShape file (mutually exclusive with ledger filters)")
+	anchorFlag := fs.String("anchor", "", "catalog model key for PPI anchor (default unit-1x-5x-0.05x-1.25x)")
 	asOfFlag := fs.String("as-of", "", "RFC3339 timestamp for active rate lookup (default now)")
 	if err := fs.Parse(args); err != nil {
 		return 1
@@ -94,19 +193,17 @@ func runPricingIndex(args []string, out, diag io.Writer) int {
 		fmt.Fprintln(diag, "pricing index: unexpected positional arguments")
 		return 1
 	}
-	shapeExplicit := false
+
+	hasLedgerFlag := false
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "shape" {
-			shapeExplicit = true
+		switch f.Name {
+		case "profile", "since", "until", "role", "model", "harness", "workspace":
+			hasLedgerFlag = true
 		}
 	})
-	if *profileFlag != "" && shapeExplicit {
-		fmt.Fprintln(diag, "pricing index: cannot combine --profile and --shape")
-		return 1
-	}
-	if *shapeFlag != "" && *shapeFlag != "workhorse" && *shapeFlag != "corpus" {
-		fmt.Fprintf(diag, "pricing index: invalid --shape %q (must be workhorse or corpus)\n", *shapeFlag)
-		return 1
+	if strings.TrimSpace(*shapeFileFlag) != "" && hasLedgerFlag {
+		fmt.Fprintln(diag, "pricing index: --shape-file is mutually exclusive with ledger filter flags (--profile, --since, --until, --role, --model, --harness, --workspace)")
+		return 2
 	}
 
 	at := time.Now().UTC()
@@ -122,21 +219,37 @@ func runPricingIndex(args []string, out, diag io.Writer) int {
 	var (
 		shape       pricing.WorkloadShape
 		shapeSource string
+		filters     *pricingSliceFilters
 		err         error
 	)
-	if *profileFlag != "" {
-		shape, err = loadProfileWorkloadShape(context.Background(), *profileFlag)
+	if strings.TrimSpace(*shapeFileFlag) != "" {
+		raw, readErr := os.ReadFile(*shapeFileFlag)
+		if readErr != nil {
+			fmt.Fprintf(diag, "pricing index: read --shape-file %q: %v\n", *shapeFileFlag, readErr)
+			return 2
+		}
+		if err := json.Unmarshal(raw, &shape); err != nil {
+			fmt.Fprintf(diag, "pricing index: invalid --shape-file JSON %q: %v\n", *shapeFileFlag, err)
+			return 2
+		}
+		if err := shape.Validate(); err != nil {
+			fmt.Fprintf(diag, "pricing index: invalid --shape-file %q: %v\n", *shapeFileFlag, err)
+			return 2
+		}
+		shapeSource = "shape_file"
+	} else {
+		var q ledger.WorkloadShapeQuery
+		q, filters, err = lf.toQuery()
 		if err != nil {
 			fmt.Fprintf(diag, "pricing index: %v\n", err)
 			return 1
 		}
-		shapeSource = "profile"
-	} else if *shapeFlag == "corpus" {
-		shape = pricing.DefaultCorpusShape()
-		shapeSource = "corpus"
-	} else {
-		shape = pricing.DefaultWorkhorseShape()
-		shapeSource = "workhorse"
+		shape, err = loadProfileWorkloadShape(context.Background(), *lf.profile, q)
+		if err != nil {
+			fmt.Fprintf(diag, "pricing index: %v\n", err)
+			return 1
+		}
+		shapeSource = "ledger"
 	}
 
 	cat, err := pricing.DefaultUnifiedCatalog()
@@ -144,7 +257,14 @@ func runPricingIndex(args []string, out, diag io.Writer) int {
 		fmt.Fprintf(diag, "pricing index: %v\n", err)
 		return 1
 	}
-	anchor := pricing.DefaultMPIAnchor()
+	anchor := pricing.UnitPPIAnchor()
+	if strings.TrimSpace(*anchorFlag) != "" {
+		anchor, err = cat.ResolveAnchor(strings.TrimSpace(*anchorFlag), &at)
+		if err != nil {
+			fmt.Fprintf(diag, "pricing index: %v\n", err)
+			return 1
+		}
+	}
 	cmps, err := cat.CompareAll(shape, anchor, &at)
 	if err != nil {
 		fmt.Fprintf(diag, "pricing index: %v\n", err)
@@ -170,7 +290,7 @@ func runPricingIndex(args []string, out, diag io.Writer) int {
 
 	payload := pricingIndexOutput{
 		ShapeSource:        shapeSource,
-		Profile:            *profileFlag,
+		Filters:            filters,
 		AsOf:               at,
 		Shape:              shape,
 		Anchor:             anchor,
@@ -257,7 +377,7 @@ func parsePricingAsOf(raw string) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("expected RFC3339 or YYYY-MM-DD")
 }
 
-func loadProfileWorkloadShape(ctx context.Context, profileSpec string) (pricing.WorkloadShape, error) {
+func loadProfileWorkloadShape(ctx context.Context, profileSpec string, q ledger.WorkloadShapeQuery) (pricing.WorkloadShape, error) {
 	p, err := config.Load(profileSpec)
 	if err != nil {
 		return pricing.WorkloadShape{}, fmt.Errorf("load profile %q: %w", profileSpec, err)
@@ -272,33 +392,28 @@ func loadProfileWorkloadShape(ctx context.Context, profileSpec string) (pricing.
 	}
 	defer r.Close()
 
-	// Cover all UTC minutes from epoch without overflowing int64 (minute * 60000).
-	const maxMinute = int64(1) << 40
-	rows, err := r.UsageRows(ctx, []int64{0, maxMinute})
+	counts, err := r.WorkloadShape(ctx, q)
 	if err != nil {
-		return pricing.WorkloadShape{}, fmt.Errorf("read profile %q ledger usage: %w", profileSpec, err)
+		return pricing.WorkloadShape{}, fmt.Errorf("read profile %q ledger workload shape: %w", profileSpec, err)
 	}
 
-	var shape pricing.WorkloadShape
-	for _, cell := range rows.Cells {
-		shape.Input += float64(cell.Input + cell.Subscription.Input)
-		shape.Output += float64(cell.Output + cell.Subscription.Output)
-		shape.CacheRead += float64(cell.CacheRead + cell.Subscription.CacheRead)
-		shape.CacheWrite += float64(
-			cell.CacheWrite5m + cell.CacheWrite1h + cell.CacheWriteUnsplit +
-				cell.Subscription.CacheWrite5m + cell.Subscription.CacheWrite1h + cell.Subscription.CacheWriteUnsplit,
-		)
+	shape := pricing.WorkloadShape{
+		Input:      float64(counts.Input),
+		Output:     float64(counts.Output),
+		CacheRead:  float64(counts.CacheRead),
+		CacheWrite: float64(counts.CacheWrite),
 	}
-	if shape.TotalTokens() <= 0 {
-		return pricing.WorkloadShape{}, fmt.Errorf("profile %q has no observed token mix in ledger", profileSpec)
+	if counts.MatchedFacts == 0 || shape.TotalTokens() <= 0 {
+		return pricing.WorkloadShape{}, fmt.Errorf("no ledger facts match the requested slice (profile=%q, role=%q, model=%q, harness=%q, workspace=%q)",
+			profileSpec, q.Role, q.Model, q.Harness, q.Workspace)
 	}
 	return shape, nil
 }
 
 func renderPricingIndexTable(out io.Writer, payload pricingIndexOutput) {
 	shapeLabel := payload.ShapeSource
-	if payload.Profile != "" {
-		shapeLabel = fmt.Sprintf("profile:%s", payload.Profile)
+	if payload.Filters != nil && payload.Filters.Profile != "" {
+		shapeLabel = fmt.Sprintf("profile:%s", payload.Filters.Profile)
 	}
 	fmt.Fprintf(out, "Pricing Index (shape=%s, as_of=%s, anchor=%s@%.2f)\n",
 		shapeLabel, payload.AsOf.Format(time.RFC3339), payload.Anchor.ModelKey, payload.Anchor.ReferenceIndex)
@@ -306,7 +421,7 @@ func renderPricingIndexTable(out io.Writer, payload pricingIndexOutput) {
 		payload.Shape.Input, payload.Shape.Output, payload.Shape.CacheRead, payload.Shape.CacheWrite, payload.Shape.TotalTokens())
 
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "SOURCE\tPROVIDER\tMODEL\tROUTE\tTIER\tREGIME\tMPI\tVS ANCHOR\tEFF $/M\tLIST $/M\tDISC")
+	fmt.Fprintln(tw, "SOURCE\tPROVIDER\tMODEL\tROUTE\tTIER\tREGIME\tPPI\tVS ANCHOR\tEFF $/M\tLIST $/M\tDISC")
 	for _, c := range payload.Comparisons {
 		route := c.Route
 		if route == "" {
@@ -322,7 +437,7 @@ func renderPricingIndexTable(out io.Writer, payload pricingIndexOutput) {
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%.4f\t%.3fx\t$%.4f\t$%.4f\t%s\n",
 			c.Source, c.Provider, c.Model, route, tier, c.Regime,
-			c.MPI, c.VsAnchorRatio, c.EffectivePerMUSD, c.ListPerMUSD, disc)
+			c.PPI, c.VsAnchorRatio, c.EffectivePerMUSD, c.ListPerMUSD, disc)
 	}
 	_ = tw.Flush()
 

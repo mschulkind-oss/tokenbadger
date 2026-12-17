@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
 )
 
 // EndpointPricing reflects the OpenRouter endpoint pricing structure.
@@ -37,7 +39,7 @@ type EndpointInfo struct {
 	PromptMtok     float64          `json:"prompt_mtok"`
 	CompletionMtok float64          `json:"completion_mtok"`
 	CacheReadMtok  float64          `json:"cache_read_mtok"`
-	MPI            float64          `json:"mpi"`
+	PPI            *float64         `json:"ppi_index,omitempty"`
 	Status         int              `json:"status"`
 	Uptime5m       *float64         `json:"uptime_5m,omitempty"`
 	Uptime30m      *float64         `json:"uptime_30m,omitempty"`
@@ -74,20 +76,50 @@ type EndpointEvent struct {
 	Current      *EndpointInfo `json:"current,omitempty"`
 }
 
-// ComputeMPI computes the Personal Pricing Index (MPI) normalized to Sol 6.1 OR ($2.00 input anchor)
-// using the standard workhorse baseline token mix (out/in=0.178, cr/in=48.3).
-// Sol 6.1 OR list rate card: $2.00 prompt, $10.00 completion, $0.10 cache read.
-// Sol 6.1 OR effective $/Mtok at this shape = (2.0 + 0.178*10.0 + 48.3*0.10) / (1 + 0.178 + 48.3) = 0.1740167
-func ComputeMPI(promptMtok, completionMtok, cacheReadMtok, cacheWriteMtok float64) float64 {
-	const (
-		outIn    = 0.178
-		crIn     = 48.3
-		cwIn     = 0.0
-		totIn    = 1.0 + outIn + crIn + cwIn
-		solOREff = (2.00 + 10.00*outIn + 0.10*crIn + 0.0*cwIn) / totIn // 0.1740167
-	)
-	eff := (promptMtok + completionMtok*outIn + cacheReadMtok*crIn + cacheWriteMtok*cwIn) / totIn
-	return 2.0 * (eff / solOREff)
+// ComputeEndpointPPI computes the Personal Pricing Index (PPI) of an
+// OpenRouter endpoint against anchor at shape, delegating to pricing.ComputePPI.
+func ComputeEndpointPPI(ep EndpointPricing, shape pricing.WorkloadShape, anchor pricing.PPIAnchor) (float64, error) {
+	cw := ep.InputCacheWrite * 1e6
+	rates := pricing.TokenRates{
+		InputPerM:      ep.Prompt * 1e6,
+		OutputPerM:     ep.Completion * 1e6,
+		CacheReadPerM:  ep.InputCacheRead * 1e6,
+		CacheWritePerM: &cw,
+	}
+	return pricing.ComputePPI(rates, shape, anchor)
+}
+
+// ApplyEndpointPPI computes and sets PPI on each endpoint for the given shape
+// and anchor, sorting results by PPI ascending (nil last), then PromptMtok, then Tag.
+func ApplyEndpointPPI(endpoints []EndpointInfo, shape pricing.WorkloadShape, anchor pricing.PPIAnchor) error {
+	for i := range endpoints {
+		v, err := ComputeEndpointPPI(endpoints[i].Pricing, shape, anchor)
+		if err != nil {
+			return err
+		}
+		endpoints[i].PPI = &v
+	}
+	sort.Slice(endpoints, func(i, j int) bool {
+		pi, pj := endpoints[i].PPI, endpoints[j].PPI
+		if (pi == nil) != (pj == nil) {
+			return pi != nil
+		}
+		if pi != nil && *pi != *pj {
+			return *pi < *pj
+		}
+		if endpoints[i].PromptMtok != endpoints[j].PromptMtok {
+			return endpoints[i].PromptMtok < endpoints[j].PromptMtok
+		}
+		return endpoints[i].Tag < endpoints[j].Tag
+	})
+	return nil
+}
+
+func formatEndpointPPI(p *float64) string {
+	if p == nil {
+		return "n/a"
+	}
+	return fmt.Sprintf("%.4f", *p)
 }
 
 func parsePriceFloat(v any) float64 {
@@ -221,9 +253,6 @@ func FetchEndpoints(ctx context.Context, client HTTPClient, openRouterURL, model
 		promptMtok := promptToken * 1e6
 		compMtok := compToken * 1e6
 		crMtok := crToken * 1e6
-		cwMtok := cwToken * 1e6
-
-		mpi := ComputeMPI(promptMtok, compMtok, crMtok, cwMtok)
 
 		tag := ep.Tag
 		if tag == "" {
@@ -246,7 +275,6 @@ func FetchEndpoints(ctx context.Context, client HTTPClient, openRouterURL, model
 			PromptMtok:     promptMtok,
 			CompletionMtok: compMtok,
 			CacheReadMtok:  crMtok,
-			MPI:            mpi,
 			Status:         ep.Status,
 			Uptime5m:       parseUptime(ep.Uptime5m),
 			Uptime30m:      parseUptime(ep.Uptime30m),
@@ -257,10 +285,13 @@ func FetchEndpoints(ctx context.Context, client HTTPClient, openRouterURL, model
 		results = append(results, info)
 	}
 
-	// Sort results by MPI ascending, then tag
+	// Sort results by PromptMtok ascending, then CacheReadMtok, then Tag
 	sort.Slice(results, func(i, j int) bool {
-		if results[i].MPI != results[j].MPI {
-			return results[i].MPI < results[j].MPI
+		if results[i].PromptMtok != results[j].PromptMtok {
+			return results[i].PromptMtok < results[j].PromptMtok
+		}
+		if results[i].CacheReadMtok != results[j].CacheReadMtok {
+			return results[i].CacheReadMtok < results[j].CacheReadMtok
 		}
 		return results[i].Tag < results[j].Tag
 	})
@@ -293,7 +324,7 @@ func DetectEndpointEvents(model string, prev, curr []EndpointInfo, now time.Time
 				EventType:    "vanished",
 				Tag:          tag,
 				ProviderName: p.ProviderName,
-				Summary:      fmt.Sprintf("Endpoint %s (%s) VANISHED from OpenRouter (was MPI=%.4f, prompt=$%.4f/M, cr=$%.4f/M)", tag, p.ProviderName, p.MPI, p.PromptMtok, p.CacheReadMtok),
+				Summary:      fmt.Sprintf("Endpoint %s (%s) VANISHED from OpenRouter (was PPI=%s, prompt=$%.4f/M, cr=$%.4f/M)", tag, p.ProviderName, formatEndpointPPI(p.PPI), p.PromptMtok, p.CacheReadMtok),
 				Previous:     &prevCopy,
 			})
 		}
@@ -310,7 +341,7 @@ func DetectEndpointEvents(model string, prev, curr []EndpointInfo, now time.Time
 				EventType:    "appeared",
 				Tag:          tag,
 				ProviderName: c.ProviderName,
-				Summary:      fmt.Sprintf("Endpoint %s (%s) APPEARED on OpenRouter (MPI=%.4f, prompt=$%.4f/M, cr=$%.4f/M)", tag, c.ProviderName, c.MPI, c.PromptMtok, c.CacheReadMtok),
+				Summary:      fmt.Sprintf("Endpoint %s (%s) APPEARED on OpenRouter (PPI=%s, prompt=$%.4f/M, cr=$%.4f/M)", tag, c.ProviderName, formatEndpointPPI(c.PPI), c.PromptMtok, c.CacheReadMtok),
 				Current:      &currCopy,
 			})
 			continue
@@ -326,7 +357,7 @@ func DetectEndpointEvents(model string, prev, curr []EndpointInfo, now time.Time
 				EventType:    "price_changed",
 				Tag:          tag,
 				ProviderName: c.ProviderName,
-				Summary:      fmt.Sprintf("Endpoint %s (%s) PRICE CHANGED: prompt $%.4f->$%.4f/M, cr $%.4f->$%.4f/M, MPI %.4f->%.4f", tag, c.ProviderName, p.PromptMtok, c.PromptMtok, p.CacheReadMtok, c.CacheReadMtok, p.MPI, c.MPI),
+				Summary:      fmt.Sprintf("Endpoint %s (%s) PRICE CHANGED: prompt $%.4f->$%.4f/M, cr $%.4f->$%.4f/M, PPI %s->%s", tag, c.ProviderName, p.PromptMtok, c.PromptMtok, p.CacheReadMtok, c.CacheReadMtok, formatEndpointPPI(p.PPI), formatEndpointPPI(c.PPI)),
 				Previous:     &prevCopy,
 				Current:      &currCopy,
 			})

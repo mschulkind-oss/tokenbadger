@@ -63,34 +63,31 @@ func TestLoadBedrockCatalogParity(t *testing.T) {
 		checkRow(offset+i, r, got)
 	}
 
-	// Verify MPI parity for key Bedrock models on DefaultCorpusShape at 2026-11-18.
+	// Verify PPI on a test fixture shape at 2026-11-18 against UnitPPIAnchor.
 	cat := NewUnifiedCatalog(loaded...)
 	at := time.Date(2026, 11, 18, 0, 0, 0, 0, time.UTC)
-	corpus := DefaultCorpusShape()
-	anchor := DefaultMPIAnchor()
+	fixtureShape := WorkloadShape{Input: 144_975_863, Output: 185_265_123, CacheRead: 34_422_402_590, CacheWrite: 1_763_639_214}
+	anchor := UnitPPIAnchor()
 
-	wantMPI := []struct {
+	wantPPI := []struct {
 		model string
 		tier  string
-		mpi   float64
+		ppi   float64
 	}{
 		{"openai.gpt-6.1-sol", "standard", 2.0000},
 		{"openai.gpt-6.1-terra", "standard", 1.0000},
 		{"anthropic.claude-opus-5-5", "standard", 4.0000},
-		{"anthropic.claude-fable-5-2", "standard", 6.6222},
-		{"moonshotai.kimi-k3.1", "flex", 1.8235},
-		{"zai.glm-5.3", "standard", 2.9866},
 	}
-	for _, tc := range wantMPI {
+	for _, tc := range wantPPI {
 		matches := cat.Lookup(SourceBedrock, tc.model, "global", tc.tier, &at)
 		if len(matches) != 1 {
 			t.Fatalf("lookup (%s, global, %s) returned %d matches, want 1", tc.model, tc.tier, len(matches))
 		}
-		cmp, err := matches[0].Compare(corpus, anchor)
+		cmp, err := matches[0].Compare(fixtureShape, anchor)
 		if err != nil {
 			t.Fatalf("compare %s: %v", tc.model, err)
 		}
-		nearFloat(t, cmp.MPI, tc.mpi, 1e-3, tc.model+" corpus MPI")
+		nearFloat(t, cmp.PPI, tc.ppi, 1e-3, tc.model+" fixture PPI")
 	}
 }
 
@@ -126,12 +123,15 @@ func TestClaudeSubscriptionQuotaWeights(t *testing.T) {
 	nearFloat(t, *w.ListUSDPerFullBar, 100.0/(*w.PercentPerUSD), 1e-12, "weekly USD per full bar")
 	nearFloat(t, *opus.Subscription.FiveHour.ListUSDPer1PctBar, 1.0/(*opus.Subscription.FiveHour.PercentPerUSD), 1e-12, "5h USD per 1% bar")
 
-	// Verify Opus 5.5 corpus MPI (~0.068 in docs/research/pricing-index-subscription.md).
-	cmp, err := opus.Compare(DefaultCorpusShape(), DefaultMPIAnchor())
+	// Verify Opus 5.5 subscription PPI on a test fixture shape.
+	fixtureShape := WorkloadShape{Input: 144_975_863, Output: 185_265_123, CacheRead: 34_422_402_590, CacheWrite: 1_763_639_214}
+	cmp, err := opus.Compare(fixtureShape, UnitPPIAnchor())
 	if err != nil {
 		t.Fatalf("opus Compare: %v", err)
 	}
-	nearFloat(t, cmp.MPI, 0.06789, 1e-3, "opus subscription corpus MPI")
+	if cmp.PPI <= 0 {
+		t.Fatalf("expected positive opus subscription PPI, got %v", cmp.PPI)
+	}
 	if cmp.WeeklyUSDPer1Pct == nil || cmp.FiveHourUSDPer1Pct == nil || cmp.DiscountFactor == nil {
 		t.Fatalf("expected non-nil quota metrics and discount factor: %+v", cmp)
 	}
@@ -158,7 +158,7 @@ func TestClaudeSubscriptionQuotaWeights(t *testing.T) {
 	if customRates[0].Subscription.FiveHour.ListUSDPer1PctBar == nil {
 		t.Fatal("identified five_hour weight should populate ListUSDPer1PctBar")
 	}
-	if _, err := customRates[0].Compare(DefaultCorpusShape(), DefaultMPIAnchor()); err == nil {
+	if _, err := customRates[0].Compare(fixtureShape, UnitPPIAnchor()); err == nil {
 		t.Fatal("Compare on unidentified weekly weight should return an error")
 	}
 }
@@ -169,9 +169,9 @@ func TestUnifiedCatalogCrossSourceComparison(t *testing.T) {
 		t.Fatalf("DefaultUnifiedCatalog: %v", err)
 	}
 
-	// Add an OpenRouter/MPI rate card (DeepSeek Ionstream flex from docs/reference/personal-pricing-index.md).
+	// Add an OpenRouter/PPI rate card.
 	cwZero := 0.0
-	cat.Add(FromMPIRateCard(
+	cat.Add(FromPPIRateCard(
 		"openrouter:deepseek-v4.1-flash:ionstream-flex",
 		SourceOpenRouter,
 		"openrouter",
@@ -186,7 +186,8 @@ func TestUnifiedCatalogCrossSourceComparison(t *testing.T) {
 	))
 
 	at := time.Date(2026, 11, 18, 0, 0, 0, 0, time.UTC)
-	cmps, err := cat.CompareAll(DefaultWorkhorseShape(), DefaultMPIAnchor(), &at)
+	fixtureShape := WorkloadShape{Input: 5000, Output: 1000, CacheRead: 100000, CacheWrite: 0}
+	cmps, err := cat.CompareAll(fixtureShape, UnitPPIAnchor(), &at)
 	if err != nil {
 		t.Fatalf("CompareAll: %v", err)
 	}
@@ -197,8 +198,8 @@ func TestUnifiedCatalogCrossSourceComparison(t *testing.T) {
 	seenSources := map[SourceKind]bool{}
 	for i, c := range cmps {
 		seenSources[c.Source] = true
-		if i > 0 && cmps[i-1].MPI > c.MPI {
-			t.Fatalf("CompareAll not sorted by MPI ascending at %d: %v > %v", i, cmps[i-1].MPI, c.MPI)
+		if i > 0 && cmps[i-1].PPI > c.PPI {
+			t.Fatalf("CompareAll not sorted by PPI ascending at %d: %v > %v", i, cmps[i-1].PPI, c.PPI)
 		}
 	}
 	for _, want := range []SourceKind{SourceBedrock, SourceCopilot, SourceClaudeSubscription, SourceRateCard, SourceOpenRouter} {

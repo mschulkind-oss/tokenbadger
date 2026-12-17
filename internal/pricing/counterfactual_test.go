@@ -64,7 +64,7 @@ func TestRepriceCounterfactualParityAndActiveIsolation(t *testing.T) {
 }
 
 func TestRepriceCounterfactualMissingRateIsRateUnknownNeverZero(t *testing.T) {
-	shape := DefaultWorkhorseShape()
+	shape := WorkloadShape{Input: 5000, Output: 1000, CacheRead: 100000, CacheWrite: 0}
 	missingCacheCard := CandidateCard{
 		Version:       "missing-cache@2026-10-21",
 		Route:         "openrouter:unknown",

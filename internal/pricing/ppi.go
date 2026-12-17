@@ -9,7 +9,7 @@ import (
 // TokenRates holds per-1,000,000-token list or metered prices in USD.
 //
 // CacheWritePerM is the short-lived (5m or 30m) cache-write rate. When nil,
-// the provider charges no separate write premium, so MPI shape costing prices
+// the provider charges no separate write premium, so PPI shape costing prices
 // cache-write tokens at InputPerM (matching tools/pricing_index.py). An
 // explicit 0.0 means cache writes are free (e.g. implicit prefix caching).
 type TokenRates struct {
@@ -21,7 +21,7 @@ type TokenRates struct {
 }
 
 // EffectiveCacheWritePerM returns the rate applied to cache-write tokens in
-// MPI workload-shape costing: *CacheWritePerM when explicitly set, or
+// PPI workload-shape costing: *CacheWritePerM when explicitly set, or
 // InputPerM when nil.
 func (r TokenRates) EffectiveCacheWritePerM() float64 {
 	if r.CacheWritePerM != nil {
@@ -58,11 +58,10 @@ func (r TokenRates) CostForShape(shape WorkloadShape) float64 {
 
 // EffectivePerM returns the blended USD per 1,000,000 total tokens for shape.
 func (r TokenRates) EffectivePerM(shape WorkloadShape) (float64, error) {
-	total := shape.TotalTokens()
-	if total <= 0 || math.IsNaN(total) || math.IsInf(total, 0) {
-		return 0, errors.New("pricing: workload shape has no positive token total")
+	if err := shape.Validate(); err != nil {
+		return 0, err
 	}
-	return r.CostForShape(shape) / total * 1e6, nil
+	return r.CostForShape(shape) / shape.TotalTokens() * 1e6, nil
 }
 
 // WorkloadShape is a token mix (counts or proportional weights) used to
@@ -79,59 +78,51 @@ func (s WorkloadShape) TotalTokens() float64 {
 	return s.Input + s.Output + s.CacheRead + s.CacheWrite
 }
 
-// DefaultWorkhorseShape returns the 7-day DeepSeek workhorse baseline from
-// docs/reference/personal-pricing-index.md (2026-11-13: 54.74M input,
-// 11.88M output, 2053.55M cache_read, 0 cache_write).
-func DefaultWorkhorseShape() WorkloadShape {
-	return WorkloadShape{
-		Input:      54.74e6,
-		Output:     11.88e6,
-		CacheRead:  2053.55e6,
-		CacheWrite: 0,
+// Validate checks that all token counts are finite, non-negative, and sum to a positive total.
+func (s WorkloadShape) Validate() error {
+	for _, v := range []float64{s.Input, s.Output, s.CacheRead, s.CacheWrite} {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			return errors.New("pricing: workload shape contains negative or non-finite token count")
+		}
 	}
+	total := s.TotalTokens()
+	if total <= 0 || math.IsNaN(total) || math.IsInf(total, 0) {
+		return errors.New("pricing: workload shape has no positive token total")
+	}
+	return nil
 }
 
-// DefaultCorpusShape returns the two-week corpus shape from
-// docs/research/pricing-index-subscription.md (2026-11-05 to 2026-11-19).
-func DefaultCorpusShape() WorkloadShape {
-	return WorkloadShape{
-		Input:      144_975_863,
-		Output:     185_265_123,
-		CacheRead:  34_422_402_590,
-		CacheWrite: 1_763_639_214,
-	}
-}
-
-// MPIAnchor defines the reference model and index value for Matt's Pricing
-// Index (MPI). The standard anchor is Sol 6.1 at list rates with index 2.0.
-type MPIAnchor struct {
+// PPIAnchor defines the reference model and index value for the Personal
+// Pricing Index (PPI).
+type PPIAnchor struct {
 	ModelKey       string     `json:"model_key"`
 	ReferenceIndex float64    `json:"reference_index"`
 	Rates          TokenRates `json:"rates"`
 }
 
-// DefaultMPIAnchor returns the standard Sol 6.1 list-rate anchor (index 2.0).
-func DefaultMPIAnchor() MPIAnchor {
-	cw := 2.5
-	return MPIAnchor{
-		ModelKey:       "sol-6.1",
-		ReferenceIndex: 2.0,
+// UnitPPIAnchor returns the model-neutral $1 / $5 / $0.05 / $1.25 unit anchor
+// with ReferenceIndex = 1.0.
+func UnitPPIAnchor() PPIAnchor {
+	cw := 1.25
+	return PPIAnchor{
+		ModelKey:       "unit-1x-5x-0.05x-1.25x",
+		ReferenceIndex: 1.0,
 		Rates: TokenRates{
-			InputPerM:      2.0,
-			OutputPerM:     10.0,
-			CacheReadPerM:  0.1,
+			InputPerM:      1.0,
+			OutputPerM:     5.0,
+			CacheReadPerM:  0.05,
 			CacheWritePerM: &cw,
 		},
 	}
 }
 
-// ComputeMPI computes the Personal Pricing Index (MPI) of rates against anchor
+// ComputePPI computes the Personal Pricing Index (PPI) of rates against anchor
 // at shape: anchor.ReferenceIndex * CostForShape(rates) / CostForShape(anchor).
-func ComputeMPI(rates TokenRates, shape WorkloadShape, anchor MPIAnchor) (float64, error) {
-	if shape.TotalTokens() <= 0 {
-		return 0, errors.New("pricing: workload shape has no positive token total")
+func ComputePPI(rates TokenRates, shape WorkloadShape, anchor PPIAnchor) (float64, error) {
+	if err := shape.Validate(); err != nil {
+		return 0, err
 	}
-	if anchor.ReferenceIndex <= 0 {
+	if anchor.ReferenceIndex <= 0 || math.IsNaN(anchor.ReferenceIndex) || math.IsInf(anchor.ReferenceIndex, 0) {
 		return 0, fmt.Errorf("pricing: invalid anchor reference index %v", anchor.ReferenceIndex)
 	}
 	anchorCost := anchor.Rates.CostForShape(shape)

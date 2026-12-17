@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
 )
 
 type mockHTTPClient struct {
@@ -19,17 +21,37 @@ func (m *mockHTTPClient) Do(req *http.Request) (*http.Response, error) {
 	return m.doFunc(req)
 }
 
-func TestComputeMPI(t *testing.T) {
-	// Ionstream flex card: $0.0775 in, $0.2325 out, $0.0023 cr
-	mpi := ComputeMPI(0.0775, 0.2325, 0.0023, 0.0)
-	if mpi < 0.053 || mpi > 0.054 {
-		t.Errorf("expected Ionstream flex MPI ~0.0534, got %f", mpi)
+func TestComputeEndpointPPI(t *testing.T) {
+	shape := pricing.WorkloadShape{Input: 1000, Output: 200, CacheRead: 9000, CacheWrite: 500}
+	anchor := pricing.UnitPPIAnchor()
+
+	// Unit-collinear endpoint ($2/$10/$0.10/$2.50 per MTok) must yield PPI = 2.0.
+	unit2x := EndpointPricing{
+		Prompt:          2.0 / 1e6,
+		Completion:      10.0 / 1e6,
+		InputCacheRead:  0.10 / 1e6,
+		InputCacheWrite: 2.50 / 1e6,
+	}
+	ppi, err := ComputeEndpointPPI(unit2x, shape, anchor)
+	if err != nil {
+		t.Fatalf("ComputeEndpointPPI(unit2x): %v", err)
+	}
+	if ppi < 1.9999 || ppi > 2.0001 {
+		t.Errorf("expected unit2x PPI 2.0, got %f", ppi)
 	}
 
-	// Sol 6.1 OR list card: $2.00 in, $10.00 out, $0.10 cr -> MPI must equal exactly 2.000
-	solMPI := ComputeMPI(2.00, 10.00, 0.10, 0.0)
-	if solMPI < 1.999 || solMPI > 2.001 {
-		t.Errorf("expected Sol 6.1 OR anchor MPI 2.000, got %f", solMPI)
+	// Cheap endpoint ($0.0775 in, $0.2325 out, $0.0023 cr) has positive PPI < 0.1.
+	cheap := EndpointPricing{
+		Prompt:         0.0775 / 1e6,
+		Completion:     0.2325 / 1e6,
+		InputCacheRead: 0.0023 / 1e6,
+	}
+	cheapPPI, err := ComputeEndpointPPI(cheap, shape, anchor)
+	if err != nil {
+		t.Fatalf("ComputeEndpointPPI(cheap): %v", err)
+	}
+	if cheapPPI <= 0 || cheapPPI >= 0.1 {
+		t.Errorf("expected cheap PPI in (0, 0.1), got %f", cheapPPI)
 	}
 }
 
@@ -100,6 +122,8 @@ func TestFetchEndpoints(t *testing.T) {
 
 func TestDetectEndpointEvents(t *testing.T) {
 	now := time.Now()
+	f64ptr := func(v float64) *float64 { return &v }
+
 	prev := []EndpointInfo{
 		{
 			Tag:            "ionstream/flex",
@@ -107,7 +131,7 @@ func TestDetectEndpointEvents(t *testing.T) {
 			PromptMtok:     0.0775,
 			CompletionMtok: 0.2325,
 			CacheReadMtok:  0.0023,
-			MPI:            0.0534,
+			PPI:            f64ptr(0.0534),
 			Status:         0,
 		},
 		{
@@ -116,7 +140,7 @@ func TestDetectEndpointEvents(t *testing.T) {
 			PromptMtok:     0.0784,
 			CompletionMtok: 0.2352,
 			CacheReadMtok:  0.0024,
-			MPI:            0.0548,
+			PPI:            f64ptr(0.0548),
 			Status:         0,
 		},
 	}
@@ -129,7 +153,7 @@ func TestDetectEndpointEvents(t *testing.T) {
 			PromptMtok:     0.0980, // price changed!
 			CompletionMtok: 0.2940,
 			CacheReadMtok:  0.0029,
-			MPI:            0.0690,
+			PPI:            f64ptr(0.0690),
 			Status:         0,
 		},
 		{
@@ -138,7 +162,7 @@ func TestDetectEndpointEvents(t *testing.T) {
 			PromptMtok:     0.1050,
 			CompletionMtok: 0.4200,
 			CacheReadMtok:  0.0021,
-			MPI:            0.0690,
+			PPI:            nil,
 			Status:         0,
 		},
 	}
@@ -194,7 +218,7 @@ func TestSnapshotAndEventsPersistence(t *testing.T) {
 				Tag:          "stepfun/fp8",
 				ProviderName: "StepFun",
 				PromptMtok:   0.105,
-				MPI:          0.069,
+				PPI:          func() *float64 { v := 0.069; return &v }(),
 			},
 		},
 	}
