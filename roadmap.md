@@ -45,7 +45,7 @@ vantage:
 1. [Pricing catalog CLI export and batch session lookup](engines/bedrock-spend/catalog.json) — add `tokenbadger pricing export --json` and `tokenbadger ledger session --sessions id1,id2 --format json` (`TOKENBADGER-16`) so downstream tools pull canonical rates and per-run attribution in one call.
 2. [Root `--help` contract](cmd/tokenbadger/main.go) — make `tokenbadger --help` / `-h` exit `0` on stdout with runnable examples (`goldfish check --level 1`) while keeping unknown commands nonzero.
 3. [Test timing in `just test` and `internal/activitycli` test speed](Justfile) — surface per-test timing in the normal `just test` loop and reduce `internal/activitycli`'s multi-minute runtime.
-4. [Stale doc anchor repair and superseded doc retirement](docs/design/token-badger-overhaul.md) — repair the 13 stale anchors reported by `just check-doc-anchors` across overhaul/UI docs and QA records.
+4. [Stale doc anchor repair and superseded doc retirement](docs/archive/token-badger-overhaul.md) — repair the 13 stale anchors reported by `just check-doc-anchors` across overhaul/UI docs and QA records.
 
 ## Blocked and External Waits
 
