@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mschulkind-oss/tokenbadger/internal/agy"
 	config "github.com/mschulkind-oss/tokenbadger/internal/config"
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger/collect"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/event"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/extract"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
@@ -209,10 +209,6 @@ type matrixSourceLoader struct {
 	scannedLocal bool
 	localRes     local.Result
 
-	scannedAGY bool
-	agyRes     agy.Result
-	agyErr     string
-
 	loadedBridge bool
 	bridgeMap    map[string]string
 }
@@ -289,24 +285,6 @@ func (l *matrixSourceLoader) scanLocal() local.Result {
 		l.scannedLocal = true
 	}
 	return l.localRes
-}
-
-func (l *matrixSourceLoader) scanAGYStatusline() (agy.Result, string) {
-	if !l.scannedAGY {
-		l.scannedAGY = true
-		paths := agy.DiscoverStatuslineLogs()
-		if len(paths) == 0 {
-			l.agyErr = "agy-capture statusline.jsonl not found"
-		} else {
-			res, err := agy.IngestFiles(paths...)
-			if err != nil {
-				l.agyErr = err.Error()
-			} else {
-				l.agyRes = res
-			}
-		}
-	}
-	return l.agyRes, l.agyErr
 }
 
 func (l *matrixSourceLoader) datasetsForProfile(prof reconcile.ProviderProfile) []reconcile.SourceDataset {
@@ -650,46 +628,166 @@ func (l *matrixSourceLoader) openRouterWire() reconcile.SourceDataset {
 }
 
 func (l *matrixSourceLoader) agyDatasets() []reconcile.SourceDataset {
-	edgeRecs, hasEdges := l.agyQuotaEdges()
-	if hasEdges {
-		res := l.scanLocal()
-		var sRecs []reconcile.MatrixRecord
-		for _, obs := range res.Observations {
-			if obs.SourceKind != "gemini_antigravity_brain" || obs.Time.IsZero() {
-				continue
-			}
-			ts := obs.Time.UTC()
-			sRecs = append(sRecs, reconcile.MatrixRecord{ID: ts.Format("2006-01-02"), Timestamp: ts})
-		}
-
-		qRecs := append([]reconcile.MatrixRecord{}, edgeRecs...)
-		if agyRes, errMsg := l.scanAGYStatusline(); errMsg == "" {
-			for _, obs := range agyRes.RawObservations {
-				if obs.ObservedAt == nil || obs.ObservedAt.IsZero() {
-					continue
-				}
-				ts := obs.ObservedAt.UTC()
-				qRecs = append(qRecs, reconcile.MatrixRecord{ID: ts.Format("2006-01-02"), Timestamp: ts})
-			}
-		}
-
-		return []reconcile.SourceDataset{
-			{Code: reconcile.SourceSession, Available: true, JoinKey: "session_day", Records: sRecs},
-			l.agyTracker("session_day"),
-			l.agyWire("session_day"),
-			{Code: reconcile.SourceQuota, Available: true, JoinKey: "session_day", Records: qRecs},
-		}
-	}
-
 	return []reconcile.SourceDataset{
-		l.agySession(),
-		l.agyTracker("conversation_id"),
-		l.agyWire("conversation_id"),
-		l.agyQuota(),
+		l.agySessionSteps(),
+		l.agyTracker("request_step"),
+		l.agyWire("request_step"),
+		{
+			Code:        reconcile.SourceQuota,
+			Available:   false,
+			Unavailable: "coarse quota-edge telemetry (no per-request join key)",
+			JoinKey:     "quota_edge",
+		},
 	}
 }
 
+func normalizeAntigravityRequestID(sessionID, responseID string) string {
+	sessionID = strings.TrimSpace(sessionID)
+	responseID = strings.TrimSpace(responseID)
+	if responseID == "" {
+		return ""
+	}
+	if sessionID != "" && !strings.HasPrefix(responseID, sessionID+":") {
+		return sessionID + ":" + responseID
+	}
+	return responseID
+}
+
+func (l *matrixSourceLoader) agySessionSteps() reconcile.SourceDataset {
+	workspaces := append([]string(nil), l.profile.Workspaces...)
+	if len(workspaces) == 0 && len(l.profile.SourceRoots) > 0 {
+		for _, sr := range l.profile.SourceRoots {
+			ents, err := os.ReadDir(sr)
+			if err != nil {
+				continue
+			}
+			for _, ent := range ents {
+				if !ent.IsDir() {
+					continue
+				}
+				cand := filepath.Join(sr, ent.Name())
+				if _, err := os.Stat(filepath.Join(cand, ".yolo")); err == nil {
+					workspaces = append(workspaces, cand)
+				}
+			}
+		}
+	}
+	nativeRoots := l.profile.NativeRoots
+	if nativeRoots == nil && !l.skipHostAutoModeRoots {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			nativeRoots = map[string][]string{
+				"antigravity": {
+					filepath.Join(home, ".gemini", "antigravity-cli", "brain"),
+					filepath.Join(home, ".gemini", "antigravity", "brain"),
+				},
+			}
+		}
+	}
+
+	roots := collect.HistoryRoots(workspaces, nativeRoots)
+	seenRoots := make(map[string]struct{})
+	var recs []reconcile.MatrixRecord
+	for _, r := range roots {
+		if r.Harness != event.Antigravity {
+			continue
+		}
+		cleanRoot := filepath.Clean(r.Path)
+		if _, seen := seenRoots[cleanRoot]; seen {
+			continue
+		}
+		seenRoots[cleanRoot] = struct{}{}
+
+		convs, err := os.ReadDir(cleanRoot)
+		if err != nil {
+			continue
+		}
+		for _, conv := range convs {
+			convID := strings.TrimSpace(conv.Name())
+			if convID == "" || strings.HasPrefix(convID, ".") {
+				continue
+			}
+			tPath := filepath.Join(cleanRoot, convID, ".system_generated", "logs", "transcript.jsonl")
+			f, err := os.Open(tPath)
+			if err != nil {
+				continue
+			}
+			sc := bufio.NewScanner(f)
+			sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
+			for sc.Scan() {
+				line := sc.Bytes()
+				if !bytes.Contains(line, []byte("PLANNER_RESPONSE")) {
+					continue
+				}
+				var raw struct {
+					Type            string `json:"type"`
+					StepIndex       *int64 `json:"step_index"`
+					CreatedAt       string `json:"created_at"`
+					InputTokens     *int64 `json:"input_tokens"`
+					OutputTokens    *int64 `json:"output_tokens"`
+					CacheReadTokens *int64 `json:"cache_read_tokens"`
+				}
+				if err := json.Unmarshal(line, &raw); err != nil {
+					continue
+				}
+				if raw.Type != "PLANNER_RESPONSE" || raw.StepIndex == nil {
+					continue
+				}
+				if raw.InputTokens == nil && raw.OutputTokens == nil && raw.CacheReadTokens == nil {
+					continue
+				}
+				ts := parseFlexibleTimestamp(raw.CreatedAt)
+				if ts.IsZero() {
+					continue
+				}
+				recs = append(recs, reconcile.MatrixRecord{
+					ID:        fmt.Sprintf("%s:step:%d", convID, *raw.StepIndex),
+					Timestamp: ts.UTC(),
+				})
+			}
+			_ = f.Close()
+		}
+	}
+	return reconcile.SourceDataset{Code: reconcile.SourceSession, Available: true, JoinKey: "request_step", Records: recs}
+}
+
 func (l *matrixSourceLoader) agyWire(joinKey string) reconcile.SourceDataset {
+	if joinKey == "request_step" && l.db != nil {
+		rows, err := l.db.QueryContext(l.ctx, `
+			SELECT w.event_id, COALESCE(w.at_ms, 0), COALESCE(r.session_id, ''), COALESCE(f.response_id, '')
+			FROM wire_events w
+			LEFT JOIN facts f ON f.id = w.matched_fact_id
+			LEFT JOIN runs r ON r.id = f.run_id
+			WHERE w.provider = 'antigravity'
+		`)
+		if err == nil {
+			defer rows.Close()
+			var recs []reconcile.MatrixRecord
+			for rows.Next() {
+				var eventID, sessionID, responseID string
+				var atMs int64
+				if scanErr := rows.Scan(&eventID, &atMs, &sessionID, &responseID); scanErr != nil {
+					return reconcile.SourceDataset{Code: reconcile.SourceWire, Available: false, Unavailable: scanErr.Error(), JoinKey: joinKey}
+				}
+				var ts time.Time
+				if atMs > 0 {
+					ts = time.UnixMilli(atMs).UTC()
+				}
+				id := normalizeAntigravityRequestID(sessionID, responseID)
+				if id == "" {
+					id = "wire:" + strings.TrimSpace(eventID)
+				}
+				if id == "wire:" {
+					continue
+				}
+				recs = append(recs, reconcile.MatrixRecord{ID: id, Timestamp: ts})
+			}
+			if rowsErr := rows.Err(); rowsErr != nil {
+				return reconcile.SourceDataset{Code: reconcile.SourceWire, Available: false, Unavailable: rowsErr.Error(), JoinKey: joinKey}
+			}
+			return reconcile.SourceDataset{Code: reconcile.SourceWire, Available: true, JoinKey: joinKey, Records: recs}
+		}
+	}
+
 	path := l.findFile("wire-usage.jsonl")
 	if path == "" {
 		return reconcile.SourceDataset{Code: reconcile.SourceWire, Available: false, Unavailable: "wire-usage.jsonl not present", JoinKey: joinKey}
@@ -704,8 +802,17 @@ func (l *matrixSourceLoader) agyWire(joinKey string) reconcile.SourceDataset {
 			return reconcile.MatrixRecord{}, false
 		}
 		id := ts.UTC().Format("2006-01-02")
-		if joinKey == "conversation_id" && strings.TrimSpace(raw.RequestID) != "" {
-			id = strings.TrimSpace(raw.RequestID)
+		switch joinKey {
+		case "request_step":
+			if eid := strings.TrimSpace(raw.EventID); eid != "" {
+				id = "wire:" + eid
+			} else if rid := strings.TrimSpace(raw.RequestID); rid != "" {
+				id = "wire:" + rid
+			}
+		case "conversation_id":
+			if rid := strings.TrimSpace(raw.RequestID); rid != "" {
+				id = rid
+			}
 		}
 		return reconcile.MatrixRecord{ID: id, Timestamp: ts.UTC()}, true
 	})
@@ -720,7 +827,7 @@ func (l *matrixSourceLoader) agyTracker(joinKey string) reconcile.SourceDataset 
 		return reconcile.SourceDataset{Code: reconcile.SourceTracker, Available: false, Unavailable: l.dbErr, JoinKey: joinKey}
 	}
 	rows, err := l.db.QueryContext(l.ctx, `
-		SELECT r.session_id, COALESCE(f.at_ms, 0)
+		SELECT r.session_id, COALESCE(f.response_id, ''), COALESCE(f.at_ms, 0)
 		FROM facts f
 		JOIN runs r ON r.id = f.run_id
 		WHERE f.harness = 'antigravity' OR f.other_provider = 'antigravity'
@@ -732,21 +839,26 @@ func (l *matrixSourceLoader) agyTracker(joinKey string) reconcile.SourceDataset 
 
 	var recs []reconcile.MatrixRecord
 	for rows.Next() {
-		var sessionID string
+		var sessionID, responseID string
 		var atMs int64
-		if err := rows.Scan(&sessionID, &atMs); err != nil {
+		if err := rows.Scan(&sessionID, &responseID, &atMs); err != nil {
 			return reconcile.SourceDataset{Code: reconcile.SourceTracker, Available: false, Unavailable: err.Error(), JoinKey: joinKey}
 		}
 		var ts time.Time
 		if atMs > 0 {
 			ts = time.UnixMilli(atMs).UTC()
 		}
-		id := strings.TrimSpace(sessionID)
-		if joinKey == "session_day" {
+		var id string
+		switch joinKey {
+		case "request_step":
+			id = normalizeAntigravityRequestID(sessionID, responseID)
+		case "session_day":
 			if ts.IsZero() {
 				continue
 			}
 			id = ts.Format("2006-01-02")
+		default:
+			id = strings.TrimSpace(sessionID)
 		}
 		if id == "" {
 			continue
@@ -754,68 +866,6 @@ func (l *matrixSourceLoader) agyTracker(joinKey string) reconcile.SourceDataset 
 		recs = append(recs, reconcile.MatrixRecord{ID: id, Timestamp: ts})
 	}
 	return reconcile.SourceDataset{Code: reconcile.SourceTracker, Available: true, JoinKey: joinKey, Records: recs}
-}
-
-func (l *matrixSourceLoader) agyQuotaEdges() ([]reconcile.MatrixRecord, bool) {
-	edgesPath := l.findFile("quota_edges.jsonl")
-	if edgesPath == "" {
-		return nil, false
-	}
-	recs, err := readJSONLRecords(edgesPath, []byte("antigravity"), func(raw matrixJSONLLine) (reconcile.MatrixRecord, bool) {
-		plan := strings.ToLower(strings.TrimSpace(raw.Plan))
-		prov := strings.ToLower(strings.TrimSpace(raw.Provider))
-		if !strings.Contains(plan, "antigravity") && !strings.Contains(prov, "antigravity") {
-			return reconcile.MatrixRecord{}, false
-		}
-		ts := firstNonZeroTimestamp(raw.EndTime, raw.StartTime, raw.Timestamp, raw.TS, raw.ObservedAt)
-		if ts.IsZero() {
-			return reconcile.MatrixRecord{}, false
-		}
-		return reconcile.MatrixRecord{ID: ts.UTC().Format("2006-01-02"), Timestamp: ts.UTC()}, true
-	})
-	if err != nil || len(recs) == 0 {
-		return nil, false
-	}
-	return recs, true
-}
-
-func (l *matrixSourceLoader) agySession() reconcile.SourceDataset {
-	res := l.scanLocal()
-	var recs []reconcile.MatrixRecord
-	for _, obs := range res.Observations {
-		if obs.SourceKind != "gemini_antigravity_brain" {
-			continue
-		}
-		id := strings.TrimSpace(obs.Session)
-		if id == "" {
-			id = strings.TrimSpace(obs.ID)
-		}
-		if id == "" {
-			continue
-		}
-		recs = append(recs, reconcile.MatrixRecord{ID: id, Timestamp: obs.Time.UTC()})
-	}
-	return reconcile.SourceDataset{Code: reconcile.SourceSession, Available: true, JoinKey: "conversation_id", Records: recs}
-}
-
-func (l *matrixSourceLoader) agyQuota() reconcile.SourceDataset {
-	res, errMsg := l.scanAGYStatusline()
-	if errMsg != "" {
-		return reconcile.SourceDataset{Code: reconcile.SourceQuota, Available: false, Unavailable: errMsg, JoinKey: "conversation_id"}
-	}
-	var recs []reconcile.MatrixRecord
-	for _, obs := range res.RawObservations {
-		id := strings.TrimSpace(obs.ConversationID)
-		if id == "" {
-			continue
-		}
-		var ts time.Time
-		if obs.ObservedAt != nil {
-			ts = obs.ObservedAt.UTC()
-		}
-		recs = append(recs, reconcile.MatrixRecord{ID: id, Timestamp: ts})
-	}
-	return reconcile.SourceDataset{Code: reconcile.SourceQuota, Available: true, JoinKey: "conversation_id", Records: recs}
 }
 
 func (l *matrixSourceLoader) codexSession() reconcile.SourceDataset {
@@ -955,6 +1005,7 @@ func (l *matrixSourceLoader) findFile(name string) string {
 
 type matrixJSONLLine struct {
 	ID           string `json:"id"`
+	EventID      string `json:"event_id"`
 	GenerationID string `json:"generation_id"`
 	RequestID    string `json:"request_id"`
 	Provider     string `json:"provider"`

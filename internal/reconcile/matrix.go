@@ -100,8 +100,8 @@ func DefaultProviderProfiles() []ProviderProfile {
 			Provider:       "antigravity",
 			Setup:          "personal",
 			Sources:        []SourceCode{SourceSession, SourceTracker, SourceWire, SourceQuota},
-			PrimaryJoinKey: "conversation_id",
-			Notes:          "Joined by conversation_id or UTC session_day across Antigravity brain transcripts (S), ledger SQLite antigravity facts (T), Go crypto/tls wire capture (W), and agy-capture/quota_edges telemetry (Q).",
+			PrimaryJoinKey: "request_step",
+			Notes:          "Joined per request (conversation_id:step:N) across Antigravity brain transcripts (S), ledger SQLite antigravity facts (T), and Go crypto/tls wire capture (W); Q is coarse quota-edge telemetry without a per-request join key.",
 		},
 		{
 			Provider:       "openai-codex",
@@ -408,20 +408,23 @@ func BuildProviderMatrix(input ProviderMatrixInput) ProviderMatrix {
 		if !ds.Available {
 			continue
 		}
-		allSet := allTimeSets[code]
-		ovSet := make(map[string]time.Time, len(allSet))
+		ovSet := make(map[string]time.Time, len(ds.Records))
 		if !emptyGoodPeriod {
-			for id, ts := range allSet {
-				if ts.IsZero() {
+			for _, rec := range ds.Records {
+				id := strings.TrimSpace(rec.ID)
+				if id == "" || rec.Timestamp.IsZero() {
 					continue
 				}
+				ts := rec.Timestamp.UTC()
 				if !overlapStart.IsZero() && ts.Before(overlapStart) {
 					continue
 				}
 				if !overlapEnd.IsZero() && ts.After(overlapEnd) {
 					continue
 				}
-				ovSet[id] = ts
+				if prev, ok := ovSet[id]; !ok || ts.Before(prev) {
+					ovSet[id] = ts
+				}
 			}
 		}
 		overlapSets[code] = ovSet

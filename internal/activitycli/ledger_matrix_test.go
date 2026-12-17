@@ -444,23 +444,18 @@ func TestLedgerReconcileMatrixOpenRouterBridge(t *testing.T) {
 func TestLedgerReconcileMatrixAntigravityQuotaEdges(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	stateDir := t.TempDir()
+	ws := t.TempDir()
 
-	edgesPath := filepath.Join(stateDir, "quota_edges.jsonl")
-	edgesData := strings.Join([]string{
-		`{"plan":"antigravity","start_time":"2026-12-15T10:00:00Z","end_time":"2026-12-15T10:05:00Z"}`,
-		`{"plan":"antigravity","start_time":"2026-12-16T18:00:00Z","end_time":"2026-12-16T18:05:00Z"}`,
-	}, "\n") + "\n"
-	if err := os.WriteFile(edgesPath, []byte(edgesData), 0o600); err != nil {
-		t.Fatalf("write quota_edges: %v", err)
+	brainDir := filepath.Join(ws, ".yolo", "unified-home", ".gemini", "antigravity-cli", "brain", "conv-1", ".system_generated", "logs")
+	if err := os.MkdirAll(brainDir, 0o700); err != nil {
+		t.Fatalf("mkdir brainDir: %v", err)
 	}
-
-	wirePath := filepath.Join(stateDir, "wire-usage.jsonl")
-	wireData := strings.Join([]string{
-		`{"ts":"2026-12-15T10:05:00Z","provider":"antigravity","model":"gemini-4-neon"}`,
-		`{"ts":"2026-12-16T18:05:00Z","provider":"antigravity","model":"gemini-4-neon"}`,
+	transcriptData := strings.Join([]string{
+		`{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-15T10:05:00Z","input_tokens":100,"output_tokens":20,"cache_read_tokens":50}`,
+		`{"step_index":2,"type":"PLANNER_RESPONSE","created_at":"2026-12-16T18:05:00Z","input_tokens":200,"output_tokens":40,"cache_read_tokens":80}`,
 	}, "\n") + "\n"
-	if err := os.WriteFile(wirePath, []byte(wireData), 0o600); err != nil {
-		t.Fatalf("write wire-usage: %v", err)
+	if err := os.WriteFile(filepath.Join(brainDir, "transcript.jsonl"), []byte(transcriptData), 0o600); err != nil {
+		t.Fatalf("write transcript.jsonl: %v", err)
 	}
 
 	dbPath := filepath.Join(stateDir, "ledger.sqlite")
@@ -471,10 +466,14 @@ func TestLedgerReconcileMatrixAntigravityQuotaEdges(t *testing.T) {
 	_, err = db.Exec(`
 		CREATE TABLE runs (id INTEGER PRIMARY KEY, harness TEXT NOT NULL, session_id TEXT NOT NULL, agent_id TEXT NOT NULL DEFAULT '');
 		CREATE TABLE facts (id INTEGER PRIMARY KEY, harness TEXT NOT NULL, response_id TEXT NOT NULL, run_id INTEGER NOT NULL, at_ms INTEGER, other_provider TEXT NOT NULL DEFAULT '');
-		INSERT INTO runs (id, harness, session_id) VALUES (1, 'antigravity', 'conv-1'), (2, 'antigravity', 'conv-2');
+		CREATE TABLE wire_events (event_id TEXT PRIMARY KEY, provider TEXT NOT NULL, at_ms INTEGER NOT NULL, matched_fact_id INTEGER);
+		INSERT INTO runs (id, harness, session_id) VALUES (1, 'antigravity', 'conv-1');
 		INSERT INTO facts (id, harness, response_id, run_id, at_ms, other_provider) VALUES
 			(1, 'antigravity', 'conv-1:step:1', 1, 1797329100000, 'antigravity'),
-			(2, 'antigravity', 'conv-2:step:1', 2, 1797444300000, 'antigravity');
+			(2, 'antigravity', 'conv-1:step:2', 1, 1797444300000, 'antigravity');
+		INSERT INTO wire_events (event_id, provider, at_ms, matched_fact_id) VALUES
+			('w-1', 'antigravity', 1797329100000, 1),
+			('w-2', 'antigravity', 1797444300000, 2);
 	`)
 	if err != nil {
 		t.Fatalf("seed sqlite: %v", err)
@@ -482,19 +481,13 @@ func TestLedgerReconcileMatrixAntigravityQuotaEdges(t *testing.T) {
 	_ = db.Close()
 
 	env := defaultLedgerEnv()
-	env.scanLocal = func(config.Profile, string) local.Result {
-		return local.Result{
-			Observations: []local.Observation{
-				{Agent: "gemini", SourceKind: "gemini_antigravity_brain", Session: "conv-1", Time: time.Date(2026, 12, 15, 10, 5, 0, 0, time.UTC)},
-				{Agent: "gemini", SourceKind: "gemini_antigravity_brain", Session: "conv-2", Time: time.Date(2026, 12, 16, 18, 5, 0, 0, time.UTC)},
-			},
-		}
-	}
 	env.loadProfile = func(string) (config.Profile, error) {
 		return config.Profile{
-			Version:  1,
-			StateDir: stateDir,
-			Timezone: "UTC",
+			Version:     1,
+			StateDir:    stateDir,
+			Timezone:    "UTC",
+			Workspaces:  []string{ws},
+			NativeRoots: map[string][]string{},
 		}, nil
 	}
 
@@ -517,8 +510,8 @@ func TestLedgerReconcileMatrixAntigravityQuotaEdges(t *testing.T) {
 		t.Fatalf("len(got) = %d, want 1", len(got))
 	}
 	m := got[0]
-	for _, r := range []reconcile.SourceCode{reconcile.SourceSession, reconcile.SourceTracker, reconcile.SourceWire, reconcile.SourceQuota} {
-		for _, c := range []reconcile.SourceCode{reconcile.SourceSession, reconcile.SourceTracker, reconcile.SourceWire, reconcile.SourceQuota} {
+	for _, r := range []reconcile.SourceCode{reconcile.SourceSession, reconcile.SourceTracker, reconcile.SourceWire} {
+		for _, c := range []reconcile.SourceCode{reconcile.SourceSession, reconcile.SourceTracker, reconcile.SourceWire} {
 			if r == c {
 				continue
 			}
@@ -527,6 +520,10 @@ func TestLedgerReconcileMatrixAntigravityQuotaEdges(t *testing.T) {
 				t.Fatalf("Antigravity Overlap %s->%s = %+v, want RowTotal=2 Matched=2 Unmatched=0", r, c, cell)
 			}
 		}
+	}
+	qCell := m.Overlap.Cell(reconcile.SourceQuota, reconcile.SourceSession)
+	if qCell.Available {
+		t.Fatalf("Antigravity Overlap Q->S Available = true, want false (coarse quota-edge telemetry)")
 	}
 }
 

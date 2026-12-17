@@ -339,3 +339,39 @@ func TestBuildProviderMatrixUnavailableAndDigestDeterminism(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildProviderMatrixPartialDayOverlap(t *testing.T) {
+	tEarly := time.Date(2026, 12, 17, 1, 0, 0, 0, time.UTC)
+	tWStart := time.Date(2026, 12, 17, 5, 30, 0, 0, time.UTC)
+	tSInWindow := time.Date(2026, 12, 17, 6, 0, 0, 0, time.UTC)
+	tWEnd := time.Date(2026, 12, 17, 6, 30, 0, 0, time.UTC)
+
+	m := BuildProviderMatrix(ProviderMatrixInput{
+		Provider: "antigravity",
+		Sources: []SourceDataset{
+			{
+				Code:      SourceSession,
+				Available: true,
+				JoinKey:   "session_day",
+				Records: []MatrixRecord{
+					{ID: "2026-12-17", Timestamp: tEarly},
+					{ID: "2026-12-17", Timestamp: tSInWindow},
+				},
+			},
+			{
+				Code:      SourceWire,
+				Available: true,
+				JoinKey:   "session_day",
+				Records: []MatrixRecord{
+					{ID: "2026-12-17", Timestamp: tWStart},
+					{ID: "2026-12-17", Timestamp: tWEnd},
+				},
+			},
+		},
+	})
+
+	cell := m.Overlap.Cell(SourceSession, SourceWire)
+	if cell.RowTotal != 1 || cell.Matched != 1 || cell.Unmatched != 0 {
+		t.Fatalf("partial-day overlap S->W = %+v, want RowTotal=1 Matched=1 Unmatched=0", cell)
+	}
+}
