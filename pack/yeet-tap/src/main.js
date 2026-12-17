@@ -1,3 +1,4 @@
+// Architecture and invariants: docs/reference/yeet-tap-ebpf.md
 // Effectful signed-out yeetd entrypoint for TokenBadger pack/yeet-tap.
 // Zero network listeners, zero cloud credentials, zero prompt/auth persistence.
 // Emits one allowlisted, content-free schema v1 JSON record per line to stdout.

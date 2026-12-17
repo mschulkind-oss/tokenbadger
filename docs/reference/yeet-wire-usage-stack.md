@@ -16,6 +16,7 @@ covers:
   - pack/yeet-tap/bpf/tls_classic.bpf.c
   - pack/yeet-tap/bpf/tls_ex.bpf.c
   - pack/yeet-tap/bpf/tls_rustls.bpf.c
+  - pack/yeet-tap/bpf/tls_gotls.bpf.c
   - pack/yeet-tap/bpf/loopback_tap.bpf.c
   - pack/yeet-tap/bpf/proc_tree.bpf.c
   - pack/yeet-tap/src/llm_parser.js
@@ -23,6 +24,8 @@ covers:
   - pack/yeet-tap/src/bridge.js
   - pack/yeet-tap/src/main.js
   - pack/yeet-tap/scripts/discover-ssl-targets.sh
+  - pack/yeet-tap/scripts/discover-gotls-targets.py
+  - pack/yeet-tap/scripts/run-yeet-tap.py
   - pack/yeet-tap/tokenbadger-yeet-tap.service.in
 tags: [reference, ebpf, yeet, ledger, fallback-source]
 summary: "As-built reference for TokenBadger's optional, 100% local Linux eBPF wire-usage fallback stack: signed-out yeetd TLS uprobe tap (pack/yeet-tap/), content-free JSONL contract, ledger.sqlite schema v14 (wire_events introduced in schema 9) with 1-to-1 deduplication, CLI/30s auto-ingest, and doctor wire-tap diagnostics."
@@ -45,7 +48,7 @@ An optional, signed-out local `yeetd` eBPF tap observes unlogged LLM API calls o
 | `doctor` `wire-tap` check | `cmd/tokenbadger/doctor.go` | `checkWireTap`, `checkWireTapWith` |
 | Optional Linux eBPF tap pack | `pack/yeet-tap/` | `bpf/tls_common.h`, `bpf/tls_classic.bpf.c`, `bpf/tls_ex.bpf.c`, `bpf/tls_rustls.bpf.c`, `bpf/loopback_tap.bpf.c`, `bpf/proc_tree.bpf.c`, `src/llm_parser.js`, `src/http2.js`, `src/bridge.js`, `src/main.js`, `scripts/discover-ssl-targets.sh`, `tokenbadger-yeet-tap.service.in` |
 
-**Reads with:** [`../research/ebpf-wire-capture.md`](../research/ebpf-wire-capture.md) (eBPF and `yeet.cx` evaluation), [`../charter.md`](../charter.md) (non-interception and content-free boundaries), [`sqlite-usage-ledger.md`](sqlite-usage-ledger.md) (ledger one-writer and schema invariants), [`../../pack/yeet-tap/README.md`](../../pack/yeet-tap/README.md) (Linux installation and blind spots), and [`../../roadmap.md`](../../roadmap.md).
+**Reads with:** [`yeet-tap-ebpf.md`](yeet-tap-ebpf.md) (eBPF probes, target discovery, `yeet` bridge, and HTTP/2+HPACK parser internals), [`../research/ebpf-wire-capture.md`](../research/ebpf-wire-capture.md) (eBPF and `yeet.cx` evaluation), [`../charter.md`](../charter.md) (non-interception and content-free boundaries), [`sqlite-usage-ledger.md`](sqlite-usage-ledger.md) (ledger one-writer and schema invariants), [`../../pack/yeet-tap/README.md`](../../pack/yeet-tap/README.md) (Linux installation and blind spots), and [`../../roadmap.md`](../../roadmap.md).
 
 ---
 
@@ -107,7 +110,7 @@ flowchart LR
 | `comm` | `string` | no | `""` | Process comm name, max 64 chars |
 | `agent` | `string` | no | `""` | Attributed root coding agent or process name, max 64 chars |
 | `cwd` | `string` | no | `""` | Best-effort `/proc/<pid>/cwd`, max 512 chars |
-| `truncated` | `bool` | no | `false` | `true` if BPF capture hit the 32 KiB per-call cap |
+| `truncated` | `bool` | no | `false` | `true` if BPF capture hit the 64 KiB per-call read cap |
 
 - **Non-empty usage rule:** A valid line must have at least one token counter `> 0` OR `http_status >= 400`. Zero-token `200 OK` control frames are skipped as `malformed` (`ErrWireMalformed`).
 - **Deterministic `event_id`:** When `event_id` is omitted, `ParseWireEventLine` derives the first 32 lowercase hex characters of `SHA-256` over:
@@ -210,18 +213,17 @@ CREATE INDEX IF NOT EXISTS wire_events_unchecked
 
 ## Optional Linux Wire Tap Pack (`pack/yeet-tap/`)
 
-`pack/yeet-tap/` keeps pure protocol parsing separate from kernel/daemon glue so provider parsing and redaction invariants run cross-platform under `just test-yeet-tap` (`node --test pack/yeet-tap/tests/*.test.js`):
+`pack/yeet-tap/` keeps pure protocol parsing separate from kernel/daemon glue so provider parsing and redaction invariants run cross-platform under `just test-yeet-tap` (`node --test pack/yeet-tap/tests/*.test.js`). See [`yeet-tap-ebpf.md`](yeet-tap-ebpf.md) for the full eBPF probe, discovery, and protocol-parser reference.
 
-- **Pure parser (`src/llm_parser.js`, zero `yeet:*` imports, with `src/http2.js` for HTTP/2 + HPACK frame decoding):** Reassembles HTTP/1.1, chunked, `text/event-stream` SSE, and HTTP/2 + HPACK responses keyed by `(pid, conn_id)` with a 256 KiB per-connection buffer cap and 120s idle eviction; detects Anthropic, OpenAI, AWS Bedrock, Google Gemini, OpenRouter, DeepSeek, Meta Muse, and GitHub Copilot; extracts token/cache/reasoning counts, model, request ID (validated top-level OpenRouter chat-completions body generation ID, else the five-name response-header allowlist; see the `request_id` contract above), `http_status`, `duration_ms`, and `ttft_ms`; emits strictly allowlisted fields and drops all credentials and prompt/completion bodies in memory.
-- **Kernel probes (`bpf/tls_classic.bpf.c`, `bpf/tls_ex.bpf.c`, `bpf/tls_rustls.bpf.c`, `bpf/loopback_tap.bpf.c`, `bpf/proc_tree.bpf.c`, sharing `bpf/tls_common.h`):** OpenSSL/BoringSSL `SSL_write`/`SSL_write_ex`/`SSL_read`/`SSL_read_ex` uprobes, a split `rustls` uprobe, and loopback `tcp_sendmsg`/`tcp_recvmsg` kprobes (up to `8 × 4096` = 32 KiB per call; sets `truncated = true` when capped) plus `sched_process_fork`/`sched_process_exec`/`sched_process_exit` process-tree attribution against `src/agents.txt`.
-- **Signed-out isolate (`src/main.js`, `Makefile`, `scripts/discover-ssl-targets.sh`):** Runs under local `yeetd` with zero listening sockets and zero cloud credentials, appending mode-`0600` JSONL to `~/.local/state/tokenbadger/wire-usage.jsonl`.
+- **Pure parser (`src/llm_parser.js`, zero `yeet:*` imports, with `src/http2.js` for HTTP/2 + HPACK frame decoding):** Reassembles HTTP/1.1, chunked, `text/event-stream` SSE, AWS EventStream, and HTTP/2 + HPACK responses keyed by `(pid, conn_id)` with a 256 KiB per-connection buffer cap and 5m HTTP/1 / 4h HTTP/2 idle eviction; detects Anthropic, OpenAI, AWS Bedrock, Google Gemini, OpenRouter, DeepSeek, Meta Muse, and GitHub Copilot; extracts token/cache/reasoning counts, model, request ID (validated top-level OpenRouter chat-completions body generation ID, else the five-name response-header allowlist; see the `request_id` contract above), `http_status`, `duration_ms`, and `ttft_ms`; emits strictly allowlisted fields and drops all credentials and prompt/completion bodies in memory.
+- **Kernel probes (`bpf/tls_classic.bpf.c`, `bpf/tls_ex.bpf.c`, `bpf/tls_rustls.bpf.c`, `bpf/tls_gotls.bpf.c`, `bpf/loopback_tap.bpf.c`, `bpf/proc_tree.bpf.c`, sharing `bpf/tls_common.h`):** OpenSSL/BoringSSL `SSL_write`/`SSL_write_ex`/`SSL_read`/`SSL_read_ex` uprobes, a split `rustls` uprobe, Go `crypto/tls` entry and `ret`-offset uprobes, and loopback `tcp_sendmsg`/`tcp_recvmsg` kprobes (up to `16 × 4096` = 64 KiB per read call; sets `truncated = true` when capped) plus `sched_process_fork`/`sched_process_exec`/`sched_process_exit` process-tree attribution against `src/agents.txt`.
+- **Signed-out isolate (`src/main.js`, `Makefile`, `scripts/discover-ssl-targets.sh`, `scripts/discover-gotls-targets.py`, `scripts/run-yeet-tap.py`):** Runs under local `yeetd` with zero listening sockets and zero cloud credentials, appending mode-`0600` JSONL to `~/.local/state/tokenbadger/wire-usage.jsonl`.
 
 ### Known v1 Blind Spots
 
 - **Container coverage is unverified.** The 279 jailed Pi records establish that Copilot records reached the ledger. The report does not identify the host, the total number of requests made, or the transport. It establishes neither universal Podman support nor universal failure. Evaluate host and container requests separately, and distinguish Pi Codex HTTP from WebSocket traffic. Neither Codex path was verified by that test. On the 2026-12-15 restore, all observed wire rows were OpenRouter `/api/v1/chat/completions`; Codex HTTP/WebSocket and host-vs-Podman strata remain unverified, and `wire_events` has no host/container column.
-- **Go `crypto/tls`** is outside the v1 OpenSSL/BoringSSL coverage.
 - **HTTP/3 (QUIC)** traffic is not captured.
-- **Large non-streaming responses (`> 32 KiB` per `SSL_read`)** may truncate trailing usage JSON (flagged with `truncated: true`); SSE streaming responses are unaffected.
+- **Large non-streaming responses (`> 64 KiB` per read)** may truncate trailing usage JSON (flagged with `truncated: true`); SSE streaming responses are unaffected.
 
 ---
 

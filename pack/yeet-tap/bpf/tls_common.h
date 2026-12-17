@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+// Architecture and invariants: docs/reference/yeet-tap-ebpf.md
 // Shared eBPF TLS uprobe helpers for TokenBadger pack/yeet-tap.
 // Copies plaintext OpenSSL/BoringSSL buffers asynchronously into a ring buffer;
 // never blocks or modifies traffic on the request path.
