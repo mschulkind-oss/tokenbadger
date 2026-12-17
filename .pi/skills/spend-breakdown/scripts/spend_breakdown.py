@@ -71,6 +71,7 @@ def compute_sol_anchor_per_mtok(conn: sqlite3.Connection, now_ms: int) -> float:
                COALESCE(SUM(COALESCE(cw5m,0)+COALESCE(cw1h,0)+COALESCE(cw_unsplit,0)),0)
         FROM facts
         WHERE at_ms >= ? AND at_ms <= ?
+          AND (lower(COALESCE(other_provider, '')) LIKE '%copilot%' OR route = 'copilot')
         """,
         (week_ms, now_ms),
     ).fetchone()
