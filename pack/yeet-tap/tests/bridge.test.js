@@ -604,8 +604,8 @@ test("discover-gotls-targets.py discovers fresh workspace agy binaries and dedup
     fs.mkdirSync(path.dirname(dupAgy), { recursive: true });
     fs.linkSync(freshAgy, dupAgy);
 
-    // Backdate oldAgy by 15 days (beyond 14-day default)
-    const oldTime = new Date(Date.now() - 15 * 86400 * 1000);
+    // Backdate oldAgy by 3 days (beyond 1-day default)
+    const oldTime = new Date(Date.now() - 3 * 86400 * 1000);
     fs.utimesSync(oldAgy, oldTime, oldTime);
 
     const discPath = path.join(fakeHome, ".local/state/tokenbadger/discovery.json");
@@ -718,5 +718,38 @@ elif "--csv" in sys.argv:
     assert.ok(spawns[1].includes("/bin/agy2@0x1@0x2@0x3"), `expected second spawn with agy2: ${spawns[1]}`);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("attachTaps attaches gotlsTargets concurrently before tls taps", async () => {
+  const order = [];
+  const targets = [1, 2, 3, 4].map((i) => ({
+    binary: `/bin/agy-${i}`,
+    writeOffset: 1,
+    readEnterOffset: 2,
+    readRetOffsets: [3],
+  }));
+  const start = Date.now();
+  const res = await attachTaps({
+    binaries: ["/lib/libssl.so.3"],
+    gotlsTargets: targets,
+    taps: [TLS_TAPS[0]],
+    attachConcurrency: 4,
+    attachGotlsTap: async (_spec, target) => {
+      order.push(`gotls-start:${target.binary}`);
+      await new Promise((r) => setTimeout(r, 40));
+      order.push(`gotls-end:${target.binary}`);
+    },
+    attachTlsTap: async () => {
+      order.push("tls");
+    },
+  });
+  const elapsed = Date.now() - start;
+  assert.equal(res.attachedCount, 5);
+  assert.ok(elapsed < 130, `expected concurrent gotls attach (<130ms), took ${elapsed}ms`);
+  const tlsIdx = order.indexOf("tls");
+  assert.ok(tlsIdx > 0);
+  for (let i = 0; i < tlsIdx; i++) {
+    assert.ok(order[i].startsWith("gotls-"), `expected all gotls before tls, saw ${order[i]}`);
   }
 });

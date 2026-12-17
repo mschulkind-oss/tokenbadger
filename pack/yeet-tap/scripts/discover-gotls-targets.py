@@ -338,7 +338,7 @@ def _workspace_dirs(home: Path) -> list[Path]:
     return dirs
 
 
-def default_candidate_paths(max_age_days: float = 14.0) -> list[str]:
+def default_candidate_paths(max_age_days: float = 1.0) -> list[str]:
     home = Path(os.environ.get("DISCOVER_HOME") or str(Path.home()))
     seen_inodes: set[tuple[int, int]] = set()
     candidates: list[str] = []
@@ -359,19 +359,10 @@ def default_candidate_paths(max_age_days: float = 14.0) -> list[str]:
         seen_inodes.add(ino_key)
         candidates.append(target)
 
-    for name in ("agy",):
-        found = shutil.which(name)
-        if found:
-            add_path(found)
-        local_bin = home / ".local" / "bin" / name
-        if local_bin.exists():
-            add_path(str(local_bin))
-
-    # Scan workspace jail binaries before /proc/<pid>/exe so host-visible paths
-    # win for (st_dev, st_ino) deduplication.
     now = time.time()
     max_age_secs = max_age_days * 86400.0 if max_age_days > 0 else 0.0
-    ws_bins: list[tuple[float, str]] = []
+    ws_by_inode: dict[tuple[int, int], str] = {}
+    fresh_ws_bins: list[tuple[float, str]] = []
     for ws in _workspace_dirs(home):
         patterns = (
             str(ws / ".yolo" / "setups" / "*" / "home" / "local" / "bin" / "agy"),
@@ -381,17 +372,16 @@ def default_candidate_paths(max_age_days: float = 14.0) -> list[str]:
         for pattern in patterns:
             for match in glob.glob(pattern):
                 try:
-                    st = os.stat(match)
+                    real = os.path.realpath(match)
+                    st = os.stat(real)
                 except OSError:
                     continue
-                if max_age_secs > 0 and (now - st.st_mtime) > max_age_secs:
-                    continue
-                ws_bins.append((st.st_mtime, match))
+                ws_by_inode.setdefault((st.st_dev, st.st_ino), real)
+                if max_age_secs <= 0 or (now - st.st_mtime) <= max_age_secs:
+                    fresh_ws_bins.append((st.st_mtime, real))
 
-    ws_bins.sort(key=lambda item: item[0], reverse=True)
-    for _, match in ws_bins:
-        add_path(match)
-
+    # Prioritize currently running /proc/<pid>/exe agy processes first (regardless
+    # of binary mtime), preferring clean host workspace paths when inodes match.
     proc = Path("/proc")
     if proc.is_dir():
         for entry in proc.iterdir():
@@ -403,16 +393,41 @@ def default_candidate_paths(max_age_days: float = 14.0) -> list[str]:
             except OSError:
                 continue
             base = os.path.basename(target).split(" ")[0]
-            if base == "agy":
-                if os.path.isfile(target):
+            if base != "agy":
+                continue
+            if os.path.isfile(target):
+                try:
+                    st = os.stat(os.path.realpath(target))
+                    add_path(ws_by_inode.get((st.st_dev, st.st_ino), target))
+                except OSError:
                     add_path(target)
-                elif os.path.isfile(str(exe)):
+            elif os.path.isfile(str(exe)):
+                try:
+                    st = os.stat(str(exe))
+                    mapped = ws_by_inode.get((st.st_dev, st.st_ino))
+                    if mapped:
+                        add_path(mapped)
+                    else:
+                        add_path(str(exe), resolve_realpath=False)
+                except OSError:
                     add_path(str(exe), resolve_realpath=False)
+
+    for name in ("agy",):
+        found = shutil.which(name)
+        if found:
+            add_path(found)
+        local_bin = home / ".local" / "bin" / name
+        if local_bin.exists():
+            add_path(str(local_bin))
+
+    fresh_ws_bins.sort(key=lambda item: item[0], reverse=True)
+    for _, match in fresh_ws_bins:
+        add_path(match)
 
     return candidates
 
 
-def candidate_inodes(max_age_days: float = 14.0) -> set[tuple[int, int]]:
+def candidate_inodes(max_age_days: float = 1.0) -> set[tuple[int, int]]:
     inodes: set[tuple[int, int]] = set()
     for path in default_candidate_paths(max_age_days):
         try:
@@ -427,7 +442,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("binaries", nargs="*", help="ELF binaries to inspect (defaults to agy on PATH / /proc / workspaces)")
     ap.add_argument("--csv", action="store_true", help="Join discovered specs with commas")
-    ap.add_argument("--max-age-days", type=float, default=14.0, help="Only include workspace binaries modified within N days (0 = unlimited)")
+    ap.add_argument("--max-age-days", type=float, default=1.0, help="Only include workspace binaries modified within N days (0 = unlimited)")
     ap.add_argument("--list-candidates", action="store_true", help="Print candidate binary paths without ELF inspection")
     ap.add_argument("--list-inodes", action="store_true", help="Print candidate (dev:ino) pairs without ELF inspection")
     args = ap.parse_args(argv)

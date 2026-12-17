@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import os
 import signal
 import subprocess
@@ -26,7 +27,24 @@ def _run_discover(cmd: list[str], fallback: str = "") -> str:
     return fallback
 
 
-def _discover_inodes(gotls_script: str) -> set[str]:
+def _load_gotls_module(gotls_script: str):
+    try:
+        spec = importlib.util.spec_from_file_location("discover_gotls_targets", gotls_script)
+        if spec is None or spec.loader is None:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+def _discover_inodes(gotls_script: str, mod: object | None) -> set[str]:
+    if mod is not None and hasattr(mod, "candidate_inodes"):
+        try:
+            return {f"{dev}:{ino}" for dev, ino in mod.candidate_inodes()}
+        except Exception:
+            pass
     out = _run_discover([sys.executable, gotls_script, "--list-inodes"])
     if not out:
         return set()
@@ -62,6 +80,7 @@ def main(argv: list[str] | None = None) -> int:
     install_dir = Path(args.install_dir)
     ssl_script = args.ssl_discover or str(install_dir / "scripts" / "discover-ssl-targets.sh")
     gotls_script = args.gotls_discover or str(install_dir / "scripts" / "discover-gotls-targets.py")
+    gotls_mod = None if args.gotls_discover else _load_gotls_module(gotls_script)
     main_js = args.main_js or str(install_dir / "src" / "main.js")
     poll_secs = max(0.2, float(args.poll_seconds))
 
@@ -76,7 +95,7 @@ def main(argv: list[str] | None = None) -> int:
 
     while not stop_requested:
         bins = _run_discover([ssl_script], fallback=DEFAULT_SSL_BINS) if os.path.exists(ssl_script) else DEFAULT_SSL_BINS
-        attached_inodes = _discover_inodes(gotls_script)
+        attached_inodes = _discover_inodes(gotls_script, gotls_mod)
         gotls = _run_discover([sys.executable, gotls_script, "--csv"])
 
         cmd = [args.yeet_bin, "run", "-T", main_js, "--binary", bins]
@@ -100,7 +119,7 @@ def main(argv: list[str] | None = None) -> int:
                 if stop_requested:
                     break
 
-                current_inodes = _discover_inodes(gotls_script)
+                current_inodes = _discover_inodes(gotls_script, gotls_mod)
                 new_inodes = current_inodes - attached_inodes
                 if new_inodes:
                     print(

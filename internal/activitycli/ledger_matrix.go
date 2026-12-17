@@ -11,8 +11,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/collector"
@@ -55,6 +57,9 @@ func ledgerReconcileMatrix(ctx context.Context, env ledgerEnv, p config.Profile,
 	}
 
 	loader := newMatrixSourceLoader(ctx, env, p, singleProfileAgent(profiles))
+	if window != reconcile.MatrixWindowAllTime {
+		loader.goodSince = goodSince
+	}
 	defer loader.close()
 
 	matrices := make([]reconcile.ProviderMatrix, 0, len(profiles))
@@ -204,6 +209,7 @@ type matrixSourceLoader struct {
 	agent                 string
 	scanFn                func(config.Profile, string) local.Result
 	skipHostAutoModeRoots bool
+	goodSince             *time.Time
 	db                    *sql.DB
 	dbErr                 string
 
@@ -708,9 +714,18 @@ func (l *matrixSourceLoader) agySessionSteps() reconcile.SourceDataset {
 		}
 	}
 
+	type transcriptJob struct {
+		convID string
+		path   string
+	}
 	roots := collect.HistoryRoots(workspaces, nativeRoots)
 	seenRoots := make(map[string]struct{})
-	var recs []reconcile.MatrixRecord
+	var jobs []transcriptJob
+	var cutoff time.Time
+	hasCutoff := l.goodSince != nil && !l.goodSince.IsZero()
+	if hasCutoff {
+		cutoff = l.goodSince.Add(-5 * time.Minute)
+	}
 	for _, r := range roots {
 		if r.Harness != event.Antigravity {
 			continue
@@ -731,45 +746,93 @@ func (l *matrixSourceLoader) agySessionSteps() reconcile.SourceDataset {
 				continue
 			}
 			tPath := filepath.Join(cleanRoot, convID, ".system_generated", "logs", "transcript.jsonl")
-			f, err := os.Open(tPath)
-			if err != nil {
-				continue
+			if hasCutoff {
+				info, statErr := os.Stat(tPath)
+				if statErr != nil || info.ModTime().Before(cutoff) {
+					continue
+				}
 			}
-			sc := bufio.NewScanner(f)
-			sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
-			for sc.Scan() {
-				line := sc.Bytes()
-				if !bytes.Contains(line, []byte("PLANNER_RESPONSE")) {
-					continue
-				}
-				var raw struct {
-					Type            string `json:"type"`
-					StepIndex       *int64 `json:"step_index"`
-					CreatedAt       string `json:"created_at"`
-					InputTokens     *int64 `json:"input_tokens"`
-					OutputTokens    *int64 `json:"output_tokens"`
-					CacheReadTokens *int64 `json:"cache_read_tokens"`
-				}
-				if err := json.Unmarshal(line, &raw); err != nil {
-					continue
-				}
-				if raw.Type != "PLANNER_RESPONSE" || raw.StepIndex == nil {
-					continue
-				}
-				if raw.InputTokens == nil && raw.OutputTokens == nil && raw.CacheReadTokens == nil {
-					continue
-				}
-				ts := parseFlexibleTimestamp(raw.CreatedAt)
-				if ts.IsZero() {
-					continue
-				}
-				recs = append(recs, reconcile.MatrixRecord{
-					ID:        fmt.Sprintf("%s:step:%d", convID, *raw.StepIndex),
-					Timestamp: ts.UTC(),
-				})
-			}
-			_ = f.Close()
+			jobs = append(jobs, transcriptJob{convID: convID, path: tPath})
 		}
+	}
+
+	if len(jobs) == 0 {
+		return reconcile.SourceDataset{Code: reconcile.SourceSession, Available: true, JoinKey: "request_step"}
+	}
+
+	workers := min(runtime.NumCPU(), 8)
+	if workers < 1 {
+		workers = 1
+	}
+	if workers > len(jobs) {
+		workers = len(jobs)
+	}
+
+	jobCh := make(chan transcriptJob, len(jobs))
+	for _, j := range jobs {
+		jobCh <- j
+	}
+	close(jobCh)
+
+	workerRecs := make([][]reconcile.MatrixRecord, workers)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for w := range workers {
+		go func(slot int) {
+			defer wg.Done()
+			var localRecs []reconcile.MatrixRecord
+			for j := range jobCh {
+				f, err := os.Open(j.path)
+				if err != nil {
+					continue
+				}
+				sc := bufio.NewScanner(f)
+				sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
+				for sc.Scan() {
+					line := sc.Bytes()
+					if !bytes.Contains(line, []byte("PLANNER_RESPONSE")) {
+						continue
+					}
+					var raw struct {
+						Type            string `json:"type"`
+						StepIndex       *int64 `json:"step_index"`
+						CreatedAt       string `json:"created_at"`
+						InputTokens     *int64 `json:"input_tokens"`
+						OutputTokens    *int64 `json:"output_tokens"`
+						CacheReadTokens *int64 `json:"cache_read_tokens"`
+					}
+					if err := json.Unmarshal(line, &raw); err != nil {
+						continue
+					}
+					if raw.Type != "PLANNER_RESPONSE" || raw.StepIndex == nil {
+						continue
+					}
+					if raw.InputTokens == nil && raw.OutputTokens == nil && raw.CacheReadTokens == nil {
+						continue
+					}
+					ts := parseFlexibleTimestamp(raw.CreatedAt)
+					if ts.IsZero() {
+						continue
+					}
+					localRecs = append(localRecs, reconcile.MatrixRecord{
+						ID:        fmt.Sprintf("%s:step:%d", j.convID, *raw.StepIndex),
+						Timestamp: ts.UTC(),
+					})
+				}
+				_ = f.Close()
+			}
+			workerRecs[slot] = localRecs
+		}(w)
+	}
+	wg.Wait()
+
+	var total int
+	for _, chunk := range workerRecs {
+		total += len(chunk)
+	}
+	recs := make([]reconcile.MatrixRecord, 0, total)
+	for _, chunk := range workerRecs {
+		recs = append(recs, chunk...)
 	}
 	return reconcile.SourceDataset{Code: reconcile.SourceSession, Available: true, JoinKey: "request_step", Records: recs}
 }

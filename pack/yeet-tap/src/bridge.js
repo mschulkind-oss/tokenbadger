@@ -85,6 +85,21 @@ export function parseGotlsSpecs(raw) {
   });
 }
 
+async function runWithConcurrency(items, concurrency, fn) {
+  const results = new Array(items.length);
+  const limit = Math.max(1, Math.min(concurrency, items.length || 1));
+  let nextIdx = 0;
+  async function worker() {
+    while (true) {
+      const idx = nextIdx++;
+      if (idx >= items.length) return;
+      results[idx] = await fn(items[idx], idx);
+    }
+  }
+  await Promise.all(Array.from({ length: limit }, () => worker()));
+  return results;
+}
+
 export async function attachTaps({
   binaries = [],
   pid,
@@ -99,6 +114,7 @@ export async function attachTaps({
   onTlsRecord,
   log = () => {},
   taps = TLS_TAPS,
+  attachConcurrency = 4,
 }) {
   if (procTree && attachProcTree) {
     try {
@@ -126,31 +142,52 @@ export async function attachTaps({
     }
   }
 
-  for (const target of gotlsTargets) {
-    if (!attachGotlsTap) continue;
-    try {
-      await attachGotlsTap(GOTLS_TAP, target, pid, onTlsRecord);
-      attachedCount++;
-      attached.push(`${target.binary}/${GOTLS_TAP.name}`);
-      log(
-        `[yeet-tap] attached ${GOTLS_TAP.name} uprobes to ${target.binary} (${target.readRetOffsets.length} ret probes)${pid ? ` (pid ${pid})` : ""}`
-      );
-    } catch (err) {
-      const msg = err?.message || err;
-      failures.push(`${target.binary}/${GOTLS_TAP.name}: ${msg}`);
-      log(`[yeet-tap] failed to attach ${GOTLS_TAP.name} uprobes to ${target.binary}: ${msg}`);
+  if (attachGotlsTap && gotlsTargets.length > 0) {
+    const gotlsResults = await runWithConcurrency(gotlsTargets, attachConcurrency, async (target) => {
+      try {
+        await attachGotlsTap(GOTLS_TAP, target, pid, onTlsRecord);
+        log(
+          `[yeet-tap] attached ${GOTLS_TAP.name} uprobes to ${target.binary} (${target.readRetOffsets.length} ret probes)${pid ? ` (pid ${pid})` : ""}`
+        );
+        return { ok: true, label: `${target.binary}/${GOTLS_TAP.name}` };
+      } catch (err) {
+        const msg = err?.message || err;
+        log(`[yeet-tap] failed to attach ${GOTLS_TAP.name} uprobes to ${target.binary}: ${msg}`);
+        return { ok: false, error: `${target.binary}/${GOTLS_TAP.name}: ${msg}` };
+      }
+    });
+    for (const res of gotlsResults) {
+      if (res.ok) {
+        attachedCount++;
+        attached.push(res.label);
+      } else {
+        failures.push(res.error);
+      }
     }
   }
 
+  const tlsTasks = [];
   for (const binary of binaries) {
     for (const spec of taps) {
+      tlsTasks.push({ binary, spec });
+    }
+  }
+  if (attachTlsTap && tlsTasks.length > 0) {
+    const tlsResults = await runWithConcurrency(tlsTasks, attachConcurrency, async ({ binary, spec }) => {
       try {
         await attachTlsTap(spec, binary, pid, onTlsRecord);
-        attachedCount++;
-        attached.push(`${binary}/${spec.name}`);
         log(`[yeet-tap] attached ${spec.name} uprobes to ${binary}${pid ? ` (pid ${pid})` : ""}`);
+        return { ok: true, label: `${binary}/${spec.name}` };
       } catch (err) {
-        failures.push(`${binary}/${spec.name}: ${err?.message || err}`);
+        return { ok: false, error: `${binary}/${spec.name}: ${err?.message || err}` };
+      }
+    });
+    for (const res of tlsResults) {
+      if (res.ok) {
+        attachedCount++;
+        attached.push(res.label);
+      } else {
+        failures.push(res.error);
       }
     }
   }

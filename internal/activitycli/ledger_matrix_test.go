@@ -593,6 +593,88 @@ func TestLedgerReconcileMatrixAntigravityCollectionPaths(t *testing.T) {
 	}
 }
 
+func TestLedgerReconcileMatrixAntigravitySinceSkipsOldTranscripts(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	stateDir := t.TempDir()
+	ws := t.TempDir()
+
+	oldDir := filepath.Join(ws, ".yolo", "unified-home", ".gemini", "antigravity-cli", "brain", "conv-old", ".system_generated", "logs")
+	newDir := filepath.Join(ws, ".yolo", "unified-home", ".gemini", "antigravity-cli", "brain", "conv-new", ".system_generated", "logs")
+	for _, d := range []string{oldDir, newDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+	oldPath := filepath.Join(oldDir, "transcript.jsonl")
+	newPath := filepath.Join(newDir, "transcript.jsonl")
+	if err := os.WriteFile(oldPath, []byte(`{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-14T10:00:00Z","input_tokens":10,"output_tokens":5}`+"\n"), 0o600); err != nil {
+		t.Fatalf("write old transcript: %v", err)
+	}
+	oldTime := time.Date(2026, 12, 14, 10, 5, 0, 0, time.UTC)
+	if err := os.Chtimes(oldPath, oldTime, oldTime); err != nil {
+		t.Fatalf("chtimes old transcript: %v", err)
+	}
+	if err := os.WriteFile(newPath, []byte(`{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-17T10:00:00Z","input_tokens":20,"output_tokens":10}`+"\n"), 0o600); err != nil {
+		t.Fatalf("write new transcript: %v", err)
+	}
+	newTime := time.Date(2026, 12, 17, 10, 5, 0, 0, time.UTC)
+	if err := os.Chtimes(newPath, newTime, newTime); err != nil {
+		t.Fatalf("chtimes new transcript: %v", err)
+	}
+
+	dbPath := filepath.Join(stateDir, "ledger.sqlite")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	_, err = db.Exec(`
+		CREATE TABLE runs (id INTEGER PRIMARY KEY, harness TEXT NOT NULL, session_id TEXT NOT NULL, agent_id TEXT NOT NULL DEFAULT '');
+		CREATE TABLE facts (id INTEGER PRIMARY KEY, harness TEXT NOT NULL, response_id TEXT NOT NULL, run_id INTEGER NOT NULL, at_ms INTEGER, other_provider TEXT NOT NULL DEFAULT '');
+		CREATE TABLE wire_events (event_id TEXT PRIMARY KEY, provider TEXT NOT NULL, at_ms INTEGER NOT NULL, matched_fact_id INTEGER);
+		INSERT INTO runs (id, harness, session_id) VALUES (1, 'antigravity', 'conv-old'), (2, 'antigravity', 'conv-new');
+		INSERT INTO facts (id, harness, response_id, run_id, at_ms, other_provider) VALUES
+			(1, 'antigravity', 'conv-old:step:1', 1, 1797242400000, 'antigravity'),
+			(2, 'antigravity', 'conv-new:step:1', 2, 1797501600000, 'antigravity');
+		INSERT INTO wire_events (event_id, provider, at_ms, matched_fact_id) VALUES ('w-new', 'antigravity', 1797501600000, 2);
+	`)
+	if err != nil {
+		t.Fatalf("seed sqlite: %v", err)
+	}
+	_ = db.Close()
+
+	env := defaultLedgerEnv()
+	env.loadProfile = func(string) (config.Profile, error) {
+		return config.Profile{
+			Version:     1,
+			StateDir:    stateDir,
+			Timezone:    "UTC",
+			Workspaces:  []string{ws},
+			NativeRoots: map[string][]string{},
+		}, nil
+	}
+
+	var stdout, stderr bytes.Buffer
+	err = runLedger(context.Background(), env, []string{
+		"reconcile",
+		"--matrix",
+		"--provider", "antigravity",
+		"--since", "2026-12-17T09:00:00Z",
+		"--format", "json",
+	}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("runLedger(--matrix antigravity --since) failed: %v (stderr=%s)", err, stderr.String())
+	}
+
+	var got []reconcile.ProviderMatrix
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatalf("unmarshal stdout JSON: %v", err)
+	}
+	cell := got[0].Overlap.Cell(reconcile.SourceSession, reconcile.SourceWire)
+	if cell.RowTotal != 1 || cell.Matched != 1 || cell.Unmatched != 0 {
+		t.Fatalf("S->W with --since = %+v, want RowTotal=1 Matched=1 Unmatched=0", cell)
+	}
+}
+
 func TestLedgerReconcileMatrixOpenRouterGenSlashSuffix(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	stateDir := t.TempDir()
