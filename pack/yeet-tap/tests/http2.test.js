@@ -1197,3 +1197,29 @@ test("HTTP/2 readReader resyncs past desynced garbage bytes instead of stalling 
   assert.equal(out[0].cache_read_tokens, 32000);
   assert.equal(parser.stats.h2ReadResyncs, 1);
 });
+
+test("HTTP/1.1 response arriving on mis-classified mid-stream http2 connection re-classifies to http1", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_001_600_000;
+
+  // Mid-stream binary/chunk fragment whose first 9 bytes happen to look like an
+  // HTTP/2 SETTINGS frame (length=0, type=4, streamId=0), causing an http2 guess.
+  const bogusFrame = Uint8Array.from([0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00]);
+  parser.onTlsData({ dir: "write", pid: 5010, connId: 1, comm: "pi", data: bogusFrame, tsMs: t0 });
+
+  // Server replies with an HTTP/1.1 JSON response.
+  const body = JSON.stringify({
+    model: "claude-haiku-5.5",
+    usage: { prompt_tokens: 1200, completion_tokens: 45 },
+  });
+  const resp =
+    `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nx-request-id: req-h1-reclass-1\r\nContent-Length: ${body.length}\r\n\r\n` +
+    body;
+  const out = parser.onTlsData({ dir: "read", pid: 5010, connId: 1, comm: "pi", data: resp, tsMs: t0 + 50 });
+
+  assert.equal(out.length, 1);
+  assert.equal(out[0].model, "claude-haiku-5.5");
+  assert.equal(out[0].input_tokens, 1200);
+  assert.equal(out[0].output_tokens, 45);
+  assert.equal(parser.stats.h2ReadResyncs, 0);
+});

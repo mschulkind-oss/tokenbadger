@@ -919,6 +919,27 @@ export class LlmTapParser {
   }
 
   _feedHttp2Read(conn, bytes, tsMs, emitted) {
+    // If an HTTP/1.x connection was mis-classified as HTTP/2 mid-stream from a
+    // write fragment that happened to match looksLikeHttp2Frame(), flip the
+    // parser's protocol label back to HTTP/1 as soon as "HTTP/1." arrives.
+    if (
+      conn.h2Streams.size === 0 &&
+      conn.h2.readReader.buf.length === 0 &&
+      bytes.length >= 7 &&
+      bytes[0] === 0x48 && // 'H'
+      bytes[1] === 0x54 && // 'T'
+      bytes[2] === 0x54 && // 'T'
+      bytes[3] === 0x50 && // 'P'
+      bytes[4] === 0x2f && // '/'
+      bytes[5] === 0x31 && // '1'
+      bytes[6] === 0x2e    // '.'
+    ) {
+      conn.protocol = "http1";
+      conn.h2 = null;
+      this.stats.http1Conns++;
+      this._feedResponse(conn, toLatin1String(bytes), tsMs, emitted);
+      return;
+    }
     const beforeResyncs = conn.h2.readReader.resyncs;
     const events = conn.h2.feedRead(bytes, tsMs);
     if (conn.h2.readReader.resyncs > beforeResyncs) {
