@@ -85,6 +85,7 @@ enum tls_stat_key {
 	STAT_ACTIVE_MISS_READ = 3,
 	STAT_SUBMIT_READ      = 4,
 	STAT_SUBMIT_WRITE     = 5,
+	STAT_FILTERED_COMM    = 6,
 };
 
 struct {
@@ -127,8 +128,71 @@ static __always_inline u32 current_ppid(void)
 	return BPF_CORE_READ(task, real_parent, tgid);
 }
 
+// Fast in-kernel comm allowlist so bulk non-agent HTTPS traffic (browsers,
+// podman, nix, git, cargo, desktop apps) never enters active_calls or tls_rb.
+// Checked against both group_leader->comm and real_parent->group_leader->comm.
+static __always_inline bool is_agent_comm(const char c[TASK_COMM_LEN])
+{
+	// pi (exact)
+	if (c[0] == 'p' && c[1] == 'i' && c[2] == '\0') return true;
+	// node / nodejs
+	if (c[0] == 'n' && c[1] == 'o' && c[2] == 'd' && c[3] == 'e') return true;
+	// claude*
+	if (c[0] == 'c' && c[1] == 'l' && c[2] == 'a' && c[3] == 'u' && c[4] == 'd' && c[5] == 'e') return true;
+	// codex*
+	if (c[0] == 'c' && c[1] == 'o' && c[2] == 'd' && c[3] == 'e' && c[4] == 'x') return true;
+	// copilot*
+	if (c[0] == 'c' && c[1] == 'o' && c[2] == 'p' && c[3] == 'i' && c[4] == 'l' && c[5] == 'o' && c[6] == 't') return true;
+	// opencode*
+	if (c[0] == 'o' && c[1] == 'p' && c[2] == 'e' && c[3] == 'n' && c[4] == 'c' && c[5] == 'o' && c[6] == 'd' && c[7] == 'e') return true;
+	// agy*
+	if (c[0] == 'a' && c[1] == 'g' && c[2] == 'y') return true;
+	// bun (exact or bun-*)
+	if (c[0] == 'b' && c[1] == 'u' && c[2] == 'n' && (c[3] == '\0' || c[3] == '-')) return true;
+	// deno
+	if (c[0] == 'd' && c[1] == 'e' && c[2] == 'n' && c[3] == 'o') return true;
+	// python*
+	if (c[0] == 'p' && c[1] == 'y' && c[2] == 't' && c[3] == 'h' && c[4] == 'o' && c[5] == 'n') return true;
+	// aider / goose / cline / cursor / windsurf / zed / tillr / tokenbadger / wirebridge
+	if (c[0] == 'a' && c[1] == 'i' && c[2] == 'd' && c[3] == 'e' && c[4] == 'r') return true;
+	if (c[0] == 'g' && c[1] == 'o' && c[2] == 'o' && c[3] == 's' && c[4] == 'e') return true;
+	if (c[0] == 'c' && c[1] == 'l' && c[2] == 'i' && c[3] == 'n' && c[4] == 'e') return true;
+	if (c[0] == 'c' && c[1] == 'u' && c[2] == 'r' && c[3] == 's' && c[4] == 'o' && c[5] == 'r') return true;
+	if (c[0] == 'w' && c[1] == 'i' && c[2] == 'n' && c[3] == 'd' && c[4] == 's' && c[5] == 'u' && c[6] == 'r' && c[7] == 'f') return true;
+	if (c[0] == 'z' && c[1] == 'e' && c[2] == 'd' && (c[3] == '\0' || c[3] == '-')) return true;
+	if (c[0] == 't' && c[1] == 'i' && c[2] == 'l' && c[3] == 'l' && c[4] == 'r') return true;
+	if (c[0] == 't' && c[1] == 'o' && c[2] == 'k' && c[3] == 'e' && c[4] == 'n' && c[5] == 'b' && c[6] == 'a' && c[7] == 'd') return true;
+	if (c[0] == 'w' && c[1] == 'i' && c[2] == 'r' && c[3] == 'e' && c[4] == 'b' && c[5] == 'r' && c[6] == 'i' && c[7] == 'd') return true;
+	// MainThread (Node/Bun/Electron agent workers)
+	if (c[0] == 'M' && c[1] == 'a' && c[2] == 'i' && c[3] == 'n' && c[4] == 'T' && c[5] == 'h' && c[6] == 'r' && c[7] == 'e') return true;
+	return false;
+}
+
+static __always_inline bool is_current_task_agent(void)
+{
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	if (!task) {
+		return true;
+	}
+	char comm[TASK_COMM_LEN] = {};
+	BPF_CORE_READ_STR_INTO(&comm, task, group_leader, comm);
+	if (is_agent_comm(comm)) {
+		return true;
+	}
+	char pcomm[TASK_COMM_LEN] = {};
+	BPF_CORE_READ_STR_INTO(&pcomm, task, real_parent, group_leader, comm);
+	if (is_agent_comm(pcomm)) {
+		return true;
+	}
+	return false;
+}
+
 static __always_inline int enter_ssl_rw(struct pt_regs *ctx, u8 dir, u8 is_ex)
 {
+	if (!is_current_task_agent()) {
+		inc_tls_stat(STAT_FILTERED_COMM);
+		return 0;
+	}
 	u64 pid_tgid = bpf_get_current_pid_tgid();
 	struct ssl_call_args args = {};
 
@@ -250,7 +314,7 @@ static __always_inline int exit_ssl_rw(struct pt_regs *ctx, u8 dir)
 	u64 pid_tgid = bpf_get_current_pid_tgid();
 	struct ssl_call_args *args = bpf_map_lookup_elem(&active_calls, &pid_tgid);
 	if (!args) {
-		if (dir == TLS_DIR_READ) {
+		if (dir == TLS_DIR_READ && is_current_task_agent()) {
 			inc_tls_stat(STAT_ACTIVE_MISS_READ);
 		}
 		return 0;

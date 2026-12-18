@@ -38,7 +38,7 @@ function countTlsRx(wrapper) {
 }
 
 async function readBpfStats() {
-  const totals = { rbFailR: 0, rbFailW: 0, copyFailR: 0, missR: 0, subR: 0, subW: 0 };
+  const totals = { rbFailR: 0, rbFailW: 0, copyFailR: 0, missR: 0, subR: 0, subW: 0, filtComm: 0 };
   const keys = [
     [0, "rbFailR"],
     [1, "rbFailW"],
@@ -46,6 +46,7 @@ async function readBpfStats() {
     [3, "missR"],
     [4, "subR"],
     [5, "subW"],
+    [6, "filtComm"],
   ];
   for (const m of tlsStatsMaps) {
     const fn = typeof m.lookup === "function" ? "lookup" : (typeof m.get === "function" ? "get" : null);
