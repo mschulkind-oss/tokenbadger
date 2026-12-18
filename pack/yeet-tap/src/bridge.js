@@ -133,7 +133,7 @@ export async function attachTaps({
   onTlsRecord,
   log = () => {},
   taps = TLS_TAPS,
-  attachConcurrency = 4,
+  attachConcurrency = 8,
 }) {
   if (procTree && attachProcTree) {
     try {

@@ -295,15 +295,9 @@ def discover_binary_offsets(path: str) -> tuple[int, int] | None:
 def _default_candidate_paths() -> list[str]:
     home = os.environ.get("DISCOVER_HOME") or str(Path.home())
     proc_root = os.environ.get("PROC_ROOT") or "/proc"
-    patterns = [
-        f"{home}/.local/share/claude/versions/*",
-        f"{home}/code/*/.yolo/setups/*/home/local/share/claude/versions/*",
-    ]
     out: list[str] = []
-    for pat in patterns:
-        out.extend(sorted(glob.glob(pat)))
 
-    # Also scan running /proc/<pid>/exe for claude binaries.
+    # 1. Running /proc/<pid>/exe first so live Claude Code processes attach immediately.
     try:
         for entry in os.scandir(proc_root):
             if not entry.name.isdigit():
@@ -319,6 +313,36 @@ def _default_candidate_paths() -> list[str]:
                 out.append(target)
     except OSError:
         pass
+
+    # 2. Cold boot-time scan: keep only the newest version per `claude/versions/` directory
+    #    so stale historical versions don't bloat startup attach time (hot-attach covers any
+    #    other version if it ever launches later).
+    dir_patterns = [
+        f"{home}/.local/share/claude/versions",
+        f"{home}/code/*/.yolo/setups/*/home/local/share/claude/versions",
+    ]
+    for dpat in dir_patterns:
+        for vdir in sorted(glob.glob(dpat)):
+            if not os.path.isdir(vdir):
+                continue
+            best_path = ""
+            best_mtime = -1.0
+            try:
+                with os.scandir(vdir) as it:
+                    for e in it:
+                        if not e.is_file():
+                            continue
+                        try:
+                            st = e.stat()
+                        except OSError:
+                            continue
+                        if st.st_size >= 1_000_000 and st.st_mtime >= best_mtime:
+                            best_mtime = st.st_mtime
+                            best_path = e.path
+            except OSError:
+                continue
+            if best_path:
+                out.append(best_path)
     return out
 
 
@@ -353,7 +377,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     specs: list[str] = []
-    for _ino, p in sorted(ino_map.items()):
+    for _ino, p in ino_map.items():
         res = discover_binary_offsets(p)
         if res is not None:
             w_off, r_off = res
