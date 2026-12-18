@@ -1223,3 +1223,88 @@ test("HTTP/1.1 response arriving on mis-classified mid-stream http2 connection r
   assert.equal(out[0].output_tokens, 45);
   assert.equal(parser.stats.h2ReadResyncs, 0);
 });
+
+test("HpackDecoder skips unknown dynamic-table nameIdx in literal headers instead of aborting block", () => {
+  const dec = new HpackDecoder();
+  // Literal with incremental indexing (01xxxxxx) referencing unknown dynamic index 70 (63 + 7),
+  // followed by a valid literal content-type header.
+  const block = concatBytes(
+    Uint8Array.from([0x7f, 0x07, 0x03, 0x66, 0x6f, 0x6f]), // nameIdx=70, value="foo"
+    encodeHpackLiteralInc("content-type", "application/vnd.amazon.eventstream", 31),
+  );
+  const headers = dec.decode(block);
+  assert.deepEqual(headers, [["content-type", "application/vnd.amazon.eventstream"]]);
+});
+
+test("Bedrock /converse-stream HTTP/2 DATA decodes AWS EventStream even if response content-type is missing", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_001_700_000;
+
+  parser.onTlsData({
+    dir: "write",
+    pid: 5011,
+    connId: 1,
+    comm: "pi",
+    data: concatBytes(
+      HTTP2_PREFACE,
+      makeFrame(
+        FRAME_HEADERS,
+        FLAG_END_HEADERS | FLAG_END_STREAM,
+        1,
+        concatBytes(
+          encodeHpackIndexed(3),
+          encodeHpackLiteralInc(":authority", "bedrock-runtime.us-east-1.amazonaws.com", 1),
+          encodeHpackLiteralInc(":path", "/model/global.openai.gpt-6.2-sol/converse-stream", 4),
+        ),
+      ),
+    ),
+    tsMs: t0,
+  });
+
+  // Response HEADERS without content-type (simulating HPACK dynamic-table miss)
+  const payload = textEncoder.encode(
+    JSON.stringify({ usage: { inputTokens: 2, outputTokens: 88, cacheReadInputTokens: 28000 } }),
+  );
+  const name = textEncoder.encode(":event-type");
+  const val = textEncoder.encode("metadata");
+  const hdrs = new Uint8Array(1 + name.length + 1 + 2 + val.length);
+  let p = 0;
+  hdrs[p++] = name.length;
+  hdrs.set(name, p);
+  p += name.length;
+  hdrs[p++] = 7;
+  hdrs[p++] = (val.length >> 8) & 0xff;
+  hdrs[p++] = val.length & 0xff;
+  hdrs.set(val, p);
+  const totalLen = 12 + hdrs.length + payload.length + 4;
+  const meta = new Uint8Array(totalLen);
+  const dv = new DataView(meta.buffer);
+  dv.setUint32(0, totalLen, false);
+  dv.setUint32(4, hdrs.length, false);
+  dv.setUint32(8, 0, false);
+  meta.set(hdrs, 12);
+  meta.set(payload, 12 + hdrs.length);
+  dv.setUint32(totalLen - 4, 0, false);
+  const out = parser.onTlsData({
+    dir: "read",
+    pid: 5011,
+    connId: 1,
+    comm: "pi",
+    data: concatBytes(
+      makeFrame(
+        FRAME_HEADERS,
+        FLAG_END_HEADERS,
+        1,
+        concatBytes(encodeHpackIndexed(8), encodeHpackLiteralInc("x-amzn-requestid", "req-es-no-ct-1")),
+      ),
+      makeFrame(FRAME_DATA, FLAG_END_STREAM, 1, meta),
+    ),
+    tsMs: t0 + 100,
+  });
+
+  assert.equal(out.length, 1);
+  assert.equal(out[0].provider, "bedrock");
+  assert.equal(out[0].model, "global.openai.gpt-6.2-sol");
+  assert.equal(out[0].cache_read_tokens, 28000);
+  assert.equal(out[0].output_tokens, 88);
+});

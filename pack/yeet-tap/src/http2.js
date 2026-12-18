@@ -353,19 +353,23 @@ export class HpackDecoder {
         // 6.2.1: Literal Header Field with Incremental Indexing (01xxxxxx)
         const nameIdx = this._readInt(bytes, state, 6);
         if (nameIdx < 0) break;
-        let name;
+        let name = null;
         if (nameIdx === 0) {
           name = this._readString(bytes, state);
           if (name === null) break;
         } else {
           const entry = this._lookup(nameIdx);
-          if (!entry) break;
-          name = entry[0];
+          if (entry) name = entry[0];
         }
         const value = this._readString(bytes, state);
         if (value === null) break;
-        headers.push([name, value]);
-        this._insert(name, value);
+        if (name !== null) {
+          headers.push([name, value]);
+          this._insert(name, value);
+        } else {
+          // Preserve dynamic-table slot progression even when nameIdx is unknown.
+          this._insert("", value);
+        }
       } else if ((first & 0xe0) === 0x20) {
         // 6.3: Dynamic Table Size Update (001xxxxx)
         const newSize = this._readInt(bytes, state, 5);
@@ -375,18 +379,19 @@ export class HpackDecoder {
         // 6.2.2 / 6.2.3: Literal Header Field without Indexing (0000xxxx) or Never Indexed (0001xxxx)
         const nameIdx = this._readInt(bytes, state, 4);
         if (nameIdx < 0) break;
-        let name;
+        let name = null;
         if (nameIdx === 0) {
           name = this._readString(bytes, state);
           if (name === null) break;
         } else {
           const entry = this._lookup(nameIdx);
-          if (!entry) break;
-          name = entry[0];
+          if (entry) name = entry[0];
         }
         const value = this._readString(bytes, state);
         if (value === null) break;
-        headers.push([name, value]);
+        if (name !== null) {
+          headers.push([name, value]);
+        }
       }
     }
 

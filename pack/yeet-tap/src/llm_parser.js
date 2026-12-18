@@ -1012,6 +1012,12 @@ export class LlmTapParser {
         const resp = stream.resp;
         resp.lastByteAtMs = ev.tsMs;
         resp.bodyBytesSeen += ev.payload.length;
+        if (!resp.isEventStream && ev.payload.length >= 16 && ev.payload[0] === 0x00) {
+          const p = (stream.req.path || conn.lastPath || "").toLowerCase();
+          if (p.includes("/converse-stream") || p.includes("/invoke-with-response-stream")) {
+            resp.isEventStream = true;
+          }
+        }
         if (resp.isEventStream) {
           this._processEventStreamBytes(resp, ev.payload, ev.tsMs);
         } else {
