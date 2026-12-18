@@ -61,6 +61,23 @@ function parseOffset(raw, spec) {
   return n;
 }
 
+export function parseBoringsslSpecs(raw) {
+  const items = parseCsvArg(raw);
+  return items.map((spec) => {
+    const parts = spec.split("@");
+    if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+      throw new Error(`invalid --boringssl spec: ${spec}`);
+    }
+    const [binary, writeRaw, readRaw] = parts;
+    const writeOffset = Number(writeRaw);
+    const readOffset = Number(readRaw);
+    if (!Number.isInteger(writeOffset) || writeOffset < 0 || !Number.isInteger(readOffset) || readOffset < 0) {
+      throw new Error(`invalid --boringssl spec: ${spec}`);
+    }
+    return { binary, writeOffset, readOffset };
+  });
+}
+
 export function parseGotlsSpecs(raw) {
   const items = parseCsvArg(raw);
   return items.map((spec) => {
@@ -105,11 +122,13 @@ export async function attachTaps({
   pid,
   loopbackPorts = [],
   gotlsTargets = [],
+  boringsslTargets = [],
   procTree = false,
   attachProcTree,
   attachTlsTap,
   attachLoopbackTap,
   attachGotlsTap,
+  attachBoringsslTap,
   onProcRecord,
   onTlsRecord,
   log = () => {},
@@ -157,6 +176,30 @@ export async function attachTaps({
       }
     });
     for (const res of gotlsResults) {
+      if (res.ok) {
+        attachedCount++;
+        attached.push(res.label);
+      } else {
+        failures.push(res.error);
+      }
+    }
+  }
+
+  if (attachBoringsslTap && boringsslTargets.length > 0) {
+    const bsslResults = await runWithConcurrency(boringsslTargets, attachConcurrency, async (target) => {
+      try {
+        await attachBoringsslTap(CLASSIC_TAP, target, pid, onTlsRecord);
+        log(
+          `[yeet-tap] attached boringssl uprobes to ${target.binary} (write=0x${target.writeOffset.toString(16)}, read=0x${target.readOffset.toString(16)})${pid ? ` (pid ${pid})` : ""}`
+        );
+        return { ok: true, label: `${target.binary}/boringssl` };
+      } catch (err) {
+        const msg = err?.message || err;
+        log(`[yeet-tap] failed to attach boringssl uprobes to ${target.binary}: ${msg}`);
+        return { ok: false, error: `${target.binary}/boringssl: ${msg}` };
+      }
+    });
+    for (const res of bsslResults) {
       if (res.ok) {
         attachedCount++;
         attached.push(res.label);
@@ -266,7 +309,8 @@ export function resolveTapArgs(args = {}) {
 
   const procTree = args.proc_tree === true;
   const gotlsTargets = args.gotls ? parseGotlsSpecs(args.gotls) : [];
-  return { binaries: targetBinaries, pid, extraAgents, loopbackPorts, procTree, gotlsTargets };
+  const boringsslTargets = args.boringssl ? parseBoringsslSpecs(args.boringssl) : [];
+  return { binaries: targetBinaries, pid, extraAgents, loopbackPorts, procTree, gotlsTargets, boringsslTargets };
 }
 
 function toBigIntNs(tsNs) {

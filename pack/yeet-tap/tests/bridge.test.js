@@ -17,6 +17,7 @@ import {
   attachTaps,
   cleanCString,
   createTapBridge,
+  parseBoringsslSpecs,
   parseGotlsSpecs,
   resolveTapArgs,
   sliceEventData,
@@ -132,6 +133,7 @@ test("resolveTapArgs parses defaults, repeatable/csv --binary, --pid, and --agen
     loopbackPorts: [8216],
     procTree: false,
     gotlsTargets: [],
+    boringsslTargets: [],
   });
 
   assert.deepEqual(
@@ -149,6 +151,7 @@ test("resolveTapArgs parses defaults, repeatable/csv --binary, --pid, and --agen
       loopbackPorts: [8216, 9000],
       procTree: true,
       gotlsTargets: [],
+      boringsslTargets: [],
     },
   );
 
@@ -796,5 +799,133 @@ test("attachTaps attaches gotlsTargets concurrently before tls taps", async () =
   assert.ok(tlsIdx > 0);
   for (let i = 0; i < tlsIdx; i++) {
     assert.ok(order[i].startsWith("gotls-"), `expected all gotls before tls, saw ${order[i]}`);
+  }
+});
+
+test("parseBoringsslSpecs, resolveTapArgs, and attachTaps wire stripped BoringSSL offset targets", async () => {
+  const parsed = resolveTapArgs({
+    boringssl: "/home/agent/.local/share/claude/versions/2.1.346@0x1c70730@0x1c708e0",
+  });
+  assert.deepEqual(parsed.boringsslTargets, [
+    {
+      binary: "/home/agent/.local/share/claude/versions/2.1.346",
+      writeOffset: 0x1c70730,
+      readOffset: 0x1c708e0,
+    },
+  ]);
+  assert.throws(() => parseBoringsslSpecs("/usr/bin/claude@bad@0x1"), /invalid --boringssl spec/);
+  assert.throws(() => parseBoringsslSpecs("/usr/bin/claude@0x1"), /invalid --boringssl spec/);
+
+  const calls = [];
+  const res = await attachTaps({
+    binaries: [],
+    boringsslTargets: parsed.boringsslTargets,
+    attachBoringsslTap: async (spec, target, pid) => {
+      calls.push({ spec, target, pid });
+    },
+    onTlsRecord: () => {},
+  });
+  assert.equal(res.attachedCount, 1);
+  assert.deepEqual(res.attached, ["/home/agent/.local/share/claude/versions/2.1.346/boringssl"]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].spec, CLASSIC_TAP);
+  assert.equal(calls[0].target.writeOffset, 0x1c70730);
+  assert.equal(calls[0].target.readOffset, 0x1c708e0);
+});
+
+test("discover-boringssl-targets.py locates SSL_write and SSL_read (ignoring SSL_peek) in ELF64 x86-64", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const os = await import("node:os");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yeet-tap-bssl-"));
+  try {
+    const fakeBin = path.join(tmp, "claude-fake");
+    const roOff = 0x1000;
+    const roVaddr = 0x401000;
+    const txtOff = 0x2000;
+    const txtVaddr = 0x402000;
+    const strVaddr = roVaddr + 0x10;
+    const totalSize = 0x102000; // >1 MiB threshold
+    const buf = Buffer.alloc(totalSize, 0xcc);
+
+    // Minimal ELF64 x86-64 header with 2 PT_LOAD program headers
+    buf.write("\x7fELF", 0, "binary");
+    buf[4] = 2; // ELFCLASS64
+    buf[5] = 1; // ELFDATA2LSB
+    buf.writeUInt16LE(62, 18); // EM_X86_64
+    buf.writeBigUInt64LE(64n, 32); // e_phoff
+    buf.writeUInt16LE(56, 54); // e_phentsize
+    buf.writeUInt16LE(2, 56); // e_phnum
+
+    // PT_LOAD #0: rodata (flags=4)
+    buf.writeUInt32LE(1, 64);
+    buf.writeUInt32LE(4, 68);
+    buf.writeBigUInt64LE(BigInt(roOff), 72);
+    buf.writeBigUInt64LE(BigInt(roVaddr), 80);
+    buf.writeBigUInt64LE(BigInt(roVaddr), 88);
+    buf.writeBigUInt64LE(0x1000n, 96);
+    buf.writeBigUInt64LE(0x1000n, 104);
+
+    // PT_LOAD #1: text (flags=5 = RX)
+    const ph1 = 64 + 56;
+    buf.writeUInt32LE(1, ph1);
+    buf.writeUInt32LE(5, ph1 + 4);
+    buf.writeBigUInt64LE(BigInt(txtOff), ph1 + 8);
+    buf.writeBigUInt64LE(BigInt(txtVaddr), ph1 + 16);
+    buf.writeBigUInt64LE(BigInt(txtVaddr), ph1 + 24);
+    buf.writeBigUInt64LE(0x1000n, ph1 + 32);
+    buf.writeBigUInt64LE(0x1000n, ph1 + 40);
+
+    // Embed BoringSSL source path in rodata
+    buf.write("../../vendor/boringssl/ssl/ssl_lib.cc\0", roOff + 0x10, "ascii");
+
+    const emitMovReason = (pos, reason) => {
+      buf[pos] = 0xb9; // mov $strVaddr, %ecx
+      buf.writeUInt32LE(strVaddr, pos + 1);
+      buf[pos + 5] = 0xba; // mov $reason, %edx
+      buf.writeUInt32LE(reason, pos + 6);
+      return pos + 12;
+    };
+
+    // Function 1: SSL_write at txtOff + 0x100
+    const writeOff = txtOff + 0x100;
+    Buffer.from([0x55, 0x48, 0x89, 0xe5]).copy(buf, writeOff);
+    let p = writeOff + 8;
+    for (const r of [0x42, 0xe2, 0xd7, 0x6f]) p = emitMovReason(p, r);
+
+    // Function 2: ssl_read_impl at txtOff + 0x300 (reasons 0xe2 + 0xd7)
+    const readImplOff = txtOff + 0x300;
+    const readImplVaddr = txtVaddr + 0x300;
+    Buffer.from([0x55, 0x48, 0x89, 0xe5]).copy(buf, readImplOff);
+    p = readImplOff + 8;
+    for (const r of [0xe2, 0xd7]) p = emitMovReason(p, r);
+
+    // Function 3: SSL_peek at txtOff + 0x400 (reason 0x42 + calls ssl_read_impl, NO sub/add)
+    const peekOff = txtOff + 0x400;
+    Buffer.from([0x55, 0x48, 0x89, 0xe5]).copy(buf, peekOff);
+    p = emitMovReason(peekOff + 8, 0x42);
+    buf[p] = 0xe8;
+    buf.writeInt32LE(readImplVaddr - (txtVaddr + (p - txtOff) + 5), p + 1);
+
+    // Function 4: SSL_read at txtOff + 0x500 (reason 0x42 + calls ssl_read_impl + sub/add)
+    const readOff = txtOff + 0x500;
+    buf.fill(0x90, readOff, readOff + 64);
+    Buffer.from([0x55, 0x48, 0x89, 0xe5]).copy(buf, readOff);
+    p = emitMovReason(readOff + 8, 0x42);
+    buf[p] = 0xe8;
+    buf.writeInt32LE(readImplVaddr - (txtVaddr + (p - txtOff) + 5), p + 1);
+    buf[p + 8] = 0x48;
+    buf[p + 9] = 0x29; // sub r64, r64
+    buf[p + 12] = 0x48;
+    buf[p + 13] = 0x01; // add r64, r64
+
+    fs.writeFileSync(fakeBin, buf);
+    const script = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../scripts/discover-boringssl-targets.py");
+    const out = execFileSync("python3", [script, fakeBin], {
+      env: { ...process.env, XDG_CACHE_HOME: path.join(tmp, "cache") },
+      encoding: "utf8",
+    }).trim();
+    assert.equal(out, `${fs.realpathSync(fakeBin)}@0x${writeOff.toString(16)}@0x${readOff.toString(16)}`);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

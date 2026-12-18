@@ -200,18 +200,17 @@ Antigravity (`agy`) records no token fields at all — its token counts are `una
 
 ### 2.9 GitHub Copilot (marketplace — non-USD units)
 
-Copilot is the one corpus store whose cost field is **not dollars**. The legacy field `requests.cost` is **premium-request units**; the current regime converts tokens into **GitHub AI Credits** (1 credit = $0.01). Neither is a per-token USD rate, so Copilot does not sit in the same unit as the tables above.
+Copilot is **pay-per-token only**: tokens convert into **GitHub AI Credits** (`1 credit = $0.01`, i.e. USD per Mtok once converted). There is no per-request billing or request-multiplier regime.
 
 | Model id | Provider / route | Input | Cached input | Cache write | Output | Unit | Regime | Provenance | Source (checked) |
 | :--- | :--- | ---: | ---: | ---: | ---: | :--- | :--- | :--- | :--- |
-| `claude-opus-4.6` | Copilot (premium requests) | unverified | unverified | unverified | unverified | premium requests | marketplace | — | not on the current Copilot rate card, 2026-09-21 |
 | `claude-haiku-4.5` | Copilot (AI credits) | 1.00 | 0.10 | 1.25 | 5.00 | AI credits (USD) | marketplace | `PP` | [Copilot models and pricing](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing.md) · 2026-09-21 |
 | `gpt-5.4` | Copilot (AI credits) | 2.50 | 0.25 | — | 15.00 | AI credits (USD) | marketplace | `PP` | [Copilot models and pricing](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing.md) · 2026-09-21 |
 | `gpt-5-mini` | Copilot (AI credits) | 0.25 | 0.025 | — | 2.00 | AI credits (USD) | marketplace | `PP` | [Copilot models and pricing](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing.md) · 2026-09-21 |
 | `gpt-5.3-codex` | Copilot (AI credits) | 1.75 | 0.175 | — | 14.00 | AI credits (USD) | marketplace | `PP` | [Copilot models and pricing](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing.md) · 2026-09-21 |
 
 > [!NOTE]
-> The Copilot AI-credit table is per 1M tokens and 1 credit = $0.01, so the numeric columns are USD per Mtok *once converted*. The corpus's own records (`requests.cost`, `totalPremiumRequests`) are in premium-request units under the legacy regime and must never be read as USD; there is no premium-request-to-USD rate on disk. Copilot is the only one of these providers that publishes a **cache-write** rate for OpenAI models as well as Anthropic ones.
+> The Copilot AI-credit table is per 1M tokens and `1 credit = $0.01`, so the numeric columns are USD per Mtok once converted. Copilot is pay-per-token only (no per-request billing). Copilot is also the only one of these providers that publishes a **cache-write** rate for OpenAI models as well as Anthropic ones.
 
 ### 2.10 Cerebras and Groq — metered comparators
 
@@ -415,7 +414,6 @@ These change the effective price of a dollar of inference and must not be folded
 | Free credit | Cerebras | $5 on the Developer PAYG tier | USD, one-off | published | [Cerebras pricing](https://www.cerebras.ai/pricing) · 2026-09-21 |
 | Credit-purchase fee | Groq | not documented on the pages reachable | % | unverified | [Groq models](https://console.groq.com/docs/models) · 2026-09-21 |
 | AI-credit allowance | GitHub Copilot | Pro 1,500; Pro+ 7,000; Max 20,000 per month; Business 1,900/seat; Enterprise 3,900/seat, pooled | AI credits (1 = $0.01) | published | [Copilot billing](https://docs.github.com/en/copilot/concepts/billing-and-usage/individuals/billing) · 2026-09-21 |
-| Legacy premium requests | GitHub Copilot | Pro 300/month; Pro+ 1,500/month; extra at $0.04/request | premium requests | published (legacy plans only) | [Copilot request-based billing](https://docs.github.com/en/copilot/reference/copilot-billing/request-based-billing-legacy/copilot-requests) · 2026-09-21 |
 | Batch discount | OpenAI / Anthropic / Alibaba | 50% off; on Alibaba mutually exclusive with the cache discount | % | published | provider pricing pages, 2026-09-21 |
 | Fast-mode multiplier | OpenAI | 2x standard (Codex `gpt-5.3-codex` $3.50/$0.35/$28.00) | multiplier | published | [OpenAI pricing](https://platform.openai.com/docs/pricing.md) · 2026-09-21 |
 | US-only inference multiplier | Anthropic | 1.1x on all token categories | multiplier | published | [Anthropic pricing](https://platform.claude.com/docs/en/about-claude/pricing.md) · 2026-09-21 |
@@ -452,7 +450,7 @@ How each route converts tokens into a charge. This is a cost component because i
 | Cerebras | Automatic cache, 5-minute TTL guaranteed up to 1 hour, no published cache-read rate. | [Cerebras prompt caching](https://inference-docs.cerebras.ai/capabilities/prompt-caching) · 2026-09-21 |
 | Google | Cache billed as a per-token cache price plus per-token-hour storage. | [Google pricing](https://ai.google.dev/gemini-api/docs/pricing) · 2026-09-21 |
 | Alibaba | Explicit cache creation at 125% of input; hits at 10% of input; batch 50% off and mutually exclusive with the cache discount. | [Alibaba billing](https://www.alibabacloud.com/help/en/model-studio/billing-for-model-studio) · 2026-09-21 |
-| GitHub Copilot | Tokens converted to AI credits (1 credit = $0.01); long-context tiers above 200K/272K input tokens; legacy plans bill premium requests instead. | [Copilot models and pricing](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing.md) · 2026-09-21 |
+| GitHub Copilot | Pay-per-token only: tokens converted to AI credits (1 credit = $0.01); long-context tiers above 200K/272K input tokens. | [Copilot models and pricing](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing.md) · 2026-09-21 |
 
 > [!NOTE]
 > **The Kilo credit-at-par cell is an operator-observed fact, not a published rate.** The operator reports that $20 of Kilo credit costs them exactly $20, i.e. no 5% fee is applied. No legacy or grandfathered programme is documented by Kilo; the documented fee exemptions are invoice/wire/ACH payments and Teams/Enterprise seat subscriptions ([Kilo pricing FAQ](https://kilo.ai/pricing), checked 2026-09-21). The observation is recorded as reported and labelled `OP` (operator-observed) rather than attributed to a published source. It does **not** change inference token rates, which are pass-through for everyone.

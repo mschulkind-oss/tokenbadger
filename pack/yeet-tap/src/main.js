@@ -119,8 +119,40 @@ async function attachGotlsTap(spec, target, pid, onTlsRecord) {
   return { control, sub };
 }
 
+async function attachBoringsslTap(spec, target, pid, onTlsRecord) {
+  let obj = new BpfObject({ exe: `../bin/${spec.file}`, base: import.meta.dirname })
+    .bind("tls_rb", { kind: "ringbuf", btf_struct: "tls_data_event" });
+  const pidOpt = pid !== undefined ? { pid } : {};
+  const offsetBySymbol = {
+    SSL_write: target.writeOffset,
+    SSL_read: target.readOffset,
+  };
+  for (const [prog, symbol] of spec.probes) {
+    obj = obj.attach(prog, {
+      kind: "uprobe",
+      binary: target.binary,
+      offset: offsetBySymbol[symbol],
+      ...pidOpt,
+    });
+  }
+  const control = await obj.start();
+  const sub = await new RingBuf(control, "tls_rb").subscribe(
+    (wrapper) => {
+      try {
+        onTlsRecord(wrapper);
+      } catch (err) {
+        console.error(`[yeet-tap] boringssl tls_rb decode error: ${err?.message || err}`);
+      }
+    },
+    (err) => {
+      console.error(`[yeet-tap] boringssl tls_rb stream error: ${err?.message || err}`);
+    },
+  );
+  return { control, sub };
+}
+
 async function main() {
-  const { binaries, pid, extraAgents, loopbackPorts, procTree, gotlsTargets } = resolveTapArgs(yeet.args);
+  const { binaries, pid, extraAgents, loopbackPorts, procTree, gotlsTargets, boringsslTargets } = resolveTapArgs(yeet.args);
   const agents = new Set([...DEFAULT_AGENTS, ...extraAgents]);
   const parser = new LlmTapParser({ agents });
   const bridge = createTapBridge(parser, (line) => console.log(line));
@@ -130,11 +162,13 @@ async function main() {
     pid,
     loopbackPorts,
     gotlsTargets,
+    boringsslTargets,
     procTree,
     attachProcTree,
     attachTlsTap,
     attachLoopbackTap,
     attachGotlsTap,
+    attachBoringsslTap,
     onProcRecord: bridge.onProcRecord,
     onTlsRecord: bridge.onTlsRecord,
     log: console.error,

@@ -109,13 +109,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--poll-seconds", type=float, default=30.0, help="Polling interval for new gotls binaries")
     ap.add_argument("--ssl-discover", default="", help="Override discover-ssl-targets.sh path")
     ap.add_argument("--gotls-discover", default="", help="Override discover-gotls-targets.py path")
+    ap.add_argument("--boringssl-discover", default="", help="Override discover-boringssl-targets.py path")
     ap.add_argument("--main-js", default="", help="Override src/main.js path")
     args = ap.parse_args(argv)
 
     install_dir = Path(args.install_dir)
     ssl_script = args.ssl_discover or str(install_dir / "scripts" / "discover-ssl-targets.sh")
     gotls_script = args.gotls_discover or str(install_dir / "scripts" / "discover-gotls-targets.py")
+    boringssl_script = args.boringssl_discover or str(install_dir / "scripts" / "discover-boringssl-targets.py")
     gotls_mod = None if args.gotls_discover else _load_gotls_module(gotls_script)
+    boringssl_mod = None if args.boringssl_discover else (_load_gotls_module(boringssl_script) if os.path.exists(boringssl_script) else None)
     main_js = args.main_js or str(install_dir / "src" / "main.js")
     poll_secs = max(0.2, float(args.poll_seconds))
 
@@ -135,9 +138,18 @@ def main(argv: list[str] | None = None) -> int:
     gotls = _run_discover([sys.executable, gotls_script, "--csv"])
     attached_specs = {s.strip() for s in gotls.split(",") if s.strip()} if gotls else set()
 
+    bssl_initial_map = _discover_inode_paths(boringssl_script, boringssl_mod) if os.path.exists(boringssl_script) else {}
+    bssl_attached_inodes = set(bssl_initial_map.keys())
+    boringssl = _run_discover([sys.executable, boringssl_script, "--csv"], label="discover-boringssl-targets.py") if os.path.exists(boringssl_script) else ""
+    bssl_attached_specs = {s.strip() for s in boringssl.split(",") if s.strip()} if boringssl else set()
+    if boringssl:
+        print(f"[yeet-tap-supervisor] boringssl targets: {boringssl}", file=sys.stderr, flush=True)
+
     cmd = [args.yeet_bin, "run", "-T", main_js, "--binary", bins]
     if gotls:
         cmd.extend(["--gotls", gotls])
+    if boringssl:
+        cmd.extend(["--boringssl", boringssl])
 
     main_proc = subprocess.Popen(cmd)
     companions: list[subprocess.Popen[bytes] | subprocess.Popen[str]] = []
@@ -161,36 +173,68 @@ def main(argv: list[str] | None = None) -> int:
 
             current_map = _discover_inode_paths(gotls_script, gotls_mod)
             new_inodes = set(current_map.keys()) - attached_inodes
-            if not new_inodes:
-                continue
+            if new_inodes:
+                new_paths = [current_map[ino] for ino in sorted(new_inodes) if current_map.get(ino)]
+                if new_paths:
+                    raw_new = _run_discover([sys.executable, gotls_script, "--csv", *new_paths])
+                    new_specs = [s.strip() for s in raw_new.split(",") if s.strip() and s.strip() not in attached_specs]
+                else:
+                    raw_all = _run_discover([sys.executable, gotls_script, "--csv"])
+                    new_specs = [s.strip() for s in raw_all.split(",") if s.strip() and s.strip() not in attached_specs]
 
-            new_paths = [current_map[ino] for ino in sorted(new_inodes) if current_map.get(ino)]
-            if new_paths:
-                raw_new = _run_discover([sys.executable, gotls_script, "--csv", *new_paths])
-                new_specs = [s.strip() for s in raw_new.split(",") if s.strip() and s.strip() not in attached_specs]
-            else:
-                raw_all = _run_discover([sys.executable, gotls_script, "--csv"])
-                new_specs = [s.strip() for s in raw_all.split(",") if s.strip() and s.strip() not in attached_specs]
+                attached_inodes.update(new_inodes)
+                if new_specs:
+                    attached_specs.update(new_specs)
+                    print(
+                        f"[yeet-tap-supervisor] detected {len(new_inodes)} new gotls target inode(s); hot-attaching additive yeet-tap",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    comp_cmd = [
+                        args.yeet_bin,
+                        "run",
+                        "-T",
+                        main_js,
+                        "--no-loopback",
+                        "--no-ssl",
+                        "--gotls",
+                        ",".join(new_specs),
+                    ]
+                    companions.append(subprocess.Popen(comp_cmd))
 
-            attached_inodes.update(new_inodes)
-            if new_specs:
-                attached_specs.update(new_specs)
-                print(
-                    f"[yeet-tap-supervisor] detected {len(new_inodes)} new gotls target inode(s); hot-attaching additive yeet-tap",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                comp_cmd = [
-                    args.yeet_bin,
-                    "run",
-                    "-T",
-                    main_js,
-                    "--no-loopback",
-                    "--no-ssl",
-                    "--gotls",
-                    ",".join(new_specs),
-                ]
-                companions.append(subprocess.Popen(comp_cmd))
+            if os.path.exists(boringssl_script):
+                bssl_current = _discover_inode_paths(boringssl_script, boringssl_mod)
+                bssl_new_inodes = set(bssl_current.keys()) - bssl_attached_inodes
+                if bssl_new_inodes:
+                    bssl_new_paths = [bssl_current[ino] for ino in sorted(bssl_new_inodes) if bssl_current.get(ino)]
+                    raw_bssl = _run_discover(
+                        [sys.executable, boringssl_script, "--csv", *bssl_new_paths]
+                        if bssl_new_paths
+                        else [sys.executable, boringssl_script, "--csv"],
+                        label="discover-boringssl-targets.py",
+                    )
+                    new_bssl_specs = [
+                        s.strip() for s in raw_bssl.split(",") if s.strip() and s.strip() not in bssl_attached_specs
+                    ]
+                    bssl_attached_inodes.update(bssl_new_inodes)
+                    if new_bssl_specs:
+                        bssl_attached_specs.update(new_bssl_specs)
+                        print(
+                            f"[yeet-tap-supervisor] detected {len(bssl_new_inodes)} new boringssl target inode(s); hot-attaching additive yeet-tap",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        comp_cmd = [
+                            args.yeet_bin,
+                            "run",
+                            "-T",
+                            main_js,
+                            "--no-loopback",
+                            "--no-ssl",
+                            "--boringssl",
+                            ",".join(new_bssl_specs),
+                        ]
+                        companions.append(subprocess.Popen(comp_cmd))
     finally:
         for comp in companions:
             _terminate_child(comp)
