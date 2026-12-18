@@ -171,6 +171,11 @@ func TestYoloHostCapabilityProbeAndSharedDecision(t *testing.T) {
 			if !strings.Contains(unit, "# yolo host launch path: credentials-only fast path") {
 				t.Errorf("%s unit missing fast-path comment:\n%s", name, unit)
 			}
+			for _, directive := range []string{"Nice=15", "CPUWeight=idle", "Slice=batch.slice"} {
+				if !strings.Contains(unit, directive) {
+					t.Errorf("%s unit missing %s:\n%s", name, directive, unit)
+				}
+			}
 		}
 	})
 

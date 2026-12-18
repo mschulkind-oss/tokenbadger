@@ -665,7 +665,7 @@ func generateActivityUnitWithLaunchPath(binary string, options ActivityDeployOpt
 	for i := range args {
 		args[i] = systemdQuote(args[i])
 	}
-	return launchComment + "[Unit]\nDescription=TokenBadger local usage and quota monitor\n\n[Service]\nType=exec\nExecStart=" + strings.Join(args, " ") + "\nWorkingDirectory=%h\nRestart=on-failure\nRestartSec=5\nUMask=0077\nStandardOutput=journal\nStandardError=journal\nSyslogIdentifier=tokenbadger\nUnsetEnvironment=TOKENBADGER_ACTIVITY_ROOT\n\n[Install]\nWantedBy=default.target\n", launchPath, nil
+	return launchComment + "[Unit]\nDescription=TokenBadger local usage and quota monitor\n\n[Service]\nType=exec\nNice=15\nCPUWeight=idle\nSlice=batch.slice\nExecStart=" + strings.Join(args, " ") + "\nWorkingDirectory=%h\nRestart=on-failure\nRestartSec=5\nUMask=0077\nStandardOutput=journal\nStandardError=journal\nSyslogIdentifier=tokenbadger\nUnsetEnvironment=TOKENBADGER_ACTIVITY_ROOT\n\n[Install]\nWantedBy=default.target\n", launchPath, nil
 }
 
 func RunActivityDeploy(ctx context.Context, options ActivityDeployOptions, out io.Writer) error {

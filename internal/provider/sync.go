@@ -1924,7 +1924,14 @@ func SyncOpenRouter(ctx context.Context, opts SyncOptions) (*SyncSummary, error)
 	for _, g := range existingGens {
 		allGensMap[g.GenerationID] = g
 	}
+	gensChanged := false
 	for _, g := range gens {
+		if g == nil || g.GenerationID == "" {
+			continue
+		}
+		if prev, exists := allGensMap[g.GenerationID]; !exists || !generationDataEqual(prev, g) {
+			gensChanged = true
+		}
 		allGensMap[g.GenerationID] = g
 	}
 
@@ -1971,35 +1978,48 @@ func SyncOpenRouter(ctx context.Context, opts SyncOptions) (*SyncSummary, error)
 	})
 	summary.GenerationsCount = len(mergedGens)
 
-	// Atomically write openrouter_generations.jsonl
-	if err := atomicWriteJSONL(opts.DurableDir, generationsFilename, mergedGens); err != nil {
-		cause := fmt.Errorf("failed writing generations: %w", err)
-		componentFailures = append(componentFailures, syncComponentError{
-			component: SyncComponentStorage,
-			category:  ClassifySyncError(cause),
-			err:       cause,
-		})
-		return persistSyncFailure(opts.DurableDir, summary, prior, now, componentFailures, "error", false, cause)
+	// Atomically write openrouter_generations.jsonl only when generations
+	// changed, the file is missing, or the active log needs rotation.
+	needsGenerationsWrite := gensChanged
+	if !needsGenerationsWrite && len(mergedGens) > 0 {
+		if fi, statErr := os.Stat(genFile); statErr != nil || (DefaultGenerationsLogMaxBytes > 0 && fi.Size() >= DefaultGenerationsLogMaxBytes) {
+			needsGenerationsWrite = true
+		}
+	}
+	if needsGenerationsWrite {
+		if err := atomicWriteJSONL(opts.DurableDir, generationsFilename, mergedGens); err != nil {
+			cause := fmt.Errorf("failed writing generations: %w", err)
+			componentFailures = append(componentFailures, syncComponentError{
+				component: SyncComponentStorage,
+				category:  ClassifySyncError(cause),
+				err:       cause,
+			})
+			return persistSyncFailure(opts.DurableDir, summary, prior, now, componentFailures, "error", false, cause)
+		}
 	}
 
 	// 4. Session Reconciliation if requested
 	if opts.Reconcile {
-		obs := opts.Observations
-		if obs == nil {
-			reconcileSince := opts.ReconcileSince
-			if reconcileSince.IsZero() {
-				reconcileSince = earliestGenerationScanSince(mergedGens, opts.Since)
+		if opts.Observations == nil && !gensChanged && prior != nil && prior.Reconciliation != nil {
+			summary.Reconciliation = prior.Reconciliation
+		} else {
+			obs := opts.Observations
+			if obs == nil {
+				reconcileSince := opts.ReconcileSince
+				if reconcileSince.IsZero() {
+					reconcileSince = earliestGenerationScanSince(mergedGens, opts.Since)
+				}
+				scanOpts := local.Options{Since: reconcileSince}
+				if opts.ScanOptions != nil {
+					scanOpts = *opts.ScanOptions
+					scanOpts.Since = reconcileSince
+				}
+				obs = local.Scan(scanOpts).Observations
 			}
-			scanOpts := local.Options{Since: reconcileSince}
-			if opts.ScanOptions != nil {
-				scanOpts = *opts.ScanOptions
-				scanOpts.Since = reconcileSince
+			recon, err := ReconcileSessions(mergedGens, obs)
+			if err == nil {
+				summary.Reconciliation = recon
 			}
-			obs = local.Scan(scanOpts).Observations
-		}
-		recon, err := ReconcileSessions(mergedGens, obs)
-		if err == nil {
-			summary.Reconciliation = recon
 		}
 	}
 
@@ -2034,6 +2054,28 @@ func SyncOpenRouter(ctx context.Context, opts SyncOptions) (*SyncSummary, error)
 	return summary, nil
 }
 
+func generationDataEqual(a, b *UpstreamGeneration) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.GenerationID == b.GenerationID &&
+		a.Model == b.Model &&
+		a.Provider == b.Provider &&
+		a.SessionID == b.SessionID &&
+		a.TokensPrompt == b.TokensPrompt &&
+		a.TokensCompletion == b.TokensCompletion &&
+		a.CachedTokens == b.CachedTokens &&
+		a.TotalTokens == b.TotalTokens &&
+		a.Cost == b.Cost &&
+		a.CreatedAt.Equal(b.CreatedAt) &&
+		a.FetchSource == b.FetchSource &&
+		a.FetchCoverage == b.FetchCoverage &&
+		a.CacheCountsKnown == b.CacheCountsKnown &&
+		a.CacheCountsReported == b.CacheCountsReported &&
+		a.tokensPromptAbsent == b.tokensPromptAbsent &&
+		a.cachedTokensAbsent == b.cachedTokensAbsent
+}
+
 func readExistingGenerations(path string) []*UpstreamGeneration {
 	f, err := os.Open(path)
 	if err != nil {
@@ -2043,6 +2085,7 @@ func readExistingGenerations(path string) []*UpstreamGeneration {
 
 	var res []*UpstreamGeneration
 	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for scanner.Scan() {
 		line := scanner.Bytes()
 		if len(line) == 0 {
@@ -2428,6 +2471,7 @@ func (s *AutoSyncer) SyncAsync(ctx context.Context, force bool) bool {
 		return false
 	}
 	s.mu.Lock()
+	s.loadPersistedHealthLocked()
 	if s.syncing {
 		s.mu.Unlock()
 		return false

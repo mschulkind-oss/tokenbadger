@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -188,5 +189,111 @@ func TestOpenRouterGenerationsJSONLSteadyStateNoThrashing(t *testing.T) {
 	}
 	if arch1[len(arch1)-1].GenerationID >= active[0].GenerationID {
 		t.Fatalf("expected .1 (%s) older than active (%s)", arch1[len(arch1)-1].GenerationID, active[0].GenerationID)
+	}
+}
+
+func TestSyncOpenRouterSkipsUnchangedRewriteAndScan(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v1/key":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"label": "k", "usage": 1.0}})
+		case r.URL.Path == "/api/v1/activity":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
+		case strings.HasPrefix(r.URL.Path, "/api/v1/analytics"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"data": []map[string]any{{
+						"generation_id":     "gen-steady-1",
+						"model":             "openai/gpt-4o",
+						"provider_name":     "OpenAI",
+						"tokens_prompt":     100,
+						"tokens_completion": 20,
+						"cached_tokens":     0,
+						"total_cost":        0.01,
+						"created_at":        now.Format(time.RFC3339),
+					}},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	home := t.TempDir()
+	opts := SyncOptions{
+		DurableDir:    dir,
+		OpenRouterURL: srv.URL,
+		ManagementKey: "sk-or-mgmt-test",
+		Since:         now.Add(-24 * time.Hour),
+		Reconcile:     true,
+		ScanOptions: &local.Options{
+			NoDefaults: true,
+			Homes:      []local.Home{{Path: home, Explicit: true}},
+		},
+	}
+
+	first, err := SyncOpenRouter(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("first SyncOpenRouter: %v", err)
+	}
+	if first.Reconciliation == nil || first.Reconciliation.TotalUpstreamGenerations != 1 {
+		t.Fatalf("unexpected first reconciliation: %+v", first.Reconciliation)
+	}
+
+	genPath := filepath.Join(dir, generationsFilename)
+	st1, err := os.Stat(genPath)
+	if err != nil {
+		t.Fatalf("stat generations file: %v", err)
+	}
+	ino1 := st1.Sys().(*syscall.Stat_t).Ino
+	mtime1 := st1.ModTime()
+
+	// Add a matching local observation after the first sync; because the second
+	// sync fetches no new/changed generations, it must skip both rewriting
+	// openrouter_generations.jsonl and re-running local.Scan.
+	claudeDir := filepath.Join(home, ".claude", "projects", "p1")
+	if err := os.MkdirAll(claudeDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(claudeDir, "sess.jsonl"), []byte(`{"type":"assistant","timestamp":"`+now.Format(time.RFC3339)+`","requestId":"gen-steady-1","message":{"model":"openai/gpt-4o","usage":{"input_tokens":100,"output_tokens":20}}}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	second, err := SyncOpenRouter(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("second SyncOpenRouter: %v", err)
+	}
+	st2, err := os.Stat(genPath)
+	if err != nil {
+		t.Fatalf("stat generations file after second sync: %v", err)
+	}
+	ino2 := st2.Sys().(*syscall.Stat_t).Ino
+	if ino2 != ino1 || !st2.ModTime().Equal(mtime1) {
+		t.Fatalf("expected openrouter_generations.jsonl not to be rewritten when unchanged (ino %d->%d, mtime %v->%v)", ino1, ino2, mtime1, st2.ModTime())
+	}
+	if second.Reconciliation == nil || second.Reconciliation.MatchedTurns != 0 {
+		t.Fatalf("expected cached prior reconciliation without local.Scan, got %+v", second.Reconciliation)
+	}
+}
+
+func TestAutoSyncerSyncAsyncRespectsPersistedLastSync(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now().UTC()
+	last := now.Add(-1 * time.Minute)
+	if err := atomicWriteJSON(dir, syncSummaryFilename, &SyncSummary{
+		SyncedAt:      last,
+		Status:        "success",
+		LastAttemptAt: last,
+		LastSuccessAt: &last,
+	}); err != nil {
+		t.Fatalf("write sync summary: %v", err)
+	}
+
+	syncer := NewAutoSyncer(SyncOptions{DurableDir: dir}, 15*time.Minute)
+	if syncer.SyncAsync(context.Background(), false) {
+		t.Fatalf("expected SyncAsync(false) to skip when persisted LastSuccessAt is within interval")
 	}
 }

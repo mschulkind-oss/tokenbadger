@@ -7,7 +7,42 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/collector"
 )
 
+func isCleanAbsPath(p string) bool {
+	if len(p) == 0 || p[0] != '/' {
+		return false
+	}
+	if p == "/" {
+		return true
+	}
+	if p[len(p)-1] == '/' {
+		return false
+	}
+	for i := 0; i < len(p); i++ {
+		if p[i] != '/' {
+			continue
+		}
+		if i+1 >= len(p) || p[i+1] == '/' {
+			return false
+		}
+		if p[i+1] == '.' {
+			if i+2 == len(p) || p[i+2] == '/' {
+				return false
+			}
+			if p[i+2] == '.' && (i+3 == len(p) || p[i+3] == '/') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func pathContains(root, path string) bool {
+	if isCleanAbsPath(root) && isCleanAbsPath(path) {
+		if root == "/" || path == root {
+			return true
+		}
+		return len(path) > len(root) && path[len(root)] == filepath.Separator && strings.HasPrefix(path, root)
+	}
 	rel, err := filepath.Rel(root, path)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }

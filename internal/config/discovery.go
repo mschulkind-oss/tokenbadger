@@ -128,8 +128,23 @@ func openDiscoveryDirectory(path string) (*os.File, error) {
 		}
 		fd = next
 	}
+	return finishDiscoveryDirectory(fd, path)
+}
+
+func openDiscoveryChild(parent *os.File, name, fullPath string) (*os.File, error) {
+	if parent == nil || name == "" || name == "." || name == ".." || strings.ContainsRune(name, filepath.Separator) {
+		return nil, errors.New("invalid discovery directory child")
+	}
+	fd, err := unix.Openat(int(parent.Fd()), name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err
+	}
+	return finishDiscoveryDirectory(fd, fullPath)
+}
+
+func finishDiscoveryDirectory(fd int, path string) (*os.File, error) {
 	var st unix.Stat_t
-	if e = unix.Fstat(fd, &st); e != nil {
+	if e := unix.Fstat(fd, &st); e != nil {
 		unix.Close(fd)
 		return nil, e
 	}
@@ -241,7 +256,12 @@ func sweepShallow(collection, stateDir string, ignore ignoreSet, roots map[strin
 			if pruned(name) || ignore.ignoredName(name) || ignore.ignoredPath(child) || cacheDirectory(f, filepath.Base(collection), name) || pathContains(stateDir, child) {
 				continue
 			}
-			if cf, ok := register(child); ok {
+			if cf, ok := openDiscoveryChild(f, name, child); ok == nil {
+				if marker(cf, ".git") || marker(cf, ".yolo") {
+					if registered, err := collector.Register([]string{child}, nil, "", ""); err == nil {
+						roots[registered[0].Path] = registered[0]
+					}
+				}
 				cf.Close()
 			}
 		}

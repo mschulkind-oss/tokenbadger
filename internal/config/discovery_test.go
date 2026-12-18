@@ -109,3 +109,91 @@ func TestDiscoveryFairResume(t *testing.T) {
 		t.Fatal(partial, len(s.Roots), s.Complete)
 	}
 }
+
+func TestPathContainsZeroAllocsOnCleanPaths(t *testing.T) {
+	cases := []struct {
+		root, path string
+		want       bool
+	}{
+		{"/", "/a/b", true},
+		{"/a/b", "/a/b", true},
+		{"/a/b", "/a/b/c", true},
+		{"/a/b", "/a/bc", false},
+		{"/a/b", "/a", false},
+		{"/a/b/", "/a/b/c", true},
+		{"/a/b", "/a/b/../b/c", true},
+		{"/a/b", "/a/b/../c", false},
+		{"/a/b", "/a/b/.", true},
+		{"/a/b", "/a/./b/c", true},
+		{"/home/user/.local/state/tokenbadger", "/home/user/.local/state/tokenbadger/cache", true},
+		{"/home/user/.local/state/tokenbadger", "/home/user/code/project", false},
+		{"/home/user/.config", "/home/user/.config2", false},
+		{"/a/..b", "/a/..b/c", true},
+	}
+	for _, tc := range cases {
+		if got := pathContains(tc.root, tc.path); got != tc.want {
+			t.Errorf("pathContains(%q, %q) = %v, want %v", tc.root, tc.path, got, tc.want)
+		}
+	}
+	for _, dirty := range []string{"", "rel/path", "/a/b/", "/a//b", "/.", "/./a", "/a/.", "/..", "/../a", "/a/../b"} {
+		if isCleanAbsPath(dirty) {
+			t.Errorf("isCleanAbsPath(%q) = true, want false", dirty)
+		}
+	}
+	for _, clean := range []string{"/", "/a", "/home/user/.local/state/tokenbadger", "/.config", "/a/..b"} {
+		if !isCleanAbsPath(clean) {
+			t.Errorf("isCleanAbsPath(%q) = false, want true", clean)
+		}
+	}
+	allocs := testing.AllocsPerRun(100, func() {
+		if !pathContains("/home/user/code", "/home/user/code/project/sub") {
+			t.Fatal("unexpected false")
+		}
+		if pathContains("/home/user/code", "/home/user/code2/project") {
+			t.Fatal("unexpected true")
+		}
+		if !pathContains("/home/user/.local/state/tokenbadger", "/home/user/.local/state/tokenbadger/cache") {
+			t.Fatal("unexpected false for dot-directory path")
+		}
+		if pathContains("/home/user/.local/state/tokenbadger", "/home/user/code/project") {
+			t.Fatal("unexpected true for dot-directory stateDir")
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("expected 0 allocs for clean pathContains, got %v", allocs)
+	}
+}
+
+func TestOpenDiscoveryChildSecurity(t *testing.T) {
+	base := t.TempDir()
+	child := filepath.Join(base, "repo")
+	outside := t.TempDir()
+	if err := os.MkdirAll(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(base, "link")); err != nil {
+		t.Fatal(err)
+	}
+
+	parent, err := openDiscoveryDirectory(base)
+	if err != nil {
+		t.Fatalf("openDiscoveryDirectory: %v", err)
+	}
+	defer parent.Close()
+
+	cf, err := openDiscoveryChild(parent, "repo", child)
+	if err != nil {
+		t.Fatalf("openDiscoveryChild(valid): %v", err)
+	}
+	cf.Close()
+
+	if _, err := openDiscoveryChild(parent, "link", filepath.Join(base, "link")); err == nil {
+		t.Fatal("expected symlink child to be rejected")
+	}
+	if _, err := openDiscoveryChild(parent, "..", filepath.Dir(base)); err == nil {
+		t.Fatal("expected .. child to be rejected")
+	}
+	if _, err := openDiscoveryChild(parent, "a/b", filepath.Join(base, "a/b")); err == nil {
+		t.Fatal("expected slash child name to be rejected")
+	}
+}
