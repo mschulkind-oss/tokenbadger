@@ -26,18 +26,67 @@ async function attachProcTree(onProcRecord) {
   return { control, sub };
 }
 
+const tlsStatsMaps = [];
+const tlsRxStats = { rxR: 0, rxW: 0 };
+
+function countTlsRx(wrapper) {
+  const rec = wrapper?.data ?? wrapper;
+  if (!rec) return;
+  const d = rec.dir;
+  if (d === 1 || d === "read") tlsRxStats.rxR++;
+  else if (d === 0 || d === "write") tlsRxStats.rxW++;
+}
+
+async function readBpfStats() {
+  const totals = { rbFailR: 0, rbFailW: 0, copyFailR: 0, missR: 0, subR: 0, subW: 0 };
+  const keys = [
+    [0, "rbFailR"],
+    [1, "rbFailW"],
+    [2, "copyFailR"],
+    [3, "missR"],
+    [4, "subR"],
+    [5, "subW"],
+  ];
+  for (const m of tlsStatsMaps) {
+    const fn = typeof m.lookup === "function" ? "lookup" : (typeof m.get === "function" ? "get" : null);
+    if (!fn) continue;
+    for (const [k, name] of keys) {
+      try {
+        const v = await m[fn](k);
+        if (v !== undefined && v !== null) {
+          totals[name] += typeof v === "bigint" ? Number(v) : Number(v?.value ?? v) || 0;
+        }
+      } catch (_) {
+        // Absent key (counter never incremented on this tap) — treat as 0.
+      }
+    }
+  }
+  return {
+    ...totals,
+    rxR: tlsRxStats.rxR,
+    rxW: tlsRxStats.rxW,
+    chanDropR: Math.max(0, totals.subR - tlsRxStats.rxR),
+    chanDropW: Math.max(0, totals.subW - tlsRxStats.rxW),
+  };
+}
+
 async function attachTlsTap(spec, binary, pid, onTlsRecord) {
   let obj = new BpfObject({ exe: `../bin/${spec.file}`, base: import.meta.dirname })
-    .bind("tls_rb", { kind: "ringbuf", btf_struct: "tls_data_event", capacity: 8192 });
+    .bind("tls_rb", { kind: "ringbuf", btf_struct: "tls_data_event", capacity: 8192 })
+    .bind("tls_stats", { kind: "hash" });
   for (const [prog, symbol] of spec.probes) {
     const opts = { kind: "uprobe", binary, symbol };
     if (pid !== undefined) opts.pid = pid;
     obj = obj.attach(prog, opts);
   }
   const control = await obj.start();
+  try {
+    tlsStatsMaps.push(new HashMap(control, "tls_stats"));
+  } catch (_) {}
   const sub = await new RingBuf(control, "tls_rb").subscribe(
     (wrapper) => {
       try {
+        countTlsRx(wrapper);
         onTlsRecord(wrapper);
       } catch (err) {
         console.error(`[yeet-tap] tls_rb decode error: ${err?.message || err}`);
@@ -121,7 +170,8 @@ async function attachGotlsTap(spec, target, pid, onTlsRecord) {
 
 async function attachBoringsslTap(spec, target, pid, onTlsRecord) {
   let obj = new BpfObject({ exe: `../bin/${spec.file}`, base: import.meta.dirname })
-    .bind("tls_rb", { kind: "ringbuf", btf_struct: "tls_data_event", capacity: 8192 });
+    .bind("tls_rb", { kind: "ringbuf", btf_struct: "tls_data_event", capacity: 8192 })
+    .bind("tls_stats", { kind: "hash" });
   const pidOpt = pid !== undefined ? { pid } : {};
   const offsetBySymbol = {
     SSL_write: target.writeOffset,
@@ -136,9 +186,13 @@ async function attachBoringsslTap(spec, target, pid, onTlsRecord) {
     });
   }
   const control = await obj.start();
+  try {
+    tlsStatsMaps.push(new HashMap(control, "tls_stats"));
+  } catch (_) {}
   const sub = await new RingBuf(control, "tls_rb").subscribe(
     (wrapper) => {
       try {
+        countTlsRx(wrapper);
         onTlsRecord(wrapper);
       } catch (err) {
         console.error(`[yeet-tap] boringssl tls_rb decode error: ${err?.message || err}`);
@@ -185,9 +239,10 @@ async function main() {
   }
 
   // Keep the isolate alive while RingBuf subscriptions deliver events,
-  // and emit compact content-free parser health counters to stderr every 60s.
-  setInterval(() => {
-    console.error(`[yeet-tap] stats ${JSON.stringify(parser.stats)}`);
+  // and emit compact content-free parser + kernel ringbuf health counters to stderr every 60s.
+  setInterval(async () => {
+    const bpf = await readBpfStats();
+    console.error(`[yeet-tap] stats ${JSON.stringify({ ...parser.stats, bpf })}`);
   }, 60_000);
 }
 

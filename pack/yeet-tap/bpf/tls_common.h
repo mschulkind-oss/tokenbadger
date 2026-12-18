@@ -78,6 +78,33 @@ struct {
 	__type(value, u8);
 } conn_req_state SEC(".maps");
 
+enum tls_stat_key {
+	STAT_RB_FAIL_READ     = 0,
+	STAT_RB_FAIL_WRITE    = 1,
+	STAT_COPY_FAIL_READ   = 2,
+	STAT_ACTIVE_MISS_READ = 3,
+	STAT_SUBMIT_READ      = 4,
+	STAT_SUBMIT_WRITE     = 5,
+};
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 16);
+	__type(key, u32);
+	__type(value, u64);
+} tls_stats SEC(".maps");
+
+static __always_inline void inc_tls_stat(u32 key)
+{
+	u64 *val = bpf_map_lookup_elem(&tls_stats, &key);
+	if (val) {
+		__sync_fetch_and_add(val, 1);
+	} else {
+		u64 one = 1;
+		bpf_map_update_elem(&tls_stats, &key, &one, BPF_NOEXIST);
+	}
+}
+
 static __always_inline bool starts_with_http_method(const u8 p[4])
 {
 	// GET , POST, PUT , PATC, DELE, HEAD, OPTI
@@ -180,6 +207,7 @@ static __always_inline void emit_tls_chunks(u64 conn_id, u64 base_ptr, u32 total
 
 		struct tls_data_event *ev = bpf_ringbuf_reserve(&tls_rb, sizeof(*ev), 0);
 		if (!ev) {
+			inc_tls_stat(dir == TLS_DIR_READ ? STAT_RB_FAIL_READ : STAT_RB_FAIL_WRITE);
 			break;
 		}
 		ev->dir       = dir;
@@ -205,10 +233,14 @@ static __always_inline void emit_tls_chunks(u64 conn_id, u64 base_ptr, u32 total
 			: (chunk_len & (MAX_CHUNK_SIZE - 1));
 		if (safe_len == 0 ||
 		    bpf_probe_read_user(ev->data, safe_len, (const void *)(base_ptr + offset)) != 0) {
+			if (dir == TLS_DIR_READ) {
+				inc_tls_stat(STAT_COPY_FAIL_READ);
+			}
 			bpf_ringbuf_discard(ev, 0);
 			break;
 		}
 		bpf_ringbuf_submit(ev, 0);
+		inc_tls_stat(dir == TLS_DIR_READ ? STAT_SUBMIT_READ : STAT_SUBMIT_WRITE);
 		offset += chunk_len;
 	}
 }
@@ -218,6 +250,9 @@ static __always_inline int exit_ssl_rw(struct pt_regs *ctx, u8 dir)
 	u64 pid_tgid = bpf_get_current_pid_tgid();
 	struct ssl_call_args *args = bpf_map_lookup_elem(&active_calls, &pid_tgid);
 	if (!args) {
+		if (dir == TLS_DIR_READ) {
+			inc_tls_stat(STAT_ACTIVE_MISS_READ);
+		}
 		return 0;
 	}
 
