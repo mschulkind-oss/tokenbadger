@@ -544,3 +544,51 @@ func TestPeriodicWALCheckpointTruncate(t *testing.T) {
 		t.Fatalf("WAL size after periodic checkpoint = %d, want 0", stAfter.Size())
 	}
 }
+
+func TestPiRecapTwinDeduplication(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir() + "/state"
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s := openAt(t, dir, embedded(t))
+
+	c1 := fileCursor(t, s, event.Pi, "/p/s1.jsonl", "w", "s1", "", false)
+	c2 := fileCursor(t, s, event.Pi, "/p/s1.jsonl.recap-usage.jsonl", "w", "s1", "", false)
+
+	k := event.RunKey{Harness: event.Pi, Session: "s1"}
+	t0 := time.Date(2026, 12, 18, 15, 35, 1, 541_000_000, time.UTC)
+
+	// Order 1: inline response_kind='recap' arrives first, then sidecar ':recap:' twin 2ms later.
+	inline1 := rsp{run: k, id: "s1:83ca9b25", model: "gemini-4-neon", at: t0, terminal: true, in: ip(774), out: ip(256)}.ev()
+	inline1.Kind = "recap"
+	sidecar1 := rsp{run: k, id: "s1:recap:e490ee72", model: "gemini-4-neon", at: t0.Add(2 * time.Millisecond), terminal: true, in: ip(774), out: ip(256)}.ev()
+
+	if _, err := s.Apply(ctx, Batch{Cursor: c1, Lines: []event.Line{rl(inline1)}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Apply(ctx, Batch{Cursor: c2, Lines: []event.Line{rl(sidecar1)}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Order 2: sidecar ':recap:' arrives first for a second recap 60s later, then inline twin.
+	t1 := t0.Add(60 * time.Second)
+	sidecar2 := rsp{run: k, id: "s1:recap:aabbccdd", model: "gemini-4-neon", at: t1, terminal: true, in: ip(626), out: ip(256)}.ev()
+	inline2 := rsp{run: k, id: "s1:f2983e3e", model: "gemini-4-neon", at: t1.Add(3 * time.Millisecond), terminal: true, in: ip(626), out: ip(256)}.ev()
+	inline2.Kind = "recap"
+
+	if _, err := s.Apply(ctx, Batch{Cursor: c2, Lines: []event.Line{rl(sidecar2)}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Apply(ctx, Batch{Cursor: c1, Lines: []event.Line{rl(inline2)}}); err != nil {
+		t.Fatal(err)
+	}
+
+	var count int
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM facts WHERE harness = 'pi'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Fatalf("facts count = %d, want 2 (1 per distinct recap, deduplicated across inline/sidecar twins)", count)
+	}
+}

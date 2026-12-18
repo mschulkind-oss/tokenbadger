@@ -669,6 +669,11 @@ func (a *applier) mergeObs(o *obs) error {
 	}
 	nf := old
 	if !exists {
+		if dup, err := a.hasPiRecapTwin(o); err != nil {
+			return err
+		} else if dup {
+			return nil
+		}
 		nf = fact{harness: string(o.harness), responseID: o.id, at: o.at, sel: o.sel, tok: o.tok, terminal: o.terminal, bedrock: o.bedrock,
 			otherProvider: o.otherProvider, responseKind: o.responseKind}
 	} else {
@@ -757,6 +762,38 @@ func (a *applier) mergeObs(o *obs) error {
 		}
 	}
 	return a.writeClaims(nf.id, changedClaims, claims)
+}
+
+// hasPiRecapTwin reports whether an incoming Pi recap fact already has its
+// twin in facts. Newer Pi writes recap usage both to <session>.jsonl
+// (response_kind='recap') and to <session>.jsonl.recap-usage.jsonl
+// (response_id containing ':recap:'). Deduplicating across the pair preserves
+// backwards compatibility with older sessions that only wrote the sidecar and
+// future sessions that only write the inline usage row.
+func (a *applier) hasPiRecapTwin(o *obs) (bool, error) {
+	if o.harness != event.Pi || !o.at.ok || len(o.runOrder) == 0 {
+		return false, nil
+	}
+	isSidecar := strings.Contains(o.id, ":recap:")
+	isInline := o.responseKind == "recap"
+	if !isSidecar && !isInline {
+		return false, nil
+	}
+	const qSidecar = `SELECT 1 FROM facts WHERE harness = 'pi' AND run_id = ? AND response_kind = 'recap' AND abs(at_ms - ?) <= 5000 AND model = ? AND coalesce(input, 0) = ? AND coalesce(output, 0) = ? LIMIT 1`
+	const qInline = `SELECT 1 FROM facts WHERE harness = 'pi' AND run_id = ? AND response_id LIKE '%:recap:%' AND abs(at_ms - ?) <= 5000 AND model = ? AND coalesce(input, 0) = ? AND coalesce(output, 0) = ? LIMIT 1`
+	q := qInline
+	if isSidecar {
+		q = qSidecar
+	}
+	var one int
+	err := a.tx.QueryRowContext(a.ctx, q, o.runOrder[0], o.at.v, o.sel.model, o.tok[tIn].v, o.tok[tOut].v).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (a *applier) writeClaims(factID int64, ids []int64, claims map[int64]nint) error {
