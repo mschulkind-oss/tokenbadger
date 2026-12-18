@@ -537,6 +537,8 @@ export class LlmTapParser {
       http2Conns: 0,
       h2ReadResyncs: 0,
       h2WriteResyncs: 0,
+      h2ReadBad: {},
+      dropNoModelProv: {},
     };
   }
 
@@ -921,6 +923,10 @@ export class LlmTapParser {
     const events = conn.h2.feedRead(bytes, tsMs);
     if (conn.h2.readReader.resyncs > beforeResyncs) {
       this.stats.h2ReadResyncs += conn.h2.readReader.resyncs - beforeResyncs;
+      for (const [k, v] of Object.entries(conn.h2.readReader.badHeaders)) {
+        this.stats.h2ReadBad[k] = (this.stats.h2ReadBad[k] || 0) + v;
+      }
+      conn.h2.readReader.badHeaders = {};
     }
     for (const ev of events) {
       let stream = conn.h2Streams.get(ev.streamId);
@@ -1592,6 +1598,7 @@ export class LlmTapParser {
     const model = (resp.model || extractModelFromPath(provider, req.path) || "").trim();
     if (!model) {
       this.stats.dropNoModel++;
+      this.stats.dropNoModelProv[provider] = (this.stats.dropNoModelProv[provider] || 0) + 1;
       return;
     }
     this.stats.dropBadTs++;

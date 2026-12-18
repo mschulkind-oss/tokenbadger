@@ -401,6 +401,7 @@ export class Http2FrameReader {
     this.buf = new Uint8Array(0);
     this.truncated = false;
     this.resyncs = 0;
+    this.badHeaders = {};
   }
 
   push(chunk) {
@@ -437,9 +438,11 @@ export class Http2FrameReader {
     return true;
   }
 
-  _resyncToNextValidFrame() {
+  _resyncToNextValidFrame(badType, badLen, badSid) {
     this.resyncs++;
     this.truncated = true;
+    const key = `t${badType}_s${badSid ? 1 : 0}_${badLen > this.maxBufferBytes ? "big" : "ok"}`;
+    this.badHeaders[key] = (this.badHeaders[key] || 0) + 1;
     const b = this.buf;
     // Scan forward for a plausible RFC 9113 frame header whose complete frame
     // fits in the buffer (or starts a valid HEADERS/DATA frame).
@@ -481,7 +484,7 @@ export class Http2FrameReader {
         (((this.buf[5] & 0x7f) << 24) | (this.buf[6] << 16) | (this.buf[7] << 8) | this.buf[8]) >>> 0;
 
       if (!this._isValidFrameHeader(length, type, streamId)) {
-        if (!this._resyncToNextValidFrame()) return null;
+        if (!this._resyncToNextValidFrame(type, length, streamId)) return null;
         continue;
       }
 
