@@ -9,6 +9,7 @@ import {
   looksLikeHttp2Frame,
   startsWithHttp2Preface,
 } from "./http2.js";
+import { StreamingInflate } from "./inflate.js";
 
 export const MAX_CONN_BUFFER_BYTES = 256 * 1024; // 256 KiB per-connection cap
 export const IDLE_EVICT_MS = 300_000; // 5 minutes (covers long reasoning/thinking pauses)
@@ -398,6 +399,8 @@ function createResponseState() {
     sseTail: "",
     isEventStream: false,
     eventStreamBuf: new Uint8Array(0),
+    contentEncoding: "",
+    inflater: null,
     firstSseDataAtMs: null,
     lastByteAtMs: null,
     model: "",
@@ -528,6 +531,7 @@ export class LlmTapParser {
       bpfTruncatedReads: 0,
       sseLineTruncated: 0,
       dropNoTokensLlm: 0,
+      dropEnc: {},
       idleEvictedInBody: 0,
       http1Conns: 0,
       http2Conns: 0,
@@ -934,6 +938,13 @@ export class LlmTapParser {
               } else if (resp.contentType.includes("vnd.amazon.eventstream")) {
                 resp.isEventStream = true;
               }
+            } else if (k === "content-encoding") {
+              resp.contentEncoding = rawVal.toLowerCase().split(",")[0].trim();
+              if (resp.contentEncoding === "gzip" || resp.contentEncoding === "x-gzip") {
+                resp.inflater = new StreamingInflate("gzip");
+              } else if (resp.contentEncoding === "deflate") {
+                resp.inflater = new StreamingInflate("deflate");
+              }
             }
             // Set-Cookie and other headers are dropped immediately.
           }
@@ -1192,6 +1203,13 @@ export class LlmTapParser {
             } else if (resp.contentType.includes("vnd.amazon.eventstream")) {
               resp.isEventStream = true;
             }
+          } else if (k === "content-encoding") {
+            resp.contentEncoding = v.toLowerCase().split(",")[0].trim();
+            if (resp.contentEncoding === "gzip" || resp.contentEncoding === "x-gzip") {
+              resp.inflater = new StreamingInflate("gzip");
+            } else if (resp.contentEncoding === "deflate") {
+              resp.inflater = new StreamingInflate("deflate");
+            }
           } else if (k === "transfer-encoding" && v.toLowerCase().includes("chunked")) {
             resp.chunked = true;
           } else if (k === "content-length") {
@@ -1378,6 +1396,11 @@ export class LlmTapParser {
 
   _processBodyChunk(resp, chunk, tsMs) {
     if (!chunk) return;
+    if (resp.inflater) {
+      const decoded = resp.inflater.push(latin1ToBytes(chunk));
+      if (!decoded || decoded.length === 0) return;
+      chunk = toLatin1String(decoded);
+    }
     if (resp.isSse) {
       this._processSseChunk(resp, chunk, tsMs);
       return;
@@ -1549,6 +1572,8 @@ export class LlmTapParser {
         p.includes("generatecontent")
       ) {
         this.stats.dropNoTokensLlm++;
+        const enc = resp.contentEncoding || "none";
+        this.stats.dropEnc[enc] = (this.stats.dropEnc[enc] || 0) + 1;
       }
       return;
     }

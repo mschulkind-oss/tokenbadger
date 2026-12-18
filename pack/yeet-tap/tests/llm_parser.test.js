@@ -1507,3 +1507,85 @@ test("suppresses loopback mock Bedrock calls while keeping real AWS Bedrock endp
   assert.equal(realOut[0].provider, "bedrock");
   assert.equal(realOut[0].model, "global.openai.gpt-6.2-sol");
 });
+
+test("StreamingInflate and LlmTapParser decode gzipped Anthropic SSE streams split across arbitrary chunks", async () => {
+  const zlib = await import("node:zlib");
+  const { StreamingInflate } = await import("../src/inflate.js");
+
+  // Exercise 1-byte streaming splits across gzip, zlib deflate, and raw deflate.
+  const payload =
+    "event: message_start\n" +
+    'data: {"type":"message_start","message":{"id":"msg_gz1","model":"claude-opus-5-5","usage":{"input_tokens":1234,"cache_read_input_tokens":50000,"cache_creation_input_tokens":200}}}\n\n' +
+    "event: content_block_delta\n" +
+    `data: {"type":"content_block_delta","delta":{"text":"${"repeated text for dynamic huffman ".repeat(40)}"}}\n\n` +
+    "event: message_delta\n" +
+    'data: {"type":"message_delta","usage":{"output_tokens":321}}\n\n' +
+    "event: message_stop\n" +
+    'data: {"type":"message_stop"}\n\n';
+
+  for (const [mode, comp] of [
+    ["gzip", zlib.gzipSync(Buffer.from(payload, "utf8"))],
+    ["deflate", zlib.deflateSync(Buffer.from(payload, "utf8"))],
+    ["raw", zlib.deflateRawSync(Buffer.from(payload, "utf8"))],
+  ]) {
+    const inf = new StreamingInflate(mode);
+    const parts = [];
+    for (let i = 0; i < comp.length; i += 7) {
+      const out = inf.push(comp.subarray(i, i + 7));
+      if (out.length > 0) parts.push(Buffer.from(out));
+    }
+    assert.equal(Buffer.concat(parts).toString("utf8"), payload, `mismatch for mode=${mode}`);
+  }
+
+  // End-to-end HTTP/1.1 chunked Content-Encoding: gzip Anthropic SSE response.
+  const parser = new LlmTapParser();
+  const t0 = 1_765_000_990_000;
+  const req =
+    "POST /v1/messages?beta=true HTTP/1.1\r\n" +
+    "Host: api.anthropic.com\r\n" +
+    "Accept-Encoding: gzip, deflate, br, zstd\r\n" +
+    "Content-Length: 2\r\n\r\n{}";
+  parser.onTlsData({ dir: 0, pid: 8100, connId: 42, data: Buffer.from(req, "utf8"), tsMs: t0, comm: "claude" });
+
+  const gz = zlib.gzipSync(Buffer.from(payload, "utf8"));
+  const hdr =
+    "HTTP/1.1 200 OK\r\n" +
+    "Content-Type: text/event-stream; charset=utf-8\r\n" +
+    "Content-Encoding: gzip\r\n" +
+    "Transfer-Encoding: chunked\r\n" +
+    "request-id: req_gz_claude_01\r\n\r\n";
+  const mid = Math.floor(gz.length / 2);
+  const c1 = gz.subarray(0, mid);
+  const c2 = gz.subarray(mid);
+  const respBuf = Buffer.concat([
+    Buffer.from(hdr, "utf8"),
+    Buffer.from(`${c1.length.toString(16)}\r\n`, "utf8"),
+    c1,
+    Buffer.from("\r\n", "utf8"),
+    Buffer.from(`${c2.length.toString(16)}\r\n`, "utf8"),
+    c2,
+    Buffer.from("\r\n0\r\n\r\n", "utf8"),
+  ]);
+
+  const out = [];
+  for (let i = 0; i < respBuf.length; i += 29) {
+    out.push(
+      ...parser.onTlsData({
+        dir: 1,
+        pid: 8100,
+        connId: 42,
+        data: respBuf.subarray(i, i + 29),
+        tsMs: t0 + 100 + i,
+        comm: "claude",
+      }),
+    );
+  }
+  assert.equal(out.length, 1);
+  assert.equal(out[0].provider, "anthropic");
+  assert.equal(out[0].model, "claude-opus-5-5");
+  assert.equal(out[0].request_id, "req_gz_claude_01");
+  assert.equal(out[0].input_tokens, 1234);
+  assert.equal(out[0].cache_read_tokens, 50000);
+  assert.equal(out[0].cache_write_tokens, 200);
+  assert.equal(out[0].output_tokens, 321);
+});

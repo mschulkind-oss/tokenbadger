@@ -1,7 +1,7 @@
 #!/bin/sh
 # Discover live OpenSSL shared libraries (e.g. Nix store / container libssl.so*)
 # and statically-linked Node.js binaries (which export SSL_read/SSL_write in
-# .dynsym) from running processes under /proc.
+# .dynsym) from running processes under /proc and well-known install locations.
 #
 # Prints a single comma-separated --binary list starting with the default
 # system libssl names, deduplicated by (dev:ino) or canonical path.
@@ -17,84 +17,97 @@ PROC_ROOT="${PROC_ROOT:-/proc}"
 DISCOVER_HOME="${DISCOVER_HOME:-${HOME:-}}"
 NIX_STORE_DIR="${NIX_STORE_DIR:-/nix/store}"
 
-# Start with default system shared libraries resolved by yeetd.
-out="libssl.so.4,libssl.so.3,libssl.so.1.1"
-seen_keys="|"
+if command -v python3 >/dev/null 2>&1; then
+  exec python3 - "$PROC_ROOT" "$DISCOVER_HOME" "$NIX_STORE_DIR" <<'PY'
+import glob
+import os
+import sys
 
-add_target() {
-  path="$1"
-  [ -n "$path" ] || return 0
-  [ -e "$path" ] || return 0
+proc_root, discover_home, nix_store = sys.argv[1], sys.argv[2], sys.argv[3]
+out = ["libssl.so.4", "libssl.so.3", "libssl.so.1.1"]
+seen_keys: set[str] = set()
 
-  # Skip standard system libssl paths already covered by the bare sonames above.
-  case "$path" in
-    /usr/lib/libssl.so.*|/usr/lib64/libssl.so.*|/lib/libssl.so.*|/lib64/libssl.so.*|/usr/lib/x86_64-linux-gnu/libssl.so.*|/usr/lib/aarch64-linux-gnu/libssl.so.*)
-      return 0
-      ;;
-  esac
+SYS_PREFIXES = (
+    "/usr/lib/libssl.so.",
+    "/usr/lib64/libssl.so.",
+    "/lib/libssl.so.",
+    "/lib64/libssl.so.",
+    "/usr/lib/x86_64-linux-gnu/libssl.so.",
+    "/usr/lib/aarch64-linux-gnu/libssl.so.",
+)
 
-  key="$(stat -Lc '%d:%i' "$path" 2>/dev/null || printf '%s' "$path")"
-  case "$seen_keys" in
-    *"|$key|"*) return 0 ;;
-  esac
-  seen_keys="${seen_keys}${key}|"
-  out="${out},${path}"
-}
+def add_target(path: str) -> None:
+    if not path or path.startswith(SYS_PREFIXES):
+        return
+    try:
+        st = os.stat(path)
+    except OSError:
+        return
+    key = f"{st.st_dev}:{st.st_ino}"
+    if key in seen_keys:
+        return
+    seen_keys.add(key)
+    out.append(path)
 
-# 1. Scan /proc/<pid>/maps for non-system libssl.so* (e.g. /nix/store/.../lib/libssl.so.3).
-#    Use a single awk pass instead of a pure-shell line loop so hosts with hundreds of
-#    processes finish in milliseconds rather than hitting run-yeet-tap.py's 15s timeout.
-for p in $(awk '/\/libssl\.so/ && !/\(deleted\)/ {
-  idx = index($0, "/");
-  if (idx > 0) {
-    path = substr($0, idx);
-    if (!seen[path]++) print path;
-  }
-}' "$PROC_ROOT"/[0-9]*/maps 2>/dev/null || true); do
-  case "$p" in
-    */libssl.so*) add_target "$p" ;;
-  esac
-done
+# 1 & 2. Single-pass scan over /proc/<pid> for mapped libssl.so* and running node exes.
+try:
+    pids = [e.name for e in os.scandir(proc_root) if e.name.isdigit() and e.is_dir()]
+except OSError:
+    pids = []
 
-# 2. Scan /proc/<pid>/exe for running node/nodejs binaries (mise, nvm, host-floor, etc.)
-#    which often statically link OpenSSL and export SSL_read/SSL_write.
-for exe in "$PROC_ROOT"/[0-9]*/exe; do
-  target="$(readlink -f "$exe" 2>/dev/null || true)"
-  [ -n "$target" ] || continue
-  base="$(basename "$target")"
-  case "$base" in
-    node|nodejs)
-      add_target "$target"
-      ;;
-  esac
-done
+for pid in pids:
+    try:
+        target = os.path.realpath(os.path.join(proc_root, pid, "exe"))
+        if os.path.basename(target) in ("node", "nodejs"):
+            add_target(target)
+    except OSError:
+        pass
+    try:
+        with open(os.path.join(proc_root, pid, "maps"), "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                if "/libssl.so" not in line or "(deleted)" in line:
+                    continue
+                idx = line.find("/")
+                if idx >= 0:
+                    p = line[idx:].strip()
+                    if "/libssl.so" in p:
+                        add_target(p)
+    except OSError:
+        pass
 
-# 3. Boot-time static scan of well-known OpenSSL/Node install locations so
-#    tokenbadger-yeet-tap.service attaches even when started at boot before
-#    any podman-self jails or host pi sessions are running.
-if [ -n "$DISCOVER_HOME" ]; then
-  for bin in \
-    "$DISCOVER_HOME"/.local/share/yolo-jail/host-floor/node/*/bin/node \
-    "$DISCOVER_HOME"/.local/share/yolo-jail/mise/installs/node/*/bin/node \
-    "$DISCOVER_HOME"/.local/share/mise/installs/node/*/bin/node \
-    "$DISCOVER_HOME"/.nvm/versions/node/*/bin/node; do
-    [ -f "$bin" ] && [ -x "$bin" ] && add_target "$bin"
-  done
+# 3. Boot-time static scan of well-known Node install locations.
+if discover_home:
+    for pat in (
+        ".local/share/yolo-jail/host-floor/node/*/bin/node",
+        ".local/share/yolo-jail/mise/installs/node/*/bin/node",
+        ".local/share/mise/installs/node/*/bin/node",
+        ".nvm/versions/node/*/bin/node",
+    ):
+        for p in glob.glob(os.path.join(discover_home, pat)):
+            if os.path.isfile(p) and os.access(p, os.X_OK):
+                add_target(p)
+
+# 4. Fast single-scandir Nix store scan (no multi-glob shell overhead).
+if nix_store and os.path.isdir(nix_store):
+    try:
+        with os.scandir(nix_store) as it:
+            for entry in it:
+                name = entry.name
+                if name.endswith(("-dev", "-debug", "-man", "-doc")):
+                    continue
+                if "-openssl-" in name:
+                    p = os.path.join(entry.path, "lib", "libssl.so.3")
+                    if os.path.isfile(p):
+                        add_target(p)
+                elif "-nodejs-" in name:
+                    p = os.path.join(entry.path, "bin", "node")
+                    if os.path.isfile(p) and os.access(p, os.X_OK):
+                        add_target(p)
+    except OSError:
+        pass
+
+print(",".join(out))
+PY
 fi
 
-if [ -d "$NIX_STORE_DIR" ]; then
-  for lib in "$NIX_STORE_DIR"/*-openssl-*/lib/libssl.so.3; do
-    case "$lib" in
-      *-dev/*|*-debug/*|*-man/*|*-doc/*) continue ;;
-    esac
-    [ -f "$lib" ] && add_target "$lib"
-  done
-  for bin in "$NIX_STORE_DIR"/*-nodejs-*/bin/node; do
-    case "$bin" in
-      *-dev/*|*-debug/*|*-man/*|*-doc/*) continue ;;
-    esac
-    [ -f "$bin" ] && [ -x "$bin" ] && add_target "$bin"
-  done
-fi
-
-printf '%s\n' "$out"
+printf 'libssl.so.4,libssl.so.3,libssl.so.1.1\n'

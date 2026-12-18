@@ -17,7 +17,7 @@ DEFAULT_SSL_BINS = "libssl.so.4,libssl.so.3,libssl.so.1.1"
 
 def _run_discover(cmd: list[str], fallback: str = "", label: str = "") -> str:
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
         if res.returncode == 0:
             out = res.stdout.strip()
             if out:
@@ -31,7 +31,7 @@ def _run_discover(cmd: list[str], fallback: str = "", label: str = "") -> str:
     except subprocess.TimeoutExpired:
         if label:
             print(
-                f"[yeet-tap-supervisor] {label} timed out after 15s; using fallback",
+                f"[yeet-tap-supervisor] {label} timed out after 45s; using fallback",
                 file=sys.stderr,
                 flush=True,
             )
