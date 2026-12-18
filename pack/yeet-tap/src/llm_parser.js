@@ -535,6 +535,8 @@ export class LlmTapParser {
       idleEvictedInBody: 0,
       http1Conns: 0,
       http2Conns: 0,
+      h2ReadResyncs: 0,
+      h2WriteResyncs: 0,
     };
   }
 
@@ -866,7 +868,11 @@ export class LlmTapParser {
   }
 
   _feedHttp2Write(conn, bytes, tsMs) {
+    const beforeResyncs = conn.h2.writeReader.resyncs;
     const events = conn.h2.feedWrite(bytes, tsMs);
+    if (conn.h2.writeReader.resyncs > beforeResyncs) {
+      this.stats.h2WriteResyncs += conn.h2.writeReader.resyncs - beforeResyncs;
+    }
     for (const ev of events) {
       if (ev.kind === "headers") {
         let stream = conn.h2Streams.get(ev.streamId);
@@ -911,7 +917,11 @@ export class LlmTapParser {
   }
 
   _feedHttp2Read(conn, bytes, tsMs, emitted) {
+    const beforeResyncs = conn.h2.readReader.resyncs;
     const events = conn.h2.feedRead(bytes, tsMs);
+    if (conn.h2.readReader.resyncs > beforeResyncs) {
+      this.stats.h2ReadResyncs += conn.h2.readReader.resyncs - beforeResyncs;
+    }
     for (const ev of events) {
       let stream = conn.h2Streams.get(ev.streamId);
       if (ev.kind === "headers") {

@@ -1140,3 +1140,60 @@ test("HTTP/2 feedWrite resyncs after truncated DATA frame when next write starts
   assert.equal(out[0].request_id, "req-bedrock-h2-resync-3");
   assert.equal(out[0].cache_read_tokens, 45000);
 });
+
+test("HTTP/2 readReader resyncs past desynced garbage bytes instead of stalling on bogus frame length", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_001_500_000;
+
+  const req1 = concatBytes(
+    HTTP2_PREFACE,
+    makeFrame(
+      FRAME_HEADERS,
+      FLAG_END_HEADERS | FLAG_END_STREAM,
+      1,
+      concatBytes(
+        encodeHpackIndexed(3),
+        encodeHpackIndexed(7),
+        encodeHpackLiteralInc(":authority", "bedrock-runtime.us-east-1.amazonaws.com", 1),
+        encodeHpackLiteralInc(":path", "/model/global.openai.gpt-6.2-sol/converse-stream", 4),
+      ),
+    ),
+  );
+  parser.onTlsData({ dir: "write", pid: 5009, connId: 1, comm: "pi", data: req1, tsMs: t0 });
+
+  // Simulate a mid-stream desync where garbage payload bytes look like a 31,522-byte
+  // frame of invalid type 0x74 ('t'), followed immediately by a valid stream 1 response.
+  const garbage = Uint8Array.from([0x00, 0x7b, 0x22, 0x74, 0x65, 0x78, 0x74, 0x22, 0x3a, 0x22, 0x68, 0x69]);
+  const respHdrs = makeFrame(
+    FRAME_HEADERS,
+    FLAG_END_HEADERS,
+    1,
+    concatBytes(
+      encodeHpackIndexed(8),
+      encodeHpackLiteralInc("x-amzn-requestid", "req-bedrock-read-resync-1", 0),
+      encodeHpackLiteralInc("content-type", "application/json", 31),
+    ),
+  );
+  const respBody = makeFrame(
+    FRAME_DATA,
+    FLAG_END_STREAM,
+    1,
+    textEncoder.encode(JSON.stringify({ usage: { inputTokens: 2, outputTokens: 60, cacheReadInputTokens: 32000 } })),
+  );
+
+  const out = parser.onTlsData({
+    dir: "read",
+    pid: 5009,
+    connId: 1,
+    comm: "pi",
+    data: concatBytes(garbage, respHdrs, respBody),
+    tsMs: t0 + 100,
+  });
+
+  assert.equal(out.length, 1);
+  assert.equal(out[0].provider, "bedrock");
+  assert.equal(out[0].model, "global.openai.gpt-6.2-sol");
+  assert.equal(out[0].request_id, "req-bedrock-read-resync-1");
+  assert.equal(out[0].cache_read_tokens, 32000);
+  assert.equal(parser.stats.h2ReadResyncs, 1);
+});

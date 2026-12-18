@@ -400,6 +400,7 @@ export class Http2FrameReader {
     this.discardIncompleteData = discardIncompleteData;
     this.buf = new Uint8Array(0);
     this.truncated = false;
+    this.resyncs = 0;
   }
 
   push(chunk) {
@@ -421,26 +422,76 @@ export class Http2FrameReader {
     this.buf = merged;
   }
 
-  nextFrame() {
-    if (this.buf.length < 9) return null;
-    const length = (this.buf[0] << 16) | (this.buf[1] << 8) | this.buf[2];
-    const type = this.buf[3];
-    const flags = this.buf[4];
-    const streamId =
-      (((this.buf[5] & 0x7f) << 24) | (this.buf[6] << 16) | (this.buf[7] << 8) | this.buf[8]) >>> 0;
-
-    if (length > this.maxBufferBytes) {
-      // Frame exceeds buffer cap; reset to avoid stalling.
-      this.truncated = true;
-      this.buf = new Uint8Array(0);
-      return null;
+  _isValidFrameHeader(length, type, streamId) {
+    if (type > FRAME_CONTINUATION) return false;
+    if (length > this.maxBufferBytes) return false;
+    if (type === FRAME_PRIORITY && (length !== 5 || streamId === 0)) return false;
+    if (type === FRAME_RST_STREAM && (length !== 4 || streamId === 0)) return false;
+    if (type === FRAME_SETTINGS && (length % 6 !== 0 || streamId !== 0)) return false;
+    if (type === FRAME_PING && (length !== 8 || streamId !== 0)) return false;
+    if (type === FRAME_WINDOW_UPDATE && length !== 4) return false;
+    if (type === FRAME_GOAWAY && (length < 8 || streamId !== 0)) return false;
+    if ((type === FRAME_DATA || type === FRAME_HEADERS || type === FRAME_CONTINUATION) && streamId === 0) {
+      return false;
     }
+    return true;
+  }
 
-    if (this.buf.length < 9 + length) return null;
+  _resyncToNextValidFrame() {
+    this.resyncs++;
+    this.truncated = true;
+    const b = this.buf;
+    // Scan forward for a plausible RFC 9113 frame header whose complete frame
+    // fits in the buffer (or starts a valid HEADERS/DATA frame).
+    for (let i = 1; i + 9 <= b.length; i++) {
+      const length = (b[i] << 16) | (b[i + 1] << 8) | b[i + 2];
+      const type = b[i + 3];
+      const reserved = (b[i + 5] & 0x80) !== 0;
+      const streamId =
+        (((b[i + 5] & 0x7f) << 24) | (b[i + 6] << 16) | (b[i + 7] << 8) | b[i + 8]) >>> 0;
+      if (reserved || !this._isValidFrameHeader(length, type, streamId)) continue;
+      if (length > DEFAULT_MAX_FRAME_SIZE) continue;
+      if (i + 9 + length === b.length) {
+        this.buf = b.slice(i);
+        return true;
+      }
+      if (i + 9 + length + 9 <= b.length) {
+        const j = i + 9 + length;
+        const nLen = (b[j] << 16) | (b[j + 1] << 8) | b[j + 2];
+        const nType = b[j + 3];
+        const nRes = (b[j + 5] & 0x80) !== 0;
+        const nSid =
+          (((b[j + 5] & 0x7f) << 24) | (b[j + 6] << 16) | (b[j + 7] << 8) | b[j + 8]) >>> 0;
+        if (!nRes && nLen <= DEFAULT_MAX_FRAME_SIZE && this._isValidFrameHeader(nLen, nType, nSid)) {
+          this.buf = b.slice(i);
+          return true;
+        }
+      }
+    }
+    this.buf = new Uint8Array(0);
+    return false;
+  }
 
-    const payload = this.buf.slice(9, 9 + length);
-    this.buf = this.buf.slice(9 + length);
-    return { length, type, flags, streamId, payload };
+  nextFrame() {
+    while (this.buf.length >= 9) {
+      const length = (this.buf[0] << 16) | (this.buf[1] << 8) | this.buf[2];
+      const type = this.buf[3];
+      const flags = this.buf[4];
+      const streamId =
+        (((this.buf[5] & 0x7f) << 24) | (this.buf[6] << 16) | (this.buf[7] << 8) | this.buf[8]) >>> 0;
+
+      if (!this._isValidFrameHeader(length, type, streamId)) {
+        if (!this._resyncToNextValidFrame()) return null;
+        continue;
+      }
+
+      if (this.buf.length < 9 + length) return null;
+
+      const payload = this.buf.slice(9, 9 + length);
+      this.buf = this.buf.slice(9 + length);
+      return { length, type, flags, streamId, payload };
+    }
+    return null;
   }
 }
 
