@@ -663,6 +663,7 @@ export class LlmTapParser {
         activeResp: null,
         h2: null,
         h2Streams: new Map(),
+        h2FinalizedStreams: new Set(),
         lastHost: "",
         lastPath: "",
       };
@@ -946,6 +947,9 @@ export class LlmTapParser {
       this.stats.h2ReadResyncs += conn.h2.readReader.resyncs - beforeResyncs;
     }
     for (const ev of events) {
+      if (conn.h2FinalizedStreams && conn.h2FinalizedStreams.has(ev.streamId)) {
+        continue;
+      }
       let stream = conn.h2Streams.get(ev.streamId);
       if (ev.kind === "headers") {
         if (!stream) {
@@ -1013,7 +1017,7 @@ export class LlmTapParser {
         const resp = stream.resp;
         resp.lastByteAtMs = ev.tsMs;
         resp.bodyBytesSeen += ev.payload.length;
-        if (!resp.isEventStream && ev.payload.length >= 16 && ev.payload[0] === 0x00) {
+        if (!resp.isEventStream && !resp.contentType && resp.status < 400) {
           const p = (stream.req.path || conn.lastPath || "").toLowerCase();
           if (p.includes("/converse-stream") || p.includes("/invoke-with-response-stream")) {
             resp.isEventStream = true;
@@ -1075,6 +1079,12 @@ export class LlmTapParser {
     }
 
     conn.h2Streams.delete(streamId);
+    if (conn.h2FinalizedStreams) {
+      if (conn.h2FinalizedStreams.size >= 64) {
+        conn.h2FinalizedStreams.clear();
+      }
+      conn.h2FinalizedStreams.add(streamId);
+    }
     conn.truncated = false;
   }
 
