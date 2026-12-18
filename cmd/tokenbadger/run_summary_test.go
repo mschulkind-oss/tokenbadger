@@ -287,3 +287,30 @@ func TestRunSummaryCLIParityWithCore(t *testing.T) {
 	// Check a known card version if any exists, or skip if none; we already test invalid card in TestRunSummaryCLIValidationErrors.
 	_ = time.UTC
 }
+
+func TestRunSummaryCLI_IsolatedAgentHome(t *testing.T) {
+	ws := t.TempDir()
+	agentHome := filepath.Join(ws, ".yolo", "durable", "agent-homes", "tillr")
+	logDir := filepath.Join(agentHome, ".gemini", "antigravity-cli", "brain", "conv-tillr-1", ".system_generated", "logs")
+	if err := os.MkdirAll(logDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tx := `{"step_index":0,"type":"USER_INPUT","created_at":"2026-12-16T18:05:45Z","content":"Model Selection from None to Gemini 4 Argon (Medium)."}` + "\n" +
+		`{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-16T18:05:46Z","input_tokens":100,"cache_read_tokens":500,"output_tokens":40}` + "\n"
+	if err := os.WriteFile(filepath.Join(logDir, "transcript.jsonl"), []byte(tx), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, diag bytes.Buffer
+	code := run([]string{"run-summary", "--home", agentHome, "--format", "json"}, &out, &diag, provider.Reader{})
+	if code != 0 || diag.Len() != 0 {
+		t.Fatalf("run-summary --home %s: code=%d diag=%q", agentHome, code, diag.String())
+	}
+	var got derive.RunSummary
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatalf("invalid JSON: %v\n%s", err, out.String())
+	}
+	if got.Observations != 1 {
+		t.Fatalf("observations = %d, want 1", got.Observations)
+	}
+}

@@ -103,6 +103,7 @@ type projectTotals struct {
 	label         string
 	buckets       []bucketTotals
 	totalUncached int64
+	seenConv      map[string]bool
 }
 
 type transcriptTokenLine struct {
@@ -146,13 +147,14 @@ func BuildSeries(opts SeriesOptions) (ChartPayload, error) {
 		pt, ok := byProject[bd.WorkspaceKey]
 		if !ok {
 			pt = &projectTotals{
-				id:      bd.WorkspaceKey,
-				label:   bd.Label,
-				buckets: make([]bucketTotals, len(intervals)),
+				id:       bd.WorkspaceKey,
+				label:    bd.Label,
+				buckets:  make([]bucketTotals, len(intervals)),
+				seenConv: map[string]bool{},
 			}
 			byProject[bd.WorkspaceKey] = pt
 		}
-		if err := scanBrainDir(bd.Path, opts.From, opts.To, intervals, pt); err != nil {
+		if err := scanBrainDir(bd.Path, opts.From, opts.To, intervals, pt, pt.seenConv); err != nil {
 			return ChartPayload{}, err
 		}
 	}
@@ -282,7 +284,7 @@ func buildDayIntervals(from, to time.Time, loc *time.Location) []dayInterval {
 	return out
 }
 
-func scanBrainDir(brainPath string, from, to time.Time, intervals []dayInterval, pt *projectTotals) error {
+func scanBrainDir(brainPath string, from, to time.Time, intervals []dayInterval, pt *projectTotals, seenConv map[string]bool) error {
 	entries, err := os.ReadDir(brainPath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -294,6 +296,9 @@ func scanBrainDir(brainPath string, from, to time.Time, intervals []dayInterval,
 		if !ent.IsDir() {
 			continue
 		}
+		if seenConv != nil && seenConv[ent.Name()] {
+			continue
+		}
 		convDir := filepath.Join(brainPath, ent.Name())
 		tf := filepath.Join(convDir, ".system_generated", "logs", "transcript_full.jsonl")
 		fi, err := os.Stat(tf)
@@ -303,6 +308,9 @@ func scanBrainDir(brainPath string, from, to time.Time, intervals []dayInterval,
 			if err != nil {
 				continue
 			}
+		}
+		if seenConv != nil {
+			seenConv[ent.Name()] = true
 		}
 		// Fast skip: a transcript whose mtime precedes `from` cannot hold lines created >= `from`.
 		if fi.ModTime().Before(from) {
@@ -452,6 +460,17 @@ func DiscoverBrainDirs(profilePath string) ([]BrainDir, error) {
 			filepath.Join("home", "gemini", "antigravity", "brain"),
 		} {
 			pattern := filepath.Join(escapeGlob(ws), ".yolo", "setups", "*", tail)
+			matches, _ := filepath.Glob(pattern)
+			sort.Strings(matches)
+			for _, m := range matches {
+				addBrain(ws, filepath.Base(ws), m)
+			}
+		}
+		for _, tail := range []string{
+			filepath.Join(".gemini", "antigravity-cli", "brain"),
+			filepath.Join(".gemini", "antigravity", "brain"),
+		} {
+			pattern := filepath.Join(escapeGlob(ws), ".yolo", "durable", "agent-homes", "*", tail)
 			matches, _ := filepath.Glob(pattern)
 			sort.Strings(matches)
 			for _, m := range matches {

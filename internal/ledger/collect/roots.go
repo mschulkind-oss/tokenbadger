@@ -40,6 +40,13 @@ func HistoryRoots(workspaces []string, native map[string][]string) []Root {
 			for _, m := range matches {
 				out = append(out, Root{Path: m, Harness: j.h, Workspace: w, Base: w, Layout: j.layout})
 			}
+			agentSub := strings.TrimPrefix(j.unified, "unified-home"+string(filepath.Separator))
+			agentPattern := filepath.Join(escapeGlob(w), ".yolo", "durable", "agent-homes", "*", escapeGlob(agentSub))
+			agentMatches, _ := filepath.Glob(agentPattern)
+			sort.Strings(agentMatches)
+			for _, m := range agentMatches {
+				out = append(out, Root{Path: m, Harness: j.h, Workspace: w, Base: w, Layout: j.layout})
+			}
 		}
 	}
 	for _, h := range []event.Harness{event.Claude, event.Pi, event.Antigravity} {

@@ -331,7 +331,7 @@ func dirIdentity(st os.FileInfo) string {
 // <geminiBase>/antigravity/brain, deduplicating identical brain directories or
 // conversation transcripts across the two roots and recording logical
 // home-relative scanned vs absent root labels on c.
-func scanAntigravityGemini(o Options, h Home, geminiBase string, statuslineModels map[string]string, c *Coverage, r *Result, warn func(string, string)) {
+func scanAntigravityGemini(o Options, h Home, geminiBase string, statuslineModels map[string]string, seenConvIDs map[string]bool, c *Coverage, r *Result, warn func(string, string)) {
 	geminiDir := filepath.Base(geminiBase)
 	convWorkspaces := antigravityHistoryWorkspaces(geminiBase)
 	// parseable counts sessions parsed before --since/--as-of filtering, so a
@@ -340,7 +340,9 @@ func scanAntigravityGemini(o Options, h Home, geminiBase string, statuslineModel
 	found := 0
 	seenBrainDirs := map[string]bool{}
 	seenConvDirs := map[string]bool{}
-	seenConvIDs := map[string]bool{}
+	if seenConvIDs == nil {
+		seenConvIDs = map[string]bool{}
+	}
 
 	for _, relRoot := range antigravityBrainRoots {
 		brain := filepath.Join(geminiBase, filepath.FromSlash(relRoot))
@@ -385,6 +387,7 @@ func scanAntigravityGemini(o Options, h Home, geminiBase string, statuslineModel
 				}
 			}
 			if seenConvIDs[entry.Name()] {
+				parseable++
 				continue
 			}
 			candidates := brainTranscriptCandidates(brain, entry.Name())

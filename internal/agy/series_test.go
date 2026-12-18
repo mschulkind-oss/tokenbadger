@@ -261,3 +261,56 @@ func TestBuildSeriesClampsPartialDayIntervalToWindowEnd(t *testing.T) {
 		t.Fatalf("values = %v, want [1.500]", m.Values)
 	}
 }
+
+func TestBuildSeriesAgentHomesAndDedupWithUnifiedHome(t *testing.T) {
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "code", "tokenbadger")
+	unifiedBrain := filepath.Join(ws, ".yolo", "unified-home", ".gemini", "antigravity-cli", "brain")
+	agentBrain := filepath.Join(ws, ".yolo", "durable", "agent-homes", "tillr", ".gemini", "antigravity-cli", "brain")
+
+	loc := time.UTC
+	from := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	to := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+
+	// Same conversation_id in both unified-home and agent-homes/tillr must be counted once.
+	writeTranscript(t, unifiedBrain, filepath.Join("conv-shared", ".system_generated", "logs", "transcript_full.jsonl"), []string{
+		`{"created_at":"2026-12-07T10:00:00Z","input_tokens":1000000,"cache_read_tokens":0,"output_tokens":500000}`,
+	}, to)
+	writeTranscript(t, agentBrain, filepath.Join("conv-shared", ".system_generated", "logs", "transcript_full.jsonl"), []string{
+		`{"created_at":"2026-12-07T10:00:00Z","input_tokens":1000000,"cache_read_tokens":0,"output_tokens":500000}`,
+	}, to)
+	// A conversation only in agent-homes/tillr must also be included.
+	writeTranscript(t, agentBrain, filepath.Join("conv-tillr", ".system_generated", "logs", "transcript_full.jsonl"), []string{
+		`{"created_at":"2026-12-07T12:00:00Z","input_tokens":500000,"cache_read_tokens":0,"output_tokens":250000}`,
+	}, to)
+
+	profPath := filepath.Join(tmp, "profile.json")
+	profBody, _ := json.Marshal(map[string]any{
+		"version":         1,
+		"collectionPaths": []string{filepath.Join(tmp, "code")},
+	})
+	if err := os.WriteFile(profPath, profBody, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", filepath.Join(tmp, "empty-home"))
+
+	payload, err := BuildSeries(SeriesOptions{
+		From:        from,
+		To:          to,
+		Location:    loc,
+		Timezone:    "UTC",
+		Now:         to,
+		ProfilePath: profPath,
+	})
+	if err != nil {
+		t.Fatalf("BuildSeries failed: %v", err)
+	}
+	if len(payload.Series) != 1 {
+		t.Fatalf("series = %d, want 1", len(payload.Series))
+	}
+	// Total uncached = (1.0M + 0.5M) + (0.5M + 0.25M) = 2.250 Mtok (not 3.750).
+	got := payload.Series[0].Metrics[metricUncachedMtok].Values
+	if len(got) != 1 || got[0] != "2.250" {
+		t.Fatalf("uncached values = %v, want [2.250]", got)
+	}
+}

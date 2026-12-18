@@ -118,5 +118,8 @@ func piWorkspaceHome(home string) bool {
 	if strings.HasSuffix(home, "/.yolo/home") || strings.HasSuffix(home, "/.yolo/unified-home") {
 		return true
 	}
+	if strings.HasSuffix(filepath.Dir(home), "/.yolo/durable/agent-homes") {
+		return true
+	}
 	return filepath.Base(home) == "home" && strings.HasSuffix(filepath.Dir(filepath.Dir(home)), "/.yolo/setups")
 }

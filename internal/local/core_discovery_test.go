@@ -147,3 +147,24 @@ func TestDiscoverCorePiBound(t *testing.T) {
 		t.Fatalf("missing bound: %+v", r.Warnings)
 	}
 }
+
+func TestDiscoverCorePiAgentHome(t *testing.T) {
+	root := coreDir(t)
+	workspace := filepath.Join(root, "workspaces", "music")
+	agentHome := filepath.Join(workspace, ".yolo", "durable", "agent-homes", "tillr")
+	d := filepath.Join(agentHome, ".pi", "agent", "transport-attempts")
+	if err := os.MkdirAll(d, 0700); err != nil {
+		t.Fatal(err)
+	}
+	coreWrite(t, d, "000001", coreFixture("tillr-pi", "generation")+"\n")
+
+	hs := HomesFromRoots([]string{root})
+	o := Options{Homes: hs, NoDefaults: true, Agent: "pi", Repo: "music"}
+	r := Scan(o)
+	if len(DiscoverCore(o)) != 1 || len(r.Sources) != 1 || r.MatchedAttempts != 1 {
+		t.Fatalf("unexpected agent-home scan: sources=%+v attempts=%d", r.Sources, r.MatchedAttempts)
+	}
+	if r.Attempts[0]["repo"] != "workspaces/music" || r.Attempts[0]["repo_attribution"] != "recognized_home_scope" {
+		t.Fatalf("bad attribution: %v", r.Attempts[0])
+	}
+}

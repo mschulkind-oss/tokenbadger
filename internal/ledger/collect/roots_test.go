@@ -235,3 +235,72 @@ func TestWithin(t *testing.T) {
 		}
 	}
 }
+
+func TestHistoryRoots_AgentHomes(t *testing.T) {
+	w := tempDir(t)
+	bucket := filepath.Join(w, ".yolo", "durable", "agent-homes", "tillr")
+	agyCLI := filepath.Join(bucket, ".gemini", "antigravity-cli", "brain")
+	agyApp := filepath.Join(bucket, ".gemini", "antigravity", "brain")
+	claudeProj := filepath.Join(bucket, ".claude", "projects")
+	piSess := filepath.Join(bucket, ".pi", "agent", "sessions")
+	for _, p := range []string{agyCLI, agyApp, claudeProj, piSess} {
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := HistoryRoots([]string{w}, nil)
+	have := map[Root]bool{}
+	for _, r := range got {
+		have[r] = true
+	}
+	for _, want := range []Root{
+		{agyCLI, event.Antigravity, w, w, ""},
+		{agyApp, event.Antigravity, w, w, ""},
+		{claudeProj, event.Claude, w, w, ""},
+		{piSess, event.Pi, w, w, ""},
+	} {
+		if !have[want] {
+			t.Fatalf("missing agent-home root %+v in %+v", want, got)
+		}
+	}
+}
+
+func TestAgentHomesDedupWithUnifiedHome(t *testing.T) {
+	ctx := context.Background()
+	dir := filepath.Join(tempDir(t), "state")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("mkdir state: %v", err)
+	}
+	s, err := ledger.Open(ctx, dir, catalog(t))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+
+	w := tempDir(t)
+	convID := "a5e2bd54-2351-49d5-842c-3910d42c8610"
+	lines := `{"step_index":0,"type":"USER_INPUT","created_at":"2026-12-16T18:05:45Z","content":"Model Selection from None to Gemini 4 Argon (Medium). No need to comment."}` + "\n" +
+		`{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-16T18:05:46Z","input_tokens":100,"cache_read_tokens":500,"output_tokens":40}` + "\n"
+
+	for _, brain := range []string{
+		filepath.Join(w, ".yolo", "unified-home", ".gemini", "antigravity-cli", "brain"),
+		filepath.Join(w, ".yolo", "durable", "agent-homes", "tillr", ".gemini", "antigravity-cli", "brain"),
+	} {
+		logDir := filepath.Join(brain, convID, ".system_generated", "logs")
+		if err := os.MkdirAll(logDir, 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(logDir, "transcript.jsonl"), []byte(lines), 0o600); err != nil {
+			t.Fatalf("write transcript: %v", err)
+		}
+	}
+
+	c := New(opts(s, rootsOf(w)))
+	mustSync(t, c)
+
+	got := ledgerRows(t, dir, `SELECT f.harness, f.response_id, r.session_id, f.input, f.cache_read, f.output FROM facts f JOIN runs r ON r.id = f.run_id`)
+	want := "antigravity|" + convID + ":step:1|" + convID + "|100|500|40"
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("expected 1 deduplicated fact, got %v (want %q)", got, want)
+	}
+}

@@ -294,6 +294,7 @@ func Scan(o Options) Result {
 	gen := map[string][]string{}
 	warnings := map[string]int{}
 	storesSeen := map[string]bool{}
+	seenAGYConvs := map[string]bool{}
 	warn := func(code, src string) { warnings[code+"|"+src]++ }
 	var statuslineModels map[string]string
 	if slPath := strings.TrimSpace(o.AGYStatuslinePath); slPath != "" {
@@ -402,7 +403,7 @@ func Scan(o Options) Result {
 				continue
 			}
 			if base.agent == "gemini" {
-				scanAntigravityGemini(o, h, base.path, statuslineModels, &c, &r, warn)
+				scanAntigravityGemini(o, h, base.path, statuslineModels, seenAGYConvs, &c, &r, warn)
 				r.Coverage = append(r.Coverage, c)
 				continue
 			}

@@ -18,12 +18,14 @@ type Home struct {
 // HomesFromRoots expands each existing collector root into concrete agent
 // homes. A root may hold agent-configuration homes ($HOME/.claude), workspace
 // homes (.yolo/home, .yolo/unified-home, and .pi), yolo setup homes
-// (.yolo/setups/<name>/home), host yolo-jail agent homes
+// (.yolo/setups/<name>/home), isolated durable agent homes
+// (.yolo/durable/agent-homes/<bucket>), host yolo-jail agent homes
 // (.local/share/yolo-jail/agents/<agent>/home/<instance>), a dotfiles repo
 // (.dotfiles), and code/projects/workspaces repo trees whose .yolo/home,
-// .yolo/unified-home, .pi, setup homes, and declared worktrees are scanned.
-// Derived homes that are absent are skipped; only the roots themselves are
-// reported as missing (by DefaultHomes) when they do not exist.
+// .yolo/unified-home, .pi, setup homes, isolated agent homes, and declared
+// worktrees are scanned. Derived homes that are absent are skipped; only the
+// roots themselves are reported as missing (by DefaultHomes) when they do not
+// exist.
 func HomesFromRoots(roots []string) []Home {
 	userHome, _ := os.UserHomeDir()
 	homes := []Home{}
@@ -69,6 +71,8 @@ func rootHomes(root, userHome string) []Home {
 	// so they are scanned like any other home.
 	homes = append(homes, setupHomes(filepath.Join(root, ".yolo", "setups"), "LOCAL", label)...)
 	homes = append(homes, setupHomes(filepath.Join(root, ".dotfiles", ".yolo", "setups"), "DOTFILES", label)...)
+	homes = append(homes, agentHomes(root, "LOCAL", label)...)
+	homes = append(homes, agentHomes(filepath.Join(root, ".dotfiles"), "DOTFILES", "dotfiles")...)
 	homes = append(homes, yoloJailHomes(root, "LOCAL", label)...)
 	// workspaces holds yolo workspaces, which carry a `.yolo/home` like any
 	// repo checkout and keep their agent stores there.
@@ -126,6 +130,8 @@ func repoGroupHomes(groupDir, group string) []Home {
 		// in a repo that has no `.yolo/home` of its own.
 		homes = append(homes, setupHomes(filepath.Join(repo, ".yolo", "setups"), label, label)...)
 		homes = append(homes, setupHomes(filepath.Join(repo, ".dotfiles", ".yolo", "setups"), "DOTFILES", label)...)
+		homes = append(homes, agentHomes(repo, label, label)...)
+		homes = append(homes, agentHomes(filepath.Join(repo, ".dotfiles"), "DOTFILES", label)...)
 		if p := filepath.Join(repo, ".pi"); isRealDir(p) {
 			homes = append(homes, Home{Path: p, Repo: label, Label: label + "/repo-pi"})
 		}
@@ -152,6 +158,37 @@ func setupHomes(baseDir, repo, label string) []Home {
 		p := filepath.Join(baseDir, e.Name(), "home")
 		if isRealDir(p) {
 			homes = append(homes, Home{Path: p, Repo: repo, Label: label + "-setup-" + e.Name()})
+		}
+	}
+	return homes
+}
+
+// agentHomes expands `<ws>/.yolo/durable/agent-homes/<bucket>` into concrete
+// agent homes. Every directory along the path must be a real directory (not a
+// symlink) to avoid symlink cycles.
+func agentHomes(ws, repo, label string) []Home {
+	cur := ws
+	for _, seg := range []string{".yolo", "durable", "agent-homes"} {
+		cur = filepath.Join(cur, seg)
+		if !isRealDir(cur) {
+			return nil
+		}
+	}
+	entries, err := os.ReadDir(cur)
+	if err != nil {
+		return nil
+	}
+	if len(entries) > 512 {
+		entries = entries[:512]
+	}
+	var homes []Home
+	for _, e := range entries {
+		if !e.IsDir() || e.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		p := filepath.Join(cur, e.Name())
+		if isRealDir(p) {
+			homes = append(homes, Home{Path: p, Repo: repo, Label: label + "-agent-home-" + e.Name()})
 		}
 	}
 	return homes
@@ -256,6 +293,7 @@ func worktreeHomes(repo, label string) []Home {
 						out = append(out, Home{Path: candidate, Repo: label, Label: label + "/worktree/" + d.Name() + "/" + store})
 					}
 				}
+				out = append(out, agentHomes(p, label, label+"/worktree/"+d.Name())...)
 			}
 		}
 	}
