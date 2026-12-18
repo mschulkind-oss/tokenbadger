@@ -30,11 +30,11 @@ const tlsStatsMaps = [];
 const tlsRxStats = { rxR: 0, rxW: 0 };
 
 function countTlsRx(wrapper) {
-  const rec = wrapper?.data ?? wrapper;
+  const rec = wrapper?.value ?? wrapper?.data ?? wrapper;
   if (!rec) return;
-  const d = rec.dir;
-  if (d === 1 || d === "read") tlsRxStats.rxR++;
-  else if (d === 0 || d === "write") tlsRxStats.rxW++;
+  const d = Number(rec.dir);
+  if (d === 1) tlsRxStats.rxR++;
+  else if (d === 0) tlsRxStats.rxW++;
 }
 
 async function readBpfStats() {
