@@ -599,7 +599,7 @@ func TestLedgerReconcile_BedrockCostExplorerThreeStream(t *testing.T) {
 		now:       func() time.Time { return time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC) },
 	}
 	var out bytes.Buffer
-	err := ledgerReconcile(context.Background(), env, config.Profile{StateDir: dir}, "", cePath, false, "", "", "", reconcile.DefaultThreshold, "json", &out)
+	err := ledgerReconcile(context.Background(), env, config.Profile{StateDir: dir}, "", cePath, "", false, "", "", "", reconcile.DefaultThreshold, "json", &out)
 	if err != nil {
 		t.Fatalf("ledgerReconcile: %v", err)
 	}
@@ -609,6 +609,27 @@ func TestLedgerReconcile_BedrockCostExplorerThreeStream(t *testing.T) {
 	}
 	if len(res.Buckets) != 1 || res.Buckets[0].Class != reconcile.ClassAligned {
 		t.Fatalf("got %+v, want 1 aligned bedrock bucket", res)
+	}
+
+	// Verify --bedrock-cw offline JSON path aligns identically.
+	cwPath := filepath.Join(dir, "bedrock-cw.json")
+	cwJSON := `{"MetricDataResults":[
+		{"Id":"q0","Label":"global.anthropic.claude-sonnet-5-5|InputTokenCount","Timestamps":["2026-12-15T01:00:00Z"],"Values":[400000]},
+		{"Id":"q1","Label":"global.anthropic.claude-sonnet-5-5|OutputTokenCount","Timestamps":["2026-12-15T01:00:00Z"],"Values":[100000]}
+	]}`
+	if err := os.WriteFile(cwPath, []byte(cwJSON), 0o600); err != nil {
+		t.Fatalf("write cw fixture: %v", err)
+	}
+	var cwOut bytes.Buffer
+	if err := ledgerReconcile(context.Background(), env, config.Profile{StateDir: dir}, "", "", cwPath, false, "bedrock", "2026-12-15", "2026-12-16", reconcile.DefaultThreshold, "json", &cwOut); err != nil {
+		t.Fatalf("ledgerReconcile --bedrock-cw: %v", err)
+	}
+	var cwRes reconcile.ThreeStreamResult
+	if err := json.Unmarshal(cwOut.Bytes(), &cwRes); err != nil {
+		t.Fatalf("json.Unmarshal cw: %v", err)
+	}
+	if len(cwRes.Buckets) != 1 || cwRes.Buckets[0].Class != reconcile.ClassAligned {
+		t.Fatalf("got %+v, want 1 aligned bedrock_cw bucket", cwRes)
 	}
 }
 

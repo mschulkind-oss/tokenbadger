@@ -187,7 +187,7 @@ func runLedger(ctx context.Context, env ledgerEnv, args []string, stdout, stderr
 		model, role, channel, columns                   string
 		bucket, timezone, groupBy, layout               string
 		outPath, since, sessionsCSV                     string
-		billedFile, bedrockCE                           string
+		billedFile, bedrockCE, bedrockCW                string
 		matrixProvider, matrixWindow                    string
 		matrixUntil, matrixReason                       string
 		threshold                                       = reconcile.DefaultThreshold
@@ -223,6 +223,7 @@ func runLedger(ctx context.Context, env ledgerEnv, args []string, stdout, stderr
 	if command == "reconcile" {
 		f.StringVar(&billedFile, "billed-file", "", "Path to JSON billed buckets file for offline reconciliation")
 		f.StringVar(&bedrockCE, "bedrock-ce", "", "AWS Bedrock Cost Explorer JSON file path, or 'live' to query aws ce get-cost-and-usage")
+		f.StringVar(&bedrockCW, "bedrock-cw", "", "AWS Bedrock CloudWatch GetMetricData JSON file path, or 'live' to query aws cloudwatch (near-real-time)")
 		f.BoolVar(&threeStream, "three-stream", false, "Compare session history (facts), host eBPF (wire_events), and provider billing independently")
 		f.BoolVar(&matrix, "matrix", false, "Build asymmetric per-provider reconciliation error matrices")
 		f.StringVar(&matrixProvider, "provider", "all", "Provider for --matrix (openrouter, antigravity, openai-codex, claude, bedrock, github-copilot, or all)")
@@ -367,7 +368,7 @@ func runLedger(ctx context.Context, env ledgerEnv, args []string, stdout, stderr
 		if matrix {
 			return ledgerReconcileMatrix(ctx, env, p, matrixProvider, matrixWindow, since, matrixUntil, matrixReason, outPath, cf.format, stdout)
 		}
-		return ledgerReconcile(ctx, env, p, billedFile, bedrockCE, threeStream, matrixProvider, since, matrixUntil, threshold, cf.format, stdout)
+		return ledgerReconcile(ctx, env, p, billedFile, bedrockCE, bedrockCW, threeStream, matrixProvider, since, matrixUntil, threshold, cf.format, stdout)
 	}
 	if command == "series" && timezone == "" && p.Timezone != "" && p.Timezone != "Local" {
 		values.Set("timezone", p.Timezone)
@@ -1061,7 +1062,7 @@ type ledgerWireReconciler interface {
 	WireObservedBuckets(ctx context.Context) ([]reconcile.ObservedBucket, error)
 }
 
-func ledgerReconcile(ctx context.Context, env ledgerEnv, p config.Profile, billedFile, bedrockCE string, threeStream bool, providerFilter, sinceRaw, untilRaw string, threshold float64, format string, stdout io.Writer) error {
+func ledgerReconcile(ctx context.Context, env ledgerEnv, p config.Profile, billedFile, bedrockCE, bedrockCW string, threeStream bool, providerFilter, sinceRaw, untilRaw string, threshold float64, format string, stdout io.Writer) error {
 	if strings.TrimSpace(bedrockCE) != "" {
 		threeStream = true
 	}
@@ -1220,6 +1221,40 @@ func ledgerReconcile(ctx context.Context, env ledgerEnv, p config.Profile, bille
 			}
 		}
 		billed = append(billed, ceBuckets...)
+	}
+
+	if strings.TrimSpace(bedrockCW) != "" {
+		threeStream = true
+		var cwBuckets []reconcile.BilledBucket
+		if strings.EqualFold(strings.TrimSpace(bedrockCW), "live") {
+			nowUTC := env.now().UTC()
+			startT := nowUTC.Add(-24 * time.Hour)
+			if strings.TrimSpace(sinceRaw) != "" {
+				if parsed, perr := parseMatrixBound(sinceRaw, false); perr == nil {
+					startT = parsed.UTC()
+				}
+			}
+			endT := nowUTC
+			if strings.TrimSpace(untilRaw) != "" {
+				if parsed, perr := parseMatrixBound(untilRaw, true); perr == nil {
+					endT = parsed.UTC()
+				}
+			}
+			cwBuckets, err = reconcile.FetchBedrockCloudWatch(ctx, startT, endT)
+			if err != nil {
+				return runtimeError("reconcile", err)
+			}
+		} else {
+			raw, rerr := os.ReadFile(bedrockCW)
+			if rerr != nil {
+				return runtimeError("reconcile", rerr)
+			}
+			cwBuckets, err = reconcile.ParseBedrockCloudWatchMetricDataJSON(raw)
+			if err != nil {
+				return runtimeError("reconcile", err)
+			}
+		}
+		billed = append(billed, cwBuckets...)
 	}
 
 	if threeStream {

@@ -127,13 +127,22 @@ static __always_inline void emit_tls_chunks(u64 conn_id, u64 base_ptr, u32 total
 
 	u8 max_chunks = MAX_CHUNKS;
 	if (dir == TLS_DIR_READ) {
-		// Response bytes reset request-body suppression for the next keep-alive turn.
-		bpf_map_delete_elem(&conn_req_state, &conn_id);
+		// Real response bytes reset request-body suppression for the next keep-alive turn.
+		// Ignore tiny HTTP/2 control frames (< 24 bytes, e.g. 9B SETTINGS ACK or 13B
+		// WINDOW_UPDATE) that arrive mid-upload on >64 KiB requests.
+		if (total_len >= 24) {
+			bpf_map_delete_elem(&conn_req_state, &conn_id);
+		}
 	} else {
 		// Request direction: only HTTP headers are needed (provider/host/path/timing).
-		// Drop request body writes in-kernel before touching the ringbuf.
+		// Drop request body writes and HTTP/2 DATA frames in-kernel before touching the ringbuf.
 		u8 prefix[4] = {};
 		bpf_probe_read_user(prefix, sizeof(prefix), (const void *)base_ptr);
+		if (prefix[0] == 0x00 && prefix[3] == 0x00) {
+			// Pure HTTP/2 DATA frame (length < 64 KiB, type == 0x00): never needed on write side,
+			// and truncating a 16 KiB DATA frame to 4 KiB poisons http2.js's writeReader.
+			return;
+		}
 		bool is_http_req = starts_with_http_method(prefix);
 		bool is_http2_ctrl = (prefix[0] == 'P' && prefix[1] == 'R' && prefix[2] == 'I' && prefix[3] == ' ') ||
 				     (prefix[0] == 0x00 && prefix[3] >= 0x01 && prefix[3] <= 0x09);

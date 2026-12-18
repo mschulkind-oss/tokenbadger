@@ -9,7 +9,7 @@ import { attachTaps, createTapBridge, resolveTapArgs } from "./bridge.js";
 
 async function attachProcTree(onProcRecord) {
   const obj = new BpfObject({ exe: "../bin/proc_tree.bpf.o", base: import.meta.dirname })
-    .bind("proc_rb", { kind: "ringbuf", btf_struct: "tb_proc_event" });
+    .bind("proc_rb", { kind: "ringbuf", btf_struct: "tb_proc_event", capacity: 4096 });
   const control = await obj.start();
   const sub = await new RingBuf(control, "proc_rb").subscribe(
     (wrapper) => {
@@ -28,7 +28,7 @@ async function attachProcTree(onProcRecord) {
 
 async function attachTlsTap(spec, binary, pid, onTlsRecord) {
   let obj = new BpfObject({ exe: `../bin/${spec.file}`, base: import.meta.dirname })
-    .bind("tls_rb", { kind: "ringbuf", btf_struct: "tls_data_event" });
+    .bind("tls_rb", { kind: "ringbuf", btf_struct: "tls_data_event", capacity: 8192 });
   for (const [prog, symbol] of spec.probes) {
     const opts = { kind: "uprobe", binary, symbol };
     if (pid !== undefined) opts.pid = pid;
@@ -52,7 +52,7 @@ async function attachTlsTap(spec, binary, pid, onTlsRecord) {
 
 async function attachLoopbackTap(ports, onTlsRecord) {
   const obj = new BpfObject({ exe: "../bin/loopback_tap.bpf.o", base: import.meta.dirname })
-    .bind("tls_rb", { kind: "ringbuf", btf_struct: "tls_data_event" })
+    .bind("tls_rb", { kind: "ringbuf", btf_struct: "tls_data_event", capacity: 8192 })
     .bind("loopback_ports", { kind: "hash" });
   const control = await obj.start();
   const portMap = new HashMap(control, "loopback_ports");
@@ -76,7 +76,7 @@ async function attachLoopbackTap(ports, onTlsRecord) {
 
 async function attachGotlsTap(spec, target, pid, onTlsRecord) {
   let obj = new BpfObject({ exe: `../bin/${spec.objFile}`, base: import.meta.dirname })
-    .bind("tls_rb", { kind: "ringbuf", btf_struct: "tls_data_event" });
+    .bind("tls_rb", { kind: "ringbuf", btf_struct: "tls_data_event", capacity: 8192 });
   const pidOpt = pid !== undefined ? { pid } : {};
   obj = obj.attach(spec.writeProg, {
     kind: "uprobe",
@@ -121,7 +121,7 @@ async function attachGotlsTap(spec, target, pid, onTlsRecord) {
 
 async function attachBoringsslTap(spec, target, pid, onTlsRecord) {
   let obj = new BpfObject({ exe: `../bin/${spec.file}`, base: import.meta.dirname })
-    .bind("tls_rb", { kind: "ringbuf", btf_struct: "tls_data_event" });
+    .bind("tls_rb", { kind: "ringbuf", btf_struct: "tls_data_event", capacity: 8192 });
   const pidOpt = pid !== undefined ? { pid } : {};
   const offsetBySymbol = {
     SSL_write: target.writeOffset,
