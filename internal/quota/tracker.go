@@ -277,13 +277,17 @@ type Tracker struct {
 	lock         *RecorderLock
 	// debugLog is the verbose per-probe debug log (quota_probe_debug.jsonl)
 	// in the same data dir; debugEnabled gates writing (default true).
-	debugLog           string
-	debugEnabled       bool
-	tickSeq            uint64
-	pollInterval       time.Duration
-	resetConfirmPolls  int
-	resetConfirmWindow time.Duration
-	periodicTasks      []*PeriodicTask
+	debugLog             string
+	debugEnabled         bool
+	telemetryMaxBytes    int64
+	telemetryMaxArchives int
+	debugMaxBytes        int64
+	debugMaxArchives     int
+	tickSeq              uint64
+	pollInterval         time.Duration
+	resetConfirmPolls    int
+	resetConfirmWindow   time.Duration
+	periodicTasks        []*PeriodicTask
 	// lastTick is the outcome of the most recent Tick, kept so a caller can
 	// fail loudly at start-up (see LastTickSummary) without re-probing.
 	lastTick *TickSummary
@@ -355,6 +359,7 @@ func NewTracker(reg *Registry, prober Prober) (*Tracker, error) {
 	if err := t.loadState(); err != nil && !os.IsNotExist(err) {
 		return nil, fmt.Errorf("failed to load quota state %s: %w", stateFile, err)
 	}
+	PruneStaleLegacySessionCache(durableDir, DefaultLegacySessionCacheMaxAge)
 	return t, nil
 }
 
@@ -461,6 +466,7 @@ func (t *Tracker) Tick(ctx context.Context) ([]*EdgeRecord, error) {
 	defer t.mu.Unlock()
 
 	tickStart := time.Now()
+	PruneStaleLegacySessionCache(t.durableDir, DefaultLegacySessionCacheMaxAge)
 	t.tickSeq++
 	seq := t.tickSeq
 
@@ -1269,12 +1275,56 @@ func MarkWindowRolls(edges []*EdgeRecord) {
 	}
 }
 
+func (t *Tracker) telemetryRotationLimits() (int64, int) {
+	maxBytes := t.telemetryMaxBytes
+	if maxBytes <= 0 {
+		maxBytes = DefaultTelemetryLogMaxBytes
+	}
+	maxArchives := t.telemetryMaxArchives
+	if maxArchives <= 0 {
+		maxArchives = DefaultTelemetryLogMaxArchives
+	}
+	return maxBytes, maxArchives
+}
+
+func (t *Tracker) probeDebugRotationLimits() (int64, int) {
+	maxBytes := t.debugMaxBytes
+	if maxBytes <= 0 {
+		maxBytes = DefaultProbeDebugLogMaxBytes
+	}
+	maxArchives := t.debugMaxArchives
+	if maxArchives <= 0 {
+		maxArchives = DefaultProbeDebugLogMaxArchives
+	}
+	return maxBytes, maxArchives
+}
+
+// SetTelemetryLogLimits configures size-based rotation for quota_telemetry.jsonl.
+func (t *Tracker) SetTelemetryLogLimits(maxBytes int64, maxArchives int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.telemetryMaxBytes = maxBytes
+	t.telemetryMaxArchives = maxArchives
+}
+
+// SetProbeDebugLogLimits configures size-based rotation for quota_probe_debug.jsonl.
+func (t *Tracker) SetProbeDebugLogLimits(maxBytes int64, maxArchives int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.debugMaxBytes = maxBytes
+	t.debugMaxArchives = maxArchives
+}
+
 func (t *Tracker) appendTelemetry(snap *QuotaSnapshot) error {
 	if snap.BuildVersion == "" {
 		snap.BuildVersion = buildinfo.Version()
 	}
 	data, err := json.Marshal(snap)
 	if err != nil {
+		return err
+	}
+	maxBytes, maxArchives := t.telemetryRotationLimits()
+	if err := rotateJSONLFile(t.telemetryLog, maxBytes, maxArchives); err != nil {
 		return err
 	}
 	f, err := os.OpenFile(t.telemetryLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)

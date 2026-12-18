@@ -682,6 +682,12 @@ func touchCacheIfStale(path string, st os.FileInfo, now time.Time) {
 	_ = os.Chtimes(path, now, now)
 }
 
+// EnforceCacheLimits sweeps stale orphan temp files and enforces age,
+// keep-N, and total-byte caps on an accounting-cache directory.
+func EnforceCacheLimits(dir string, limits CacheLimits) int {
+	return pruneAccountingCache(dir, limits, time.Now())
+}
+
 // pruneAccountingCache sweeps stale orphan temp files and enforces age,
 // keep-N, and total-byte caps on accounting-cache entries (oldest-mtime first).
 func pruneAccountingCache(dir string, limits CacheLimits, now time.Time) int {

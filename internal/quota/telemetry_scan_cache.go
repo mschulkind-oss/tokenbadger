@@ -486,6 +486,19 @@ func (c *TelemetryScanCache) sweepOrphanTempFiles(now time.Time) int {
 	return removed
 }
 
+// EnforceQuotaCacheLimits sweeps stale orphan temp files and enforces age,
+// keep-N, and total-byte caps on a quota-cache directory.
+func EnforceQuotaCacheLimits(dir string, limits TelemetryCacheLimits) int {
+	if dir == "" {
+		return 0
+	}
+	c := &TelemetryScanCache{
+		cacheDir: dir,
+		limits:   resolveQuotaCacheLimits(limits),
+	}
+	return c.pruneCacheLocked(time.Now())
+}
+
 func (c *TelemetryScanCache) prune(now time.Time) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -1482,6 +1482,13 @@ const (
 	generationsFilename      = "openrouter_generations.jsonl"
 	syncProgressFilename     = "openrouter_sync_progress.json"
 	syncProgressRowsFilename = "openrouter_sync_progress.jsonl"
+
+	// DefaultGenerationsLogMaxBytes caps the active openrouter_generations.jsonl
+	// file before older generations rotate to archive files.
+	DefaultGenerationsLogMaxBytes int64 = 32 << 20
+	// DefaultGenerationsLogMaxArchives bounds rotated
+	// openrouter_generations.jsonl.N archive files retained on disk.
+	DefaultGenerationsLogMaxArchives = 2
 )
 
 // syncProgress records the end of the last fully fetched analytics leaf. Rows
@@ -1642,7 +1649,7 @@ func persistSyncFailure(dir string, summary, prior *SyncSummary, started time.Ti
 		}
 	}
 	preservePriorSyncData(summary, prior)
-	if err := atomicWriteJSON(dir, syncSummaryFilename, summary); err != nil {
+	if err := atomicWriteJSON(dir, syncSummaryFilename, compactSyncSummaryForDisk(summary)); err != nil {
 		werr := fmt.Errorf("failed writing sync summary: %w", err)
 		if cause != nil {
 			return summary, errors.Join(cause, werr)
@@ -2016,8 +2023,8 @@ func SyncOpenRouter(ctx context.Context, opts SyncOptions) (*SyncSummary, error)
 		summary.ComponentErrors = nil
 	}
 
-	// Atomically write openrouter_sync.json
-	if err := atomicWriteJSON(opts.DurableDir, syncSummaryFilename, summary); err != nil {
+	// Atomically write openrouter_sync.json (compact: omit per-turn Details).
+	if err := atomicWriteJSON(opts.DurableDir, syncSummaryFilename, compactSyncSummaryForDisk(summary)); err != nil {
 		return summary, fmt.Errorf("failed writing sync summary: %w", err)
 	}
 	// The merged generations and summary are durable; a stale resume cursor
@@ -2049,12 +2056,167 @@ func readExistingGenerations(path string) []*UpstreamGeneration {
 	return res
 }
 
+func compactSyncSummaryForDisk(summary *SyncSummary) *SyncSummary {
+	if summary == nil {
+		return nil
+	}
+	cp := *summary
+	if summary.Reconciliation != nil {
+		rec := *summary.Reconciliation
+		rec.Details = nil
+		rec.AdherenceStats.Violations = nil
+		cp.Reconciliation = &rec
+	}
+	return &cp
+}
+
 func atomicWriteJSONL(dir, filename string, items []*UpstreamGeneration) error {
+	return atomicWriteJSONLWithLimits(dir, filename, items, DefaultGenerationsLogMaxBytes, DefaultGenerationsLogMaxArchives)
+}
+
+func atomicWriteJSONLWithLimits(dir, filename string, items []*UpstreamGeneration, maxBytes int64, maxArchives int) error {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
 	targetPath := filepath.Join(dir, filename)
 
+	lines := make([][]byte, 0, len(items))
+	for _, it := range items {
+		b, err := json.Marshal(it)
+		if err != nil {
+			continue
+		}
+		lines = append(lines, append(b, '\n'))
+	}
+
+	splitIdx := 0
+	if maxBytes > 0 && len(lines) > 0 {
+		var activeBytes int64
+		splitIdx = len(lines)
+		for i := len(lines) - 1; i >= 0; i-- {
+			lineBytes := int64(len(lines[i]))
+			if splitIdx < len(lines) && activeBytes+lineBytes > maxBytes {
+				break
+			}
+			activeBytes += lineBytes
+			splitIdx = i
+		}
+	}
+
+	activeLines := lines[splitIdx:]
+	overflowLines := lines[:splitIdx]
+	if len(overflowLines) > 0 {
+		if err := rotateGenerationsOverflow(dir, filename, targetPath, overflowLines, maxBytes, maxArchives); err != nil {
+			return err
+		}
+	}
+
+	return atomicWriteLines(dir, filename, targetPath, activeLines)
+}
+
+func rotateGenerationsOverflow(dir, filename, targetPath string, overflowLines [][]byte, maxBytes int64, maxArchives int) error {
+	if maxArchives <= 0 {
+		pruneGenerationsArchives(targetPath, 0)
+		return nil
+	}
+
+	// Partition overflow from newest to oldest into <= maxBytes chunks, keeping
+	// at most maxArchives chunks.
+	var chunks [][][]byte
+	end := len(overflowLines)
+	for end > 0 && len(chunks) < maxArchives {
+		var chunkBytes int64
+		start := end
+		for i := end - 1; i >= 0; i-- {
+			lb := int64(len(overflowLines[i]))
+			if start < end && chunkBytes+lb > maxBytes {
+				break
+			}
+			chunkBytes += lb
+			start = i
+		}
+		chunks = append(chunks, overflowLines[start:end])
+		end = start
+	}
+
+	shift := len(chunks)
+	if shift == 0 {
+		return nil
+	}
+	if shift == 1 && maxBytes > 0 {
+		var overflowBytes int64
+		for _, line := range overflowLines {
+			overflowBytes += int64(len(line))
+		}
+		archive1Name := fmt.Sprintf("%s.1", filename)
+		archive1Path := fmt.Sprintf("%s.1", targetPath)
+		if existing1, err := os.ReadFile(archive1Path); err == nil {
+			extraNewline := int64(0)
+			if len(existing1) > 0 && existing1[len(existing1)-1] != '\n' {
+				extraNewline = 1
+			}
+			if int64(len(existing1))+extraNewline+overflowBytes <= maxBytes {
+				combined := make([][]byte, 0, len(overflowLines)+2)
+				if len(existing1) > 0 {
+					combined = append(combined, existing1)
+					if extraNewline == 1 {
+						combined = append(combined, []byte{'\n'})
+					}
+				}
+				combined = append(combined, overflowLines...)
+				if err := atomicWriteLines(dir, archive1Name, archive1Path, combined); err != nil {
+					return err
+				}
+				pruneGenerationsArchives(targetPath, maxArchives)
+				return nil
+			}
+		}
+	}
+	pruneGenerationsArchives(targetPath, maxArchives-shift)
+	for i := maxArchives - shift; i >= 1; i-- {
+		src := fmt.Sprintf("%s.%d", targetPath, i)
+		dst := fmt.Sprintf("%s.%d", targetPath, i+shift)
+		if err := os.Rename(src, dst); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	for idx, chunk := range chunks {
+		archiveName := fmt.Sprintf("%s.%d", filename, idx+1)
+		archivePath := fmt.Sprintf("%s.%d", targetPath, idx+1)
+		if err := atomicWriteLines(dir, archiveName, archivePath, chunk); err != nil {
+			return err
+		}
+	}
+	pruneGenerationsArchives(targetPath, maxArchives)
+	return nil
+}
+
+func pruneGenerationsArchives(targetPath string, maxArchives int) {
+	dir := filepath.Dir(targetPath)
+	prefix := filepath.Base(targetPath) + "."
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, ent := range ents {
+		if ent.IsDir() {
+			continue
+		}
+		name := ent.Name()
+		if !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		n, err := strconv.Atoi(strings.TrimPrefix(name, prefix))
+		if err != nil || n <= 0 {
+			continue
+		}
+		if n > maxArchives {
+			_ = os.Remove(filepath.Join(dir, name))
+		}
+	}
+}
+
+func atomicWriteLines(dir, filename, targetPath string, lines [][]byte) error {
 	tmp, err := os.CreateTemp(dir, fmt.Sprintf(".%s-tmp-*", filename))
 	if err != nil {
 		return err
@@ -2062,12 +2224,8 @@ func atomicWriteJSONL(dir, filename string, items []*UpstreamGeneration) error {
 	defer os.Remove(tmp.Name())
 
 	w := bufio.NewWriter(tmp)
-	for _, it := range items {
-		b, err := json.Marshal(it)
-		if err != nil {
-			continue
-		}
-		if _, err := w.Write(append(b, '\n')); err != nil {
+	for _, line := range lines {
+		if _, err := w.Write(line); err != nil {
 			tmp.Close()
 			return err
 		}

@@ -439,6 +439,16 @@ func runQuotaWatch(args []string, out, diag io.Writer, tracker *quota.Tracker) i
 	tracker.SetPollInterval(time.Duration(*interval) * time.Second)
 	tracker.SetProbeDebugEnabled(!*noProbeDebug)
 
+	cacheRoot, _ := config.ResolveCacheDir("")
+	legacyDataDir := ""
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		legacyDataDir = filepath.Join(home, ".local", "share", "tokenbadger")
+	}
+	runCacheMaintenance(tracker.DurableDir(), cacheRoot, legacyDataDir)
+	tracker.RegisterPeriodicTask("cache_maintenance", time.Hour, func(ctx context.Context) {
+		runCacheMaintenance(tracker.DurableDir(), cacheRoot, legacyDataDir)
+	})
+
 	fmt.Fprintf(out, "tokenbadger build %s\n", buildinfo.Version())
 	fmt.Fprintf(out, "Starting quota watcher daemon (interval: %ds)...\n", *interval)
 	fmt.Fprintf(out, "Logging telemetry to %s and edges to %s\n", tracker.TelemetryLogPath(), tracker.EdgesLogPath())
@@ -516,6 +526,37 @@ func jitterWatchInterval(base time.Duration) time.Duration {
 		offset = -offset
 	}
 	return base - spread/2 + offset
+}
+
+// runCacheMaintenance enforces bounded byte/age/count caps on active and
+// legacy accounting-cache and quota-cache directories and prunes obsolete
+// quota_session_cache.json files.
+func runCacheMaintenance(durableDir, cacheRoot, legacyDataDir string) {
+	seenDirs := make(map[string]struct{})
+	cleanUnique := func(dir string) string {
+		if dir == "" {
+			return ""
+		}
+		c := filepath.Clean(dir)
+		if _, ok := seenDirs[c]; ok {
+			return ""
+		}
+		seenDirs[c] = struct{}{}
+		return c
+	}
+
+	if cacheRoot != "" {
+		local.EnforceCacheLimits(filepath.Join(cacheRoot, "accounting-cache"), local.CacheLimits{})
+		quota.EnforceQuotaCacheLimits(filepath.Join(cacheRoot, "quota-cache"), quota.TelemetryCacheLimits{})
+	}
+	for _, dataDir := range []string{cleanUnique(durableDir), cleanUnique(legacyDataDir)} {
+		if dataDir == "" {
+			continue
+		}
+		quota.PruneStaleLegacySessionCache(dataDir, quota.DefaultLegacySessionCacheMaxAge)
+		local.EnforceCacheLimits(filepath.Join(dataDir, "accounting-cache"), local.CacheLimits{})
+		quota.EnforceQuotaCacheLimits(filepath.Join(dataDir, "quota-cache"), quota.TelemetryCacheLimits{})
+	}
 }
 
 // reportProbeFailures makes a broken probe loud at watcher start-up. Tick

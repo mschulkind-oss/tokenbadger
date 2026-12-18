@@ -188,3 +188,17 @@ func TestScanEnforcesAccountingCacheCapsAndRefreshesActiveHits(t *testing.T) {
 		}
 	}
 }
+
+func TestEnforceCacheLimits(t *testing.T) {
+	dir := t.TempDir()
+	for i := 0; i < 3; i++ {
+		p := filepath.Join(dir, "entry-"+string(rune('0'+i))+".json")
+		if err := os.WriteFile(p, []byte(`{"ok":true}`), 0o644); err != nil {
+			t.Fatalf("write %s: %v", p, err)
+		}
+	}
+	removed := EnforceCacheLimits(dir, CacheLimits{KeepN: 1, MaxAge: 30 * 24 * time.Hour, MaxBytes: 1 << 20})
+	if removed != 2 {
+		t.Fatalf("EnforceCacheLimits removed = %d, want 2", removed)
+	}
+}

@@ -434,6 +434,10 @@ func (t *Tracker) appendProbeDebug(rec *ProbeDebugRecord) error {
 	if err != nil {
 		return err
 	}
+	maxBytes, maxArchives := t.probeDebugRotationLimits()
+	if err := rotateJSONLFile(t.debugLog, maxBytes, maxArchives); err != nil {
+		return err
+	}
 	f, err := os.OpenFile(t.debugLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
 	if err != nil {
 		return err
