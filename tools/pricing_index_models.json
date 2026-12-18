@@ -8,6 +8,8 @@
     {"key": "sol-6.1", "name": "Sol 6.1", "selectable": ["Bedrock", "Copilot"], "catalog_model": "openai.gpt-6.1-sol"},
     {"key": "sol-6.2", "name": "Sol 6.2", "selectable": ["Bedrock"], "catalog_model": "openai.gpt-6.2-sol"},
     {"key": "astra-6.2", "name": "Astra 6.2", "selectable": ["Bedrock", "Copilot"], "catalog_model": "openai.gpt-6.2-astra"},
+    {"key": "astra-6.3", "name": "Astra 6.3", "selectable": ["Bedrock"], "catalog_model": "openai.gpt-6.3-astra"},
+    {"key": "ergo-1.0", "name": "Ergo 1.0", "selectable": ["Bedrock"], "catalog_model": "amazon.ergo-1.0"},
     {"key": "terra-6.1", "name": "Terra 6.1", "selectable": ["Bedrock", "Copilot"], "catalog_model": "openai.gpt-6.1-terra"},
     {"key": "luna-6", "name": "Luna 6", "selectable": ["Bedrock", "Copilot"], "catalog_model": "openai.gpt-6-luna"},
     {"key": "opus-5.5", "name": "Opus 5.5", "selectable": ["Bedrock", "Copilot"], "catalog_model": "anthropic.claude-opus-5-5", "subscription_model": "claude-opus-5-5"},
