@@ -245,3 +245,28 @@ func TestParseBedrockCostExplorerJSON_ServiceAndUsageTypeGroups(t *testing.T) {
 		t.Fatalf("claude-opus-5.5 = %+v, want $4.50 / 225000 tokens", opus)
 	}
 }
+
+func TestReconcileThreeStreams_BedrockModelCanonicalization(t *testing.T) {
+	sessions := []ObservedBucket{
+		{Provider: "bedrock", Day: "2026-12-17", Model: "global.openai.gpt-6.2-sol", Tokens: i64(100000), ShadowCostUSD: f64(10.00)},
+		{Provider: "bedrock", Day: "2026-12-17", Model: "global.anthropic.claude-opus-5-5", Tokens: i64(50000), ShadowCostUSD: f64(20.00)},
+	}
+	wire := []ObservedBucket{
+		{Provider: "bedrock", Day: "2026-12-17", Model: "global.openai.gpt-6.2-sol", Tokens: i64(100000), ShadowCostUSD: f64(10.00)},
+		{Provider: "bedrock", Day: "2026-12-17", Model: "global.anthropic.claude-opus-5-5", Tokens: i64(50000), ShadowCostUSD: f64(20.00)},
+	}
+	billed := []BilledBucket{
+		{Provider: "bedrock", Day: "2026-12-17", Model: "openai-gpt-6.2-sol", Tokens: i64(100000), CostUSD: f64(10.00)},
+		{Provider: "bedrock", Day: "2026-12-17", Model: "claude-opus-5.5", Tokens: i64(50000), CostUSD: f64(20.00)},
+	}
+
+	res := ReconcileThreeStreams(sessions, wire, billed, Options{Threshold: 0.02})
+	if res.Summary.TotalBuckets != 2 {
+		t.Fatalf("TotalBuckets = %d, want 2: %+v", res.Summary.TotalBuckets, res.Buckets)
+	}
+	for _, b := range res.Buckets {
+		if b.Class != ClassAligned {
+			t.Errorf("bucket %s/%s/%s: Class = %q, want %q (%+v)", b.Provider, b.Day, b.Model, b.Class, ClassAligned, b)
+		}
+	}
+}

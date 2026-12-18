@@ -276,9 +276,10 @@ func canonicalProvider(prov string) string {
 	return p
 }
 
-// canonicalModel normalizes OpenRouter routing tags (:floor, :morph-fp8, etc.)
-// and 8-digit vs 4-digit release date suffixes (-20261214 <-> -1214) so
-// session history, wire events, and provider billing align on one bucket key.
+// canonicalModel normalizes OpenRouter routing tags (:floor, :morph-fp8, etc.),
+// 8-digit vs 4-digit release date suffixes (-20261214 <-> -1214), and Bedrock
+// cross-region/vendor prefixes & hyphen-vs-dot Claude versions so session
+// history, wire events, and provider billing align on one bucket key.
 func canonicalModel(provider, model string) string {
 	m := strings.TrimSpace(model)
 	if m == "" || m == "*" {
@@ -290,6 +291,33 @@ func canonicalModel(provider, model string) string {
 		}
 		if len(m) > 9 && m[len(m)-9] == '-' && m[len(m)-8] == '2' && m[len(m)-7] == '0' && isAllDigits(m[len(m)-8:]) {
 			m = m[:len(m)-8] + m[len(m)-4:]
+		}
+	}
+	if provider == "bedrock" {
+		m = canonicalBedrockModel(m)
+	}
+	return m
+}
+
+func canonicalBedrockModel(model string) string {
+	m := strings.ToLower(strings.TrimSpace(model))
+	for _, p := range []string{"global.", "us.", "eu.", "ap.", "regional."} {
+		m = strings.TrimPrefix(m, p)
+	}
+	for _, p := range []string{"anthropic.", "openai.", "amazon.", "moonshotai.", "zai.", "openai-", "anthropic-", "amazon-"} {
+		m = strings.TrimPrefix(m, p)
+	}
+	// Strip Bedrock inference-profile version suffix like -v1:0.
+	if idx := strings.Index(m, ":0"); idx > 0 && idx == len(m)-2 {
+		m = m[:idx]
+	}
+	m = strings.TrimSuffix(m, "-v1")
+	// Normalize claude-<family>-<major>-<minor> (e.g. claude-opus-5-5 -> claude-opus-5.5).
+	if strings.HasPrefix(m, "claude-") {
+		parts := strings.Split(m, "-")
+		if len(parts) >= 4 && len(parts[2]) == 1 && len(parts[3]) == 1 &&
+			parts[2][0] >= '0' && parts[2][0] <= '9' && parts[3][0] >= '0' && parts[3][0] <= '9' {
+			m = parts[0] + "-" + parts[1] + "-" + parts[2] + "." + parts[3]
 		}
 	}
 	return m

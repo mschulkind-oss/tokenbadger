@@ -136,7 +136,7 @@ static __always_inline void emit_tls_chunks(u64 conn_id, u64 base_ptr, u32 total
 		bpf_probe_read_user(prefix, sizeof(prefix), (const void *)base_ptr);
 		bool is_http_req = starts_with_http_method(prefix);
 		bool is_http2_ctrl = (prefix[0] == 'P' && prefix[1] == 'R' && prefix[2] == 'I' && prefix[3] == ' ') ||
-				     (prefix[3] >= 0x01 && prefix[3] <= 0x09);
+				     (prefix[0] == 0x00 && prefix[3] >= 0x01 && prefix[3] <= 0x09);
 		bool is_http_ctrl = is_http_req || is_http2_ctrl;
 		u8 *st = bpf_map_lookup_elem(&conn_req_state, &conn_id);
 

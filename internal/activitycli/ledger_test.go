@@ -599,7 +599,7 @@ func TestLedgerReconcile_BedrockCostExplorerThreeStream(t *testing.T) {
 		now:       func() time.Time { return time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC) },
 	}
 	var out bytes.Buffer
-	err := ledgerReconcile(context.Background(), env, config.Profile{StateDir: dir}, "", cePath, false, reconcile.DefaultThreshold, "json", &out)
+	err := ledgerReconcile(context.Background(), env, config.Profile{StateDir: dir}, "", cePath, false, "", "", "", reconcile.DefaultThreshold, "json", &out)
 	if err != nil {
 		t.Fatalf("ledgerReconcile: %v", err)
 	}

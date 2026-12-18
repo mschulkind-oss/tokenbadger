@@ -367,7 +367,7 @@ func runLedger(ctx context.Context, env ledgerEnv, args []string, stdout, stderr
 		if matrix {
 			return ledgerReconcileMatrix(ctx, env, p, matrixProvider, matrixWindow, since, matrixUntil, matrixReason, outPath, cf.format, stdout)
 		}
-		return ledgerReconcile(ctx, env, p, billedFile, bedrockCE, threeStream, threshold, cf.format, stdout)
+		return ledgerReconcile(ctx, env, p, billedFile, bedrockCE, threeStream, matrixProvider, since, matrixUntil, threshold, cf.format, stdout)
 	}
 	if command == "series" && timezone == "" && p.Timezone != "" && p.Timezone != "Local" {
 		values.Set("timezone", p.Timezone)
@@ -1061,25 +1061,49 @@ type ledgerWireReconciler interface {
 	WireObservedBuckets(ctx context.Context) ([]reconcile.ObservedBucket, error)
 }
 
-func ledgerReconcile(ctx context.Context, env ledgerEnv, p config.Profile, billedFile, bedrockCE string, threeStream bool, threshold float64, format string, stdout io.Writer) error {
-	release, err := env.hold(p.StateDir)
-	if err != nil {
-		if errors.Is(err, config.ErrWriterBusy) {
-			return exitError{exitBusy, ledgerBusyMessage}
+func ledgerReconcile(ctx context.Context, env ledgerEnv, p config.Profile, billedFile, bedrockCE string, threeStream bool, providerFilter, sinceRaw, untilRaw string, threshold float64, format string, stdout io.Writer) error {
+	if strings.TrimSpace(bedrockCE) != "" {
+		threeStream = true
+	}
+	var (
+		wireRec ledgerWireReconciler
+		rec     ledgerReconciler
+		release func()
+		err     error
+	)
+	if threeStream && env.openReader != nil {
+		r, closeFn, rerr := env.openReader(ctx, p)
+		if rerr != nil {
+			return runtimeError("reconcile", rerr)
 		}
-		return runtimeError("reconcile", err)
-	}
-	defer release()
+		defer func() { _ = closeFn() }()
+		var ok bool
+		rec, ok = r.(ledgerReconciler)
+		if !ok {
+			return runtimeError("reconcile", errors.New("ledger reader does not support reconcile"))
+		}
+		wireRec, _ = r.(ledgerWireReconciler)
+	} else {
+		release, err = env.hold(p.StateDir)
+		if err != nil {
+			if errors.Is(err, config.ErrWriterBusy) {
+				return exitError{exitBusy, ledgerBusyMessage}
+			}
+			return runtimeError("reconcile", err)
+		}
+		defer release()
 
-	store, err := env.openStore(ctx, p)
-	if err != nil {
-		return runtimeError("reconcile", err)
-	}
-	defer store.Close()
-
-	rec, ok := store.(ledgerReconciler)
-	if !ok {
-		return runtimeError("reconcile", errors.New("ledger store does not support reconcile"))
+		s, serr := env.openStore(ctx, p)
+		if serr != nil {
+			return runtimeError("reconcile", serr)
+		}
+		defer s.Close()
+		var ok bool
+		rec, ok = s.(ledgerReconciler)
+		if !ok {
+			return runtimeError("reconcile", errors.New("ledger store does not support reconcile"))
+		}
+		wireRec, _ = s.(ledgerWireReconciler)
 	}
 
 	observed, err := rec.ObservedBuckets(ctx)
@@ -1151,13 +1175,36 @@ func ledgerReconcile(ctx context.Context, env ledgerEnv, p config.Profile, bille
 		}
 	}
 
+	sinceDay := ""
+	untilDay := ""
+	if strings.TrimSpace(sinceRaw) != "" {
+		t, perr := parseMatrixBound(sinceRaw, false)
+		if perr != nil {
+			return usageError(fmt.Sprintf("reconcile: invalid --since: %v", perr))
+		}
+		sinceDay = t.UTC().Format("2006-01-02")
+	}
+	if strings.TrimSpace(untilRaw) != "" {
+		t, perr := parseMatrixBound(untilRaw, true)
+		if perr != nil {
+			return usageError(fmt.Sprintf("reconcile: invalid --until: %v", perr))
+		}
+		untilDay = t.UTC().Format("2006-01-02")
+	}
+
 	if strings.TrimSpace(bedrockCE) != "" {
 		threeStream = true
 		var ceBuckets []reconcile.BilledBucket
 		if strings.EqualFold(strings.TrimSpace(bedrockCE), "live") {
 			nowUTC := env.now().UTC()
-			start := nowUTC.AddDate(0, 0, -30).Format("2006-01-02")
-			end := nowUTC.AddDate(0, 0, 1).Format("2006-01-02")
+			start := sinceDay
+			if start == "" {
+				start = nowUTC.AddDate(0, 0, -30).Format("2006-01-02")
+			}
+			end := untilDay
+			if end == "" {
+				end = nowUTC.AddDate(0, 0, 1).Format("2006-01-02")
+			}
 			ceBuckets, err = reconcile.FetchBedrockCostExplorer(ctx, start, end)
 			if err != nil {
 				return runtimeError("reconcile", err)
@@ -1177,12 +1224,19 @@ func ledgerReconcile(ctx context.Context, env ledgerEnv, p config.Profile, bille
 
 	if threeStream {
 		var wireBuckets []reconcile.ObservedBucket
-		if wr, ok := store.(ledgerWireReconciler); ok {
-			wireBuckets, err = wr.WireObservedBuckets(ctx)
+		if wireRec != nil {
+			wireBuckets, err = wireRec.WireObservedBuckets(ctx)
 			if err != nil {
 				return runtimeError("reconcile", err)
 			}
 		}
+		provFilter := strings.ToLower(strings.TrimSpace(providerFilter))
+		if provFilter == "all" {
+			provFilter = ""
+		}
+		observed = filterObservedBuckets(observed, provFilter, sinceDay, untilDay)
+		wireBuckets = filterObservedBuckets(wireBuckets, provFilter, sinceDay, untilDay)
+		billed = filterBilledBuckets(billed, provFilter, sinceDay, untilDay)
 		tsRes := reconcile.ReconcileThreeStreams(observed, wireBuckets, billed, reconcile.Options{Threshold: threshold})
 		if format == "json" {
 			if err := json.NewEncoder(stdout).Encode(tsRes); err != nil {
@@ -1217,6 +1271,46 @@ func parseFloat64(s string) (float64, error) {
 	var v float64
 	_, err := fmt.Sscanf(strings.TrimSpace(s), "%f", &v)
 	return v, err
+}
+
+func filterObservedBuckets(in []reconcile.ObservedBucket, provider, sinceDay, untilDay string) []reconcile.ObservedBucket {
+	if provider == "" && sinceDay == "" && untilDay == "" {
+		return in
+	}
+	out := make([]reconcile.ObservedBucket, 0, len(in))
+	for _, b := range in {
+		if provider != "" && strings.ToLower(strings.TrimSpace(b.Provider)) != provider {
+			continue
+		}
+		if sinceDay != "" && b.Day < sinceDay {
+			continue
+		}
+		if untilDay != "" && b.Day >= untilDay {
+			continue
+		}
+		out = append(out, b)
+	}
+	return out
+}
+
+func filterBilledBuckets(in []reconcile.BilledBucket, provider, sinceDay, untilDay string) []reconcile.BilledBucket {
+	if provider == "" && sinceDay == "" && untilDay == "" {
+		return in
+	}
+	out := make([]reconcile.BilledBucket, 0, len(in))
+	for _, b := range in {
+		if provider != "" && strings.ToLower(strings.TrimSpace(b.Provider)) != provider {
+			continue
+		}
+		if sinceDay != "" && b.Day < sinceDay {
+			continue
+		}
+		if untilDay != "" && b.Day >= untilDay {
+			continue
+		}
+		out = append(out, b)
+	}
+	return out
 }
 
 func renderThreeStreamReconcile(w io.Writer, res reconcile.ThreeStreamResult) error {
