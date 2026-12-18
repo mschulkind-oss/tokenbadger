@@ -1020,12 +1020,15 @@ export class LlmTapParser {
         }
         if (resp.isEventStream) {
           this._processEventStreamBytes(resp, ev.payload, ev.tsMs);
+          if (ev.endStream || (resp.inputTokens ?? 0) > 0 || (resp.outputTokens ?? 0) > 0) {
+            this._finalizeHttp2Stream(conn, ev.streamId, emitted);
+          }
         } else {
           const chunk = toLatin1String(ev.payload);
           this._processBodyChunk(resp, chunk, ev.tsMs);
-        }
-        if (ev.endStream) {
-          this._finalizeHttp2Stream(conn, ev.streamId, emitted);
+          if (ev.endStream) {
+            this._finalizeHttp2Stream(conn, ev.streamId, emitted);
+          }
         }
       } else if (ev.kind === "rst_stream") {
         if (stream && stream.resp && stream.resp.phase === "body") {

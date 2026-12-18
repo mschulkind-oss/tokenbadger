@@ -30,7 +30,7 @@ const tlsStatsMaps = [];
 const tlsRxStats = { rxR: 0, rxW: 0 };
 
 function countTlsRx(wrapper) {
-  const rec = wrapper?.value ?? wrapper?.data ?? wrapper;
+  const rec = (wrapper && wrapper.tls_data_event) || wrapper;
   if (!rec) return;
   const d = Number(rec.dir);
   if (d === 1) tlsRxStats.rxR++;
