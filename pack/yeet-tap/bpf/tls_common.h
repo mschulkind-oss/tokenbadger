@@ -55,7 +55,7 @@ struct ssl_call_args {
 
 struct {
 	__uint(type, BPF_MAP_TYPE_RINGBUF);
-	__uint(max_entries, 4 * 1024 * 1024);
+	__uint(max_entries, 16 * 1024 * 1024);
 } tls_rb SEC(".maps");
 
 struct {
