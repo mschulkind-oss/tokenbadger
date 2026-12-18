@@ -538,6 +538,7 @@ export class LlmTapParser {
       h2ReadResyncs: 0,
       h2WriteResyncs: 0,
       dropNoModelProv: {},
+      bedrockDrops: { noTokens: 0, noModel: 0, nonEventStream: 0 },
     };
   }
 
@@ -1601,6 +1602,8 @@ export class LlmTapParser {
       resp.cacheReadTokens > 0 ||
       resp.cacheWriteTokens > 0 ||
       resp.reasoningTokens > 0;
+    const providerRaw = detectProvider(req.host, req.path, resp._headersForDetect || {});
+    const isBedrock = providerRaw === "bedrock" || (req.host || "").toLowerCase().includes("amazonaws.com");
     if (!hasTokens && resp.status < 400) {
       this.stats.dropNoTokens++;
       const p = (req.path || "").toLowerCase();
@@ -1616,10 +1619,14 @@ export class LlmTapParser {
         const enc = resp.contentEncoding || "none";
         this.stats.dropEnc[enc] = (this.stats.dropEnc[enc] || 0) + 1;
       }
+      if (isBedrock) {
+        this.stats.bedrockDrops.noTokens++;
+        if (!resp.isEventStream) this.stats.bedrockDrops.nonEventStream++;
+      }
       return;
     }
-    const providerRaw = detectProvider(req.host, req.path, resp._headersForDetect || {});
     const provider = ALLOWED_PROVIDERS.has(providerRaw) ? providerRaw : "unknown";
+    if (isBedrock) this.stats.bedrockDrops.noModel++;
     const model = (resp.model || extractModelFromPath(provider, req.path) || "").trim();
     if (!model) {
       this.stats.dropNoModel++;

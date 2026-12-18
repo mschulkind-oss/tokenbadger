@@ -429,10 +429,10 @@ export class Http2FrameReader {
 
   _isValidFrameHeader(length, type, streamId) {
     if (type > FRAME_CONTINUATION) return false;
-    if (length > this.maxBufferBytes) return false;
+    if (length > 65536 || length > this.maxBufferBytes) return false;
     if (type === FRAME_PRIORITY && (length !== 5 || streamId === 0)) return false;
     if (type === FRAME_RST_STREAM && (length !== 4 || streamId === 0)) return false;
-    if (type === FRAME_SETTINGS && (length % 6 !== 0 || streamId !== 0)) return false;
+    if (type === FRAME_SETTINGS && (length > 256 || length % 6 !== 0 || streamId !== 0)) return false;
     if (type === FRAME_PING && (length !== 8 || streamId !== 0)) return false;
     if (type === FRAME_WINDOW_UPDATE && length !== 4) return false;
     if (type === FRAME_GOAWAY && (length < 8 || streamId !== 0)) return false;
@@ -482,10 +482,11 @@ export class Http2FrameReader {
       const length = (this.buf[0] << 16) | (this.buf[1] << 8) | this.buf[2];
       const type = this.buf[3];
       const flags = this.buf[4];
+      const reserved = (this.buf[5] & 0x80) !== 0;
       const streamId =
         (((this.buf[5] & 0x7f) << 24) | (this.buf[6] << 16) | (this.buf[7] << 8) | this.buf[8]) >>> 0;
 
-      if (!this._isValidFrameHeader(length, type, streamId)) {
+      if (reserved || !this._isValidFrameHeader(length, type, streamId)) {
         if (!this._resyncToNextValidFrame()) return null;
         continue;
       }
