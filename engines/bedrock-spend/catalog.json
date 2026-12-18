@@ -2191,6 +2191,25 @@
     },
     {
       "provider": "github-copilot",
+      "model": "gemini-helium",
+      "route": "copilot",
+      "tier": "standard",
+      "effective_from": "2026-12-18",
+      "input": "1.5",
+      "output": "7.5",
+      "cache_read": "0.075",
+      "cache_write": {
+        "5m": "0"
+      },
+      "long_context_threshold": null,
+      "source_url": "https://antigravity.google/docs/models",
+      "confidence": "high",
+      "checked_on": "2026-12-18",
+      "note": "Gemini Helium inherits Gemini 4 Hydrogen API list rates ($1.50/$7.50/$0.075 per MTok); no cache-write charge is published.",
+      "rate_id": "gemini-helium:copilot:standard:published-2026-12-18"
+    },
+    {
+      "provider": "github-copilot",
       "model": "gemini-4-carbon",
       "route": "copilot",
       "tier": "standard",

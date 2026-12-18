@@ -218,4 +218,13 @@ func TestUnifiedCatalogCrossSourceComparison(t *testing.T) {
 	}
 	nearFloat(t, cBefore[0].ListRates.InputPerM, 2.0, 1e-12, "carbon-4 before 2026-12-01")
 	nearFloat(t, cAfter[0].ListRates.InputPerM, 4.0, 1e-12, "carbon-4 after 2026-12-01")
+
+	afterHe := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	he := cat.Lookup(SourceCopilot, "gemini-helium", "copilot", "standard", &afterHe)
+	if len(he) != 1 {
+		t.Fatalf("gemini-helium lookup count: got %d, want 1", len(he))
+	}
+	nearFloat(t, he[0].ListRates.InputPerM, 1.5, 1e-12, "gemini-helium input")
+	nearFloat(t, he[0].ListRates.OutputPerM, 7.5, 1e-12, "gemini-helium output")
+	nearFloat(t, he[0].ListRates.CacheReadPerM, 0.075, 1e-12, "gemini-helium cache_read")
 }
