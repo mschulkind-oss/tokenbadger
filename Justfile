@@ -321,7 +321,7 @@ web port="":
 # for Vite HMR on :8311 proxying /api to :8310).
 # Defaults to deterministic synthetic demo data (`just dev`); pass
 # `just dev 8310 live` to read real local agent stores. Ctrl+C stops all.
-dev port="8310" mode="demo":
+dev port="8310" mode="demo" host="":
     #!/usr/bin/env bash
     set -euo pipefail
     BIN=".yolo/durable/tokenbadger-dev"
@@ -329,13 +329,17 @@ dev port="8310" mode="demo":
     if [ "{{mode}}" = "demo" ]; then
         DEMO_FLAG="--demo"
     elif [ "{{mode}}" != "live" ]; then
-        echo "usage: just dev [port] [demo|live]" >&2
+        echo "usage: just dev [port] [demo|live] [host]" >&2
         exit 2
+    fi
+    HOST_FLAG=""
+    if [ -n "{{host}}" ]; then
+        HOST_FLAG="--host {{host}}"
     fi
     mkdir -p .yolo/durable
     go build -o "$BIN" ./cmd/tokenbadger
     start_srv() {
-        "$BIN" web $DEMO_FLAG --port {{port}} --no-autosync &
+        "$BIN" web $DEMO_FLAG $HOST_FLAG --port {{port}} --no-autosync &
         SRV=$!
     }
     start_srv
