@@ -243,7 +243,7 @@ async function main() {
   // and emit compact content-free parser + kernel ringbuf health counters to stderr every 60s.
   setInterval(async () => {
     const bpf = await readBpfStats();
-    console.error(`[yeet-tap] stats ${JSON.stringify({ ...parser.stats, bpf })}`);
+    console.error(`[yeet-tap] stats ${JSON.stringify({ ...parser.snapshotStats(), bpf })}`);
   }, 60_000);
 }
 

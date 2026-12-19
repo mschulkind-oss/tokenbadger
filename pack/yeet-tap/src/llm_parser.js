@@ -544,6 +544,7 @@ export class LlmTapParser {
       h2WriteResyncs: 0,
       dropNoModelProv: {},
       bedrockDrops: { noTokens: 0, noModel: 0, nonEventStream: 0 },
+      esCorrupt: 0,
     };
   }
 
@@ -1029,9 +1030,14 @@ export class LlmTapParser {
         resp.lastByteAtMs = ev.tsMs;
         resp.bodyBytesSeen += ev.payload.length;
         if (!resp.isEventStream && !resp.contentType && resp.status < 400) {
-          const p = (stream.req.path || conn.lastPath || "").toLowerCase();
+          const p = (stream.req.path || conn.lastPath || conn.lastModelPath || "").toLowerCase();
           if (p.includes("/converse-stream") || p.includes("/invoke-with-response-stream")) {
             resp.isEventStream = true;
+          } else if (ev.payload.length >= 24 && ev.payload[0] === 0x00 && ev.payload[1] === 0x00) {
+            const preview = toLatin1String(ev.payload.subarray(12, Math.min(ev.payload.length, 96)));
+            if (preview.includes(":event-type") || preview.includes(":message-type")) {
+              resp.isEventStream = true;
+            }
           }
         }
         if (resp.isEventStream) {
@@ -1554,6 +1560,7 @@ export class LlmTapParser {
 
       if (totalLen < minFrame || totalLen > this.maxConnBufferBytes || headersLen > totalLen - minFrame) {
         // Corrupt/truncated frame boundary — discard buffer safely without leaking content.
+        this.stats.esCorrupt++;
         resp.truncated = true;
         buf = new Uint8Array(0);
         offset = 0;
@@ -1661,5 +1668,19 @@ export class LlmTapParser {
       return;
     }
     this.stats.dropBadTs++;
+  }
+
+  snapshotStats() {
+    let h2PendingStreams = 0;
+    let h2ReadBufStalled = 0;
+    let unknownProtoConns = 0;
+    for (const conn of this.conns.values()) {
+      if (conn.protocol === "unknown") unknownProtoConns++;
+      if (conn.protocol === "http2") {
+        h2PendingStreams += conn.h2Streams.size;
+        if (conn.h2 && conn.h2.readReader.buf.length > 0) h2ReadBufStalled++;
+      }
+    }
+    return { ...this.stats, h2PendingStreams, h2ReadBufStalled, unknownProtoConns };
   }
 }
