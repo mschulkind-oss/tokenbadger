@@ -1308,3 +1308,80 @@ test("Bedrock /converse-stream HTTP/2 DATA decodes AWS EventStream even if respo
   assert.equal(out[0].cache_read_tokens, 28000);
   assert.equal(out[0].output_tokens, 88);
 });
+
+test("Bedrock HTTP/2 response with missing :authority is not suppressed as loopback and preserves lastModelPath", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_002_000_000;
+
+  // Stream 1: :path present, :authority omitted (e.g. HPACK dynamic-table miss).
+  const req1 = concatBytes(
+    HTTP2_PREFACE,
+    makeFrame(
+      FRAME_HEADERS,
+      FLAG_END_HEADERS | FLAG_END_STREAM,
+      1,
+      concatBytes(
+        encodeHpackIndexed(3), // :method POST
+        encodeHpackLiteralInc(":path", "/model/global.openai.gpt-6.2-sol/converse-stream", 4),
+      ),
+    ),
+  );
+  parser.onTlsData({ dir: "write", pid: 5012, connId: 1, comm: "pi", data: req1, tsMs: t0 });
+
+  const resp1 = concatBytes(
+    makeFrame(
+      FRAME_HEADERS,
+      FLAG_END_HEADERS,
+      1,
+      concatBytes(
+        encodeHpackIndexed(8),
+        encodeHpackLiteralInc("x-amzn-requestid", "req-bedrock-no-auth-1", 0),
+        encodeHpackLiteralInc("content-type", "application/json", 31),
+      ),
+    ),
+    makeFrame(
+      FRAME_DATA,
+      FLAG_END_STREAM,
+      1,
+      textEncoder.encode(JSON.stringify({ usage: { inputTokens: 2, outputTokens: 77, cacheReadInputTokens: 31000 } })),
+    ),
+  );
+  const out1 = parser.onTlsData({ dir: "read", pid: 5012, connId: 1, comm: "pi", data: resp1, tsMs: t0 + 100 });
+  assert.equal(out1.length, 1);
+  assert.equal(out1[0].provider, "bedrock");
+  assert.equal(out1[0].model, "global.openai.gpt-6.2-sol");
+  assert.equal(out1[0].output_tokens, 77);
+
+  // Stream 3: drifted non-model :path should still recover conn.lastModelPath.
+  const req3 = makeFrame(
+    FRAME_HEADERS,
+    FLAG_END_HEADERS | FLAG_END_STREAM,
+    3,
+    concatBytes(encodeHpackIndexed(3), encodeHpackLiteralInc(":path", "/", 4)),
+  );
+  parser.onTlsData({ dir: "write", pid: 5012, connId: 1, comm: "pi", data: req3, tsMs: t0 + 200 });
+
+  const resp3 = concatBytes(
+    makeFrame(
+      FRAME_HEADERS,
+      FLAG_END_HEADERS,
+      3,
+      concatBytes(
+        encodeHpackIndexed(8),
+        encodeHpackLiteralInc("x-amzn-requestid", "req-bedrock-no-auth-3", 0),
+        encodeHpackLiteralInc("content-type", "application/json", 31),
+      ),
+    ),
+    makeFrame(
+      FRAME_DATA,
+      FLAG_END_STREAM,
+      3,
+      textEncoder.encode(JSON.stringify({ usage: { inputTokens: 2, outputTokens: 91, cacheReadInputTokens: 35000 } })),
+    ),
+  );
+  const out3 = parser.onTlsData({ dir: "read", pid: 5012, connId: 1, comm: "pi", data: resp3, tsMs: t0 + 300 });
+  assert.equal(out3.length, 1);
+  assert.equal(out3[0].provider, "bedrock");
+  assert.equal(out3[0].model, "global.openai.gpt-6.2-sol");
+  assert.equal(out3[0].output_tokens, 91);
+});

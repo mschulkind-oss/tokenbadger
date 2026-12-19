@@ -422,10 +422,15 @@ function captureTopLevelGenerationId(resp, obj) {
   }
 }
 
-function isLoopbackHost(host) {
-  if (!host) return true;
+function isExplicitLoopbackHost(host) {
+  if (!host) return false;
   const h = String(host).toLowerCase();
   return h === "127.0.0.1" || h === "localhost" || h === "::1" || h === "[::1]";
+}
+
+function isLoopbackHost(host) {
+  if (!host) return true;
+  return isExplicitLoopbackHost(host);
 }
 
 // Go `go test` binaries end in `.test` (or `.tes` when truncated to Linux's 15-byte TASK_COMM_LEN,
@@ -442,7 +447,7 @@ function buildAllowlistedRecord(conn, req, resp, procMeta) {
   }
   const providerRaw = detectProvider(req.host, req.path, resp._headersForDetect || {});
   let provider = ALLOWED_PROVIDERS.has(providerRaw) ? providerRaw : "unknown";
-  if (provider === "bedrock" && isLoopbackHost(req.host) && !String(req.path || "").startsWith("/provider/")) {
+  if (provider === "bedrock" && isExplicitLoopbackHost(req.host) && !String(req.path || "").startsWith("/provider/")) {
     return null;
   }
   if (provider === "unknown" && (procMeta.agent === "agy" || procMeta.comm.toLowerCase() === "agy")) {
@@ -666,6 +671,7 @@ export class LlmTapParser {
         h2FinalizedStreams: new Set(),
         lastHost: "",
         lastPath: "",
+        lastModelPath: "",
       };
       this.conns.set(key, conn);
     } else {
@@ -899,7 +905,12 @@ export class LlmTapParser {
           // All other headers (authorization, x-api-key, cookie, etc.) are dropped immediately.
         }
         if (req.host) conn.lastHost = req.host;
-        if (req.path) conn.lastPath = req.path;
+        if (req.path) {
+          conn.lastPath = req.path;
+          if (/^\/model\/[^/]+\//.test(req.path) || /\/models\/[^/:]+:/.test(req.path)) {
+            conn.lastModelPath = req.path;
+          }
+        }
         req.phase = ev.endStream ? "done" : "body";
       } else if (ev.kind === "data") {
         // Request DATA bodies (prompts/messages) are discarded immediately.
@@ -1051,6 +1062,12 @@ export class LlmTapParser {
     const { req, resp } = stream;
     if (!req.host && conn.lastHost) req.host = conn.lastHost;
     if (!req.path && conn.lastPath) req.path = conn.lastPath;
+    if (
+      conn.lastModelPath &&
+      !(/^\/model\/[^/]+\//.test(req.path || "") || /\/models\/[^/:]+:/.test(req.path || ""))
+    ) {
+      req.path = conn.lastModelPath;
+    }
     resp.phase = "done";
 
     if (conn.h2 && (conn.h2.writeReader.truncated || conn.h2.readReader.truncated)) {
@@ -1636,9 +1653,9 @@ export class LlmTapParser {
       return;
     }
     const provider = ALLOWED_PROVIDERS.has(providerRaw) ? providerRaw : "unknown";
-    if (isBedrock) this.stats.bedrockDrops.noModel++;
     const model = (resp.model || extractModelFromPath(provider, req.path) || "").trim();
     if (!model) {
+      if (isBedrock) this.stats.bedrockDrops.noModel++;
       this.stats.dropNoModel++;
       this.stats.dropNoModelProv[provider] = (this.stats.dropNoModelProv[provider] || 0) + 1;
       return;
