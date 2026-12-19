@@ -1672,15 +1672,34 @@ export class LlmTapParser {
 
   snapshotStats() {
     let h2PendingStreams = 0;
+    let h2PendingNoResp = 0;
+    let h2PendingWithResp = 0;
+    let h2PendingRespBytes = 0;
     let h2ReadBufStalled = 0;
     let unknownProtoConns = 0;
     for (const conn of this.conns.values()) {
       if (conn.protocol === "unknown") unknownProtoConns++;
       if (conn.protocol === "http2") {
         h2PendingStreams += conn.h2Streams.size;
+        for (const stream of conn.h2Streams.values()) {
+          if (!stream.resp) {
+            h2PendingNoResp++;
+          } else {
+            h2PendingWithResp++;
+            h2PendingRespBytes += stream.resp.bodyBytesSeen || 0;
+          }
+        }
         if (conn.h2 && conn.h2.readReader.buf.length > 0) h2ReadBufStalled++;
       }
     }
-    return { ...this.stats, h2PendingStreams, h2ReadBufStalled, unknownProtoConns };
+    return {
+      ...this.stats,
+      h2PendingStreams,
+      h2PendingNoResp,
+      h2PendingWithResp,
+      h2PendingRespBytes,
+      h2ReadBufStalled,
+      unknownProtoConns,
+    };
   }
 }
