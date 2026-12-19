@@ -36,14 +36,16 @@ static __always_inline int enter_rustls_rw(struct pt_regs *ctx, u8 dir)
 	if (!args.buf_ptr) {
 		return 0;
 	}
-	bpf_map_update_elem(&active_calls, &pid_tgid, &args, BPF_ANY);
+	void *active_map = dir == TLS_DIR_READ ? (void *)&active_reads : (void *)&active_writes;
+	bpf_map_update_elem(active_map, &pid_tgid, &args, BPF_ANY);
 	return 0;
 }
 
 static __always_inline int exit_rustls_rw(struct pt_regs *ctx, u8 dir)
 {
 	u64 pid_tgid = bpf_get_current_pid_tgid();
-	struct ssl_call_args *args = bpf_map_lookup_elem(&active_calls, &pid_tgid);
+	void *active_map = dir == TLS_DIR_READ ? (void *)&active_reads : (void *)&active_writes;
+	struct ssl_call_args *args = bpf_map_lookup_elem(active_map, &pid_tgid);
 	if (!args) {
 		return 0;
 	}
@@ -55,7 +57,7 @@ static __always_inline int exit_rustls_rw(struct pt_regs *ctx, u8 dir)
 	u64 base_ptr = args->buf_ptr;
 	u64 conn_id = args->ssl_ptr;
 	u32 orig_len = args->orig_len;
-	bpf_map_delete_elem(&active_calls, &pid_tgid);
+	bpf_map_delete_elem(active_map, &pid_tgid);
 
 	if (discriminant != 0 || actual == 0) {
 		return 0;
