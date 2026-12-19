@@ -63,7 +63,14 @@ struct {
 	__uint(max_entries, 16384);
 	__type(key, u64);
 	__type(value, struct ssl_call_args);
-} active_calls SEC(".maps");
+} active_reads SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 16384);
+	__type(key, u64);
+	__type(value, struct ssl_call_args);
+} active_writes SEC(".maps");
 
 // Per-connection request-header tracking: once request headers have been emitted
 // for the current HTTP turn on conn_id, skip subsequent body writes in-kernel until
@@ -206,7 +213,11 @@ static __always_inline int enter_ssl_rw(struct pt_regs *ctx, u8 dir, u8 is_ex)
 	if (!args.buf_ptr) {
 		return 0;
 	}
-	bpf_map_update_elem(&active_calls, &pid_tgid, &args, BPF_ANY);
+	if (dir == TLS_DIR_READ) {
+		bpf_map_update_elem(&active_reads, &pid_tgid, &args, BPF_ANY);
+	} else {
+		bpf_map_update_elem(&active_writes, &pid_tgid, &args, BPF_ANY);
+	}
 	return 0;
 }
 
@@ -312,7 +323,8 @@ static __always_inline void emit_tls_chunks(u64 conn_id, u64 base_ptr, u32 total
 static __always_inline int exit_ssl_rw(struct pt_regs *ctx, u8 dir)
 {
 	u64 pid_tgid = bpf_get_current_pid_tgid();
-	struct ssl_call_args *args = bpf_map_lookup_elem(&active_calls, &pid_tgid);
+	void *active_map = dir == TLS_DIR_READ ? (void *)&active_reads : (void *)&active_writes;
+	struct ssl_call_args *args = bpf_map_lookup_elem(active_map, &pid_tgid);
 	if (!args) {
 		if (dir == TLS_DIR_READ && is_current_task_agent()) {
 			inc_tls_stat(STAT_ACTIVE_MISS_READ);
@@ -325,22 +337,22 @@ static __always_inline int exit_ssl_rw(struct pt_regs *ctx, u8 dir)
 
 	if (args->is_ex) {
 		if (rc != 1 || !args->len_ptr) {
-			bpf_map_delete_elem(&active_calls, &pid_tgid);
+			bpf_map_delete_elem(active_map, &pid_tgid);
 			return 0;
 		}
 		u64 actual = 0;
 		if (bpf_probe_read_user(&actual, sizeof(actual), (const void *)args->len_ptr) != 0) {
-			bpf_map_delete_elem(&active_calls, &pid_tgid);
+			bpf_map_delete_elem(active_map, &pid_tgid);
 			return 0;
 		}
 		if (actual == 0) {
-			bpf_map_delete_elem(&active_calls, &pid_tgid);
+			bpf_map_delete_elem(active_map, &pid_tgid);
 			return 0;
 		}
 		total_len = actual > 0x7fffffffULL ? 0x7fffffffU : (u32)actual;
 	} else {
 		if (rc <= 0) {
-			bpf_map_delete_elem(&active_calls, &pid_tgid);
+			bpf_map_delete_elem(active_map, &pid_tgid);
 			return 0;
 		}
 		total_len = (u32)rc;
@@ -348,7 +360,7 @@ static __always_inline int exit_ssl_rw(struct pt_regs *ctx, u8 dir)
 
 	u64 base_ptr = args->buf_ptr;
 	u64 conn_id = args->ssl_ptr;
-	bpf_map_delete_elem(&active_calls, &pid_tgid);
+	bpf_map_delete_elem(active_map, &pid_tgid);
 
 	emit_tls_chunks(conn_id, base_ptr, total_len, dir);
 	return 0;
