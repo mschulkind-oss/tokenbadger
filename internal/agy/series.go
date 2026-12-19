@@ -3,6 +3,7 @@ package agy
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -375,6 +376,12 @@ func findBucket(intervals []dayInterval, ts time.Time) int {
 // DiscoverBrainDirs finds all deduplicated Antigravity brain directories from
 // the configured tokenbadger profile (or default home roots if unconfigured).
 func DiscoverBrainDirs(profilePath string) ([]BrainDir, error) {
+	return DiscoverBrainDirsWithConfig(profilePath, config.LoadCollectorConfig())
+}
+
+// DiscoverBrainDirsWithConfig finds deduplicated Antigravity brain directories
+// using the supplied CollectorConfig for ExtraSubHomes and HomePathResolvers.
+func DiscoverBrainDirsWithConfig(profilePath string, collectorCfg config.CollectorConfig) ([]BrainDir, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		home = ""
@@ -446,6 +453,13 @@ func DiscoverBrainDirs(profilePath string) ([]BrainDir, error) {
 		raw = append(raw, rawBrain{wsKey: wsKey, base: base, path: canon})
 	}
 
+	var validSubs []string
+	for _, rawSub := range collectorCfg.ExtraSubHomes {
+		if s := strings.TrimSpace(rawSub); s != "" && !filepath.IsAbs(s) && !strings.HasPrefix(s, "..") {
+			validSubs = append(validSubs, s)
+		}
+	}
+
 	for _, ws := range workspaces {
 		for _, rel := range []string{
 			filepath.Join(".yolo", "unified-home", ".gemini", "antigravity-cli", "brain"),
@@ -466,15 +480,34 @@ func DiscoverBrainDirs(profilePath string) ([]BrainDir, error) {
 				addBrain(ws, filepath.Base(ws), m)
 			}
 		}
-		for _, tail := range []string{
-			filepath.Join(".gemini", "antigravity-cli", "brain"),
-			filepath.Join(".gemini", "antigravity", "brain"),
-		} {
-			pattern := filepath.Join(escapeGlob(ws), ".yolo", "durable", "agent-homes", "*", tail)
-			matches, _ := filepath.Glob(pattern)
-			sort.Strings(matches)
-			for _, m := range matches {
-				addBrain(ws, filepath.Base(ws), m)
+		for _, sub := range validSubs {
+			for _, homeDir := range []string{
+				filepath.Join(ws, ".yolo", "unified-home"),
+				filepath.Join(ws, ".yolo", "home"),
+			} {
+				p := filepath.Join(homeDir, filepath.FromSlash(sub))
+				for _, cand := range subHomeBrainCandidates(p, sub) {
+					addBrain(ws, filepath.Base(ws), cand)
+				}
+			}
+		}
+	}
+
+	if len(collectorCfg.HomePathResolvers) > 0 && len(workspaces) > 0 {
+		homeRels := []string{
+			".gemini/antigravity-cli/brain",
+			".gemini/antigravity/brain",
+		}
+		homeRels = append(homeRels, validSubs...)
+		for _, r := range config.ResolveHomePaths(context.Background(), collectorCfg.HomePathResolvers, workspaces, homeRels) {
+			wsKey := r.Workspace
+			baseLabel := filepath.Base(r.Workspace)
+			if wsKey == "" {
+				wsKey = "host"
+				baseLabel = "host"
+			}
+			for _, cand := range subHomeBrainCandidates(r.HostPath, r.HomeRel) {
+				addBrain(wsKey, baseLabel, cand)
 			}
 		}
 	}
@@ -485,6 +518,12 @@ func DiscoverBrainDirs(profilePath string) ([]BrainDir, error) {
 			filepath.Join(".gemini", "antigravity", "brain"),
 		} {
 			addBrain("host", "host", filepath.Join(home, rel))
+		}
+		for _, sub := range validSubs {
+			p := filepath.Join(home, filepath.FromSlash(sub))
+			for _, cand := range subHomeBrainCandidates(p, sub) {
+				addBrain("host", "host", cand)
+			}
 		}
 	}
 
@@ -498,6 +537,28 @@ func DiscoverBrainDirs(profilePath string) ([]BrainDir, error) {
 		}
 	}
 	return out, nil
+}
+
+func subHomeBrainCandidates(basePath, subHome string) []string {
+	norm := strings.TrimSuffix(filepath.ToSlash(filepath.Clean(subHome)), "/")
+	switch {
+	case strings.HasSuffix(norm, "/brain"), norm == "brain":
+		return []string{basePath}
+	case strings.HasSuffix(norm, "/antigravity-cli"), norm == "antigravity-cli",
+		strings.HasSuffix(norm, "/antigravity"), norm == "antigravity":
+		return []string{filepath.Join(basePath, "brain")}
+	case strings.HasSuffix(norm, "/.gemini"), norm == ".gemini",
+		strings.HasSuffix(norm, "/gemini"), norm == "gemini":
+		return []string{
+			filepath.Join(basePath, "antigravity-cli", "brain"),
+			filepath.Join(basePath, "antigravity", "brain"),
+		}
+	default:
+		return []string{
+			filepath.Join(basePath, ".gemini", "antigravity-cli", "brain"),
+			filepath.Join(basePath, ".gemini", "antigravity", "brain"),
+		}
+	}
 }
 
 type rawBrain struct {

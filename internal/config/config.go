@@ -83,6 +83,36 @@ func (c *UserConfig) Validate() error {
 			seenCreds[cred] = poolID
 		}
 	}
+	for i, r := range c.Collector.HomePathResolvers {
+		if strings.TrimSpace(r) == "" {
+			return fmt.Errorf("collector.home_path_resolvers[%d]: command must be non-empty", i)
+		}
+	}
+	for i, sub := range c.Collector.ExtraSubHomes {
+		if err := validateRelativeSubHome(sub); err != nil {
+			return fmt.Errorf("collector.extra_sub_homes[%d] (%q): %w", i, sub, err)
+		}
+	}
+	return nil
+}
+
+func validateRelativeSubHome(raw string) error {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return errors.New("must be non-empty")
+	}
+	if strings.HasPrefix(s, "~") || filepath.IsAbs(s) || strings.HasPrefix(s, "/") || strings.HasPrefix(s, `\`) {
+		return errors.New("must be a relative path")
+	}
+	for _, seg := range strings.Split(filepath.ToSlash(s), "/") {
+		if seg == ".." {
+			return errors.New("must not contain path traversal (..)")
+		}
+	}
+	clean := filepath.Clean(s)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return errors.New("must be a valid relative path")
+	}
 	return nil
 }
 
@@ -145,6 +175,14 @@ type CollectorConfig struct {
 	// SessionRoots mirrors quota.session_roots. Both resolve through
 	// ResolveSessionRoots and DefaultSessionRoots.
 	SessionRoots []string `json:"session_roots"`
+	// HomePathResolvers lists command strings (with optional args, e.g.
+	// "yolo resolve-home-path") invoked to translate workspace + relative home
+	// paths into host paths.
+	HomePathResolvers []string `json:"home_path_resolvers,omitempty"`
+	// ExtraSubHomes lists relative paths under a home directory (e.g.
+	// ".local/state/tillr/agy-home/.gemini/antigravity-cli") to include
+	// across native host roots and resolved workspace homes.
+	ExtraSubHomes []string `json:"extra_sub_homes,omitempty"`
 }
 
 // DefaultUserConfig returns a fresh UserConfig with production defaults.
@@ -521,6 +559,10 @@ func (c *UserConfig) GetField(key string) (string, error) {
 		return c.Tags.Path, nil
 	case "collector.session_roots":
 		return strings.Join(c.Collector.SessionRoots, string(os.PathListSeparator)), nil
+	case "collector.home_path_resolvers":
+		return strings.Join(c.Collector.HomePathResolvers, string(os.PathListSeparator)), nil
+	case "collector.extra_sub_homes":
+		return strings.Join(c.Collector.ExtraSubHomes, string(os.PathListSeparator)), nil
 	default:
 		return "", fmt.Errorf("unknown config key %q", key)
 	}
@@ -578,6 +620,12 @@ func (c *UserConfig) SetField(key, value string) error {
 		return nil
 	case "collector.session_roots":
 		c.Collector.SessionRoots = filepath.SplitList(v)
+		return nil
+	case "collector.home_path_resolvers":
+		c.Collector.HomePathResolvers = filepath.SplitList(v)
+		return nil
+	case "collector.extra_sub_homes":
+		c.Collector.ExtraSubHomes = filepath.SplitList(v)
 		return nil
 	default:
 		return fmt.Errorf("unknown config key %q", key)

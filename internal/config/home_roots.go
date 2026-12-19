@@ -1,6 +1,7 @@
 package config
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,42 +9,156 @@ import (
 
 // Home describes a single agent-home or workspace-home directory to scan.
 type Home struct {
-	Issue    string `json:"-"`
-	Path     string `json:"-"`
-	Repo     string `json:"repo"`
-	Label    string `json:"label"`
-	Explicit bool   `json:"-"`
+	Issue           string `json:"-"`
+	Path            string `json:"-"`
+	Repo            string `json:"repo"`
+	Label           string `json:"label"`
+	Explicit        bool   `json:"-"`
+	WorkspaceScoped bool   `json:"-"`
 }
 
 // HomesFromRoots expands each existing collector root into concrete agent
 // homes. A root may hold agent-configuration homes ($HOME/.claude), workspace
 // homes (.yolo/home, .yolo/unified-home, and .pi), yolo setup homes
-// (.yolo/setups/<name>/home), isolated durable agent homes
-// (.yolo/durable/agent-homes/<bucket>), host yolo-jail agent homes
+// (.yolo/setups/<name>/home), host yolo-jail agent homes
 // (.local/share/yolo-jail/agents/<agent>/home/<instance>), a dotfiles repo
 // (.dotfiles), and code/projects/workspaces repo trees whose .yolo/home,
-// .yolo/unified-home, .pi, setup homes, isolated agent homes, and declared
-// worktrees are scanned. Derived homes that are absent are skipped; only the
-// roots themselves are reported as missing (by DefaultHomes) when they do not
-// exist.
+// .yolo/unified-home, .pi, setup homes, and declared worktrees are scanned.
+// Derived homes that are absent are skipped; only the roots themselves are
+// reported as missing (by DefaultHomes) when they do not exist.
 func HomesFromRoots(roots []string) []Home {
+	return HomesFromRootsWithConfig(roots, CollectorConfig{})
+}
+
+type homeCandidateBase struct {
+	path            string
+	repo            string
+	label           string
+	workspaceScoped bool
+}
+
+// HomesFromRootsWithConfig expands collector roots using configured
+// ExtraSubHomes and HomePathResolvers in addition to the standard layouts.
+func HomesFromRootsWithConfig(roots []string, cfg CollectorConfig) []Home {
 	userHome, _ := os.UserHomeDir()
 	homes := []Home{}
-	for _, root := range roots {
-		homes = append(homes, rootHomes(root, userHome)...)
+	var bases []homeCandidateBase
+	var workspaces []string
+	wsRepo := map[string]string{}
+
+	addWS := func(ws, repo string) {
+		clean := filepath.Clean(ws)
+		if _, ok := wsRepo[clean]; !ok {
+			wsRepo[clean] = repo
+			workspaces = append(workspaces, clean)
+		}
 	}
-	return homes
+
+	for _, root := range roots {
+		hs, bs, wss := rootHomes(root, userHome)
+		homes = append(homes, hs...)
+		bases = append(bases, bs...)
+		for _, w := range wss {
+			addWS(w.path, w.repo)
+		}
+	}
+
+	var validSubs []string
+	for _, rawSub := range cfg.ExtraSubHomes {
+		if validateRelativeSubHome(rawSub) == nil {
+			validSubs = append(validSubs, strings.TrimSpace(rawSub))
+		}
+	}
+	if len(validSubs) > 0 {
+		for _, b := range bases {
+			for _, sub := range validSubs {
+				p := filepath.Join(b.path, filepath.FromSlash(sub))
+				if isRealDir(p) {
+					homes = append(homes, Home{
+						Path:            p,
+						Repo:            b.repo,
+						Label:           b.label + "/sub/" + sub,
+						WorkspaceScoped: b.workspaceScoped,
+					})
+				}
+			}
+		}
+	}
+
+	if len(cfg.HomePathResolvers) > 0 && len(workspaces) > 0 {
+		homeRels := []string{
+			".claude",
+			".codex",
+			".pi",
+			".gemini",
+			".copilot",
+			".opencode",
+			".local/share/muse/sessions",
+		}
+		homeRels = append(homeRels, validSubs...)
+		resolved := ResolveHomePaths(context.Background(), cfg.HomePathResolvers, workspaces, homeRels)
+		for _, r := range resolved {
+			if !isRealDir(r.HostPath) {
+				continue
+			}
+			repo := "LOCAL"
+			label := "resolved"
+			wsScoped := false
+			if r.Workspace != "" {
+				wsScoped = true
+				cleanWS := filepath.Clean(r.Workspace)
+				if known, ok := wsRepo[cleanWS]; ok && known != "" {
+					repo = known
+					label = known
+				} else {
+					repo = filepath.Base(cleanWS)
+					label = repo
+				}
+			}
+			homes = append(homes, Home{
+				Path:            r.HostPath,
+				Repo:            repo,
+				Label:           label + "/resolved/" + r.HomeRel,
+				WorkspaceScoped: wsScoped,
+			})
+		}
+	}
+
+	return dedupHomes(homes)
+}
+
+func dedupHomes(homes []Home) []Home {
+	seen := make(map[string]int, len(homes))
+	out := make([]Home, 0, len(homes))
+	for _, h := range homes {
+		if h.Issue != "" || h.Path == "" {
+			out = append(out, h)
+			continue
+		}
+		canon := canonicalHostPath(h.Path)
+		if idx, ok := seen[canon]; ok {
+			if !out[idx].WorkspaceScoped && h.WorkspaceScoped {
+				out[idx] = h
+			}
+			continue
+		}
+		seen[canon] = len(out)
+		out = append(out, h)
+	}
+	return out
 }
 
 // rootHomes expands one existing root. Agent-configuration dotdirs are labelled
 // host/<agent> unless the root is the process user's own home, which is local.
-func rootHomes(root, userHome string) []Home {
+func rootHomes(root, userHome string) ([]Home, []homeCandidateBase, []homeCandidateBase) {
 	label := filepath.Base(root)
 	repo, role := "LOCAL", "local"
 	if filepath.Clean(root) != filepath.Clean(userHome) {
 		repo, role = "HOST", "host"
 	}
 	homes := []Home{}
+	bases := []homeCandidateBase{{path: root, repo: repo, label: label}}
+	workspaces := []homeCandidateBase{{path: root, repo: repo, label: label}}
 	for _, name := range []string{"claude", "codex", "pi", "gemini", "copilot", "opencode"} {
 		p := filepath.Join(root, "."+name)
 		if isRealDir(p) {
@@ -52,15 +167,22 @@ func rootHomes(root, userHome string) []Home {
 	}
 	if p := filepath.Join(root, ".yolo", "home"); isRealDir(p) {
 		homes = append(homes, Home{Path: p, Repo: "LOCAL", Label: label + "-home"})
+		bases = append(bases, homeCandidateBase{path: p, repo: "LOCAL", label: label + "-home"})
 	}
 	if p := filepath.Join(root, ".yolo", "unified-home"); isRealDir(p) {
 		homes = append(homes, Home{Path: p, Repo: "LOCAL", Label: label + "-unified-home"})
+		bases = append(bases, homeCandidateBase{path: p, repo: "LOCAL", label: label + "-unified-home"})
+	}
+	if p := filepath.Join(root, ".dotfiles"); isRealDir(p) {
+		bases = append(bases, homeCandidateBase{path: p, repo: "DOTFILES", label: "dotfiles"})
 	}
 	if p := filepath.Join(root, ".dotfiles", ".yolo", "home"); isRealDir(p) {
 		homes = append(homes, Home{Path: p, Repo: "DOTFILES", Label: "dotfiles"})
+		bases = append(bases, homeCandidateBase{path: p, repo: "DOTFILES", label: "dotfiles"})
 	}
 	if p := filepath.Join(root, ".dotfiles", ".yolo", "unified-home"); isRealDir(p) {
 		homes = append(homes, Home{Path: p, Repo: "DOTFILES", Label: "dotfiles-unified"})
+		bases = append(bases, homeCandidateBase{path: p, repo: "DOTFILES", label: "dotfiles-unified"})
 	}
 	if p := filepath.Join(root, ".dotfiles", ".pi"); isRealDir(p) {
 		homes = append(homes, Home{Path: p, Repo: "DOTFILES", Label: "dotfiles/repo-pi"})
@@ -71,28 +193,34 @@ func rootHomes(root, userHome string) []Home {
 	// so they are scanned like any other home.
 	homes = append(homes, setupHomes(filepath.Join(root, ".yolo", "setups"), "LOCAL", label)...)
 	homes = append(homes, setupHomes(filepath.Join(root, ".dotfiles", ".yolo", "setups"), "DOTFILES", label)...)
-	homes = append(homes, agentHomes(root, "LOCAL", label)...)
-	homes = append(homes, agentHomes(filepath.Join(root, ".dotfiles"), "DOTFILES", "dotfiles")...)
 	homes = append(homes, yoloJailHomes(root, "LOCAL", label)...)
 	// workspaces holds yolo workspaces, which carry a `.yolo/home` like any
 	// repo checkout and keep their agent stores there.
 	for _, group := range []string{"code", "projects", "workspaces"} {
-		homes = append(homes, repoGroupHomes(filepath.Join(root, group), group)...)
+		gh, gb, gw := repoGroupHomes(filepath.Join(root, group), group)
+		homes = append(homes, gh...)
+		bases = append(bases, gb...)
+		workspaces = append(workspaces, gw...)
 	}
-	homes = append(homes, worktreeHomes(root, "LOCAL")...)
-	return homes
+	wh, wb, ww := worktreeHomes(root, "LOCAL")
+	homes = append(homes, wh...)
+	bases = append(bases, wb...)
+	workspaces = append(workspaces, ww...)
+	return homes, bases, workspaces
 }
 
 // repoGroupHomes expands the repo trees under one code/projects/workspaces
 // group directory, skipping a group that is absent on this host.
-func repoGroupHomes(groupDir, group string) []Home {
+func repoGroupHomes(groupDir, group string) ([]Home, []homeCandidateBase, []homeCandidateBase) {
 	homes := []Home{}
+	var bases []homeCandidateBase
+	var workspaces []homeCandidateBase
 	dirs, err := os.ReadDir(groupDir)
 	if err != nil {
 		if !os.IsNotExist(err) {
 			homes = append(homes, Home{Label: group, Issue: "discovery_failure"})
 		}
-		return homes
+		return homes, bases, workspaces
 	}
 	if len(dirs) > 512 {
 		homes = append(homes, Home{Label: group, Issue: "discovery_bound"})
@@ -113,7 +241,12 @@ func repoGroupHomes(groupDir, group string) []Home {
 			}
 		}
 		label := group + "/" + d.Name()
-		homes = append(homes, worktreeHomes(repo, label)...)
+		bases = append(bases, homeCandidateBase{path: repo, repo: label, label: label, workspaceScoped: true})
+		workspaces = append(workspaces, homeCandidateBase{path: repo, repo: label, label: label, workspaceScoped: true})
+		wh, wb, ww := worktreeHomes(repo, label)
+		homes = append(homes, wh...)
+		bases = append(bases, wb...)
+		workspaces = append(workspaces, ww...)
 		for _, sub := range []struct {
 			dir   string
 			label string
@@ -123,6 +256,7 @@ func repoGroupHomes(groupDir, group string) []Home {
 		} {
 			if p := filepath.Join(repo, ".yolo", sub.dir); isRealDir(p) {
 				homes = append(homes, Home{Path: p, Repo: label, Label: sub.label})
+				bases = append(bases, homeCandidateBase{path: p, repo: label, label: sub.label, workspaceScoped: true})
 			}
 		}
 		// A repo that runs yolo keeps its setup homes under its own .yolo, the
@@ -130,13 +264,11 @@ func repoGroupHomes(groupDir, group string) []Home {
 		// in a repo that has no `.yolo/home` of its own.
 		homes = append(homes, setupHomes(filepath.Join(repo, ".yolo", "setups"), label, label)...)
 		homes = append(homes, setupHomes(filepath.Join(repo, ".dotfiles", ".yolo", "setups"), "DOTFILES", label)...)
-		homes = append(homes, agentHomes(repo, label, label)...)
-		homes = append(homes, agentHomes(filepath.Join(repo, ".dotfiles"), "DOTFILES", label)...)
 		if p := filepath.Join(repo, ".pi"); isRealDir(p) {
 			homes = append(homes, Home{Path: p, Repo: label, Label: label + "/repo-pi"})
 		}
 	}
-	return homes
+	return homes, bases, workspaces
 }
 
 // setupHomes expands one `.yolo/setups` directory into the agent homes of the
@@ -158,37 +290,6 @@ func setupHomes(baseDir, repo, label string) []Home {
 		p := filepath.Join(baseDir, e.Name(), "home")
 		if isRealDir(p) {
 			homes = append(homes, Home{Path: p, Repo: repo, Label: label + "-setup-" + e.Name()})
-		}
-	}
-	return homes
-}
-
-// agentHomes expands `<ws>/.yolo/durable/agent-homes/<bucket>` into concrete
-// agent homes. Every directory along the path must be a real directory (not a
-// symlink) to avoid symlink cycles.
-func agentHomes(ws, repo, label string) []Home {
-	cur := ws
-	for _, seg := range []string{".yolo", "durable", "agent-homes"} {
-		cur = filepath.Join(cur, seg)
-		if !isRealDir(cur) {
-			return nil
-		}
-	}
-	entries, err := os.ReadDir(cur)
-	if err != nil {
-		return nil
-	}
-	if len(entries) > 512 {
-		entries = entries[:512]
-	}
-	var homes []Home
-	for _, e := range entries {
-		if !e.IsDir() || e.Type()&os.ModeSymlink != 0 {
-			continue
-		}
-		p := filepath.Join(cur, e.Name())
-		if isRealDir(p) {
-			homes = append(homes, Home{Path: p, Repo: repo, Label: label + "-agent-home-" + e.Name()})
 		}
 	}
 	return homes
@@ -246,8 +347,10 @@ func isRealDir(path string) bool {
 }
 
 // Only declared worktree containers are inspected; repository contents are never searched.
-func worktreeHomes(repo, label string) []Home {
+func worktreeHomes(repo, label string) ([]Home, []homeCandidateBase, []homeCandidateBase) {
 	out := []Home{}
+	var bases []homeCandidateBase
+	var workspaces []homeCandidateBase
 	for _, rel := range []string{".pi/worktrees", ".claude/worktrees", ".yolo/durable/worktrees"} {
 		root := filepath.Join(repo, rel)
 		st, e := os.Lstat(root)
@@ -287,15 +390,20 @@ func worktreeHomes(repo, label string) []Home {
 				}
 			}
 			for _, p := range paths {
+				wtLabel := label + "/worktree/" + d.Name()
+				bases = append(bases, homeCandidateBase{path: p, repo: label, label: wtLabel, workspaceScoped: true})
+				workspaces = append(workspaces, homeCandidateBase{path: p, repo: label, label: wtLabel, workspaceScoped: true})
 				for _, store := range []string{".pi", ".yolo/home", ".yolo/unified-home"} {
 					candidate := filepath.Join(p, store)
 					if st, e := os.Lstat(candidate); e == nil && st.IsDir() && st.Mode()&os.ModeSymlink == 0 {
-						out = append(out, Home{Path: candidate, Repo: label, Label: label + "/worktree/" + d.Name() + "/" + store})
+						out = append(out, Home{Path: candidate, Repo: label, Label: wtLabel + "/" + store})
+						if store != ".pi" {
+							bases = append(bases, homeCandidateBase{path: candidate, repo: label, label: wtLabel + "/" + store, workspaceScoped: true})
+						}
 					}
 				}
-				out = append(out, agentHomes(p, label, label+"/worktree/"+d.Name())...)
 			}
 		}
 	}
-	return out
+	return out, bases, workspaces
 }

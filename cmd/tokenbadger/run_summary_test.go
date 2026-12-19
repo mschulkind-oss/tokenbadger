@@ -290,7 +290,7 @@ func TestRunSummaryCLIParityWithCore(t *testing.T) {
 
 func TestRunSummaryCLI_IsolatedAgentHome(t *testing.T) {
 	ws := t.TempDir()
-	agentHome := filepath.Join(ws, ".yolo", "durable", "agent-homes", "tillr")
+	agentHome := filepath.Join(ws, ".local", "state", "tillr", "agy-home")
 	logDir := filepath.Join(agentHome, ".gemini", "antigravity-cli", "brain", "conv-tillr-1", ".system_generated", "logs")
 	if err := os.MkdirAll(logDir, 0o700); err != nil {
 		t.Fatal(err)

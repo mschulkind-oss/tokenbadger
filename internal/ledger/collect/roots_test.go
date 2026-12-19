@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mschulkind-oss/tokenbadger/internal/config"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/event"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/ledgertest"
@@ -236,36 +237,62 @@ func TestWithin(t *testing.T) {
 	}
 }
 
-func TestHistoryRoots_AgentHomes(t *testing.T) {
+func TestHistoryRootsWithConfig_ExtraSubHomesAndResolver(t *testing.T) {
 	w := tempDir(t)
-	bucket := filepath.Join(w, ".yolo", "durable", "agent-homes", "tillr")
-	agyCLI := filepath.Join(bucket, ".gemini", "antigravity-cli", "brain")
-	agyApp := filepath.Join(bucket, ".gemini", "antigravity", "brain")
-	claudeProj := filepath.Join(bucket, ".claude", "projects")
-	piSess := filepath.Join(bucket, ".pi", "agent", "sessions")
-	for _, p := range []string{agyCLI, agyApp, claudeProj, piSess} {
+	home := tempDir(t)
+	t.Setenv("HOME", home)
+
+	sub := ".local/state/tillr/agy-home/.gemini/antigravity-cli"
+	nativeSubBrain := filepath.Join(home, sub, "brain")
+	wsSubBrain := filepath.Join(w, ".yolo", "unified-home", sub, "brain")
+	resolvedHost := filepath.Join(tempDir(t), "resolved-agy-cli")
+	resolvedBrain := filepath.Join(resolvedHost, "brain")
+	for _, p := range []string{nativeSubBrain, wsSubBrain, resolvedBrain} {
 		if err := os.MkdirAll(p, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	got := HistoryRoots([]string{w}, nil)
+
+	// Removed .yolo/durable/agent-homes/* must NOT be discovered.
+	removed := filepath.Join(w, ".yolo", "durable", "agent-homes", "tillr", ".gemini", "antigravity-cli", "brain")
+	if err := os.MkdirAll(removed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	script := filepath.Join(tempDir(t), "resolver.sh")
+	body := `#!/bin/sh
+cat <<EOF
+{"schema_version":1,"paths":[{"workspace":"` + w + `","home_rel":"` + sub + `","host_path":"` + resolvedHost + `"}]}
+EOF
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.CollectorConfig{
+		HomePathResolvers: []string{script},
+		ExtraSubHomes:     []string{sub},
+	}
+	got := HistoryRootsWithConfig([]string{w}, nil, cfg)
 	have := map[Root]bool{}
 	for _, r := range got {
 		have[r] = true
 	}
 	for _, want := range []Root{
-		{agyCLI, event.Antigravity, w, w, ""},
-		{agyApp, event.Antigravity, w, w, ""},
-		{claudeProj, event.Claude, w, w, ""},
-		{piSess, event.Pi, w, w, ""},
+		{wsSubBrain, event.Antigravity, w, w, ""},
+		{nativeSubBrain, event.Antigravity, "", filepath.Join(home, sub), ""},
+		{resolvedBrain, event.Antigravity, w, resolvedHost, ""},
 	} {
 		if !have[want] {
-			t.Fatalf("missing agent-home root %+v in %+v", want, got)
+			t.Fatalf("missing root %+v in %+v", want, got)
 		}
+	}
+	if have[Root{removed, event.Antigravity, w, w, ""}] {
+		t.Fatalf("removed agent-homes root must not be discovered")
 	}
 }
 
-func TestAgentHomesDedupWithUnifiedHome(t *testing.T) {
+func TestResolvedSubHomeDedupWithUnifiedHome(t *testing.T) {
 	ctx := context.Background()
 	dir := filepath.Join(tempDir(t), "state")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -278,14 +305,15 @@ func TestAgentHomesDedupWithUnifiedHome(t *testing.T) {
 	defer s.Close()
 
 	w := tempDir(t)
+	t.Setenv("HOME", filepath.Join(tempDir(t), "empty-home"))
 	convID := "a5e2bd54-2351-49d5-842c-3910d42c8610"
 	lines := `{"step_index":0,"type":"USER_INPUT","created_at":"2026-12-16T18:05:45Z","content":"Model Selection from None to Gemini 4 Argon (Medium). No need to comment."}` + "\n" +
 		`{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-16T18:05:46Z","input_tokens":100,"cache_read_tokens":500,"output_tokens":40}` + "\n"
 
-	for _, brain := range []string{
-		filepath.Join(w, ".yolo", "unified-home", ".gemini", "antigravity-cli", "brain"),
-		filepath.Join(w, ".yolo", "durable", "agent-homes", "tillr", ".gemini", "antigravity-cli", "brain"),
-	} {
+	unifiedBrain := filepath.Join(w, ".yolo", "unified-home", ".gemini", "antigravity-cli", "brain")
+	resolvedHost := filepath.Join(tempDir(t), "resolved-agy-cli")
+	resolvedBrain := filepath.Join(resolvedHost, "brain")
+	for _, brain := range []string{unifiedBrain, resolvedBrain} {
 		logDir := filepath.Join(brain, convID, ".system_generated", "logs")
 		if err := os.MkdirAll(logDir, 0o755); err != nil {
 			t.Fatalf("mkdir: %v", err)
@@ -295,7 +323,22 @@ func TestAgentHomesDedupWithUnifiedHome(t *testing.T) {
 		}
 	}
 
-	c := New(opts(s, rootsOf(w)))
+	sub := ".local/state/tillr/agy-home/.gemini/antigravity-cli"
+	script := filepath.Join(tempDir(t), "resolver.sh")
+	body := `#!/bin/sh
+cat <<EOF
+{"schema_version":1,"paths":[{"workspace":"` + w + `","home_rel":"` + sub + `","host_path":"` + resolvedHost + `"}]}
+EOF
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.CollectorConfig{
+		HomePathResolvers: []string{script},
+		ExtraSubHomes:     []string{sub},
+	}
+
+	c := New(opts(s, func() []Root { return HistoryRootsWithConfig([]string{w}, nil, cfg) }))
 	mustSync(t, c)
 
 	got := ledgerRows(t, dir, `SELECT f.harness, f.response_id, r.session_id, f.input, f.cache_read, f.output FROM facts f JOIN runs r ON r.id = f.run_id`)

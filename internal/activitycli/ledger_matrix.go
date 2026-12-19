@@ -718,7 +718,7 @@ func (l *matrixSourceLoader) agySessionSteps() reconcile.SourceDataset {
 		convID string
 		path   string
 	}
-	roots := collect.HistoryRoots(workspaces, nativeRoots)
+	roots := collect.HistoryRootsWithConfig(workspaces, nativeRoots, config.LoadCollectorConfig())
 	seenRoots := make(map[string]struct{})
 	var jobs []transcriptJob
 	var cutoff time.Time

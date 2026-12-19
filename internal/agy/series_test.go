@@ -262,25 +262,26 @@ func TestBuildSeriesClampsPartialDayIntervalToWindowEnd(t *testing.T) {
 	}
 }
 
-func TestBuildSeriesAgentHomesAndDedupWithUnifiedHome(t *testing.T) {
+func TestBuildSeriesExtraSubHomesAndResolverDedup(t *testing.T) {
 	tmp := t.TempDir()
 	ws := filepath.Join(tmp, "code", "tokenbadger")
 	unifiedBrain := filepath.Join(ws, ".yolo", "unified-home", ".gemini", "antigravity-cli", "brain")
-	agentBrain := filepath.Join(ws, ".yolo", "durable", "agent-homes", "tillr", ".gemini", "antigravity-cli", "brain")
+	resolvedHost := filepath.Join(tmp, "resolved-agy-cli")
+	resolvedBrain := filepath.Join(resolvedHost, "brain")
 
 	loc := time.UTC
 	from := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	to := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
 
-	// Same conversation_id in both unified-home and agent-homes/tillr must be counted once.
+	// Same conversation_id in both unified-home and resolved sub-home must be counted once.
 	writeTranscript(t, unifiedBrain, filepath.Join("conv-shared", ".system_generated", "logs", "transcript_full.jsonl"), []string{
 		`{"created_at":"2026-12-07T10:00:00Z","input_tokens":1000000,"cache_read_tokens":0,"output_tokens":500000}`,
 	}, to)
-	writeTranscript(t, agentBrain, filepath.Join("conv-shared", ".system_generated", "logs", "transcript_full.jsonl"), []string{
+	writeTranscript(t, resolvedBrain, filepath.Join("conv-shared", ".system_generated", "logs", "transcript_full.jsonl"), []string{
 		`{"created_at":"2026-12-07T10:00:00Z","input_tokens":1000000,"cache_read_tokens":0,"output_tokens":500000}`,
 	}, to)
-	// A conversation only in agent-homes/tillr must also be included.
-	writeTranscript(t, agentBrain, filepath.Join("conv-tillr", ".system_generated", "logs", "transcript_full.jsonl"), []string{
+	// A conversation only in resolved sub-home must also be included.
+	writeTranscript(t, resolvedBrain, filepath.Join("conv-tillr", ".system_generated", "logs", "transcript_full.jsonl"), []string{
 		`{"created_at":"2026-12-07T12:00:00Z","input_tokens":500000,"cache_read_tokens":0,"output_tokens":250000}`,
 	}, to)
 
@@ -292,6 +293,28 @@ func TestBuildSeriesAgentHomesAndDedupWithUnifiedHome(t *testing.T) {
 	if err := os.WriteFile(profPath, profBody, 0o600); err != nil {
 		t.Fatal(err)
 	}
+
+	sub := ".local/state/tillr/agy-home/.gemini/antigravity-cli"
+	script := filepath.Join(tmp, "resolver.sh")
+	body := `#!/bin/sh
+cat <<EOF
+{"schema_version":1,"paths":[{"workspace":"` + ws + `","home_rel":"` + sub + `","host_path":"` + resolvedHost + `"}]}
+EOF
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(tmp, "config.json")
+	cfgBody, _ := json.Marshal(map[string]any{
+		"collector": map[string]any{
+			"home_path_resolvers": []string{script},
+			"extra_sub_homes":     []string{sub},
+		},
+	})
+	if err := os.WriteFile(cfgPath, cfgBody, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TOKENBADGER_CONFIG", cfgPath)
 	t.Setenv("HOME", filepath.Join(tmp, "empty-home"))
 
 	payload, err := BuildSeries(SeriesOptions{

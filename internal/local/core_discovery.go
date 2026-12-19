@@ -101,7 +101,7 @@ func piCoreDirectories(o Options) ([]coreDirectory, bool) {
 			}
 		}
 		for _, base := range bases {
-			if h.Explicit || piWorkspaceHome(filepath.Dir(base)) {
+			if h.Explicit || h.WorkspaceScoped || piWorkspaceHome(filepath.Dir(base)) {
 				add(filepath.Join(base, "agent"))
 			}
 			workControl(base)
@@ -116,9 +116,6 @@ func piCoreDirectories(o Options) ([]coreDirectory, bool) {
 // A default native Pi profile is not a persistent workspace recorder.
 func piWorkspaceHome(home string) bool {
 	if strings.HasSuffix(home, "/.yolo/home") || strings.HasSuffix(home, "/.yolo/unified-home") {
-		return true
-	}
-	if strings.HasSuffix(filepath.Dir(home), "/.yolo/durable/agent-homes") {
 		return true
 	}
 	return filepath.Base(home) == "home" && strings.HasSuffix(filepath.Dir(filepath.Dir(home)), "/.yolo/setups")

@@ -244,6 +244,7 @@ func DefaultHomes() []Home {
 	roots := config.ResolveSessionRoots(cfg)
 	explicit := config.SessionRootsOrigin(cfg) != config.RootsOriginDefault
 	homes := []Home{}
+	var existing []string
 	for _, r := range roots {
 		if !r.Exists {
 			issue := "missing_default_root"
@@ -253,7 +254,10 @@ func DefaultHomes() []Home {
 			homes = append(homes, Home{Issue: issue, Label: "collector/" + r.Path, Explicit: explicit})
 			continue
 		}
-		homes = append(homes, HomesFromRoots([]string{r.Path})...)
+		existing = append(existing, r.Path)
+	}
+	if len(existing) > 0 {
+		homes = append(homes, HomesFromRootsWithConfig(existing, cfg.Collector)...)
 	}
 	return homes
 }
@@ -272,6 +276,11 @@ func collectorConfig() *config.UserConfig {
 // HomesFromRoots delegates to config.HomesFromRoots.
 func HomesFromRoots(roots []string) []Home {
 	return config.HomesFromRoots(roots)
+}
+
+// HomesFromRootsWithConfig delegates to config.HomesFromRootsWithConfig.
+func HomesFromRootsWithConfig(roots []string, cfg config.CollectorConfig) []Home {
+	return config.HomesFromRootsWithConfig(roots, cfg)
 }
 
 // Scan reads only recognized usage paths. Missing default roots warn; missing explicit roots fail as source warnings.
@@ -371,6 +380,11 @@ func Scan(o Options) Result {
 			}
 		}
 		bases = append(bases, struct{ agent, path string }{"copilot", filepath.Join(root, "copilot-sessions")})
+		if baseName := filepath.Base(root); baseName == "antigravity-cli" || baseName == "antigravity" || baseName == "brain" {
+			bases = append(bases, struct{ agent, path string }{"gemini", root})
+		} else if st, err := os.Lstat(filepath.Join(root, "brain")); err == nil && st.IsDir() && st.Mode()&os.ModeSymlink == 0 {
+			bases = append(bases, struct{ agent, path string }{"gemini", root})
+		}
 		for _, base := range bases {
 			if o.Agent != "" && base.agent != o.Agent {
 				continue

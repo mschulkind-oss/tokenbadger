@@ -457,3 +457,28 @@ func TestPricingAccountPoolsValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestCollectorResolversAndExtraSubHomesValidation(t *testing.T) {
+	cfg := DefaultUserConfig()
+	cfg.Collector.HomePathResolvers = []string{"yolo resolve-home-path"}
+	cfg.Collector.ExtraSubHomes = []string{".local/state/tillr/agy-home/.gemini/antigravity-cli"}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("expected valid collector config, got %v", err)
+	}
+
+	for _, badResolver := range []string{"", "   "} {
+		c := DefaultUserConfig()
+		c.Collector.HomePathResolvers = []string{badResolver}
+		if err := c.Validate(); err == nil {
+			t.Fatalf("expected validation error for resolver %q", badResolver)
+		}
+	}
+
+	for _, badSub := range []string{"", "  ", ".", "..", "../escape", "a/../b", "/abs/path", "~/tilde"} {
+		c := DefaultUserConfig()
+		c.Collector.ExtraSubHomes = []string{badSub}
+		if err := c.Validate(); err == nil {
+			t.Fatalf("expected validation error for extra_sub_home %q", badSub)
+		}
+	}
+}

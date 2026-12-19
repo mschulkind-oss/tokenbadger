@@ -175,6 +175,7 @@ func discoverStatuslineLogs(roots []string, dataDirs []string, stateDirs ...stri
 		}
 	}
 
+	collectorCfg := config.LoadCollectorConfig()
 	for _, root := range roots {
 		if filepath.Base(root) == "agy-capture" {
 			dedup.addJSONLDir(root, &paths)
@@ -194,7 +195,7 @@ func discoverStatuslineLogs(roots []string, dataDirs []string, stateDirs ...stri
 			}
 		}
 
-		for _, h := range config.HomesFromRoots([]string{root}) {
+		for _, h := range config.HomesFromRootsWithConfig([]string{root}, collectorCfg) {
 			if h.Issue == "" && h.Path != "" {
 				scanHome(h.Path)
 			}

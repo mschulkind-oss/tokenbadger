@@ -344,7 +344,21 @@ func scanAntigravityGemini(o Options, h Home, geminiBase string, statuslineModel
 		seenConvIDs = map[string]bool{}
 	}
 
-	for _, relRoot := range antigravityBrainRoots {
+	relRoots := antigravityBrainRoots
+	switch geminiDir {
+	case "antigravity-cli", "antigravity":
+		relRoots = []string{"brain"}
+	case "brain":
+		relRoots = []string{"."}
+	default:
+		if geminiDir != ".gemini" && geminiDir != "gemini" {
+			if st, err := os.Lstat(filepath.Join(geminiBase, "brain")); err == nil && st.IsDir() && st.Mode()&os.ModeSymlink == 0 {
+				relRoots = []string{"brain"}
+			}
+		}
+	}
+
+	for _, relRoot := range relRoots {
 		brain := filepath.Join(geminiBase, filepath.FromSlash(relRoot))
 		rootLabel := h.Label + "/" + geminiDir + "/" + relRoot
 		st, err := os.Lstat(brain)

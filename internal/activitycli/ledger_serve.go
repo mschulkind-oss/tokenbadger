@@ -153,7 +153,7 @@ func ledgerRoots(snap collector.DiscoverySnapshot) ([]collect.Root, []string) {
 			workspaces = append(workspaces, r.Workspace)
 		}
 	}
-	return collect.HistoryRoots(workspaces, snap.NativeRoots), workspaces
+	return collect.HistoryRootsWithConfig(workspaces, snap.NativeRoots, config.LoadCollectorConfig()), workspaces
 }
 
 // startLedger opens the ledger and runs its collector when this process holds the writer lock.

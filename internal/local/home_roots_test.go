@@ -438,125 +438,100 @@ func TestScanAttributesYoloJailAgentAGYSessions(t *testing.T) {
 	}
 }
 
-// TestHomesFromRootsExpandsAgentHomes pins that .yolo/durable/agent-homes/<bucket>
-// stores under the root, .dotfiles, repo groups, and worktrees are all discovered.
-func TestHomesFromRootsExpandsAgentHomes(t *testing.T) {
+// TestHomesFromRootsWithConfigExtraSubHomes pins that ExtraSubHomes expands
+// across native/root homes, .dotfiles, repo groups, and worktrees, and rejects
+// symlinked sub-homes.
+func TestHomesFromRootsWithConfigExtraSubHomes(t *testing.T) {
 	root := t.TempDir()
+	sub := ".local/state/tillr/agy-home/.gemini/antigravity-cli"
 	dirs := []string{
-		".yolo/durable/agent-homes/tillr/.gemini",
-		".dotfiles/.yolo/durable/agent-homes/tillr/.gemini",
-		"code/repo1/.yolo/durable/agent-homes/tillr/.gemini",
-		"projects/repo2/.yolo/durable/agent-homes/worker/.gemini",
-		"workspaces/ws1/.yolo/durable/agent-homes/tillr/.gemini",
-		"code/repo1/.yolo/durable/worktrees/wt1/.yolo/durable/agent-homes/lane/.gemini",
+		sub + "/brain",
+		".dotfiles/" + sub + "/brain",
+		"code/repo1/" + sub + "/brain",
+		"projects/repo2/" + sub + "/brain",
+		"workspaces/ws1/" + sub + "/brain",
+		"code/repo1/.yolo/durable/worktrees/wt1/" + sub + "/brain",
 	}
 	for _, d := range dirs {
 		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
 			t.Fatalf("mkdir %s: %v", d, err)
 		}
 	}
+	// Removed .yolo/durable/agent-homes/* must NOT be discovered.
+	if err := os.MkdirAll(filepath.Join(root, ".yolo/durable/agent-homes/tillr/.gemini"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 
+	cfg := config.CollectorConfig{ExtraSubHomes: []string{sub}}
 	got := map[string]string{}
-	for _, h := range HomesFromRoots([]string{root}) {
+	for _, h := range HomesFromRootsWithConfig([]string{root}, cfg) {
 		got[h.Path] = h.Repo
 	}
 	want := map[string]string{
-		filepath.Join(root, ".yolo/durable/agent-homes/tillr"):                                       "LOCAL",
-		filepath.Join(root, ".dotfiles/.yolo/durable/agent-homes/tillr"):                             "DOTFILES",
-		filepath.Join(root, "code/repo1/.yolo/durable/agent-homes/tillr"):                            "code/repo1",
-		filepath.Join(root, "projects/repo2/.yolo/durable/agent-homes/worker"):                       "projects/repo2",
-		filepath.Join(root, "workspaces/ws1/.yolo/durable/agent-homes/tillr"):                        "workspaces/ws1",
-		filepath.Join(root, "code/repo1/.yolo/durable/worktrees/wt1/.yolo/durable/agent-homes/lane"): "code/repo1",
+		filepath.Join(root, sub):                                           "HOST",
+		filepath.Join(root, ".dotfiles", sub):                              "DOTFILES",
+		filepath.Join(root, "code/repo1", sub):                             "code/repo1",
+		filepath.Join(root, "projects/repo2", sub):                         "projects/repo2",
+		filepath.Join(root, "workspaces/ws1", sub):                         "workspaces/ws1",
+		filepath.Join(root, "code/repo1/.yolo/durable/worktrees/wt1", sub): "code/repo1",
 	}
 	for path, repo := range want {
 		if got[path] != repo {
-			t.Errorf("agent-homes expansion missing %s (repo %s): got %v", path, repo, got)
+			t.Errorf("extra_sub_homes expansion missing %s (repo %s): got %v", path, repo, got)
+		}
+	}
+	if _, ok := got[filepath.Join(root, ".yolo/durable/agent-homes/tillr")]; ok {
+		t.Fatalf("removed .yolo/durable/agent-homes/tillr must not be discovered")
+	}
+
+	// Symlinked sub-home must be rejected.
+	elsewhere := t.TempDir()
+	symRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(symRoot, ".local/state/tillr/agy-home/.gemini"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(symRoot, sub)
+	if err := os.Symlink(elsewhere, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range HomesFromRootsWithConfig([]string{symRoot}, cfg) {
+		if h.Path == link {
+			t.Fatalf("symlinked sub-home must not be discovered: %+v", h)
 		}
 	}
 }
 
-// TestHomesFromRootsRejectsSymlinkedAgentHomes pins that symlinked directories
-// along <ws>/.yolo/durable/agent-homes/<bucket> are rejected to prevent cycles.
-func TestHomesFromRootsRejectsSymlinkedAgentHomes(t *testing.T) {
-	elsewhere := filepath.Join(t.TempDir(), "elsewhere")
-	if err := os.MkdirAll(filepath.Join(elsewhere, ".gemini"), 0o755); err != nil {
-		t.Fatalf("mkdir elsewhere: %v", err)
-	}
-
-	t.Run("symlinked_bucket", func(t *testing.T) {
-		root := t.TempDir()
-		ahDir := filepath.Join(root, ".yolo/durable/agent-homes")
-		if err := os.MkdirAll(ahDir, 0o755); err != nil {
-			t.Fatalf("mkdir ahDir: %v", err)
-		}
-		link := filepath.Join(ahDir, "tillr")
-		if err := os.Symlink(elsewhere, link); err != nil {
-			t.Fatalf("symlink: %v", err)
-		}
-		for _, h := range HomesFromRoots([]string{root}) {
-			if h.Path == link {
-				t.Fatalf("symlinked bucket must not be discovered: %+v", h)
-			}
-		}
-	})
-
-	t.Run("symlinked_agent_homes_dir", func(t *testing.T) {
-		root := t.TempDir()
-		durable := filepath.Join(root, ".yolo/durable")
-		if err := os.MkdirAll(durable, 0o755); err != nil {
-			t.Fatalf("mkdir durable: %v", err)
-		}
-		target := filepath.Join(t.TempDir(), "buckets")
-		if err := os.MkdirAll(filepath.Join(target, "tillr/.gemini"), 0o755); err != nil {
-			t.Fatalf("mkdir target: %v", err)
-		}
-		if err := os.Symlink(target, filepath.Join(durable, "agent-homes")); err != nil {
-			t.Fatalf("symlink: %v", err)
-		}
-		if got := HomesFromRoots([]string{root}); len(got) != 0 {
-			t.Fatalf("symlinked agent-homes dir must not be discovered: %+v", got)
-		}
-	})
-
-	t.Run("symlinked_durable_dir", func(t *testing.T) {
-		root := t.TempDir()
-		yoloDir := filepath.Join(root, ".yolo")
-		if err := os.MkdirAll(yoloDir, 0o755); err != nil {
-			t.Fatalf("mkdir yoloDir: %v", err)
-		}
-		target := filepath.Join(t.TempDir(), "durable")
-		if err := os.MkdirAll(filepath.Join(target, "agent-homes/tillr/.gemini"), 0o755); err != nil {
-			t.Fatalf("mkdir target: %v", err)
-		}
-		if err := os.Symlink(target, filepath.Join(yoloDir, "durable")); err != nil {
-			t.Fatalf("symlink: %v", err)
-		}
-		if got := HomesFromRoots([]string{root}); len(got) != 0 {
-			t.Fatalf("symlinked durable dir must not be discovered: %+v", got)
-		}
-	})
-}
-
-// TestScanDeduplicatesUnifiedAndAgentHomeAGY verifies that when the same
-// conversation_id appears in both .yolo/unified-home and
-// .yolo/durable/agent-homes/tillr during migration, local.Scan deduplicates it
-// without double-counting, and symlinked auth/settings back to unified-home
-// do not cause cycles.
-func TestScanDeduplicatesUnifiedAndAgentHomeAGY(t *testing.T) {
+// TestScanDeduplicatesUnifiedAndResolvedSubHomeAGY verifies that local.Scan
+// ingests AGY transcripts from resolved ExtraSubHomes returned by a configured
+// HomePathResolver and deduplicates identical conversations against
+// .yolo/unified-home.
+func TestScanDeduplicatesUnifiedAndResolvedSubHomeAGY(t *testing.T) {
 	root := t.TempDir()
 	ws := filepath.Join(root, "code", "tokenbadger")
 	unifiedCLI := filepath.Join(ws, ".yolo", "unified-home", ".gemini", "antigravity-cli")
-	agentCLI := filepath.Join(ws, ".yolo", "durable", "agent-homes", "tillr", ".gemini", "antigravity-cli")
+	resolvedCLI := filepath.Join(t.TempDir(), "host-resolved-agy-cli")
 
 	put(t, unifiedCLI, "brain/conv-dup/.system_generated/logs/transcript.jsonl", brainMetered)
 	put(t, unifiedCLI, "settings.json", `{"model":"Gemini 4 Hydrogen"}`)
-	put(t, agentCLI, "brain/conv-dup/.system_generated/logs/transcript.jsonl", brainMetered)
-	put(t, agentCLI, "brain/conv-only-tillr/.system_generated/logs/transcript.jsonl", brainMetered)
-	if err := os.Symlink(filepath.Join(unifiedCLI, "settings.json"), filepath.Join(agentCLI, "settings.json")); err != nil {
-		t.Fatalf("symlink settings: %v", err)
+	put(t, resolvedCLI, "brain/conv-dup/.system_generated/logs/transcript.jsonl", brainMetered)
+	put(t, resolvedCLI, "brain/conv-only-resolved/.system_generated/logs/transcript.jsonl", brainMetered)
+
+	sub := ".local/state/tillr/agy-home/.gemini/antigravity-cli"
+	script := filepath.Join(t.TempDir(), "resolver.sh")
+	body := `#!/bin/sh
+cat <<EOF
+{"schema_version":1,"paths":[{"workspace":"` + ws + `","home_rel":"` + sub + `","host_path":"` + resolvedCLI + `"}]}
+EOF
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
 	}
 
-	r := Scan(Options{Homes: HomesFromRoots([]string{root}), NoDefaults: true})
+	cfg := config.CollectorConfig{
+		HomePathResolvers: []string{script},
+		ExtraSubHomes:     []string{sub},
+	}
+	r := Scan(Options{Homes: HomesFromRootsWithConfig([]string{root}, cfg), NoDefaults: true})
 	if len(r.Observations) != 2 {
 		t.Fatalf("want 2 deduplicated observations, got %d: %+v", len(r.Observations), r.Observations)
 	}
@@ -564,7 +539,7 @@ func TestScanDeduplicatesUnifiedAndAgentHomeAGY(t *testing.T) {
 	for _, obs := range r.Observations {
 		seen[obs.ID]++
 	}
-	if seen["conv-dup"] != 1 || seen["conv-only-tillr"] != 1 {
+	if seen["conv-dup"] != 1 || seen["conv-only-resolved"] != 1 {
 		t.Fatalf("unexpected observation counts: %+v", seen)
 	}
 }
