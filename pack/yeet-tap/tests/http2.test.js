@@ -1440,3 +1440,201 @@ test("reused SSL* connId with a new HTTP/2 preface resets HPACK and h2FinalizedS
   assert.equal(out2[0].model, "global.openai.gpt-6.2-sol");
   assert.equal(out2[0].output_tokens, 99);
 });
+
+test("cross-protocol SSL* reuse: HTTP/1.1 -> HTTP/2 flushes pending HTTP/1.1 once and emits Bedrock HTTP/2", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_004_000_000;
+
+  // First connection on (pid=5020, connId=77): HTTP/1.1 Copilot turn left open in body (no closing chunk).
+  const req1 =
+    "POST /chat/completions HTTP/1.1\r\n" +
+    "Host: api.githubcopilot.com\r\n" +
+    "Content-Length: 2\r\n\r\n{}";
+  const resp1 =
+    "HTTP/1.1 200 OK\r\n" +
+    "Content-Type: text/event-stream\r\n" +
+    "Transfer-Encoding: chunked\r\n\r\n" +
+    '4c\r\ndata: {"model":"claude-haiku-5.5","usage":{"prompt_tokens":10,"completion_tokens":5}}\n\n\r\n';
+
+  parser.onTlsData({ dir: "write", pid: 5020, connId: 77, comm: "pi", data: req1, tsMs: t0 });
+  const mid = parser.onTlsData({ dir: "read", pid: 5020, connId: 77, comm: "pi", data: resp1, tsMs: t0 + 50 });
+  assert.equal(mid.length, 0);
+
+  // Reused SSL* connId=77 now starts a brand-new HTTP/2 Bedrock connection.
+  const h2Req = concatBytes(
+    HTTP2_PREFACE,
+    makeFrame(
+      FRAME_HEADERS,
+      FLAG_END_HEADERS | FLAG_END_STREAM,
+      1,
+      concatBytes(
+        encodeHpackIndexed(3),
+        encodeHpackLiteralInc(":authority", "bedrock-runtime.us-east-1.amazonaws.com", 1),
+        encodeHpackLiteralInc(":path", "/model/global.openai.gpt-6.2-sol/converse-stream", 4),
+      ),
+    ),
+  );
+  const h2Resp = concatBytes(
+    makeFrame(
+      FRAME_HEADERS,
+      FLAG_END_HEADERS,
+      1,
+      concatBytes(
+        encodeHpackIndexed(8),
+        encodeHpackLiteralInc("x-amzn-requestid", "req-h1-to-h2", 0),
+        encodeHpackLiteralInc("content-type", "application/json", 31),
+      ),
+    ),
+    makeFrame(
+      FRAME_DATA,
+      FLAG_END_STREAM,
+      1,
+      textEncoder.encode(JSON.stringify({ usage: { inputTokens: 2, outputTokens: 111, cacheReadInputTokens: 21200 } })),
+    ),
+  );
+
+  // Switching to HTTP/2 flushes the pending HTTP/1.1 turn exactly once.
+  const flushed = parser.onTlsData({ dir: "write", pid: 5020, connId: 77, comm: "pi", data: h2Req, tsMs: t0 + 200 });
+  assert.equal(flushed.length, 1);
+  assert.equal(flushed[0].provider, "github-copilot");
+  assert.equal(flushed[0].model, "claude-haiku-5.5");
+
+  const out2 = parser.onTlsData({ dir: "read", pid: 5020, connId: 77, comm: "pi", data: h2Resp, tsMs: t0 + 300 });
+  assert.equal(out2.length, 1);
+  assert.equal(out2[0].provider, "bedrock");
+  assert.equal(out2[0].model, "global.openai.gpt-6.2-sol");
+  assert.equal(out2[0].output_tokens, 111);
+  assert.equal(parser.stats.emitted, 2);
+});
+
+test("cross-protocol SSL* reuse: fragmented HTTP/2 preface on HTTP/1.1 connId transitions cleanly", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_004_100_000;
+
+  // Completed HTTP/1.1 connection on (pid=5021, connId=88).
+  const req1 =
+    "POST /chat/completions HTTP/1.1\r\n" +
+    "Host: api.githubcopilot.com\r\n" +
+    "Content-Length: 2\r\n\r\n{}";
+  const body1 = JSON.stringify({ model: "claude-haiku-5.5", usage: { prompt_tokens: 12, completion_tokens: 4 } });
+  const resp1 =
+    "HTTP/1.1 200 OK\r\n" +
+    "Content-Type: application/json\r\n" +
+    `Content-Length: ${body1.length}\r\n\r\n${body1}`;
+  parser.onTlsData({ dir: "write", pid: 5021, connId: 88, comm: "pi", data: req1, tsMs: t0 });
+  const out1 = parser.onTlsData({ dir: "read", pid: 5021, connId: 88, comm: "pi", data: resp1, tsMs: t0 + 50 });
+  assert.equal(out1.length, 1);
+
+  // Reused connId=88 writes the 24-byte HTTP/2 preface split across two writes.
+  const p1 = HTTP2_PREFACE.subarray(0, 14);
+  const p2 = concatBytes(
+    HTTP2_PREFACE.subarray(14),
+    makeFrame(
+      FRAME_HEADERS,
+      FLAG_END_HEADERS | FLAG_END_STREAM,
+      1,
+      concatBytes(
+        encodeHpackIndexed(3),
+        encodeHpackLiteralInc(":authority", "bedrock-runtime.us-east-1.amazonaws.com", 1),
+        encodeHpackLiteralInc(":path", "/model/global.openai.gpt-6.1-sol/converse-stream", 4),
+      ),
+    ),
+  );
+  const h2Resp = concatBytes(
+    makeFrame(
+      FRAME_HEADERS,
+      FLAG_END_HEADERS,
+      1,
+      concatBytes(
+        encodeHpackIndexed(8),
+        encodeHpackLiteralInc("x-amzn-requestid", "req-frag-preface", 0),
+        encodeHpackLiteralInc("content-type", "application/json", 31),
+      ),
+    ),
+    makeFrame(
+      FRAME_DATA,
+      FLAG_END_STREAM,
+      1,
+      textEncoder.encode(JSON.stringify({ usage: { inputTokens: 2, outputTokens: 61, cacheReadInputTokens: 16127 } })),
+    ),
+  );
+
+  assert.equal(parser.onTlsData({ dir: "write", pid: 5021, connId: 88, comm: "pi", data: p1, tsMs: t0 + 200 }).length, 0);
+  assert.equal(parser.onTlsData({ dir: "write", pid: 5021, connId: 88, comm: "pi", data: p2, tsMs: t0 + 205 }).length, 0);
+  const out2 = parser.onTlsData({ dir: "read", pid: 5021, connId: 88, comm: "pi", data: h2Resp, tsMs: t0 + 300 });
+  assert.equal(out2.length, 1);
+  assert.equal(out2[0].provider, "bedrock");
+  assert.equal(out2[0].model, "global.openai.gpt-6.1-sol");
+  assert.equal(out2[0].output_tokens, 61);
+  assert.equal(parser.stats.emitted, 2);
+});
+
+test("cross-protocol SSL* reuse: HTTP/2 -> HTTP/1.1 flushes open H2 stream once with zero h2WriteResyncs", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_004_200_000;
+
+  // Open HTTP/2 Bedrock stream on (pid=5022, connId=99) without END_STREAM yet.
+  const h2Req = concatBytes(
+    HTTP2_PREFACE,
+    makeFrame(
+      FRAME_HEADERS,
+      FLAG_END_HEADERS | FLAG_END_STREAM,
+      1,
+      concatBytes(
+        encodeHpackIndexed(3),
+        encodeHpackLiteralInc(":authority", "bedrock-runtime.us-east-1.amazonaws.com", 1),
+        encodeHpackLiteralInc(":path", "/model/global.openai.gpt-6.2-sol/converse-stream", 4),
+      ),
+    ),
+  );
+  const h2RespNoEnd = concatBytes(
+    makeFrame(
+      FRAME_HEADERS,
+      FLAG_END_HEADERS,
+      1,
+      concatBytes(
+        encodeHpackIndexed(8),
+        encodeHpackLiteralInc("x-amzn-requestid", "req-h2-to-h1", 0),
+        encodeHpackLiteralInc("content-type", "application/json", 31),
+      ),
+    ),
+    makeFrame(
+      FRAME_DATA,
+      0,
+      1,
+      textEncoder.encode(JSON.stringify({ usage: { inputTokens: 2, outputTokens: 48, cacheReadInputTokens: 23666 } })),
+    ),
+  );
+
+  parser.onTlsData({ dir: "write", pid: 5022, connId: 99, comm: "pi", data: h2Req, tsMs: t0 });
+  const mid = parser.onTlsData({ dir: "read", pid: 5022, connId: 99, comm: "pi", data: h2RespNoEnd, tsMs: t0 + 50 });
+  assert.equal(mid.length, 0);
+
+  // Reused SSL* connId=99 now sends a fragmented HTTP/1.1 request line to Copilot.
+  const flushed = parser.onTlsData({ dir: "write", pid: 5022, connId: 99, comm: "pi", data: "POST /chat/completions", tsMs: t0 + 200 });
+  assert.equal(flushed.length, 1);
+  assert.equal(flushed[0].provider, "bedrock");
+  assert.equal(flushed[0].model, "global.openai.gpt-6.2-sol");
+  assert.equal(flushed[0].output_tokens, 48);
+
+  parser.onTlsData({
+    dir: "write",
+    pid: 5022,
+    connId: 99,
+    comm: "pi",
+    data: " HTTP/1.1\r\nHost: api.githubcopilot.com\r\nContent-Length: 2\r\n\r\n{}",
+    tsMs: t0 + 202,
+  });
+  const h1Body = JSON.stringify({ model: "claude-sonnet-5.5", usage: { prompt_tokens: 50, completion_tokens: 20 } });
+  const h1Resp =
+    "HTTP/1.1 200 OK\r\n" +
+    "Content-Type: application/json\r\n" +
+    `Content-Length: ${h1Body.length}\r\n\r\n${h1Body}`;
+  const out2 = parser.onTlsData({ dir: "read", pid: 5022, connId: 99, comm: "pi", data: h1Resp, tsMs: t0 + 300 });
+  assert.equal(out2.length, 1);
+  assert.equal(out2[0].provider, "github-copilot");
+  assert.equal(out2[0].model, "claude-sonnet-5.5");
+  assert.equal(out2[0].output_tokens, 20);
+  assert.equal(parser.stats.h2WriteResyncs, 0);
+  assert.equal(parser.stats.emitted, 2);
+});

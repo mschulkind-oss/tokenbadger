@@ -684,6 +684,54 @@ export class LlmTapParser {
     return conn;
   }
 
+  _resetConnForProtocolSwitch(conn, nextProtocol, emitted) {
+    if (conn.protocol === "http2") {
+      for (const streamId of Array.from(conn.h2Streams.keys())) {
+        const stream = conn.h2Streams.get(streamId);
+        if (stream && stream.resp && stream.resp.phase === "body") {
+          this._finalizeHttp2Stream(conn, streamId, emitted);
+        }
+      }
+    } else if (conn.protocol === "http1" && conn.activeResp && conn.activeResp.phase === "body") {
+      this._finalizeResponse(conn, emitted);
+    }
+    conn.truncated = false;
+    conn.prefaceBuf = new Uint8Array(0);
+    conn.pendingReadChunks = [];
+    conn.pendingReadBytes = 0;
+    conn.reqQueue = [];
+    conn.activeReq = null;
+    conn.activeResp = null;
+    conn.h2Streams.clear();
+    if (conn.h2FinalizedStreams) conn.h2FinalizedStreams.clear();
+    conn.lastHost = "";
+    conn.lastPath = "";
+    conn.lastModelPath = "";
+    conn.protocol = nextProtocol;
+    if (nextProtocol === "http2") {
+      conn.h2 = new Http2Connection({ maxBufferBytes: this.maxConnBufferBytes });
+      this.stats.http2Conns++;
+    } else {
+      conn.h2 = null;
+      this.stats.http1Conns++;
+    }
+  }
+
+  _feedExistingProtocolWrite(conn, bytes, tsMs, emitted) {
+    if (conn.protocol === "http2") {
+      const preview = toLatin1String(bytes.subarray(0, Math.min(bytes.length, 32)));
+      if (/^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) \//.test(preview)) {
+        this._resetConnForProtocolSwitch(conn, "http1", emitted);
+        this._feedRequest(conn, toLatin1String(bytes), tsMs);
+        return emitted;
+      }
+      this._feedHttp2Write(conn, bytes, tsMs);
+      return emitted;
+    }
+    this._feedRequest(conn, toLatin1String(bytes), tsMs);
+    return emitted;
+  }
+
   /**
    * Feed one TLS read or write event.
    * @param {object} event
@@ -712,11 +760,47 @@ export class LlmTapParser {
       conn.truncated = true;
       if (!isWrite) this.stats.bpfTruncatedReads++;
     }
-    if (conn.protocol === "http1") {
-      const text = toLatin1String(event.data);
+    if (conn.protocol === "http1" || conn.protocol === "http2") {
       if (isWrite) {
-        this._feedRequest(conn, text, tsMs);
-      } else {
+        const bytes = toUint8Array(event.data);
+        if (conn.prefaceBuf.length > 0) {
+          const combined = concatBytes(conn.prefaceBuf, bytes);
+          if (combined.length < HTTP2_PREFACE.length) {
+            if (isHttp2PrefacePrefix(combined)) {
+              conn.prefaceBuf = combined;
+              return emitted;
+            }
+            conn.prefaceBuf = new Uint8Array(0);
+            return this._feedExistingProtocolWrite(conn, combined, tsMs, emitted);
+          }
+          conn.prefaceBuf = new Uint8Array(0);
+          if (startsWithHttp2Preface(combined)) {
+            this._resetConnForProtocolSwitch(conn, "http2", emitted);
+            const rest = combined.subarray(HTTP2_PREFACE.length);
+            if (rest.length > 0) {
+              this._feedHttp2Write(conn, rest, tsMs);
+            }
+            return emitted;
+          }
+          return this._feedExistingProtocolWrite(conn, combined, tsMs, emitted);
+        }
+        if (startsWithHttp2Preface(bytes)) {
+          this._resetConnForProtocolSwitch(conn, "http2", emitted);
+          const rest = bytes.subarray(HTTP2_PREFACE.length);
+          if (rest.length > 0) {
+            this._feedHttp2Write(conn, rest, tsMs);
+          }
+          return emitted;
+        }
+        if (bytes.length >= 4 && bytes.length < HTTP2_PREFACE.length && isHttp2PrefacePrefix(bytes)) {
+          conn.prefaceBuf = bytes.slice();
+          return emitted;
+        }
+        return this._feedExistingProtocolWrite(conn, bytes, tsMs, emitted);
+      }
+
+      if (conn.protocol === "http1") {
+        const text = toLatin1String(event.data);
         this._feedResponse(conn, text, tsMs, emitted);
         if (
           event.truncated &&
@@ -729,36 +813,11 @@ export class LlmTapParser {
           conn.activeResp.chunkedDesynced = true;
           conn.activeResp.buf = "";
         }
+        return emitted;
       }
-      return emitted;
-    }
 
-    if (conn.protocol === "http2") {
       const bytes = toUint8Array(event.data);
-      if (isWrite) {
-        if (startsWithHttp2Preface(bytes)) {
-          // OpenSSL reused the same SSL* address (connId) for a brand-new HTTP/2 connection:
-          // flush any open streams from the prior connection and reset HTTP/2 + HPACK state.
-          for (const streamId of Array.from(conn.h2Streams.keys())) {
-            const stream = conn.h2Streams.get(streamId);
-            if (stream && stream.resp && stream.resp.phase === "body") {
-              this._finalizeHttp2Stream(conn, streamId, emitted);
-            }
-          }
-          conn.h2 = new Http2Connection({ maxBufferBytes: this.maxConnBufferBytes });
-          conn.h2Streams.clear();
-          if (conn.h2FinalizedStreams) conn.h2FinalizedStreams.clear();
-          this.stats.http2Conns++;
-          const rest = bytes.subarray(HTTP2_PREFACE.length);
-          if (rest.length > 0) {
-            this._feedHttp2Write(conn, rest, tsMs);
-          }
-          return emitted;
-        }
-        this._feedHttp2Write(conn, bytes, tsMs);
-      } else {
-        this._feedHttp2Read(conn, bytes, tsMs, emitted);
-      }
+      this._feedHttp2Read(conn, bytes, tsMs, emitted);
       return emitted;
     }
 
