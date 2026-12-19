@@ -1385,3 +1385,58 @@ test("Bedrock HTTP/2 response with missing :authority is not suppressed as loopb
   assert.equal(out3[0].model, "global.openai.gpt-6.2-sol");
   assert.equal(out3[0].output_tokens, 91);
 });
+
+test("reused SSL* connId with a new HTTP/2 preface resets HPACK and h2FinalizedStreams cleanly", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_003_000_000;
+
+  const makeBedrockTurn = (reqId, outTok) => ({
+    req: concatBytes(
+      HTTP2_PREFACE,
+      makeFrame(
+        FRAME_HEADERS,
+        FLAG_END_HEADERS | FLAG_END_STREAM,
+        1,
+        concatBytes(
+          encodeHpackIndexed(3),
+          encodeHpackLiteralInc(":authority", "bedrock-runtime.us-east-1.amazonaws.com", 1),
+          encodeHpackLiteralInc(":path", "/model/global.openai.gpt-6.2-sol/converse-stream", 4),
+        ),
+      ),
+    ),
+    resp: concatBytes(
+      makeFrame(
+        FRAME_HEADERS,
+        FLAG_END_HEADERS,
+        1,
+        concatBytes(
+          encodeHpackIndexed(8),
+          encodeHpackLiteralInc("x-amzn-requestid", reqId, 0),
+          encodeHpackLiteralInc("content-type", "application/json", 31),
+        ),
+      ),
+      makeFrame(
+        FRAME_DATA,
+        FLAG_END_STREAM,
+        1,
+        textEncoder.encode(JSON.stringify({ usage: { inputTokens: 2, outputTokens: outTok, cacheReadInputTokens: 25000 } })),
+      ),
+    ),
+  });
+
+  // First HTTP/2 connection on (pid=5013, connId=42), stream 1.
+  const turn1 = makeBedrockTurn("req-reuse-1", 64);
+  parser.onTlsData({ dir: "write", pid: 5013, connId: 42, comm: "pi", data: turn1.req, tsMs: t0 });
+  const out1 = parser.onTlsData({ dir: "read", pid: 5013, connId: 42, comm: "pi", data: turn1.resp, tsMs: t0 + 100 });
+  assert.equal(out1.length, 1);
+  assert.equal(out1[0].output_tokens, 64);
+
+  // Second HTTP/2 connection reusing the exact same SSL* connId=42 and streamId=1.
+  const turn2 = makeBedrockTurn("req-reuse-2", 99);
+  parser.onTlsData({ dir: "write", pid: 5013, connId: 42, comm: "pi", data: turn2.req, tsMs: t0 + 500 });
+  const out2 = parser.onTlsData({ dir: "read", pid: 5013, connId: 42, comm: "pi", data: turn2.resp, tsMs: t0 + 600 });
+  assert.equal(out2.length, 1);
+  assert.equal(out2[0].provider, "bedrock");
+  assert.equal(out2[0].model, "global.openai.gpt-6.2-sol");
+  assert.equal(out2[0].output_tokens, 99);
+});

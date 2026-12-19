@@ -736,6 +736,25 @@ export class LlmTapParser {
     if (conn.protocol === "http2") {
       const bytes = toUint8Array(event.data);
       if (isWrite) {
+        if (startsWithHttp2Preface(bytes)) {
+          // OpenSSL reused the same SSL* address (connId) for a brand-new HTTP/2 connection:
+          // flush any open streams from the prior connection and reset HTTP/2 + HPACK state.
+          for (const streamId of Array.from(conn.h2Streams.keys())) {
+            const stream = conn.h2Streams.get(streamId);
+            if (stream && stream.resp && stream.resp.phase === "body") {
+              this._finalizeHttp2Stream(conn, streamId, emitted);
+            }
+          }
+          conn.h2 = new Http2Connection({ maxBufferBytes: this.maxConnBufferBytes });
+          conn.h2Streams.clear();
+          if (conn.h2FinalizedStreams) conn.h2FinalizedStreams.clear();
+          this.stats.http2Conns++;
+          const rest = bytes.subarray(HTTP2_PREFACE.length);
+          if (rest.length > 0) {
+            this._feedHttp2Write(conn, rest, tsMs);
+          }
+          return emitted;
+        }
         this._feedHttp2Write(conn, bytes, tsMs);
       } else {
         this._feedHttp2Read(conn, bytes, tsMs, emitted);
@@ -885,6 +904,7 @@ export class LlmTapParser {
     }
     for (const ev of events) {
       if (ev.kind === "headers") {
+        if (conn.h2FinalizedStreams) conn.h2FinalizedStreams.delete(ev.streamId);
         let stream = conn.h2Streams.get(ev.streamId);
         if (!stream) {
           stream = { req: createRequestState(ev.tsMs), resp: null, lastActivityMs: ev.tsMs };
