@@ -2,6 +2,7 @@ package collect
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"sort"
@@ -66,6 +67,7 @@ func HistoryRootsWithConfig(workspaces []string, native map[string][]string, cfg
 				out = append(out, subHomeCollectRoots(p, sub, w, w)...)
 			}
 		}
+		out = append(out, sandboxSessionRoots(filepath.Join(w, ".yolo", "durable", "sandbox-sessions"), w)...)
 	}
 
 	if len(validSubs) > 0 {
@@ -91,15 +93,89 @@ func HistoryRootsWithConfig(workspaces []string, native map[string][]string, cfg
 		}
 	}
 
+	hasNative := false
 	for _, h := range []event.Harness{event.Claude, event.Pi, event.Antigravity} {
 		for _, p := range native[string(h)] {
 			if p == "" {
 				continue
 			}
+			hasNative = true
 			out = append(out, Root{Path: p, Harness: h, Base: p})
 		}
 	}
+	if hasNative {
+		if hostSandboxDir := yoloSandboxSessionsDir(); hostSandboxDir != "" {
+			out = append(out, sandboxSessionRoots(hostSandboxDir, "")...)
+		}
+	}
 	return out
+}
+
+func yoloSandboxSessionsDir() string {
+	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" {
+		return filepath.Join(xdg, "yolo-jail", "sandbox-sessions")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".local", "share", "yolo-jail", "sandbox-sessions")
+}
+
+// sandboxSessionRoots discovers durable per-run agent transcript directories
+// written by yolo-sandbox (<dir>/<run-id>/{.claude/projects,.pi/agent/sessions,...}),
+// attributing each run to sandbox-meta.json's outer_cwd/workdir when present.
+func sandboxSessionRoots(dir, fallbackWorkspace string) []Root {
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) == 0 {
+		return nil
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+	targets := []struct {
+		h   event.Harness
+		rel string
+	}{
+		{event.Claude, filepath.Join(".claude", "projects")},
+		{event.Pi, filepath.Join(".pi", "agent", "sessions")},
+		{event.Antigravity, filepath.Join(".gemini", "antigravity-cli", "brain")},
+		{event.Antigravity, filepath.Join(".gemini", "antigravity", "brain")},
+	}
+	var out []Root
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		runDir := filepath.Join(dir, e.Name())
+		ws := readSandboxWorkspace(runDir, fallbackWorkspace)
+		for _, t := range targets {
+			p := filepath.Join(runDir, t.rel)
+			if info, err := os.Stat(p); err == nil && info.IsDir() {
+				out = append(out, Root{Path: p, Harness: t.h, Workspace: ws, Base: p})
+			}
+		}
+	}
+	return out
+}
+
+func readSandboxWorkspace(runDir, fallback string) string {
+	raw, err := os.ReadFile(filepath.Join(runDir, "sandbox-meta.json"))
+	if err != nil || len(raw) == 0 || len(raw) > 64<<10 {
+		return fallback
+	}
+	var meta struct {
+		OuterCWD string `json:"outer_cwd"`
+		Workdir  string `json:"workdir"`
+	}
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return fallback
+	}
+	if s := strings.TrimSpace(meta.OuterCWD); s != "" {
+		return s
+	}
+	if s := strings.TrimSpace(meta.Workdir); s != "" {
+		return s
+	}
+	return fallback
 }
 
 func subHomeCollectRoots(basePath, subHome, workspace, baseDir string) []Root {
