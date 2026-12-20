@@ -29,7 +29,8 @@ static int g_submitted_count = 0;
 static int g_discarded_count = 0;
 static int g_fail_reserve_after = -1; /* -1 = never fail */
 static int g_reserve_calls = 0;
-static int g_fail_probe_read = 0;
+static int g_fail_probe_read_after = -1; /* -1 = never fail */
+static int g_probe_read_calls = 0;
 static u64 g_stats[16];
 static u64 g_fake_ts_ns = 123456789000ULL;
 static u64 g_fake_pid_tgid = ((u64)4242 << 32) | 4243;
@@ -50,7 +51,8 @@ static void reset_harness(void)
 	g_discarded_count = 0;
 	g_fail_reserve_after = -1;
 	g_reserve_calls = 0;
-	g_fail_probe_read = 0;
+	g_fail_probe_read_after = -1;
+	g_probe_read_calls = 0;
 	memset(g_stats, 0, sizeof(g_stats));
 	if (g_pending.buf) {
 		free(g_pending.buf);
@@ -108,9 +110,11 @@ void bpf_ringbuf_discard(void *data, u64 flags)
 
 long bpf_probe_read_user(void *dst, u32 size, const void *unsafe_ptr)
 {
-	if (g_fail_probe_read) {
+	if (g_fail_probe_read_after >= 0 && g_probe_read_calls >= g_fail_probe_read_after) {
+		g_probe_read_calls++;
 		return -14; /* -EFAULT */
 	}
+	g_probe_read_calls++;
 	memcpy(dst, unsafe_ptr, size);
 	return 0;
 }
@@ -223,6 +227,35 @@ int main(void)
 	assert(g_submitted[1].payload[0] == src[4096]);
 	assert(g_stats[STAT_SUBMIT_READ] == 2);
 
+	/* 4b. Multi-chunk + medium tail (4096 + 4096 + 257) and large tail (4096 + 1025) */
+	reset_harness();
+	emit_tls_chunks(0x9AULL, (u64)(uintptr_t)src, 8192 + 257, TLS_DIR_READ);
+	assert(g_submitted_count == 3);
+	assert(g_submitted[0].reserve_size == 56 + 4096 && g_submitted[0].hdr.len == 4096 && g_submitted[0].hdr.chunk_idx == 0);
+	assert(g_submitted[1].reserve_size == 56 + 4096 && g_submitted[1].hdr.len == 4096 && g_submitted[1].hdr.chunk_idx == 1);
+	assert(g_submitted[2].reserve_size == 56 + 1024 && g_submitted[2].hdr.len == 257 && g_submitted[2].hdr.chunk_idx == 2);
+	assert(memcmp(g_submitted[2].payload, src + 8192, 257) == 0);
+
+	reset_harness();
+	emit_tls_chunks(0x9BULL, (u64)(uintptr_t)src, 4096 + 1025, TLS_DIR_READ);
+	assert(g_submitted_count == 2);
+	assert(g_submitted[0].reserve_size == 56 + 4096 && g_submitted[0].hdr.len == 4096);
+	assert(g_submitted[1].reserve_size == 56 + 4096 && g_submitted[1].hdr.len == 1025 && g_submitted[1].hdr.chunk_idx == 1);
+	assert(memcmp(g_submitted[1].payload, src + 4096, 1025) == 0);
+
+	/* 4c. WRITE direction caps to max_chunks=1 (no tail chunk emitted past 4096) */
+	reset_harness();
+	static u8 big_req[5000];
+	memcpy(big_req, "POST /v1/messages HTTP/1.1\r\n", 28);
+	fill_pattern(big_req + 28, sizeof(big_req) - 28);
+	emit_tls_chunks(0x9CULL, (u64)(uintptr_t)big_req, sizeof(big_req), TLS_DIR_WRITE);
+	assert(g_submitted_count == 1);
+	assert(g_submitted[0].reserve_size == 56 + 4096);
+	assert(g_submitted[0].hdr.len == 4096);
+	assert(g_submitted[0].hdr.total_len == sizeof(big_req));
+	assert(g_submitted[0].hdr.truncated == 0);
+	assert(g_stats[STAT_SUBMIT_WRITE] == 1);
+
 	/* 5. Truncation semantics: 65536 (exact cap, not truncated) vs 70000 (truncated=1) */
 	reset_harness();
 	emit_tls_chunks(0xAAULL, (u64)(uintptr_t)src, MAX_CALL_BYTES, TLS_DIR_READ);
@@ -254,12 +287,30 @@ int main(void)
 
 	/* 7. Copy failure discards ringbuf reservation and increments STAT_COPY_FAIL_READ */
 	reset_harness();
-	g_fail_probe_read = 1;
+	g_fail_probe_read_after = 0;
 	emit_tls_chunks(0xC1ULL, (u64)(uintptr_t)src, 512, TLS_DIR_READ);
 	assert(g_submitted_count == 0);
 	assert(g_discarded_count == 1);
 	assert(g_stats[STAT_COPY_FAIL_READ] == 1);
 	assert(g_stats[STAT_SUBMIT_READ] == 0);
+
+	/* 8. Mid-loop reserve or copy failure stops immediately without emitting tail chunk */
+	reset_harness();
+	g_fail_reserve_after = 1;
+	emit_tls_chunks(0xD1ULL, (u64)(uintptr_t)src, 8192 + 100, TLS_DIR_READ);
+	assert(g_submitted_count == 1);
+	assert(g_submitted[0].hdr.chunk_idx == 0);
+	assert(g_stats[STAT_SUBMIT_READ] == 1);
+	assert(g_stats[STAT_RB_FAIL_READ] == 1);
+
+	reset_harness();
+	g_fail_probe_read_after = 1;
+	emit_tls_chunks(0xD2ULL, (u64)(uintptr_t)src, 8192 + 100, TLS_DIR_READ);
+	assert(g_submitted_count == 1);
+	assert(g_submitted[0].hdr.chunk_idx == 0);
+	assert(g_discarded_count == 1);
+	assert(g_stats[STAT_SUBMIT_READ] == 1);
+	assert(g_stats[STAT_COPY_FAIL_READ] == 1);
 
 	printf("tls_common_bucket_test: all assertions passed\n");
 	return 0;

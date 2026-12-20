@@ -247,7 +247,8 @@ static __always_inline bool emit_tls_chunk_bucket(
 	u32 pid,
 	u32 ppid,
 	u32 tid,
-	u64 ts_ns)
+	u64 ts_ns,
+	const char comm[TASK_COMM_LEN])
 {
 	struct tls_data_event *ev = bpf_ringbuf_reserve(&tls_rb, sizeof(*ev) + bucket_cap, 0);
 	if (!ev) {
@@ -265,12 +266,7 @@ static __always_inline bool emit_tls_chunk_bucket(
 	ev->total_len = total_len;
 	ev->ts_ns     = ts_ns;
 	ev->conn_id   = conn_id;
-	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
-	if (task) {
-		BPF_CORE_READ_STR_INTO(&ev->comm, task, group_leader, comm);
-	} else {
-		bpf_get_current_comm(&ev->comm, sizeof(ev->comm));
-	}
+	__builtin_memcpy(ev->comm, comm, TASK_COMM_LEN);
 
 	u32 safe_len = chunk_len >= bucket_cap
 		? bucket_cap
@@ -335,33 +331,48 @@ static __always_inline void emit_tls_chunks(u64 conn_id, u64 base_ptr, u32 total
 	u32 tid = (u32)pid_tgid;
 	u32 ppid = current_ppid();
 	u64 ts_ns = bpf_ktime_get_ns();
+	char comm[TASK_COMM_LEN] = {};
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	if (task) {
+		BPF_CORE_READ_STR_INTO(&comm, task, group_leader, comm);
+	} else {
+		bpf_get_current_comm(&comm, sizeof(comm));
+	}
 	u32 max_bytes = max_chunks == 1 ? MAX_CHUNK_SIZE : MAX_CALL_BYTES;
 	u8 truncated = (dir == TLS_DIR_READ && total_len > MAX_CALL_BYTES) ? 1 : 0;
 	u32 capped_total = total_len > max_bytes ? max_bytes : total_len;
 
+	// Emit full 4 KiB chunks in a single-branch loop (no per-iteration bucket
+	// branching) so the BPF verifier never multiplies bucket states across
+	// MAX_CHUNKS iterations, then emit at most one bucketed tail chunk (< 4 KiB).
 	u32 offset = 0;
+	u8 chunk_idx = 0;
+	bool failed = false;
 	for (u8 i = 0; i < MAX_CHUNKS; i++) {
-		if (i >= max_chunks || offset >= capped_total) {
+		if (i >= max_chunks || capped_total - offset < MAX_CHUNK_SIZE) {
 			break;
 		}
-		u32 remaining = capped_total - offset;
-		u32 chunk_len = remaining > MAX_CHUNK_SIZE ? MAX_CHUNK_SIZE : remaining;
+		if (!emit_tls_chunk_bucket(TLS_BUCKET_LARGE, conn_id, base_ptr + offset,
+				MAX_CHUNK_SIZE, total_len, dir, truncated, i, pid, ppid, tid, ts_ns, comm)) {
+			failed = true;
+			break;
+		}
+		offset += MAX_CHUNK_SIZE;
+		chunk_idx = i + 1;
+	}
 
-		bool ok;
-		if (chunk_len <= TLS_BUCKET_SMALL) {
-			ok = emit_tls_chunk_bucket(TLS_BUCKET_SMALL, conn_id, base_ptr + offset,
-				chunk_len, total_len, dir, truncated, i, pid, ppid, tid, ts_ns);
-		} else if (chunk_len <= TLS_BUCKET_MEDIUM) {
-			ok = emit_tls_chunk_bucket(TLS_BUCKET_MEDIUM, conn_id, base_ptr + offset,
-				chunk_len, total_len, dir, truncated, i, pid, ppid, tid, ts_ns);
+	if (!failed && chunk_idx < max_chunks && offset < capped_total) {
+		u32 tail_len = capped_total - offset;
+		if (tail_len <= TLS_BUCKET_SMALL) {
+			emit_tls_chunk_bucket(TLS_BUCKET_SMALL, conn_id, base_ptr + offset,
+				tail_len, total_len, dir, truncated, chunk_idx, pid, ppid, tid, ts_ns, comm);
+		} else if (tail_len <= TLS_BUCKET_MEDIUM) {
+			emit_tls_chunk_bucket(TLS_BUCKET_MEDIUM, conn_id, base_ptr + offset,
+				tail_len, total_len, dir, truncated, chunk_idx, pid, ppid, tid, ts_ns, comm);
 		} else {
-			ok = emit_tls_chunk_bucket(TLS_BUCKET_LARGE, conn_id, base_ptr + offset,
-				chunk_len, total_len, dir, truncated, i, pid, ppid, tid, ts_ns);
+			emit_tls_chunk_bucket(TLS_BUCKET_LARGE, conn_id, base_ptr + offset,
+				tail_len, total_len, dir, truncated, chunk_idx, pid, ppid, tid, ts_ns, comm);
 		}
-		if (!ok) {
-			break;
-		}
-		offset += chunk_len;
 	}
 }
 
