@@ -105,6 +105,7 @@ func buildDoctorReport(fix bool) DoctorReport {
 	results = append(results, checkSessionRoots(durableDir))
 	results = append(results, checkPlanRegistry(durableDir))
 	results = append(results, checkWireTap())
+	results = append(results, checkLedgerCatalogCoverage())
 
 	// Category 4: Quota Probers
 	results = append(results, checkNativeCredentialProvenance())
@@ -1588,6 +1589,73 @@ func checkWireTap() DoctorCheckResult {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	return checkWireTapWith(ctx, defaultWireTapEnv())
+}
+
+func checkLedgerCatalogCoverage() DoctorCheckResult {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	stateDir := defaultWireTapEnv().stateDir
+	return checkLedgerCatalogCoverageWith(ctx, stateDir, time.Now().Add(-7*24*time.Hour).UnixMilli(), func(ctx context.Context, dir string, sinceMS int64) ([]ledger.UnpricedCatalogModel, bool) {
+		cat, err := price.Load(nil)
+		if err != nil {
+			return nil, false
+		}
+		r, err := ledger.OpenReadOnly(ctx, dir, cat)
+		if err != nil {
+			return nil, false
+		}
+		defer r.Close()
+		items, err := r.UnpricedCatalogModels(ctx, sinceMS)
+		if err != nil {
+			return nil, false
+		}
+		return items, true
+	})
+}
+
+func checkLedgerCatalogCoverageWith(
+	ctx context.Context,
+	stateDir string,
+	sinceMS int64,
+	read func(ctx context.Context, stateDir string, sinceMS int64) ([]ledger.UnpricedCatalogModel, bool),
+) DoctorCheckResult {
+	const (
+		cat  = "Storage & Telemetry"
+		name = "catalog-coverage"
+	)
+	items, ok := read(ctx, stateDir, sinceMS)
+	if !ok {
+		return DoctorCheckResult{
+			Category: cat,
+			Name:     name,
+			Status:   StatusPass.String(),
+			Details:  "ledger not initialized yet; skipping unpriced-model check",
+			RawCode:  StatusPass,
+		}
+	}
+	if len(items) == 0 {
+		return DoctorCheckResult{
+			Category: cat,
+			Name:     name,
+			Status:   StatusPass.String(),
+			Details:  "0 unpriced model-not-in-catalog facts in last 7d",
+			RawCode:  StatusPass,
+		}
+	}
+	parts := make([]string, 0, len(items))
+	var total int64
+	for _, it := range items {
+		total += it.Count
+		parts = append(parts, fmt.Sprintf("%s/%s (%d)", it.Provider, it.Model, it.Count))
+	}
+	return DoctorCheckResult{
+		Category: cat,
+		Name:     name,
+		Status:   StatusWarn.String(),
+		Details:  fmt.Sprintf("%d unpriced facts in last 7d missing catalog rate cards: %s", total, strings.Join(parts, ", ")),
+		Remedy:   "Add missing rate-card entries to engines/bedrock-spend/catalog.json so TokenBadger prices these models automatically",
+		RawCode:  StatusWarn,
+	}
 }
 
 func checkWireTapWith(ctx context.Context, env wireTapEnv) DoctorCheckResult {

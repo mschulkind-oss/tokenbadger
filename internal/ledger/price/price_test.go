@@ -708,3 +708,59 @@ func TestProviderRowsLeaveBedrockAlone(t *testing.T) {
 		}
 	}
 }
+
+// TestCatalogCopilotDualSourceParity prevents silent $0.00 unpriced Copilot facts whenever
+// a new OpenAI GPT-6+ or Claude 5.5 model is added to Bedrock entries without a matching
+// github-copilot rate card in provider_entries.
+func TestCatalogCopilotDualSourceParity(t *testing.T) {
+	var raw struct {
+		Entries []struct {
+			Model string `json:"model"`
+		} `json:"entries"`
+		ProviderEntries []struct {
+			Provider string `json:"provider"`
+			Model    string `json:"model"`
+		} `json:"provider_entries"`
+	}
+	if err := json.Unmarshal(bedrockspend.Catalog, &raw); err != nil {
+		t.Fatal(err)
+	}
+	// Explicit allowlist for OpenAI/Claude-5.5 Bedrock models genuinely absent from GitHub Copilot.
+	bedrockOnly := map[string]bool{}
+
+	copilotModels := map[string]bool{}
+	for _, pe := range raw.ProviderEntries {
+		if pe.Provider == "github-copilot" {
+			copilotModels[pe.Model] = true
+		}
+	}
+
+	seen := map[string]bool{}
+	tok := Tokens{Input: p(1000), Output: p(1000), CacheRead: p(1000), CacheWriteUnsplit: p(1000)}
+	for _, e := range raw.Entries {
+		if seen[e.Model] || bedrockOnly[e.Model] {
+			continue
+		}
+		seen[e.Model] = true
+
+		var wantCopilot string
+		switch {
+		case strings.HasPrefix(e.Model, "openai.gpt-6"):
+			wantCopilot = strings.TrimPrefix(e.Model, "openai.")
+		case strings.HasPrefix(e.Model, "anthropic.claude-") && strings.HasSuffix(e.Model, "-5-5"):
+			// Copilot uses dot notation for Claude 5.5 (e.g. claude-opus-5.5).
+			base := strings.TrimPrefix(e.Model, "anthropic.")
+			wantCopilot = strings.TrimSuffix(base, "-5-5") + "-5.5"
+		default:
+			continue
+		}
+		if !copilotModels[wantCopilot] {
+			t.Errorf("dual-source model %q is in Bedrock entries but missing github-copilot provider_entry %q in engines/bedrock-spend/catalog.json", e.Model, wantCopilot)
+			continue
+		}
+		got := copilotAt(wantCopilot, after, tok)
+		if !got.Priced {
+			t.Errorf("github-copilot provider_entry %q failed to price: reason=%q", wantCopilot, got.Reason)
+		}
+	}
+}

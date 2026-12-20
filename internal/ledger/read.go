@@ -922,3 +922,40 @@ func nonNil(xs []string) []string {
 	}
 	return xs
 }
+
+// UnpricedCatalogModel summarizes recent facts that failed pricing due to a missing catalog rate card.
+type UnpricedCatalogModel struct {
+	Provider string
+	Model    string
+	Count    int64
+}
+
+// UnpricedCatalogModels returns recent (at_ms >= sinceMS) facts whose pricing failed
+// with reason='model-not-in-catalog' on Bedrock or a named provider (e.g. github-copilot).
+func (r *Reader) UnpricedCatalogModels(ctx context.Context, sinceMS int64) ([]UnpricedCatalogModel, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT CASE WHEN bedrock = 1 THEN 'bedrock' ELSE other_provider END AS prov,
+		       model,
+		       COUNT(*) AS n
+		FROM facts
+		WHERE at_ms >= ?
+		  AND priced = 0
+		  AND reason = 'model-not-in-catalog'
+		  AND (bedrock = 1 OR other_provider != '')
+		GROUP BY prov, model
+		ORDER BY n DESC, prov ASC, model ASC
+		LIMIT 20`, sinceMS)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []UnpricedCatalogModel
+	for rows.Next() {
+		var u UnpricedCatalogModel
+		if err := rows.Scan(&u.Provider, &u.Model, &u.Count); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
