@@ -929,7 +929,7 @@ func (a *applier) apply(b Batch) (int, error) {
 		return 0, coded(ErrWriteFailed, errCursorUnknown)
 	}
 	workspace := cur.Workspace
-	if workspace == "" {
+	if workspace == "" || reclassified(cur, b.Cursor) {
 		workspace = b.Cursor.Workspace
 	}
 

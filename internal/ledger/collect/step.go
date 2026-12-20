@@ -62,6 +62,8 @@ func (c *Collector) attach(t *tracked) {
 	t.source, t.idPrefix = sourceOf(ar, rel)
 	if t.cur.Harness == event.Pi {
 		t.fallback = piFallbackSession(rel)
+	} else {
+		t.fallback = ""
 	}
 }
 

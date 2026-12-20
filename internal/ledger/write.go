@@ -283,10 +283,19 @@ func (s *Store) Cursors(ctx context.Context) ([]Cursor, error) {
 	return out, writeErr(rs.Err())
 }
 
+// reclassified reports whether a tracked file's harness or kind changed
+// (e.g. OS inode reuse across roots or recovery of a persisted misclassified row).
+func reclassified(old, c Cursor) bool {
+	return old.Harness != c.Harness || old.Kind != c.Kind
+}
+
 // sameCursor is Trap 5's test: mtime alone is not a change.
 func sameCursor(a, b Cursor) bool {
 	return a.State == b.State && a.Dev == b.Dev && a.Ino == b.Ino && a.Size == b.Size && a.Consumed == b.Consumed &&
-		a.HeadLen == b.HeadLen && bytes.Equal(a.HeadHash, b.HeadHash) && a.Carried == b.Carried
+		a.HeadLen == b.HeadLen && bytes.Equal(a.HeadHash, b.HeadHash) && a.Carried == b.Carried &&
+		a.Harness == b.Harness && a.Kind == b.Kind && a.Path == b.Path && a.Root == b.Root &&
+		a.Workspace == b.Workspace && a.Session == b.Session && a.Agent == b.Agent &&
+		a.Subagent == b.Subagent && a.ErrorCode == b.ErrorCode
 }
 
 // PutCursor inserts or updates a cursor without facts; it commits only on a real change.
@@ -300,11 +309,12 @@ func (s *Store) PutCursor(ctx context.Context, c Cursor) (stored Cursor, committ
 	}
 	if found {
 		c.ID = old.ID
-		if old.Workspace != "" {
+		reclass := reclassified(old, c)
+		if !reclass && old.Workspace != "" {
 			c.Workspace = old.Workspace
 		}
 		c.Skips = old.Skips
-		if c.Consumed == 0 && old.Consumed != 0 {
+		if reclass || (c.Consumed == 0 && old.Consumed != 0) {
 			c.Skips = Skips{}
 		}
 		if sameCursor(old, c) {

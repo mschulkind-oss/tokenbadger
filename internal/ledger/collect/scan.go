@@ -572,31 +572,72 @@ func (c *Collector) reconcile(ctx context.Context, f *found, full bool) (int64, 
 		return id, c.markError(ctx, c.files[id], codeUnreadable)
 	}
 	t := c.lookup(f.id)
-	if t != nil && t.cur.Path != f.path {
-		move := full
-		if !full {
-			old := found{path: t.cur.Path, root: c.rootFor(t.cur.Path)}
-			move = old.root == nil || preferred(f, &old) || !stillSame(old.path, f.id)
-		}
-		if move {
-			delete(c.byPath, t.cur.Path)
-			t.cur.Path, t.cur.Root = f.path, f.root.Path
-			c.byPath[f.path] = t.cur.ID
-			t.dirty = true
+	reclass := false
+	if t != nil {
+		reclass = t.cur.Harness != f.root.Harness || t.cur.Kind != f.kind
+		if t.cur.Path != f.path {
+			move := full
+			if !full {
+				old := found{path: t.cur.Path, root: c.rootFor(t.cur.Path)}
+				move = old.root == nil || preferred(f, &old) || !stillSame(old.path, f.id)
+			}
+			if move {
+				delete(c.byPath, t.cur.Path)
+				t.cur.Path, t.cur.Root = f.path, f.root.Path
+				c.byPath[f.path] = t.cur.ID
+				t.dirty = true
+			} else if reclass {
+				// Live alias at old path still owns this inode; do not reclassify from a non-preferred alias.
+				reclass = false
+			}
 		}
 	}
 	newInode := false
 	if t == nil {
-		if id, ok := c.byPath[f.path]; ok && c.files[id].cur.Kind == f.kind {
+		if id, ok := c.byPath[f.path]; ok {
 			t = c.files[id]
 			newInode = true
+			reclass = t.cur.Harness != f.root.Harness || t.cur.Kind != f.kind
 		}
 	}
 	if t == nil {
 		return c.discover(ctx, f)
 	}
+	if reclass {
+		c.reclassify(t, f)
+	}
 	c.attach(t)
-	return t.cur.ID, c.compare(ctx, t, f, newInode, full)
+	return t.cur.ID, c.compare(ctx, t, f, newInode, reclass, full)
+}
+
+// reclassify resets a cursor whose stored (Harness, Kind) disagrees with the
+// currently discovered file (OS inode reuse across roots, or recovery of an
+// already-persisted misclassified row) so it is re-ingested from byte 0 under
+// its true harness, kind, workspace, and session/agent metadata.
+func (c *Collector) reclassify(t *tracked, f *found) {
+	if t.cur.Path != f.path {
+		delete(c.byPath, t.cur.Path)
+		c.byPath[f.path] = t.cur.ID
+	}
+	delete(c.byKey, devIno{t.cur.Dev, t.cur.Ino})
+	c.byKey[f.id] = t.cur.ID
+
+	t.cur.Dev, t.cur.Ino = f.id.dev, f.id.ino
+	t.cur.Path, t.cur.Root = f.path, f.root.Path
+	t.cur.Workspace = f.root.Workspace
+	t.cur.Harness = f.root.Harness
+	t.cur.Kind = f.kind
+	t.cur.Session = f.session
+	if f.root.Harness == event.Pi {
+		t.cur.Session = ""
+	}
+	t.cur.Agent = f.agent
+	t.cur.Subagent = f.subagent
+	t.cur.Consumed, t.cur.HeadHash, t.cur.HeadLen = 0, nil, 0
+	t.cur.Skips, t.cur.Carried = ledger.Skips{}, event.Carried{}
+	t.cur.ErrorCode = ""
+	t.reset = true
+	t.dirty = true
 }
 
 func stillSame(p string, id devIno) bool {
@@ -650,10 +691,10 @@ func (c *Collector) discover(ctx context.Context, f *found) (int64, error) {
 var errNoID = errors.New("ledger-write-failed")
 
 // compare applies design §4.2's transitions to a tracked file.
-func (c *Collector) compare(ctx context.Context, t *tracked, f *found, newInode, full bool) error {
+func (c *Collector) compare(ctx context.Context, t *tracked, f *found, newInode, reclass, full bool) error {
 	t.mtime = f.mtime
 	cur := t.cur
-	changed := newInode || cur.Dev != f.id.dev || cur.Ino != f.id.ino || cur.Size != f.size || cur.MtimeNS != f.mtime
+	changed := reclass || newInode || cur.Dev != f.id.dev || cur.Ino != f.id.ino || cur.Size != f.size || cur.MtimeNS != f.mtime
 	retry := cur.State == ledger.Gone || (cur.State == ledger.Errored && full)
 	if f.kind == ledger.SidecarKind {
 		if !changed && !retry && cur.State != ledger.Behind {
@@ -662,7 +703,7 @@ func (c *Collector) compare(ctx context.Context, t *tracked, f *found, newInode,
 		if f.size > SidecarMax {
 			return c.markError(ctx, t, codeSidecarLarge)
 		}
-		if newInode {
+		if newInode || reclass {
 			delete(c.byKey, devIno{cur.Dev, cur.Ino})
 			t.cur.Dev, t.cur.Ino = f.id.dev, f.id.ino
 			c.byKey[f.id] = t.cur.ID
@@ -676,7 +717,7 @@ func (c *Collector) compare(ctx context.Context, t *tracked, f *found, newInode,
 		}
 		return t.flush(ctx, c, false)
 	}
-	reset := newInode || cur.Dev != f.id.dev || cur.Ino != f.id.ino || f.size < cur.Consumed
+	reset := reclass || newInode || cur.Dev != f.id.dev || cur.Ino != f.id.ino || f.size < cur.Consumed
 	hash, hlen := cur.HeadHash, cur.HeadLen
 	if !reset && cur.HeadLen > 0 {
 		r, h, n, err := c.headCheck(t, f.size)
