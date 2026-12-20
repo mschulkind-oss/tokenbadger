@@ -14,10 +14,13 @@
 
 char LICENSE[] SEC("license") = "Dual MIT/GPL";
 
-#define MAX_CHUNK_SIZE 4096
-#define MAX_CHUNKS     16
-#define MAX_CALL_BYTES (MAX_CHUNK_SIZE * MAX_CHUNKS)
-#define TASK_COMM_LEN  16
+#define MAX_CHUNK_SIZE    4096
+#define MAX_CHUNKS        16
+#define MAX_CALL_BYTES    (MAX_CHUNK_SIZE * MAX_CHUNKS)
+#define TASK_COMM_LEN     16
+#define TLS_BUCKET_SMALL  256
+#define TLS_BUCKET_MEDIUM 1024
+#define TLS_BUCKET_LARGE  MAX_CHUNK_SIZE
 
 enum tls_dir {
 	TLS_DIR_WRITE = 0,
@@ -37,8 +40,19 @@ struct tls_data_event {
 	u64 ts_ns;
 	u64 conn_id;
 	char comm[TASK_COMM_LEN];
-	u8  data[MAX_CHUNK_SIZE];
+	u8  data[];
 };
+
+static __always_inline u32 tls_bucket_cap(u32 chunk_len)
+{
+	if (chunk_len <= TLS_BUCKET_SMALL) {
+		return TLS_BUCKET_SMALL;
+	}
+	if (chunk_len <= TLS_BUCKET_MEDIUM) {
+		return TLS_BUCKET_MEDIUM;
+	}
+	return TLS_BUCKET_LARGE;
+}
 
 // Keep struct tls_data_event in object BTF so yeet's btf_struct decoder finds it.
 const struct tls_data_event *unused_tls_data_event __attribute__((unused));
@@ -221,6 +235,59 @@ static __always_inline int enter_ssl_rw(struct pt_regs *ctx, u8 dir, u8 is_ex)
 	return 0;
 }
 
+static __always_inline bool emit_tls_chunk_bucket(
+	u32 bucket_cap,
+	u64 conn_id,
+	u64 src_ptr,
+	u32 chunk_len,
+	u32 total_len,
+	u8 dir,
+	u8 truncated,
+	u8 chunk_idx,
+	u32 pid,
+	u32 ppid,
+	u32 tid,
+	u64 ts_ns)
+{
+	struct tls_data_event *ev = bpf_ringbuf_reserve(&tls_rb, sizeof(*ev) + bucket_cap, 0);
+	if (!ev) {
+		inc_tls_stat(dir == TLS_DIR_READ ? STAT_RB_FAIL_READ : STAT_RB_FAIL_WRITE);
+		return false;
+	}
+	ev->dir       = dir;
+	ev->truncated = truncated;
+	ev->chunk_idx = chunk_idx;
+	ev->_pad      = 0;
+	ev->pid       = pid;
+	ev->ppid      = ppid;
+	ev->tid       = tid;
+	ev->len       = chunk_len;
+	ev->total_len = total_len;
+	ev->ts_ns     = ts_ns;
+	ev->conn_id   = conn_id;
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	if (task) {
+		BPF_CORE_READ_STR_INTO(&ev->comm, task, group_leader, comm);
+	} else {
+		bpf_get_current_comm(&ev->comm, sizeof(ev->comm));
+	}
+
+	u32 safe_len = chunk_len >= bucket_cap
+		? bucket_cap
+		: (chunk_len & (bucket_cap - 1));
+	if (safe_len == 0 ||
+	    bpf_probe_read_user(ev->data, safe_len, (const void *)src_ptr) != 0) {
+		if (dir == TLS_DIR_READ) {
+			inc_tls_stat(STAT_COPY_FAIL_READ);
+		}
+		bpf_ringbuf_discard(ev, 0);
+		return false;
+	}
+	bpf_ringbuf_submit(ev, 0);
+	inc_tls_stat(dir == TLS_DIR_READ ? STAT_SUBMIT_READ : STAT_SUBMIT_WRITE);
+	return true;
+}
+
 static __always_inline void emit_tls_chunks(u64 conn_id, u64 base_ptr, u32 total_len, u8 dir)
 {
 	if (total_len == 0 || !base_ptr) {
@@ -280,42 +347,20 @@ static __always_inline void emit_tls_chunks(u64 conn_id, u64 base_ptr, u32 total
 		u32 remaining = capped_total - offset;
 		u32 chunk_len = remaining > MAX_CHUNK_SIZE ? MAX_CHUNK_SIZE : remaining;
 
-		struct tls_data_event *ev = bpf_ringbuf_reserve(&tls_rb, sizeof(*ev), 0);
-		if (!ev) {
-			inc_tls_stat(dir == TLS_DIR_READ ? STAT_RB_FAIL_READ : STAT_RB_FAIL_WRITE);
-			break;
-		}
-		ev->dir       = dir;
-		ev->truncated = truncated;
-		ev->chunk_idx = i;
-		ev->_pad      = 0;
-		ev->pid       = pid;
-		ev->ppid      = ppid;
-		ev->tid       = tid;
-		ev->len       = chunk_len;
-		ev->total_len = total_len;
-		ev->ts_ns     = ts_ns;
-		ev->conn_id   = conn_id;
-		struct task_struct *task = (struct task_struct *)bpf_get_current_task();
-		if (task) {
-			BPF_CORE_READ_STR_INTO(&ev->comm, task, group_leader, comm);
+		bool ok;
+		if (chunk_len <= TLS_BUCKET_SMALL) {
+			ok = emit_tls_chunk_bucket(TLS_BUCKET_SMALL, conn_id, base_ptr + offset,
+				chunk_len, total_len, dir, truncated, i, pid, ppid, tid, ts_ns);
+		} else if (chunk_len <= TLS_BUCKET_MEDIUM) {
+			ok = emit_tls_chunk_bucket(TLS_BUCKET_MEDIUM, conn_id, base_ptr + offset,
+				chunk_len, total_len, dir, truncated, i, pid, ppid, tid, ts_ns);
 		} else {
-			bpf_get_current_comm(&ev->comm, sizeof(ev->comm));
+			ok = emit_tls_chunk_bucket(TLS_BUCKET_LARGE, conn_id, base_ptr + offset,
+				chunk_len, total_len, dir, truncated, i, pid, ppid, tid, ts_ns);
 		}
-
-		u32 safe_len = chunk_len >= MAX_CHUNK_SIZE
-			? MAX_CHUNK_SIZE
-			: (chunk_len & (MAX_CHUNK_SIZE - 1));
-		if (safe_len == 0 ||
-		    bpf_probe_read_user(ev->data, safe_len, (const void *)(base_ptr + offset)) != 0) {
-			if (dir == TLS_DIR_READ) {
-				inc_tls_stat(STAT_COPY_FAIL_READ);
-			}
-			bpf_ringbuf_discard(ev, 0);
+		if (!ok) {
 			break;
 		}
-		bpf_ringbuf_submit(ev, 0);
-		inc_tls_stat(dir == TLS_DIR_READ ? STAT_SUBMIT_READ : STAT_SUBMIT_WRITE);
 		offset += chunk_len;
 	}
 }

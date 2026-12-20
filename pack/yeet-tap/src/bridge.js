@@ -8,6 +8,7 @@ export const EVENT_PROC_EXIT = 4;
 export const DEFAULT_SSL_BINARIES = Object.freeze(["libssl.so.4", "libssl.so.3", "libssl.so.1.1"]);
 export const DEFAULT_LOOPBACK_PORTS = Object.freeze([8216]);
 export const DEFAULT_REORDER_HOLD_MS = 80;
+export const MAX_TLS_CHUNK_SIZE = 4096;
 
 export const CLASSIC_TAP = Object.freeze({
   name: "classic",
@@ -251,15 +252,36 @@ export function cleanCString(value) {
   return "";
 }
 
-export function sliceEventData(rawData, rawLen) {
-  const len = Math.max(0, Number(rawLen) || 0);
+export function validateEventPayload(rawData, rawLen) {
+  let len;
+  if (typeof rawLen === "number") {
+    if (!Number.isInteger(rawLen)) return null;
+    len = rawLen;
+  } else if (typeof rawLen === "bigint") {
+    if (rawLen < 1n || rawLen > BigInt(MAX_TLS_CHUNK_SIZE)) return null;
+    len = Number(rawLen);
+  } else {
+    return null;
+  }
+  if (len < 1 || len > MAX_TLS_CHUNK_SIZE) return null;
+
   if (rawData instanceof Uint8Array) {
-    return rawData.slice(0, Math.min(len, rawData.length));
+    if (rawData.length < len) return null;
+    return rawData.slice(0, len);
+  }
+  if (ArrayBuffer.isView(rawData)) {
+    if (rawData.byteLength < len) return null;
+    return new Uint8Array(rawData.buffer, rawData.byteOffset, len).slice();
   }
   if (Array.isArray(rawData)) {
-    return Uint8Array.from(rawData.slice(0, Math.min(len, rawData.length)));
+    if (rawData.length < len) return null;
+    return Uint8Array.from(rawData.slice(0, len));
   }
-  return new Uint8Array(0);
+  return null;
+}
+
+export function sliceEventData(rawData, rawLen) {
+  return validateEventPayload(rawData, rawLen) ?? new Uint8Array(0);
 }
 
 export function parseCsvArg(value) {
@@ -449,6 +471,9 @@ export function createTapBridge(parser, emitLine, options = {}) {
     const ev = (wrapper && wrapper.tls_data_event) || wrapper;
     if (!ev) return;
 
+    const payload = validateEventPayload(ev.data, ev.len);
+    if (!payload) return;
+
     const item = {
       dir: Number(ev.dir) || 0,
       truncated: Boolean(Number(ev.truncated)),
@@ -458,7 +483,7 @@ export function createTapBridge(parser, emitLine, options = {}) {
       comm: cleanCString(ev.comm),
       connId: String(ev.conn_id ?? "0"),
       tsNs: toBigIntNs(ev.ts_ns),
-      payload: sliceEventData(ev.data, ev.len),
+      payload,
       receivedAtMs: nowFn(),
       seq: seq++,
     };

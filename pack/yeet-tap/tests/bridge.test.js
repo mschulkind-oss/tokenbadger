@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { LlmTapParser } from "../src/llm_parser.js";
 import {
   CLASSIC_TAP,
+  DEFAULT_REORDER_HOLD_MS,
   EX_TAP,
   GOTLS_TAP,
   EVENT_PROC_EXEC,
@@ -21,6 +22,7 @@ import {
   parseGotlsSpecs,
   resolveTapArgs,
   sliceEventData,
+  validateEventPayload,
 } from "../src/bridge.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -928,4 +930,183 @@ test("discover-boringssl-targets.py locates SSL_write and SSL_read (ignoring SSL
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("tls_common.h C layout and bucketed reserves (256/1024/4096) pass host-compiled unit test", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const os = await import("node:os");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tb-tls-common-"));
+  try {
+    const cSrc = path.resolve(__dirname, "tls_common_bucket_test.c");
+    const stubsDir = path.resolve(__dirname, "bpf_stubs");
+    const bpfDir = path.resolve(__dirname, "../bpf");
+    const outBin = path.join(tmp, "tls_common_bucket_test");
+    execFileSync("cc", ["-Wall", "-Wextra", "-Werror", "-I", stubsDir, "-I", bpfDir, cSrc, "-o", outBin], {
+      encoding: "utf8",
+    });
+    const out = execFileSync(outBin, [], { encoding: "utf8" }).trim();
+    assert.match(out, /all assertions passed/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("validateEventPayload and sliceEventData enforce bucket cap boundaries (1/256/257/1024/1025/4096), views, and zero padding leakage", () => {
+  assert.equal(DEFAULT_REORDER_HOLD_MS, 80);
+
+  const buckets = [
+    { len: 1, cap: 256 },
+    { len: 256, cap: 256 },
+    { len: 257, cap: 1024 },
+    { len: 1024, cap: 1024 },
+    { len: 1025, cap: 4096 },
+    { len: 4096, cap: 4096 },
+  ];
+
+  for (const { len, cap } of buckets) {
+    // Fill bucket with 0xFF padding sentinel; only [0, len) holds valid bytes.
+    const raw = new Uint8Array(cap);
+    raw.fill(0xff);
+    for (let i = 0; i < len; i++) {
+      raw[i] = (i * 7 + 3) & 0x7f;
+    }
+    const sliced = validateEventPayload(raw, len);
+    assert.ok(sliced instanceof Uint8Array, `expected Uint8Array for len=${len}`);
+    assert.equal(sliced.length, len);
+    assert.equal(sliced.byteOffset, 0);
+    assert.equal(sliced.byteLength, len);
+    for (let i = 0; i < len; i++) {
+      assert.equal(sliced[i], (i * 7 + 3) & 0x7f);
+    }
+    // Mutating the source bucket afterwards must not affect the returned copy.
+    raw[0] = 0xfe;
+    assert.equal(sliced[0], 3);
+  }
+
+  // Typed-array views with non-zero byteOffset into a larger ArrayBuffer.
+  const backing = new ArrayBuffer(512);
+  const full = new Uint8Array(backing);
+  full.fill(0xee);
+  const payloadText = new TextEncoder().encode("HELLO_VIEW");
+  full.set(payloadText, 64);
+
+  const subU8 = new Uint8Array(backing, 64, 256);
+  assert.deepEqual(validateEventPayload(subU8, payloadText.length), payloadText);
+
+  const subI8 = new Int8Array(backing, 64, 256);
+  assert.deepEqual(validateEventPayload(subI8, payloadText.length), payloadText);
+
+  const subClamped = new Uint8ClampedArray(backing, 64, 256);
+  assert.deepEqual(validateEventPayload(subClamped, payloadText.length), payloadText);
+
+  const subDv = new DataView(backing, 64, 256);
+  assert.deepEqual(validateEventPayload(subDv, payloadText.length), payloadText);
+
+  // BigInt length from BTF u32 decoding.
+  assert.deepEqual(validateEventPayload(subU8, BigInt(payloadText.length)), payloadText);
+
+  // Malformed lengths and payloads must return null (and empty Uint8Array via sliceEventData).
+  const validBuf = new Uint8Array(256);
+  const badCases = [
+    [validBuf, 0],
+    [validBuf, -1],
+    [validBuf, 12.5],
+    [validBuf, Number.NaN],
+    [validBuf, Number.POSITIVE_INFINITY],
+    [validBuf, Number.NEGATIVE_INFINITY],
+    [validBuf, 257], // short buffer (data.length < len)
+    [new Uint8Array(8192), 4097], // oversized (> MAX_TLS_CHUNK_SIZE)
+    [validBuf, "10"],
+    [validBuf, null],
+    [validBuf, undefined],
+    [null, 10],
+    [undefined, 10],
+    ["not-bytes", 4],
+    [{}, 4],
+    [new Uint8Array(0), 1],
+  ];
+  for (const [data, len] of badCases) {
+    assert.equal(validateEventPayload(data, len), null, `expected null for len=${String(len)}`);
+    assert.equal(sliceEventData(data, len).length, 0);
+  }
+});
+
+test("bridge rejects malformed/short records without corrupting valid accounting and strips bucket padding", () => {
+  const parser = new LlmTapParser();
+  const lines = [];
+  const bridge = createTapBridge(parser, (line) => lines.push(line), {
+    nowFn: () => 1_750_000_000_000,
+    reorderHoldMs: 0,
+  });
+
+  const enc = new TextEncoder();
+  const reqBytes = enc.encode(
+    "POST /provider/github-copilot/chat/completions HTTP/1.1\r\n" +
+      "Host: 127.0.0.1:8216\r\n" +
+      "Content-Type: application/json\r\n\r\n" +
+      '{"model":"claude-sonnet-4.6"}',
+  );
+  // Place request in a 256-byte bucket padded with hostile sentinel text.
+  const reqBucket = new Uint8Array(256);
+  reqBucket.set(enc.encode("PADDING_LEAK_CANARY_".repeat(12)).subarray(0, 256));
+  reqBucket.set(reqBytes, 0);
+
+  const respBody = JSON.stringify({
+    id: "chatcmpl_bucket_1",
+    model: "claude-sonnet-4.6",
+    usage: { prompt_tokens: 333, completion_tokens: 77 },
+  });
+  const respBytes = enc.encode(
+    "HTTP/1.1 200 OK\r\n" +
+      "Content-Type: application/json\r\n" +
+      "x-request-id: req_bucket_77\r\n" +
+      `Content-Length: ${respBody.length}\r\n\r\n` +
+      respBody,
+  );
+  // Place response in a 1024-byte bucket padded with garbage JSON that would corrupt parsing if leaked.
+  const respBucket = new Uint8Array(1024);
+  respBucket.set(enc.encode('{"usage":{"prompt_tokens":999999}}'.repeat(30)).subarray(0, 1024));
+  respBucket.set(respBytes, 0);
+
+  // Inject malformed records before, between, and after valid records on the same connection.
+  const malformed = [
+    { dir: 0, len: 0, data: reqBucket },
+    { dir: 0, len: -5, data: reqBucket },
+    { dir: 1, len: Number.NaN, data: respBucket },
+    { dir: 1, len: 12.5, data: respBucket },
+    { dir: 1, len: 500, data: new Uint8Array(256) }, // short
+    { dir: 1, len: 4097, data: new Uint8Array(4097) }, // oversized
+    { dir: 1, len: 16, data: null },
+    { dir: 1, len: 16, data: undefined },
+  ];
+
+  const baseEv = {
+    truncated: 0,
+    pid: 1001,
+    ppid: 1,
+    conn_id: 0xabcd0001n,
+    comm: "pi\0",
+  };
+
+  for (let i = 0; i < 4; i++) {
+    bridge.onTlsRecord({ tls_data_event: { ...baseEv, ts_ns: BigInt(1_000_000_000 + i), ...malformed[i] } });
+  }
+  bridge.onTlsRecord({
+    tls_data_event: { ...baseEv, dir: 0, len: reqBytes.length, ts_ns: 2_000_000_000n, data: reqBucket },
+  });
+  for (let i = 4; i < malformed.length; i++) {
+    bridge.onTlsRecord({ tls_data_event: { ...baseEv, ts_ns: BigInt(2_500_000_000 + i), ...malformed[i] } });
+  }
+  bridge.onTlsRecord({
+    tls_data_event: { ...baseEv, dir: 1, len: respBytes.length, ts_ns: 3_000_000_000n, data: respBucket },
+  });
+
+  assert.equal(lines.length, 1);
+  assert.ok(!lines[0].includes("PADDING_LEAK_CANARY"));
+  const rec = JSON.parse(lines[0]);
+  assert.equal(rec.provider, "github-copilot");
+  assert.equal(rec.model, "claude-sonnet-4.6");
+  assert.equal(rec.request_id, "req_bucket_77");
+  assert.equal(rec.input_tokens, 333);
+  assert.equal(rec.output_tokens, 77);
 });
