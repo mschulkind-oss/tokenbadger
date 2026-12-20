@@ -3,8 +3,11 @@ package activity
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -33,7 +36,13 @@ const (
 )
 
 // ClaudeCoordOptions configures cross-process Claude usage deduplication and
-// optional external broker cache delegation.
+// optional passive inspection of yolo-jail's claude-oauth-broker cache.
+//
+// Note: Passive cache inspection avoids competing upstream calls whenever the
+// broker cache is fresh or in an active backoff_until cooldown for the same
+// token_hash. When the broker cache is stale or absent, TokenBadger falls back
+// to its own flock-serialized cache/backoff; full whole-host delegation when
+// stale requires an active broker RPC contract with yolo-jail.
 type ClaudeCoordOptions struct {
 	// CacheDir stores claude_usage.lock and claude_usage_cache.json.
 	// Empty defaults to os.UserCacheDir()/tokenbadger/quota.
@@ -62,8 +71,10 @@ type claudeCoordEntry struct {
 }
 
 // FetchClaudeUsageCoordinated serializes and deduplicates Claude /api/oauth/usage
-// calls across all TokenBadger processes on the host and defers to an active
-// yolo-jail claude-oauth-broker cache/backoff file when present.
+// calls across all TokenBadger processes on the host via flock + shared cache
+// (failing closed if coordination state cannot be locked or persisted), and
+// reuses yolo-jail's claude-oauth-broker usage-cache.json when fresh or backed
+// off for the same token_hash.
 func FetchClaudeUsageCoordinated(
 	ctx context.Context,
 	endpoint, token string,
@@ -85,57 +96,58 @@ func FetchClaudeUsageCoordinated(
 		brokerTTL = defaultBrokerCacheTTL
 	}
 
-	// 1. Delegate to yolo-jail's claude-oauth-broker shared cache/backoff when present.
+	// 1. Passive broker cache check: reuse fresh payload or active 429 cooldown
+	// for the same token_hash without making any upstream HTTP call.
 	brokerPath := resolveBrokerCachePath(opts.BrokerCache)
 	if brokerPath != "" {
-		if resp, ok := readBrokerUsageCache(brokerPath, now, brokerTTL); ok {
+		if resp, ok := readBrokerUsageCache(brokerPath, token, now, brokerTTL); ok {
 			return resp, nil
 		}
 	}
 
 	// 2. Serialize across TokenBadger processes (tokenbadger.service,
-	// tokenbadger-activity.service, and one-shot CLI calls) via flock.
+	// tokenbadger-activity.service, and one-shot CLI calls) via bounded flock.
+	// Fail closed on any lock/cache setup error so we never poll uncoordinated.
 	cacheDir := resolveCoordCacheDir(opts.CacheDir)
-	var lockFile *os.File
-	if cacheDir != "" {
-		if err := os.MkdirAll(cacheDir, 0700); err == nil {
-			if lf, err := os.OpenFile(filepath.Join(cacheDir, claudeCoordLockFile), os.O_CREATE|os.O_RDWR, 0600); err == nil {
-				if syscall.Flock(int(lf.Fd()), syscall.LOCK_EX) == nil {
-					lockFile = lf
-					defer func() {
-						_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
-						_ = lockFile.Close()
-					}()
-				} else {
-					_ = lf.Close()
-				}
-			}
-		}
+	if cacheDir == "" {
+		return ClaudeUsageResponse{}, errors.New("claude usage coordination cache directory unavailable")
 	}
+	if err := os.MkdirAll(cacheDir, 0700); err != nil {
+		return ClaudeUsageResponse{}, fmt.Errorf("claude usage coordination cache unavailable: %w", err)
+	}
+	lockPath := filepath.Join(cacheDir, claudeCoordLockFile)
+	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return ClaudeUsageResponse{}, fmt.Errorf("claude usage coordination lock unavailable: %w", err)
+	}
+	if err := acquireCoordLock(ctx, lockFile); err != nil {
+		_ = lockFile.Close()
+		return ClaudeUsageResponse{}, fmt.Errorf("claude usage coordination lock failed: %w", err)
+	}
+	defer func() {
+		_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+		_ = lockFile.Close()
+	}()
 
 	tokenKey := hashTokenKey(token)
-	cachePath := ""
-	state := claudeCoordState{Entries: map[string]claudeCoordEntry{}}
-	if cacheDir != "" {
-		cachePath = filepath.Join(cacheDir, claudeCoordCacheFile)
-		state = loadCoordState(cachePath)
-		if entry, ok := state.Entries[tokenKey]; ok {
-			if entry.BackoffUntil.After(now) {
-				rem := entry.BackoffUntil.Sub(now).Seconds()
+	cachePath := filepath.Join(cacheDir, claudeCoordCacheFile)
+	state := loadCoordState(cachePath)
+	if entry, ok := state.Entries[tokenKey]; ok {
+		if entry.BackoffUntil.After(now) {
+			rem := entry.BackoffUntil.Sub(now).Seconds()
+			return ClaudeUsageResponse{
+				Status:     http.StatusTooManyRequests,
+				RetryAfter: &rem,
+			}, nil
+		}
+		if entry.NextAllowedAt.After(now) && len(entry.RawBody) > 0 {
+			if windows, extra, err := ParseClaudeUsage(entry.RawBody); err == nil && !anyWindowPastReset(windows, now) {
 				return ClaudeUsageResponse{
-					Status:     http.StatusTooManyRequests,
-					RetryAfter: &rem,
+					Status:  http.StatusOK,
+					Windows: windows,
+					Extra:   extra,
+					RawBody: append([]byte(nil), entry.RawBody...),
 				}, nil
-			}
-			if entry.NextAllowedAt.After(now) && len(entry.RawBody) > 0 {
-				if windows, extra, err := ParseClaudeUsage(entry.RawBody); err == nil && !anyWindowPastReset(windows, now) {
-					return ClaudeUsageResponse{
-						Status:  http.StatusOK,
-						Windows: windows,
-						Extra:   extra,
-						RawBody: append([]byte(nil), entry.RawBody...),
-					}, nil
-				}
 			}
 		}
 	}
@@ -153,8 +165,8 @@ func FetchClaudeUsageCoordinated(
 		entry.ObservedAt = now
 		entry.BackoffUntil = now.Add(backoff)
 		state.Entries[tokenKey] = entry
-		if cachePath != "" {
-			saveCoordState(cachePath, state)
+		if err := saveCoordState(cachePath, state); err != nil {
+			return ClaudeUsageResponse{}, fmt.Errorf("persist claude usage coordination backoff: %w", err)
 		}
 		sec := backoff.Seconds()
 		resp.RetryAfter = &sec
@@ -168,11 +180,28 @@ func FetchClaudeUsageCoordinated(
 			Consecutive429s: 0,
 			RawBody:         append([]byte(nil), resp.RawBody...),
 		}
-		if cachePath != "" {
-			saveCoordState(cachePath, state)
+		if err := saveCoordState(cachePath, state); err != nil {
+			return ClaudeUsageResponse{}, fmt.Errorf("persist claude usage coordination cache: %w", err)
 		}
 	}
 	return resp, nil
+}
+
+func acquireCoordLock(ctx context.Context, f *os.File) error {
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 }
 
 func computeClaude429Backoff(consecutive int, retryAfter *float64) time.Duration {
@@ -224,9 +253,10 @@ func resolveBrokerCachePath(override string) string {
 }
 
 // readBrokerUsageCache inspects yolo-jail's claude-oauth-broker usage-cache.json.
-// If the broker is in an active 429 cooldown or holds a fresh usage payload,
-// TokenBadger reuses that state without making any upstream HTTP call.
-func readBrokerUsageCache(path string, now time.Time, ttl time.Duration) (ClaudeUsageResponse, bool) {
+// If the broker entry matches token (when token_hash is present) and is in an
+// active 429 cooldown or holds a fresh usage payload, TokenBadger reuses that
+// state without making any upstream HTTP call.
+func readBrokerUsageCache(path, token string, now time.Time, ttl time.Duration) (ClaudeUsageResponse, bool) {
 	info, err := os.Stat(path)
 	if err != nil || info.Size() <= 0 || info.Size() > maxProviderBody*4 {
 		return ClaudeUsageResponse{}, false
@@ -236,6 +266,7 @@ func readBrokerUsageCache(path string, now time.Time, ttl time.Duration) (Claude
 		return ClaudeUsageResponse{}, false
 	}
 	var doc struct {
+		TokenHash       string          `json:"token_hash"`
 		ObservedAt      string          `json:"observed_at"`
 		BackoffUntil    string          `json:"backoff_until"`
 		Consecutive429s int             `json:"consecutive_429s"`
@@ -246,6 +277,11 @@ func readBrokerUsageCache(path string, now time.Time, ttl time.Duration) (Claude
 		Response        json.RawMessage `json:"response"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
+		return ClaudeUsageResponse{}, false
+	}
+
+	// Never reuse another account's quota payload or 429 cooldown.
+	if doc.TokenHash != "" && !tokenHashMatches(doc.TokenHash, token) {
 		return ClaudeUsageResponse{}, false
 	}
 
@@ -296,20 +332,41 @@ func readBrokerUsageCache(path string, now time.Time, ttl time.Duration) (Claude
 	return ClaudeUsageResponse{}, false
 }
 
+func tokenHashMatches(brokerHash, token string) bool {
+	h := strings.ToLower(strings.TrimSpace(brokerHash))
+	if len(h) < 8 || token == "" {
+		return false
+	}
+	sum := sha256.Sum256([]byte(token))
+	full := hex.EncodeToString(sum[:])
+	return strings.HasPrefix(full, h)
+}
+
 func unwrapRawJSON(raw json.RawMessage) []byte {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "null" {
 		return nil
 	}
-	if strings.HasPrefix(trimmed, "\"") {
-		var s string
-		if err := json.Unmarshal(raw, &s); err == nil && strings.HasPrefix(strings.TrimSpace(s), "{") {
-			return []byte(s)
-		}
-		return nil
-	}
 	if strings.HasPrefix(trimmed, "{") {
 		return []byte(trimmed)
+	}
+	if strings.HasPrefix(trimmed, "\"") {
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return nil
+		}
+		st := strings.TrimSpace(s)
+		if strings.HasPrefix(st, "{") {
+			return []byte(st)
+		}
+		// Go's encoding/json marshals []byte (such as yolo-jail's diskUsageSnapshot.Body)
+		// as a standard base64 JSON string.
+		if decoded, err := base64.StdEncoding.DecodeString(st); err == nil {
+			dt := strings.TrimSpace(string(decoded))
+			if strings.HasPrefix(dt, "{") {
+				return []byte(dt)
+			}
+		}
 	}
 	return nil
 }
@@ -340,14 +397,14 @@ func loadCoordState(path string) claudeCoordState {
 	return state
 }
 
-func saveCoordState(path string, state claudeCoordState) {
+func saveCoordState(path string, state claudeCoordState) error {
 	data, err := json.Marshal(state)
 	if err != nil {
-		return
+		return err
 	}
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, data, 0600); err != nil {
-		return
+		return err
 	}
-	_ = os.Rename(tmp, path)
+	return os.Rename(tmp, path)
 }

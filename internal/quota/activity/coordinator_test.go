@@ -2,12 +2,16 @@ package activity
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -174,6 +178,177 @@ func TestCoordinatedClaudeUsage_DelegatesToBrokerCacheAndBackoff(t *testing.T) {
 		}
 		if hits.Load() != 0 {
 			t.Fatalf("upstream hits = %d, want 0 during broker 429 backoff", hits.Load())
+		}
+	})
+}
+
+func TestCoordinatedClaudeUsage_BrokerBase64ByteSliceAndTokenHash(t *testing.T) {
+	now := time.Date(2026, 12, 20, 6, 0, 0, 0, time.UTC)
+	payload := []byte(`{"five_hour":{"utilization":42,"resets_at":"2026-12-20T10:00:00Z"}}`)
+	tok := "synthetic-token-a"
+	sum := sha256.Sum256([]byte(tok))
+	tokHash8 := hex.EncodeToString(sum[:])[:8]
+
+	type diskUsageSnapshot struct {
+		TokenHash       string    `json:"token_hash"`
+		Body            []byte    `json:"body"`
+		ObservedAt      time.Time `json:"observed_at"`
+		BackoffUntil    time.Time `json:"backoff_until,omitempty"`
+		Consecutive429s int       `json:"consecutive_429s"`
+	}
+
+	t.Run("matching token_hash with base64 []byte body avoids upstream", func(t *testing.T) {
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			_, _ = w.Write(payload)
+		}))
+		defer srv.Close()
+
+		broker := filepath.Join(t.TempDir(), "usage-cache.json")
+		raw, err := json.Marshal(diskUsageSnapshot{
+			TokenHash:  tokHash8,
+			Body:       payload,
+			ObservedAt: now.Add(-time.Minute),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(broker, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+
+		resp, err := FetchClaudeUsageCoordinated(context.Background(), srv.URL, tok, now, srv.Client(), ClaudeCoordOptions{
+			CacheDir:    t.TempDir(),
+			BrokerCache: broker,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if resp.Status != 200 || len(resp.Windows) == 0 {
+			t.Fatalf("unexpected response: status=%d windows=%d", resp.Status, len(resp.Windows))
+		}
+		if hits.Load() != 0 {
+			t.Fatalf("actual broker []byte base64 body caused %d upstream requests; want 0", hits.Load())
+		}
+	})
+
+	t.Run("mismatched token_hash never reuses another account's cache or 429 cooldown", func(t *testing.T) {
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(payload)
+		}))
+		defer srv.Close()
+
+		broker := filepath.Join(t.TempDir(), "usage-cache.json")
+		raw, err := json.Marshal(diskUsageSnapshot{
+			TokenHash:       "deadbeef",
+			Body:            payload,
+			ObservedAt:      now.Add(-time.Minute),
+			BackoffUntil:    now.Add(10 * time.Minute),
+			Consecutive429s: 5,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(broker, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+
+		resp, err := FetchClaudeUsageCoordinated(context.Background(), srv.URL, tok, now, srv.Client(), ClaudeCoordOptions{
+			CacheDir:    t.TempDir(),
+			BrokerCache: broker,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if resp.Status != 200 || hits.Load() != 1 {
+			t.Fatalf("mismatched token_hash must not reuse broker state: status=%d hits=%d", resp.Status, hits.Load())
+		}
+	})
+}
+
+func TestCoordinatedClaudeUsage_FailsClosedOnUnavailableCoordAndBoundedLock(t *testing.T) {
+	now := time.Date(2026, 12, 20, 6, 0, 0, 0, time.UTC)
+
+	t.Run("invalid cache dir fails closed with 0 upstream calls", func(t *testing.T) {
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		invalid := filepath.Join(t.TempDir(), "regular-file-not-dir")
+		if err := os.WriteFile(invalid, []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := FetchClaudeUsageCoordinated(context.Background(), srv.URL, "tok", now, srv.Client(), ClaudeCoordOptions{
+			CacheDir:    invalid,
+			BrokerCache: filepath.Join(t.TempDir(), "missing"),
+		})
+		if err == nil {
+			t.Fatal("expected explicit error when coordination cache dir is unavailable")
+		}
+		if hits.Load() != 0 {
+			t.Fatalf("unavailable coordination caused %d upstream calls; want 0", hits.Load())
+		}
+	})
+
+	t.Run("lock wait respects context deadline", func(t *testing.T) {
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		cacheDir := t.TempDir()
+		lockPath := filepath.Join(cacheDir, claudeCoordLockFile)
+		lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lf.Close()
+		if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = syscall.Flock(int(lf.Fd()), syscall.LOCK_UN) }()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+		defer cancel()
+		_, err = FetchClaudeUsageCoordinated(ctx, srv.URL, "tok", now, srv.Client(), ClaudeCoordOptions{
+			CacheDir:    cacheDir,
+			BrokerCache: filepath.Join(t.TempDir(), "missing"),
+		})
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected context.DeadlineExceeded while lock held, got %v", err)
+		}
+		if hits.Load() != 0 {
+			t.Fatalf("blocked lock caused %d upstream calls; want 0", hits.Load())
+		}
+	})
+
+	t.Run("cache save error is surfaced rather than ignored", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"five_hour":{"utilization":42,"resets_at":"2026-12-20T10:00:00Z"}}`))
+		}))
+		defer srv.Close()
+
+		cacheDir := t.TempDir()
+		// Occupy the temp cache path with a directory so saveCoordState fails cleanly.
+		if err := os.Mkdir(filepath.Join(cacheDir, claudeCoordCacheFile+".tmp"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		_, err := FetchClaudeUsageCoordinated(context.Background(), srv.URL, "tok", now, srv.Client(), ClaudeCoordOptions{
+			CacheDir:    cacheDir,
+			BrokerCache: filepath.Join(t.TempDir(), "missing"),
+		})
+		if err == nil {
+			t.Fatal("expected error when shared coordination cache cannot be persisted")
 		}
 	})
 }
