@@ -1,6 +1,7 @@
 # Local machine overrides for YOLO Jail — never commit
 yolo-jail.local.jsonc
 yolo-jail.local.toml
+.pi/automode.local.json
 
 # Local tillr drain store & lane worktrees
 .tillr/
