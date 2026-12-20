@@ -331,8 +331,10 @@ func TestCoordinatedClaudeUsage_FailsClosedOnUnavailableCoordAndBoundedLock(t *t
 		}
 	})
 
-	t.Run("cache save error is surfaced rather than ignored", func(t *testing.T) {
+	t.Run("cache save error fails closed before upstream with 0 repeated calls", func(t *testing.T) {
+		var hits atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"five_hour":{"utilization":42,"resets_at":"2026-12-20T10:00:00Z"}}`))
 		}))
@@ -343,12 +345,17 @@ func TestCoordinatedClaudeUsage_FailsClosedOnUnavailableCoordAndBoundedLock(t *t
 		if err := os.Mkdir(filepath.Join(cacheDir, claudeCoordCacheFile+".tmp"), 0700); err != nil {
 			t.Fatal(err)
 		}
-		_, err := FetchClaudeUsageCoordinated(context.Background(), srv.URL, "tok", now, srv.Client(), ClaudeCoordOptions{
-			CacheDir:    cacheDir,
-			BrokerCache: filepath.Join(t.TempDir(), "missing"),
-		})
-		if err == nil {
-			t.Fatal("expected error when shared coordination cache cannot be persisted")
+		for i := 0; i < 2; i++ {
+			_, err := FetchClaudeUsageCoordinated(context.Background(), srv.URL, "tok", now, srv.Client(), ClaudeCoordOptions{
+				CacheDir:    cacheDir,
+				BrokerCache: filepath.Join(t.TempDir(), "missing"),
+			})
+			if err == nil {
+				t.Fatalf("call %d: expected error when shared coordination cache cannot be persisted", i+1)
+			}
+		}
+		if hits.Load() != 0 {
+			t.Fatalf("unwritable coordination cache caused %d upstream calls; want 0", hits.Load())
 		}
 	})
 }

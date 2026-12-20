@@ -152,7 +152,15 @@ func FetchClaudeUsageCoordinated(
 		}
 	}
 
-	// 3. Perform at most one upstream HTTP request and persist shared state.
+	// 3. Preflight-verify coordination state persistence before calling upstream.
+	// This rejects known-unwritable cache paths with 0 upstream HTTP calls and
+	// prevents repeated uncoordinated requests when shared state cannot be saved.
+	// (An unavoidable post-request I/O failure mid-flight still surfaces an error.)
+	if err := saveCoordState(cachePath, state); err != nil {
+		return ClaudeUsageResponse{}, fmt.Errorf("claude usage coordination cache unwritable: %w", err)
+	}
+
+	// 4. Perform at most one upstream HTTP request and persist shared state.
 	resp, err := FetchClaudeUsage(ctx, endpoint, token, now, client)
 	if err != nil {
 		return resp, err
