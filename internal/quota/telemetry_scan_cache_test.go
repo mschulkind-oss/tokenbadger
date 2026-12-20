@@ -1143,14 +1143,33 @@ func TestTelemetryScanCacheEvictsAgeKeepNAndMaxBytes(t *testing.T) {
 	_ = os.Chtimes(old2, now.Add(-24*time.Hour), now.Add(-24*time.Hour))
 	_ = os.Chtimes(staleTmp, now.Add(-2*telemetryTempSweepAge), now.Add(-2*telemetryTempSweepAge))
 
-	// Warm with KeepN=2 and MaxBytes=700:
+	// Measure exact serialized snapshot size for this path so MaxBytes
+	// boundaries stay tight and meaningful regardless of TMPDIR path length.
+	measureDir := filepath.Join(t.TempDir(), "measure")
+	mc := NewTelemetryScanCacheWithLimits(measureDir, TelemetryCacheLimits{
+		MaxAge:   7 * 24 * time.Hour,
+		KeepN:    10,
+		MaxBytes: 1 << 20,
+	})
+	if err := mc.Warm(path); err != nil {
+		t.Fatalf("measure Warm failed: %v", err)
+	}
+	snapInfo, err := os.Stat(mc.snapshotPath(path))
+	if err != nil {
+		t.Fatalf("stat measured snapshot: %v", err)
+	}
+	snapSize := snapInfo.Size()
+	keepTwoMaxBytes := snapSize + int64(len(pad)) + 16
+	keepOneMaxBytes := snapSize + 16
+
+	// Warm with KeepN=2 and MaxBytes = snapSize + 400B + 16B:
 	// 1. expired and staleTmp are removed by age/orphan sweep.
-	// 2. New snapshot (~250B) + old2 (400B) + old1 (400B) = 3 files -> KeepN=2 evicts old1.
-	// 3. New snapshot (~250B) + old2 (400B) <= 700B -> both survive.
+	// 2. New snapshot + old2 (400B) + old1 (400B) = 3 files -> KeepN=2 evicts old1.
+	// 3. New snapshot + old2 (400B) <= keepTwoMaxBytes -> both survive.
 	c := NewTelemetryScanCacheWithLimits(cacheDir, TelemetryCacheLimits{
 		MaxAge:   7 * 24 * time.Hour,
 		KeepN:    2,
-		MaxBytes: 700,
+		MaxBytes: keepTwoMaxBytes,
 	})
 	if err := c.Warm(path); err != nil {
 		t.Fatalf("Warm failed: %v", err)
@@ -1166,12 +1185,12 @@ func TestTelemetryScanCacheEvictsAgeKeepNAndMaxBytes(t *testing.T) {
 		}
 	}
 
-	// Now tighten MaxBytes to 350B via a fresh cache instance and prune: old2 (400B) must be evicted,
-	// leaving only the newest snapshot (~250B <= 350B).
+	// Now tighten MaxBytes to snapSize + 16B via a fresh cache instance and prune:
+	// old2 (400B) must be evicted, leaving only the newest snapshot.
 	c2 := NewTelemetryScanCacheWithLimits(cacheDir, TelemetryCacheLimits{
 		MaxAge:   7 * 24 * time.Hour,
 		KeepN:    10,
-		MaxBytes: 350,
+		MaxBytes: keepOneMaxBytes,
 	})
 	if removed := c2.prune(time.Now()); removed != 1 {
 		t.Fatalf("prune removed %d, want 1", removed)
