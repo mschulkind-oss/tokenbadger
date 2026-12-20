@@ -61,7 +61,7 @@ func start(ctx context.Context, options Options, call sampler, lockDir, stateDir
 		options.Now = time.Now
 	}
 	if options.Interval <= 0 {
-		options.Interval = 60 * time.Second
+		options.Interval = DefaultClaudePollInterval
 	}
 	if options.Timeout <= 0 {
 		options.Timeout = 15 * time.Second
@@ -390,12 +390,16 @@ func adjustPeriod(period, base time.Duration, status string, retry *float64, fai
 		*successes = 0
 		*failures++
 		floor := max(base, 5*time.Second)
-		if status == "credentials_missing" || status == "credentials_invalid" || status == "credentials_expired" || httpStatus == 429 {
+		capDur := 900 * time.Second
+		if httpStatus == 429 {
+			floor = claude429BaseBackoff
+			capDur = claude429MaxBackoff
+		} else if status == "credentials_missing" || status == "credentials_invalid" || status == "credentials_expired" {
 			floor = 60 * time.Second
 		}
 		back := time.Duration(float64(floor) * math.Pow(2, float64(min(*failures-1, 10))))
-		if back > 900*time.Second {
-			back = 900 * time.Second
+		if back > capDur {
+			back = capDur
 		}
 		if back > period {
 			period = back

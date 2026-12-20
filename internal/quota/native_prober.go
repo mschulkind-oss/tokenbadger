@@ -27,8 +27,10 @@ const (
 	nativeMaxConcurrency        = 6
 	nativeBaseBackoff           = 60 * time.Second
 	nativeMaxBackoff            = 900 * time.Second
-	anthropicActivePollInterval = 2 * time.Minute
-	anthropicIdlePollInterval   = 5 * time.Minute
+	anthropic429BaseBackoff     = 5 * time.Minute
+	anthropic429MaxBackoff      = 30 * time.Minute
+	anthropicActivePollInterval = 5 * time.Minute
+	anthropicIdlePollInterval   = 10 * time.Minute
 )
 
 // ErrUnavailable indicates a native vendor collector cannot probe because
@@ -93,9 +95,15 @@ type NativeProber struct {
 
 	DisableBackoff bool
 	// AnthropicMinPollInterval overrides the adaptive spacing between live
-	// Anthropic /api/oauth/usage requests (default 2m active / 5m steady or
+	// Anthropic /api/oauth/usage requests (default 5m active / 10m steady or
 	// at 0%/100% with ±15% jitter when DisableBackoff is false).
 	AnthropicMinPollInterval time.Duration
+	// AnthropicCoordCacheDir overrides the cross-process Claude usage cache
+	// directory (used by tests).
+	AnthropicCoordCacheDir string
+	// AnthropicBrokerCache overrides the yolo-jail claude-oauth-broker
+	// usage-cache.json path (used by tests).
+	AnthropicBrokerCache string
 
 	// jitterFn returns a value in [-1, 1] for ±15% jitter (defaults to
 	// pseudo-random clock-based jitter; nil in tests uses default).
@@ -278,27 +286,33 @@ func (n *NativeProber) recordFailure(vendor string, now time.Time, status int, r
 		b = &vendorBackoff{}
 		n.backoff[vendor] = b
 	}
-	// Gentler 1.5x exponential backoff (60s -> 90s -> 135s -> ... -> 900s)
-	// with ±15% jitter so multiple services/hosts do not synchronize retries.
-	next := b.currentBackoff * 3 / 2
-	if next < nativeBaseBackoff {
-		next = nativeBaseBackoff
+	baseBackoff := nativeBaseBackoff
+	maxBackoff := nativeMaxBackoff
+	if vendor == "anthropic" && status == http.StatusTooManyRequests {
+		baseBackoff = anthropic429BaseBackoff
+		maxBackoff = anthropic429MaxBackoff
 	}
-	if next > nativeMaxBackoff {
-		next = nativeMaxBackoff
+	// Gentler 1.5x exponential backoff with ±15% jitter so multiple
+	// services/hosts do not synchronize retries.
+	next := b.currentBackoff * 3 / 2
+	if next < baseBackoff {
+		next = baseBackoff
+	}
+	if next > maxBackoff {
+		next = maxBackoff
 	}
 	jittered := n.jitterDuration(next, 0.15)
-	if jittered < nativeBaseBackoff {
-		jittered = nativeBaseBackoff
+	if jittered < baseBackoff {
+		jittered = baseBackoff
 	}
-	if jittered > nativeMaxBackoff {
-		jittered = nativeMaxBackoff
+	if jittered > maxBackoff {
+		jittered = maxBackoff
 	}
 	// Always honor Retry-After as a strict minimum floor (never retry earlier).
 	if retryAfter != nil && *retryAfter > 0 {
 		ra := time.Duration(*retryAfter * float64(time.Second))
-		if ra > nativeMaxBackoff {
-			ra = nativeMaxBackoff
+		if ra > maxBackoff {
+			ra = maxBackoff
 		}
 		if ra > jittered {
 			jittered = ra
@@ -681,7 +695,18 @@ func (n *NativeProber) probeAnthropic(ctx context.Context, planID string, now ti
 	if endpoint == "" {
 		endpoint = activity.ClaudeEndpoint
 	}
-	resp, err := activity.FetchClaudeUsage(ctx, endpoint, token, now, n.httpClient())
+	var resp activity.ClaudeUsageResponse
+	var err error
+	useCoord := !n.DisableBackoff && (n.AnthropicUsageURL == "" || n.AnthropicCoordCacheDir != "" || n.AnthropicBrokerCache != "")
+	if useCoord {
+		resp, err = activity.FetchClaudeUsageCoordinated(ctx, endpoint, token, now, n.httpClient(), activity.ClaudeCoordOptions{
+			CacheDir:    n.AnthropicCoordCacheDir,
+			BrokerCache: n.AnthropicBrokerCache,
+			MinInterval: n.AnthropicMinPollInterval,
+		})
+	} else {
+		resp, err = activity.FetchClaudeUsage(ctx, endpoint, token, now, n.httpClient())
+	}
 	if err != nil {
 		n.recordFailure("anthropic", now, resp.Status, resp.RetryAfter, err.Error())
 		return nil, err

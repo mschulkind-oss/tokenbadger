@@ -55,7 +55,18 @@ type httpDoer interface {
 func requestClaude(ctx context.Context, token string, now time.Time, timeout time.Duration) (providerResponse, error) {
 	client := newClaudeClient(timeout)
 	defer client.CloseIdleConnections()
-	return doClaude(ctx, token, now, client)
+	resp, err := FetchClaudeUsageCoordinated(ctx, claudeEndpoint, token, now, client, ClaudeCoordOptions{})
+	if err != nil {
+		return providerResponse{}, err
+	}
+	return providerResponse{
+		status:     resp.Status,
+		retryAfter: resp.RetryAfter,
+		result: providerResult{
+			windows: resp.Windows,
+			extra:   resp.Extra,
+		},
+	}, nil
 }
 func newClaudeClient(timeout time.Duration) *http.Client {
 	tr := &http.Transport{Proxy: nil, DialContext: (&net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}).DialContext,

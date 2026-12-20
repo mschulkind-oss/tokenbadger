@@ -890,30 +890,90 @@ func TestNativeProberAdaptiveAnthropicCadenceAndSingleFlight(t *testing.T) {
 		t.Fatalf("hits after 2 concurrent probes = %d, want 1 (single-flight)", hits.Load())
 	}
 
-	// 2. First reading (no prior delta) uses idle 5m interval -> cached at +4m, live at +5m.
-	curNow = baseNow.Add(4 * time.Minute)
+	// 2. First reading (no prior delta) uses idle 10m interval -> cached at +9m, live at +10m.
+	curNow = baseNow.Add(9 * time.Minute)
 	if _, err := np.Probe(context.Background(), plan); err != nil {
-		t.Fatalf("probe at +4m: %v", err)
+		t.Fatalf("probe at +9m: %v", err)
 	}
 	if hits.Load() != 1 {
-		t.Fatalf("hits at +4m = %d, want 1 (idle 5m cache)", hits.Load())
+		t.Fatalf("hits at +9m = %d, want 1 (idle 10m cache)", hits.Load())
 	}
 
-	// +5m -> live probe sees utilization move 20% -> 35% (active!), switches to 2m interval.
-	curNow = baseNow.Add(5 * time.Minute)
+	// +10m -> live probe sees utilization move 20% -> 35% (active!), switches to 5m interval.
+	curNow = baseNow.Add(10 * time.Minute)
 	if _, err := np.Probe(context.Background(), plan); err != nil {
-		t.Fatalf("probe at +5m: %v", err)
+		t.Fatalf("probe at +10m: %v", err)
 	}
 	if hits.Load() != 2 {
-		t.Fatalf("hits at +5m = %d, want 2", hits.Load())
+		t.Fatalf("hits at +10m = %d, want 2", hits.Load())
 	}
 
-	// +7m (+2m after active change) -> live probe fires!
-	curNow = baseNow.Add(7 * time.Minute)
+	// +15m (+5m after active change) -> live probe fires!
+	curNow = baseNow.Add(15 * time.Minute)
 	if _, err := np.Probe(context.Background(), plan); err != nil {
-		t.Fatalf("probe at +7m: %v", err)
+		t.Fatalf("probe at +15m: %v", err)
 	}
 	if hits.Load() != 3 {
-		t.Fatalf("hits at +7m = %d, want 3 (active 2m interval)", hits.Load())
+		t.Fatalf("hits at +15m = %d, want 3 (active 5m interval)", hits.Load())
+	}
+}
+
+func TestNativeProber_AnthropicDelegatesToBrokerAndSharesCoordCache(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"five_hour":{"utilization":25,"resets_at":"2026-12-20T12:00:00Z"}}`))
+	}))
+	defer srv.Close()
+
+	now := time.Date(2026, 12, 20, 6, 0, 0, 0, time.UTC)
+	cacheDir := t.TempDir()
+	brokerPath := filepath.Join(t.TempDir(), "usage-cache.json")
+	plan := DefaultPlans()["anthropic-claude"]
+
+	// Two separate NativeProber instances sharing cacheDir make only 1 upstream call.
+	makeProber := func(broker string) *NativeProber {
+		p := NewNativeProber(nil)
+		p.AnthropicUsageURL = srv.URL
+		p.AnthropicCoordCacheDir = cacheDir
+		p.AnthropicBrokerCache = broker
+		p.now = func() time.Time { return now }
+		p.envLookup = func(k string) string {
+			if k == "ANTHROPIC_OAUTH_TOKEN" {
+				return "shared-oauth-tok"
+			}
+			return ""
+		}
+		return p
+	}
+
+	p1 := makeProber(brokerPath)
+	p2 := makeProber(brokerPath)
+	if _, err := p1.Probe(context.Background(), plan); err != nil {
+		t.Fatalf("p1 probe: %v", err)
+	}
+	if _, err := p2.Probe(context.Background(), plan); err != nil {
+		t.Fatalf("p2 probe: %v", err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("upstream hits across two NativeProber instances = %d, want 1", hits.Load())
+	}
+
+	// When yolo-jail broker cache exists and is fresh, a fresh NativeProber makes 0 upstream calls.
+	if err := os.WriteFile(brokerPath, []byte(`{"observed_at":"2026-12-20T05:59:00Z","body":{"five_hour":{"utilization":77,"resets_at":"2026-12-20T12:00:00Z"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p3 := makeProber(brokerPath)
+	p3.AnthropicCoordCacheDir = t.TempDir() // fresh local cache; must still use broker cache
+	snap, err := p3.Probe(context.Background(), plan)
+	if err != nil {
+		t.Fatalf("p3 broker probe: %v", err)
+	}
+	if snap.UsedPercent != 77 {
+		t.Fatalf("p3 UsedPercent = %.1f, want 77 from broker cache", snap.UsedPercent)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("upstream hits after broker delegation = %d, want 1 (0 new calls)", hits.Load())
 	}
 }
