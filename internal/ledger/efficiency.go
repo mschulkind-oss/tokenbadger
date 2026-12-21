@@ -123,6 +123,7 @@ type effFactRow struct {
 	bedrock       int
 	otherProvider string
 	wireEventID   string
+	wireAtMS      int64
 	wireProvider  string
 	wireModel     string
 	ttftMS        sql.NullInt64
@@ -240,6 +241,14 @@ func sessionTimeBreakdown(ctx context.Context, db *sql.DB, opts SessionTimeBreak
 	}
 
 	matchedFacts := 0
+	factWireCount := make(map[int64]int)
+	for _, fr := range factRows {
+		if fr.wireEventID != "" {
+			factWireCount[fr.factID]++
+		}
+	}
+	seenFact := make(map[int64]struct{})
+	seenMatchedFact := make(map[int64]struct{})
 
 	// Group transcript facts by (harness, session_id).
 	type sessKey struct {
@@ -260,10 +269,16 @@ func sessionTimeBreakdown(ctx context.Context, db *sql.DB, opts SessionTimeBreak
 		if opts.Provider != "" && !strings.EqualFold(requested, opts.Provider) {
 			continue
 		}
-		out.TranscriptFacts++
+		if _, ok := seenFact[fr.factID]; !ok {
+			seenFact[fr.factID] = struct{}{}
+			out.TranscriptFacts++
+		}
 		hasWire := fr.wireEventID != ""
 		if hasWire {
-			matchedFacts++
+			if _, ok := seenMatchedFact[fr.factID]; !ok {
+				seenMatchedFact[fr.factID] = struct{}{}
+				matchedFacts++
+			}
 		}
 
 		k := sessKey{harness: fr.harness, sessionID: fr.sessionID}
@@ -280,8 +295,12 @@ func sessionTimeBreakdown(ctx context.Context, db *sql.DB, opts SessionTimeBreak
 			g.workspace = fr.workspace
 		}
 
+		evAtMS := fr.atMS
+		if hasWire && factWireCount[fr.factID] > 1 && fr.wireAtMS > 0 {
+			evAtMS = fr.wireAtMS
+		}
 		ev := timelineEvent{
-			AtMS:     fr.atMS,
+			AtMS:     evAtMS,
 			Provider: prov,
 			Model:    fr.model,
 			HasWire:  hasWire,
@@ -890,13 +909,13 @@ func loadEfficiencyFacts(ctx context.Context, db *sql.DB, opts SessionTimeBreakd
 		q = `SELECT
   f.id, f.harness, r.session_id, r.workspace, f.at_ms,
   f.model, f.bedrock, f.other_provider,
-  COALESCE(w.event_id, ''), COALESCE(w.provider, ''), COALESCE(w.model, ''),
+  COALESCE(w.event_id, ''), COALESCE(w.at_ms, 0), COALESCE(w.provider, ''), COALESCE(w.model, ''),
   w.ttft_ms, w.duration_ms, COALESCE(w.http_status, 0)
 FROM facts f
 JOIN runs r ON r.id = f.run_id
 LEFT JOIN wire_events w ON ` + join + `
 WHERE ` + strings.Join(conds, " AND ") + `
-ORDER BY f.at_ms ASC, f.id ASC`
+ORDER BY f.at_ms ASC, f.id ASC, w.at_ms ASC, w.event_id ASC`
 	} else {
 		q = `SELECT
   f.id, f.harness, r.session_id, r.workspace, f.at_ms,
@@ -920,7 +939,7 @@ ORDER BY f.at_ms ASC, f.id ASC`
 			if err := rows.Scan(
 				&r.factID, &r.harness, &r.sessionID, &r.workspace, &r.atMS,
 				&r.model, &r.bedrock, &r.otherProvider,
-				&r.wireEventID, &r.wireProvider, &r.wireModel,
+				&r.wireEventID, &r.wireAtMS, &r.wireProvider, &r.wireModel,
 				&r.ttftMS, &r.durationMS, &r.httpStatus,
 			); err != nil {
 				return nil, err

@@ -3,6 +3,10 @@ package ledger
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -285,5 +289,57 @@ func TestColdCacheRebuildCostAndUnpriced(t *testing.T) {
 	}
 	if len(rep.TopWorkspaces) != 1 || rep.TopWorkspaces[0].Workspace != "/ws/p1" {
 		t.Fatalf("top_workspaces = %+v, want [/ws/p1]", rep.TopWorkspaces)
+	}
+}
+
+func TestColdCacheAttribution_MultiRequestFactNotDuplicated(t *testing.T) {
+	ctx := context.Background()
+	dir := stateDir(t)
+	s := openAt(t, dir, coldCacheTestCatalog(t))
+	defer s.Close()
+
+	base := time.Date(2026, 12, 21, 1, 0, 0, 0, time.UTC)
+	c := fileCursor(t, s, event.Pi, "/p/cold.jsonl", "/ws/cold", "multi-req-cold", "", false)
+	k := event.RunKey{Harness: event.Pi, Session: "multi-req-cold"}
+
+	ev1 := rsp{
+		run: k, id: "turn-1", model: "claude-sonnet-4",
+		at: base, in: ip(100), cr: ip(10000), w5: ip(0), w1: ip(0), out: ip(10), terminal: true,
+	}.ev()
+	ev2 := rsp{
+		run: k, id: "compaction-cold", model: "claude-sonnet-4",
+		at: base.Add(20 * time.Minute), in: ip(200), cr: ip(0), w5: ip(4000), w1: ip(0), out: ip(500), terminal: true,
+	}.ev()
+	ev2.RequestID = "cold-req-3"
+	ev2.ExtraRequestIDs = []string{"cold-req-1", "cold-req-2"}
+	apply(t, s, c, rl(ev1), rl(ev2))
+
+	wireLines := strings.Join([]string{
+		fmt.Sprintf(`{"event_id":"wc-1","at_ms":%d,"provider":"anthropic","model":"claude-sonnet-4","request_id":"cold-req-1","input_tokens":50,"output_tokens":100,"cache_write_tokens":1000,"duration_ms":3000,"http_status":200,"pid":9002,"comm":"pi","agent":"pi","cwd":"/ws/cold"}`, base.Add(19*time.Minute+40*time.Second).UnixMilli()),
+		fmt.Sprintf(`{"event_id":"wc-2","at_ms":%d,"provider":"anthropic","model":"claude-sonnet-4","request_id":"cold-req-2","input_tokens":50,"output_tokens":150,"cache_write_tokens":1500,"duration_ms":4000,"http_status":200,"pid":9002,"comm":"pi","agent":"pi","cwd":"/ws/cold"}`, base.Add(19*time.Minute+50*time.Second).UnixMilli()),
+		fmt.Sprintf(`{"event_id":"wc-3","at_ms":%d,"provider":"anthropic","model":"claude-sonnet-4","request_id":"cold-req-3","input_tokens":100,"output_tokens":250,"cache_write_tokens":1500,"duration_ms":5000,"http_status":200,"pid":9002,"comm":"pi","agent":"pi","cwd":"/ws/cold"}`, base.Add(20*time.Minute).UnixMilli()),
+	}, "\n") + "\n"
+	wirePath := filepath.Join(t.TempDir(), "wire-usage.jsonl")
+	if err := os.WriteFile(wirePath, []byte(wireLines), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if _, err := s.IngestWireJSONL(ctx, wirePath); err != nil {
+		t.Fatalf("IngestWireJSONL: %v", err)
+	}
+	if _, err := s.ReconcileWireEvents(ctx); err != nil {
+		t.Fatalf("ReconcileWireEvents: %v", err)
+	}
+
+	rep, err := s.ColdCacheAttribution(ctx, ColdCacheOptions{})
+	if err != nil {
+		t.Fatalf("ColdCacheAttribution: %v", err)
+	}
+	if rep.Events != 1 {
+		t.Fatalf("Events = %d, want 1 (must not duplicate cold-cache fact across 3 stage wire matches)", rep.Events)
+	}
+	// 4000 tokens * (3.75 - 0.30) / 1e6 * 1e12 = 13_800_000_000 pico ($0.0138).
+	const wantPico = int64(13_800_000_000)
+	if rep.RebuildCostPico != wantPico {
+		t.Fatalf("RebuildCostPico = %d, want %d", rep.RebuildCostPico, wantPico)
 	}
 }

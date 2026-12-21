@@ -3,7 +3,11 @@ package ledger
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -340,5 +344,80 @@ func TestEfficiencyMatchedWireWindow(t *testing.T) {
 	}
 	if rep.TranscriptFacts != 1 || rep.WireCoveragePct != 100 || rep.ActiveMS != 50 || rep.TimingSource != "wire_enriched" {
 		t.Fatalf("wire at inclusive start should count: %+v", rep)
+	}
+}
+
+func TestSessionTimeBreakdown_MultiRequestFactDenominatorAndStageTimings(t *testing.T) {
+	ctx := context.Background()
+	dir := stateDir(t)
+	s := openAt(t, dir, coldCacheTestCatalog(t))
+	defer s.Close()
+
+	base := time.Date(2026, 12, 21, 1, 0, 0, 0, time.UTC)
+	c := fileCursor(t, s, event.Pi, "/p/eff.jsonl", "/ws/eff", "multi-req-eff", "", false)
+	k := event.RunKey{Harness: event.Pi, Session: "multi-req-eff"}
+
+	// One aggregated multi-request compaction fact with 3 distinct stage request IDs.
+	ev := rsp{
+		run:      k,
+		id:       "compaction-3-stage",
+		model:    "gpt-6.1-sol",
+		bedrock:  true,
+		at:       base.Add(45 * time.Second),
+		in:       ip(416),
+		out:      ip(13214),
+		w5:       ip(224561),
+		terminal: true,
+	}.ev()
+	ev.RequestID = "req-stage-3"
+	ev.ExtraRequestIDs = []string{"req-stage-1", "req-stage-2"}
+	apply(t, s, c, rl(ev))
+
+	// Three distinct stage wire events matching the single aggregated fact via exact request_id:
+	// stage 1: t+10s, duration 10s, ttft 1s
+	// stage 2: t+25s, duration 12s, ttft 2s
+	// stage 3: t+45s, duration 15s, ttft 3s
+	// Total active LLM time across all 3 stages = 37,000ms.
+	wireLines := strings.Join([]string{
+		fmt.Sprintf(`{"event_id":"w-s1","at_ms":%d,"provider":"bedrock","model":"global.openai.gpt-6.1-sol","request_id":"req-stage-1","input_tokens":100,"output_tokens":4000,"cache_write_tokens":200000,"ttft_ms":1000,"duration_ms":10000,"http_status":200,"pid":9001,"comm":"pi","agent":"pi","cwd":"/ws/eff"}`, base.Add(10*time.Second).UnixMilli()),
+		fmt.Sprintf(`{"event_id":"w-s2","at_ms":%d,"provider":"bedrock","model":"global.openai.gpt-6.1-sol","request_id":"req-stage-2","input_tokens":150,"output_tokens":4200,"cache_write_tokens":15000,"ttft_ms":2000,"duration_ms":12000,"http_status":200,"pid":9001,"comm":"pi","agent":"pi","cwd":"/ws/eff"}`, base.Add(25*time.Second).UnixMilli()),
+		fmt.Sprintf(`{"event_id":"w-s3","at_ms":%d,"provider":"bedrock","model":"global.openai.gpt-6.1-sol","request_id":"req-stage-3","input_tokens":166,"output_tokens":5014,"cache_write_tokens":9561,"ttft_ms":3000,"duration_ms":15000,"http_status":200,"pid":9001,"comm":"pi","agent":"pi","cwd":"/ws/eff"}`, base.Add(45*time.Second).UnixMilli()),
+	}, "\n") + "\n"
+	wirePath := filepath.Join(t.TempDir(), "wire-usage.jsonl")
+	if err := os.WriteFile(wirePath, []byte(wireLines), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if _, err := s.IngestWireJSONL(ctx, wirePath); err != nil {
+		t.Fatalf("IngestWireJSONL: %v", err)
+	}
+	if _, err := s.ReconcileWireEvents(ctx); err != nil {
+		t.Fatalf("ReconcileWireEvents: %v", err)
+	}
+
+	rep, err := s.SessionTimeBreakdown(ctx, SessionTimeBreakdownOptions{
+		SinceMS: base.Add(-time.Minute).UnixMilli(),
+		UntilMS: base.Add(2 * time.Minute).UnixMilli(),
+	})
+	if err != nil {
+		t.Fatalf("SessionTimeBreakdown: %v", err)
+	}
+	if rep.TranscriptFacts != 1 {
+		t.Fatalf("TranscriptFacts = %d, want 1 (must not multiply by 3 stage wire matches)", rep.TranscriptFacts)
+	}
+	if rep.WireCoveragePct != 100 {
+		t.Fatalf("WireCoveragePct = %.2f, want 100", rep.WireCoveragePct)
+	}
+	// All 3 stage wire requests must be preserved in timing (10s + 12s + 15s = 37s total; 6s TTFT + 31s streaming).
+	if rep.Events != 3 {
+		t.Fatalf("Events = %d, want 3 (all 3 stage wire requests preserved)", rep.Events)
+	}
+	if rep.TTFTMS != 6000 {
+		t.Fatalf("TTFTMS = %d, want 6000 (sum of all 3 stage TTFTs)", rep.TTFTMS)
+	}
+	if rep.StreamingMS != 31000 {
+		t.Fatalf("StreamingMS = %d, want 31000 (sum of all 3 stage streaming durations)", rep.StreamingMS)
+	}
+	if rep.LocalExecMS != 8000 {
+		t.Fatalf("LocalExecMS = %d, want 8000 (3s + 5s inter-stage gaps using per-stage wire timestamps)", rep.LocalExecMS)
 	}
 }

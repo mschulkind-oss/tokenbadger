@@ -720,10 +720,14 @@ func loadColdCacheFacts(ctx context.Context, db *sql.DB, opts ColdCacheOptions, 
   f.model, f.wire_model, f.tier, f.bedrock, f.other_provider,
   COALESCE(f.input, 0), COALESCE(f.cache_read, 0),
   f.cw5m, f.cw1h, f.cw_unsplit,
-  COALESCE(w.provider, '')
+  COALESCE((
+    SELECT w.provider FROM wire_events w
+    WHERE w.matched_fact_id = f.id AND w.provider != ''
+    ORDER BY w.at_ms ASC, w.event_id ASC
+    LIMIT 1
+  ), '')
 FROM facts f
 JOIN runs r ON r.id = f.run_id
-LEFT JOIN wire_events w ON w.matched_fact_id = f.id
 WHERE %s
 ORDER BY f.harness ASC, r.session_id ASC, f.at_ms ASC, f.id ASC`, where)
 	} else {
