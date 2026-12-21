@@ -95,15 +95,34 @@ def default_db_path() -> str:
     return os.path.expanduser("~/.local/share/tokenbadger/ledger.sqlite")
 
 
+def is_assistant_turn(harness: str, response_kind: str) -> bool:
+    """Return True only for genuine multi-turn conversation assistant turns.
+
+    - Pi session transcripts tag normal assistant turns with response_kind='assistant',
+      while non-conversation rows carry 'compaction', 'branch_summary', 'usage', 'recap',
+      'subagent', 'compaction_failed', etc., and stateless auxiliary logs (pi-automode.jsonl)
+      carry response_kind=''.
+    - Other harnesses (e.g. Claude Code) emit normal assistant turns with response_kind=''
+      or 'assistant'.
+    """
+    rk = (response_kind or "").strip()
+    if harness == "pi":
+        return rk == "assistant"
+    return rk in ("", "assistant")
+
+
 def run_audit(db_path: str, days: int, min_ctx: int) -> dict:
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
     since_ms = int((time.time() - days * 86400) * 1000)
 
-    # 1. Primary: facts table (exact run_id grouping, non-overlapping input/cr/cw)
+    # 1. Primary: facts table (exact run_id grouping, non-overlapping input/cr/cw).
+    # Order by (run_id, at_ms, id) and reset prev=None on any non-assistant row
+    # (such as compaction or branch_summary) so post-compaction turns are never
+    # falsely compared against the compaction summary call or pre-compaction context.
     rows = con.execute(
         """
-        SELECT run_id, at_ms, model,
+        SELECT run_id, id, at_ms, harness, response_kind, model,
                CASE
                  WHEN bedrock = 1 THEN 'bedrock'
                  WHEN other_provider != '' THEN other_provider
@@ -113,8 +132,8 @@ def run_audit(db_path: str, days: int, min_ctx: int) -> dict:
                COALESCE(cache_read, 0) AS cr,
                (COALESCE(cw5m, 0) + COALESCE(cw1h, 0) + COALESCE(cw_unsplit, 0)) AS cw
         FROM facts
-        WHERE at_ms >= ?
-        ORDER BY run_id, at_ms
+        WHERE at_ms >= ? AND terminal = 1
+        ORDER BY run_id, at_ms, id
         """,
         (since_ms,),
     ).fetchall()
@@ -122,6 +141,10 @@ def run_audit(db_path: str, days: int, min_ctx: int) -> dict:
     facts_cells: dict[tuple[str, str], dict[str, Cell]] = defaultdict(lambda: defaultdict(Cell))
     prev = None
     for r in rows:
+        if not is_assistant_turn(r["harness"], r["response_kind"]):
+            # Break the continuation chain on compaction / branch_summary / auxiliary rows.
+            prev = None
+            continue
         cur_ctx = r["inp"] + r["cr"] + r["cw"]
         if (
             prev is not None
