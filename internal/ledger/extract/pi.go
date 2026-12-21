@@ -232,6 +232,11 @@ func PiLine(ctx event.FileContext, line []byte) event.Line {
 		case piTypeBranchSummary:
 			kind = event.ResponseKindBranchSummary
 		default:
+			if strings.TrimSpace(row.Kind) == "subagent" {
+				// Parent-session subagent usage rows roll up a child subagent run whose
+				// own session.jsonl turns are already ingested; skip to avoid double-billing.
+				return event.Line{Skip: event.SkipOther}
+			}
 			kind = event.ResponseKindUsage
 			if k := strings.TrimSpace(row.Kind); piKindPattern.MatchString(k) {
 				kind = k

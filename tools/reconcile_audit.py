@@ -97,7 +97,7 @@ def main() -> int:
                sum(CASE WHEN {has_tok} AND NOT {matched} THEN 1 ELSE 0 END) AS miss,
                sum(CASE WHEN NOT ({has_tok}) AND NOT {matched} THEN 1 ELSE 0 END) AS ztok
         FROM facts f
-        WHERE f.at_ms >= ? AND f.terminal = 1 AND f.response_kind != 'failed_compaction'
+        WHERE f.at_ms >= ? AND f.terminal = 1 AND f.response_kind NOT IN ('failed_compaction', 'subagent')
         GROUP BY 1,2
         HAVING total >= 3 OR miss > 0
         ORDER BY miss DESC, total DESC
@@ -150,7 +150,7 @@ def main() -> int:
                f.model, f.input, f.output, f.cache_read, f.response_kind,
                COALESCE((SELECT group_concat(request_id) FROM requests WHERE fact_id=f.id), '')
         FROM facts f
-        WHERE f.at_ms >= ? AND f.terminal = 1 AND f.response_kind != 'failed_compaction'
+        WHERE f.at_ms >= ? AND f.terminal = 1 AND f.response_kind NOT IN ('failed_compaction', 'subagent')
           AND {has_tok} AND NOT {matched}
         ORDER BY f.at_ms DESC LIMIT ?
         """,

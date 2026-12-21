@@ -442,3 +442,21 @@ func TestPiCompactionMultiRequestIDs(t *testing.T) {
 		})
 	}
 }
+
+func TestPiUsageSubagentSummarySkipped(t *testing.T) {
+	// Parent-session usage rows with kind="subagent" are aggregated rollups of child
+	// subagent runs whose own session.jsonl turns are already ingested; extracting them
+	// would double-bill every subagent turn.
+	subagentRollup := `{"type":"usage","id":"u-sub","kind":"subagent","timestamp":"2026-12-21T03:53:35Z","model":"mai-code-2-flash","provider":"github-copilot","usage":{"input":321022,"output":9334,"cacheRead":748544}}`
+	l := PiLine(piCtx, []byte(subagentRollup))
+	if l.Skip != event.SkipOther || len(l.Responses) != 0 {
+		t.Fatalf("subagent usage rollup = {Skip:%v Responses:%d}, want SkipOther and 0 responses", l.Skip, len(l.Responses))
+	}
+
+	// Non-subagent usage rows (e.g. compaction_failed or ordinary usage) must still be extracted.
+	compFailed := `{"type":"usage","id":"u-cf","kind":"compaction_failed","timestamp":"2026-12-21T03:54:00Z","model":"gpt-6.1-sol","provider":"amazon-bedrock","usage":{"input":1000,"output":50}}`
+	l2 := PiLine(piCtx, []byte(compFailed))
+	if len(l2.Responses) != 1 || l2.Responses[0].Kind != "compaction_failed" {
+		t.Fatalf("compaction_failed usage row = %+v, want 1 response with kind=compaction_failed", l2)
+	}
+}

@@ -1330,6 +1330,7 @@ ORDER BY unlogged DESC, total DESC, %s ASC`, col, where, col, col), args...)
 func populateTranscriptWireCoverage(ctx context.Context, db *sql.DB, sinceMS, untilMS int64, out *WireCoverageSummary) error {
 	conds := []string{
 		"f.at_ms IS NOT NULL",
+		"f.response_kind != 'subagent'",
 	}
 	var args []any
 	if sinceMS > 0 {
