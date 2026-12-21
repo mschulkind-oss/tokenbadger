@@ -14,6 +14,7 @@ import (
 
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/event"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/extract"
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger/price"
 )
 
 func TestMigrateV8ToV9(t *testing.T) {
@@ -56,8 +57,14 @@ func TestMigrateV8ToV9(t *testing.T) {
 	if _, err := os.Stat(path + ".bak-v8"); err != nil {
 		t.Errorf("backup .bak-v8 missing: %v", err)
 	}
-	if got := q1(t, s, `SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'wire_events_matched_unique'`); got != "1" {
-		t.Errorf("wire_events_matched_unique index missing: got %s", got)
+	if got := q1(t, s, `SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'wire_events_matched_unique'`); got != "0" {
+		t.Errorf("legacy wire_events_matched_unique index should be dropped in v16: got %s", got)
+	}
+	if got := q1(t, s, `SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'wire_events_matched_heuristic_unique'`); got != "1" {
+		t.Errorf("wire_events_matched_heuristic_unique index missing: got %s", got)
+	}
+	if got := q1(t, s, `SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'wire_events_matched_fact_req_unique'`); got != "1" {
+		t.Errorf("wire_events_matched_fact_req_unique index missing: got %s", got)
 	}
 
 	// Reopening is idempotent and does not bump generation again.
@@ -1371,5 +1378,148 @@ func TestPriceWireEvent_Gemini4AntigravityAndBackfill(t *testing.T) {
 	}
 	if backfilledPico != wantNeonPico {
 		t.Fatalf("backfilled w-g4-neon cost_pico = %d, want %d", backfilledPico, wantNeonPico)
+	}
+}
+
+// TestReconcileWireEvents_MultiRequestCompaction verifies that a single aggregated multi-stage
+// Pi compaction fact with multiple explicit stage request_ids matches all of its stage wire
+// events via request_id without creating duplicate facts, without double-counting cost or
+// fact coverage denominators, and while keeping heuristic matching strictly 1-to-1.
+func TestReconcileWireEvents_MultiRequestCompaction(t *testing.T) {
+	ctx := context.Background()
+	cat, err := price.Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := stateDir(t)
+	s := openAt(t, dir, cat)
+	defer s.Close()
+
+	// Exact two-request compaction numbers from TOKENBADGER-20 c67 (fact 2094627):
+	// stage 1 (153962 in / 2949 out) + stage 2 (33275 in / 1462 out) = 187237 in / 4411 out.
+	atFact := time.UnixMilli(1797812590674).UTC()
+	inTot, outTot, crTot, cwTot := int64(187237), int64(4411), int64(0), int64(0)
+	cur := fileCursor(t, s, event.Pi, "/tmp/pi-compaction.jsonl", "/workspace/demo", "sess-comp", "", false)
+	apply(t, s, cur, event.Line{
+		Responses: []event.Response{{
+			Run:             event.RunKey{Harness: event.Pi, Session: "sess-comp"},
+			ID:              "sess-comp:2c7b6e38",
+			At:              atFact,
+			HasTime:         true,
+			Model:           "gemini-4-neon",
+			OtherProvider:   "github-copilot",
+			Terminal:        true,
+			Tokens:          price.Tokens{Input: &inTot, Output: &outTot, CacheRead: &crTot, CacheWriteUnsplit: &cwTot},
+			RequestID:       "00000-stage-final",
+			ExtraRequestIDs: []string{"00000-stage-1"},
+			Kind:            event.ResponseKindCompaction,
+		}},
+	})
+
+	// Single aggregated fact only (no extra additive facts / no double billing).
+	if got := q1(t, s, `SELECT count(*) FROM facts`); got != "1" {
+		t.Fatalf("facts count = %s, want 1", got)
+	}
+	if got := q1(t, s, `SELECT count(*) FROM requests WHERE harness = 'pi'`); got != "2" {
+		t.Fatalf("requests count = %s, want 2", got)
+	}
+
+	// Ingest both stage wire events + one unrelated wire event without request_id near the same timestamp.
+	wirePath := filepath.Join(dir, "wire-usage.jsonl")
+	wireLines := strings.Join([]string{
+		`{"at_ms":1797812555940,"provider":"github-copilot","model":"gemini-4-neon","request_id":"00000-stage-1","input_tokens":153962,"output_tokens":2949,"cache_read_tokens":0,"cache_write_tokens":0,"reasoning_tokens":886,"duration_ms":20000,"http_status":200,"host":"127.0.0.1","path":"/provider/github-copilot/chat/completions","pid":641991,"comm":"pi","agent":"pi","timing_grain":"ebpf_wire"}`,
+		`{"at_ms":1797812579462,"provider":"github-copilot","model":"gemini-4-neon","request_id":"00000-stage-final","input_tokens":33275,"output_tokens":1462,"cache_read_tokens":0,"cache_write_tokens":0,"reasoning_tokens":54,"duration_ms":10000,"http_status":200,"host":"127.0.0.1","path":"/provider/github-copilot/chat/completions","pid":641991,"comm":"pi","agent":"pi","timing_grain":"ebpf_wire"}`,
+		`{"at_ms":1797812585000,"provider":"github-copilot","model":"gemini-4-neon","request_id":"","input_tokens":187237,"output_tokens":4411,"cache_read_tokens":0,"cache_write_tokens":0,"reasoning_tokens":0,"duration_ms":5000,"http_status":200,"host":"127.0.0.1","path":"/provider/github-copilot/chat/completions","pid":641991,"comm":"pi","agent":"pi","timing_grain":"ebpf_wire"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(wirePath, []byte(wireLines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestWireJSONL(ctx, wirePath); err != nil {
+		t.Fatalf("IngestWireJSONL: %v", err)
+	}
+	rec, err := s.ReconcileWireEvents(ctx)
+	if err != nil {
+		t.Fatalf("ReconcileWireEvents: %v", err)
+	}
+	if rec.MatchedRequestID != 2 || rec.MatchedHeuristic != 0 || rec.UnloggedTotal != 1 {
+		t.Fatalf("ReconcileWireEvents = %+v, want MatchedRequestID=2 MatchedHeuristic=0 UnloggedTotal=1", rec)
+	}
+
+	// Both stage wire events point to the same single fact_id; the 3rd unrelated event remains unmatched.
+	if got := q1(t, s, `SELECT count(DISTINCT matched_fact_id) FROM wire_events WHERE matched_fact_id IS NOT NULL`); got != "1" {
+		t.Fatalf("distinct matched_fact_id = %s, want 1", got)
+	}
+	if got := q1(t, s, `SELECT count(*) FROM wire_events WHERE match_method = 'request_id'`); got != "2" {
+		t.Fatalf("request_id matched wire_events = %s, want 2", got)
+	}
+
+	// Fact coverage denominators must count the single aggregated fact ONCE (not twice!).
+	cov, err := s.WireCoverageSummary(ctx, 1797812500000, 1797812700000)
+	if err != nil {
+		t.Fatalf("WireCoverageSummary: %v", err)
+	}
+	if cov.TranscriptTotal != 1 || cov.TranscriptCaptured != 1 || cov.TranscriptMissed != 0 {
+		t.Fatalf("Transcript coverage = total:%d captured:%d missed:%d, want 1/1/0",
+			cov.TranscriptTotal, cov.TranscriptCaptured, cov.TranscriptMissed)
+	}
+	if cov.Matched != 2 || cov.MatchedRequestID != 2 || cov.MatchedHeuristic != 0 || cov.Unlogged != 1 {
+		t.Fatalf("Wire coverage = matched:%d req:%d heur:%d unlogged:%d, want 2/2/0/1",
+			cov.Matched, cov.MatchedRequestID, cov.MatchedHeuristic, cov.Unlogged)
+	}
+
+	// Also cover >=3-request Bedrock compaction with cache writes (TOKENBADGER-20 c70:
+	// 3 stage requests summing to 416 input / 13214 output / 0 cacheRead / 224561 cacheWrite),
+	// with wire events ingested BEFORE the fact arrives (exercising Delta Pass 1).
+	wirePath2 := filepath.Join(dir, "wire-usage-bedrock.jsonl")
+	wireLines2 := strings.Join([]string{
+		`{"at_ms":1797819200000,"provider":"bedrock","model":"global.openai.gpt-6.1-sol","request_id":"amzn-stage-1","input_tokens":140,"output_tokens":4000,"cache_read_tokens":0,"cache_write_tokens":80000,"duration_ms":12000,"http_status":200,"host":"bedrock-runtime.us-east-1.amazonaws.com","path":"/model/global.openai.gpt-6.1-sol/converse-stream","pid":2325217,"comm":"pi","agent":"pi","timing_grain":"ebpf_wire"}`,
+		`{"at_ms":1797819215000,"provider":"bedrock","model":"global.openai.gpt-6.1-sol","request_id":"amzn-stage-2","input_tokens":136,"output_tokens":4214,"cache_read_tokens":0,"cache_write_tokens":74561,"duration_ms":11000,"http_status":200,"host":"bedrock-runtime.us-east-1.amazonaws.com","path":"/model/global.openai.gpt-6.1-sol/converse-stream","pid":2325217,"comm":"pi","agent":"pi","timing_grain":"ebpf_wire"}`,
+		`{"at_ms":1797819230000,"provider":"bedrock","model":"global.openai.gpt-6.1-sol","request_id":"amzn-stage-3","input_tokens":140,"output_tokens":5000,"cache_read_tokens":0,"cache_write_tokens":70000,"duration_ms":10000,"http_status":200,"host":"bedrock-runtime.us-east-1.amazonaws.com","path":"/model/global.openai.gpt-6.1-sol/converse-stream","pid":2325217,"comm":"pi","agent":"pi","timing_grain":"ebpf_wire"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(wirePath2, []byte(wireLines2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestWireJSONL(ctx, wirePath2); err != nil {
+		t.Fatalf("IngestWireJSONL bedrock: %v", err)
+	}
+	// First reconcile marks the 3 Bedrock wire events checked-unmatched before the fact exists.
+	if _, err := s.ReconcileWireEvents(ctx); err != nil {
+		t.Fatalf("ReconcileWireEvents pre-fact: %v", err)
+	}
+
+	bIn, bOut, bCR, bCW := int64(416), int64(13214), int64(0), int64(224561)
+	apply(t, s, cur, event.Line{
+		Responses: []event.Response{{
+			Run:             event.RunKey{Harness: event.Pi, Session: "sess-comp"},
+			ID:              "sess-comp:56f41221",
+			At:              time.UnixMilli(1797819242000).UTC(),
+			HasTime:         true,
+			Model:           "openai.gpt-6.1-sol",
+			Bedrock:         true,
+			Terminal:        true,
+			Tokens:          price.Tokens{Input: &bIn, Output: &bOut, CacheRead: &bCR, CacheWriteUnsplit: &bCW},
+			RequestID:       "amzn-stage-3",
+			ExtraRequestIDs: []string{"amzn-stage-1", "amzn-stage-2"},
+			Kind:            event.ResponseKindCompaction,
+		}},
+	})
+	rec2, err := s.ReconcileWireEvents(ctx)
+	if err != nil {
+		t.Fatalf("ReconcileWireEvents post-fact: %v", err)
+	}
+	if rec2.MatchedRequestID != 3 || rec2.MatchedHeuristic != 0 {
+		t.Fatalf("post-fact Bedrock ReconcileWireEvents = %+v, want MatchedRequestID=3 MatchedHeuristic=0", rec2)
+	}
+	cov2, err := s.WireCoverageSummary(ctx, 1797819100000, 1797819300000)
+	if err != nil {
+		t.Fatalf("WireCoverageSummary bedrock: %v", err)
+	}
+	if cov2.TranscriptTotal != 1 || cov2.TranscriptCaptured != 1 || cov2.TranscriptMissed != 0 {
+		t.Fatalf("Bedrock transcript coverage = %d/%d/%d, want 1/1/0",
+			cov2.TranscriptTotal, cov2.TranscriptCaptured, cov2.TranscriptMissed)
+	}
+	if cov2.Matched != 3 || cov2.MatchedRequestID != 3 || cov2.Unlogged != 0 || cov2.UnloggedCostPico != 0 {
+		t.Fatalf("Bedrock wire coverage = matched:%d req:%d unlogged:%d unloggedCost:%d, want 3/3/0/0",
+			cov2.Matched, cov2.MatchedRequestID, cov2.Unlogged, cov2.UnloggedCostPico)
 	}
 }

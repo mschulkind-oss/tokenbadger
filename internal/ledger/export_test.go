@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -355,7 +356,7 @@ func TestExportSchemaV13WithoutResponseKind(t *testing.T) {
 	s.Close()
 	path := filepath.Join(dir, FileName)
 	// Missing response_kind column at SchemaVersion-1: Export must still succeed without responseKind.
-	rawDB(t, path, `ALTER TABLE facts DROP COLUMN response_kind`, `PRAGMA user_version = 14`)
+	rawDB(t, path, `ALTER TABLE facts DROP COLUMN response_kind`, fmt.Sprintf(`PRAGMA user_version = %d`, SchemaVersion-1))
 
 	kinds13 := exportKinds(t)
 	if len(kinds13) != 2 {

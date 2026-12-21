@@ -2,11 +2,14 @@ package collect
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger"
 )
 
 func codexSessionFile(t *testing.T, w, session string, rows ...string) string {
@@ -130,7 +133,7 @@ func TestMigrateV13ToV14ResponseKindAndFailedCompactionRepricing(t *testing.T) {
 	}
 
 	s = openReal(t, dir)
-	if got := ledgerRows(t, dir, `PRAGMA user_version`); !reflect.DeepEqual(got, []string{"15"}) {
+	if got := ledgerRows(t, dir, `PRAGMA user_version`); !reflect.DeepEqual(got, []string{fmt.Sprintf("%d", ledger.SchemaVersion)}) {
 		t.Fatalf("user_version after migration %v", got)
 	}
 	if got := ledgerRows(t, dir, `SELECT count(*) FROM pragma_table_info('facts') WHERE name = 'response_kind'`); !reflect.DeepEqual(got, []string{"1"}) {

@@ -92,19 +92,22 @@ func piResponseRequestID(provider string, responseID json.RawMessage, pr *piProv
 }
 
 type piRow struct {
-	Type             string              `json:"type"`
-	ID               string              `json:"id"`
-	Kind             string              `json:"kind"` // usage rows: e.g. compaction_failed
-	Timestamp        string              `json:"timestamp"`
-	Cwd              string              `json:"cwd"`
-	ParentSession    string              `json:"parentSession"`
-	Provider         string              `json:"provider"`
-	Model            string              `json:"model"`
-	ModelID          string              `json:"modelId"` // model_change rows
-	Usage            *piUsage            `json:"usage"`
-	ResponseID       json.RawMessage     `json:"responseId"`
-	ProviderResponse *piProviderResponse `json:"providerResponse"`
-	Message          *struct {
+	Type              string                `json:"type"`
+	ID                string                `json:"id"`
+	Kind              string                `json:"kind"` // usage rows: e.g. compaction_failed
+	Timestamp         string                `json:"timestamp"`
+	Cwd               string                `json:"cwd"`
+	ParentSession     string                `json:"parentSession"`
+	Provider          string                `json:"provider"`
+	Model             string                `json:"model"`
+	ModelID           string                `json:"modelId"` // model_change rows
+	Usage             *piUsage              `json:"usage"`
+	ResponseID        json.RawMessage       `json:"responseId"`
+	ResponseIDs       []json.RawMessage     `json:"responseIds"`
+	ProviderResponse  *piProviderResponse   `json:"providerResponse"`
+	ProviderResponses []*piProviderResponse `json:"providerResponses"`
+	RequestIDs        []string              `json:"requestIds"`
+	Message           *struct {
 		Role             string              `json:"role"`
 		Model            string              `json:"model"`
 		Provider         string              `json:"provider"`
@@ -114,6 +117,51 @@ type piRow struct {
 		ResponseID       json.RawMessage     `json:"responseId"`
 		ProviderResponse *piProviderResponse `json:"providerResponse"`
 	} `json:"message"`
+}
+
+// piMultiRequestIDs collects all distinct stage request IDs for an aggregated Pi row
+// (compaction, branch_summary, usage), returning the primary RequestID and any additional
+// distinct ExtraRequestIDs in deterministic order.
+func piMultiRequestIDs(provider string, row *piRow) (string, []string) {
+	seen := make(map[string]struct{})
+	var all []string
+	add := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return
+		}
+		if _, dup := seen[id]; dup {
+			return
+		}
+		seen[id] = struct{}{}
+		all = append(all, id)
+	}
+	add(piResponseRequestID(provider, row.ResponseID, row.ProviderResponse))
+	for _, id := range row.RequestIDs {
+		add(id)
+	}
+	n := len(row.ProviderResponses)
+	if len(row.ResponseIDs) > n {
+		n = len(row.ResponseIDs)
+	}
+	for i := 0; i < n; i++ {
+		var rid json.RawMessage
+		if i < len(row.ResponseIDs) {
+			rid = row.ResponseIDs[i]
+		}
+		var pr *piProviderResponse
+		if i < len(row.ProviderResponses) {
+			pr = row.ProviderResponses[i]
+		}
+		add(piResponseRequestID(provider, rid, pr))
+	}
+	if len(all) == 0 {
+		return "", nil
+	}
+	if len(all) == 1 {
+		return all[0], nil
+	}
+	return all[0], all[1:]
 }
 
 // PiLine extracts one complete pi session line, newline removed.
@@ -142,14 +190,15 @@ func PiLine(ctx event.FileContext, line []byte) event.Line {
 	}
 
 	var (
-		u         *piUsage
-		model     string
-		provider  = row.Provider
-		requestID string
-		terminal  bool
-		kind      string
-		at        time.Time
-		hasTime   bool
+		u               *piUsage
+		model           string
+		provider        = row.Provider
+		requestID       string
+		extraRequestIDs []string
+		terminal        bool
+		kind            string
+		at              time.Time
+		hasTime         bool
 	)
 	switch row.Type {
 	case piTypeMessage:
@@ -176,7 +225,7 @@ func PiLine(ctx event.FileContext, line []byte) event.Line {
 			return event.Line{}
 		}
 		u, model, terminal = row.Usage, row.Model, true
-		requestID = piResponseRequestID(provider, row.ResponseID, row.ProviderResponse)
+		requestID, extraRequestIDs = piMultiRequestIDs(provider, &row)
 		switch row.Type {
 		case piTypeCompaction:
 			kind = event.ResponseKindCompaction
@@ -216,18 +265,19 @@ func PiLine(ctx event.FileContext, line []byte) event.Line {
 		}
 	}
 	return event.Line{Responses: []event.Response{{
-		Run:           event.RunKey{Harness: event.Pi, Session: ctx.Session},
-		ID:            key + ":" + row.ID,
-		At:            at,
-		HasTime:       hasTime,
-		Model:         model,
-		Bedrock:       bedrock,
-		OtherProvider: other,
-		Terminal:      terminal,
-		Tokens:        piTokens(u, model),
-		ModelInferred: inferred,
-		RequestID:     requestID,
-		Kind:          kind,
+		Run:             event.RunKey{Harness: event.Pi, Session: ctx.Session},
+		ID:              key + ":" + row.ID,
+		At:              at,
+		HasTime:         hasTime,
+		Model:           model,
+		Bedrock:         bedrock,
+		OtherProvider:   other,
+		Terminal:        terminal,
+		Tokens:          piTokens(u, model),
+		ModelInferred:   inferred,
+		RequestID:       requestID,
+		ExtraRequestIDs: extraRequestIDs,
+		Kind:            kind,
 	}}}
 }
 

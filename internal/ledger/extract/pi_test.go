@@ -393,3 +393,52 @@ func TestPiUsageAndCompactionProviderResponseRequestID(t *testing.T) {
 		})
 	}
 }
+
+func TestPiCompactionMultiRequestIDs(t *testing.T) {
+	piCtx := event.FileContext{Session: "sess-multi"}
+	cases := []struct {
+		name      string
+		line      string
+		wantFirst string
+		wantExtra []string
+	}{
+		{
+			name:      "providerResponses array with final providerResponse deduplicated",
+			line:      `{"type":"compaction","id":"2c7b6e38","timestamp":"2026-12-21T02:03:10Z","provider":"github-copilot","model":"gemini-4-neon","usage":{"input":187237,"output":4411,"cacheRead":0,"cacheWrite":0},"providerResponse":{"captured":true,"status":200,"headers":{"x-request-id":"00000-final"}},"providerResponses":[{"captured":true,"status":200,"headers":{"x-request-id":"00000-stage-1"}},{"captured":true,"status":200,"headers":{"x-request-id":"00000-final"}}]}`,
+			wantFirst: "00000-final",
+			wantExtra: []string{"00000-stage-1"},
+		},
+		{
+			name:      "requestIds array alongside providerResponse",
+			line:      `{"type":"compaction","id":"c2","timestamp":"2026-12-21T02:04:00Z","provider":"github-copilot","model":"gemini-4-neon","usage":{"input":50000,"output":2000},"providerResponse":{"captured":true,"status":200,"headers":{"x-request-id":"req-2"}},"requestIds":["req-1","req-2","req-3"]}`,
+			wantFirst: "req-2",
+			wantExtra: []string{"req-1", "req-3"},
+		},
+		{
+			name:      "single request has nil ExtraRequestIDs",
+			line:      `{"type":"compaction","id":"c3","timestamp":"2026-12-21T02:05:00Z","provider":"github-copilot","model":"gemini-4-neon","usage":{"input":10000,"output":500},"providerResponse":{"captured":true,"status":200,"headers":{"x-request-id":"req-only"}}}`,
+			wantFirst: "req-only",
+			wantExtra: nil,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l := PiLine(piCtx, []byte(tc.line))
+			if len(l.Responses) != 1 {
+				t.Fatalf("responses = %d, want 1", len(l.Responses))
+			}
+			r := l.Responses[0]
+			if r.RequestID != tc.wantFirst {
+				t.Errorf("RequestID = %q, want %q", r.RequestID, tc.wantFirst)
+			}
+			if len(r.ExtraRequestIDs) != len(tc.wantExtra) {
+				t.Fatalf("ExtraRequestIDs = %v, want %v", r.ExtraRequestIDs, tc.wantExtra)
+			}
+			for i := range tc.wantExtra {
+				if r.ExtraRequestIDs[i] != tc.wantExtra[i] {
+					t.Errorf("ExtraRequestIDs[%d] = %q, want %q", i, r.ExtraRequestIDs[i], tc.wantExtra[i])
+				}
+			}
+		})
+	}
+}

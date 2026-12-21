@@ -1,5 +1,5 @@
 PRAGMA application_id = 1279543122; -- 0x4C444752
-PRAGMA user_version = 15;
+PRAGMA user_version = 16;
 
 CREATE TABLE meta (
   key   TEXT PRIMARY KEY,   -- generation, catalog_revision, last_commit_ms, created_ms, catalog_models:<revision>, backup_v<N>
@@ -358,8 +358,10 @@ CREATE TABLE IF NOT EXISTS wire_events (
 CREATE INDEX IF NOT EXISTS wire_events_at ON wire_events (at_ms);
 CREATE INDEX IF NOT EXISTS wire_events_request_id ON wire_events (request_id) WHERE request_id != '';
 CREATE INDEX IF NOT EXISTS wire_events_matched ON wire_events (matched_fact_id);
-CREATE UNIQUE INDEX IF NOT EXISTS wire_events_matched_unique
-  ON wire_events (matched_fact_id) WHERE matched_fact_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS wire_events_matched_heuristic_unique
+  ON wire_events (matched_fact_id) WHERE matched_fact_id IS NOT NULL AND match_method = 'heuristic';
+CREATE UNIQUE INDEX IF NOT EXISTS wire_events_matched_fact_req_unique
+  ON wire_events (matched_fact_id, request_id) WHERE matched_fact_id IS NOT NULL AND match_method = 'request_id' AND request_id != '';
 CREATE INDEX IF NOT EXISTS wire_events_agent_at ON wire_events (agent, at_ms);
 CREATE INDEX IF NOT EXISTS wire_events_unmatched
   ON wire_events (at_ms, event_id) WHERE matched_fact_id IS NULL;

@@ -73,17 +73,18 @@ const (
 
 // Response is one line's view of one model response.
 type Response struct {
-	Run       RunKey       // from the line's sessionId/agentId, else from FileContext
-	ID        string       // Claude message.id; pi "<session>:<row id>"
-	At        time.Time    // valid only when HasTime
-	HasTime   bool         // false when the line has no parseable timestamp
-	Model     string       // observed model; "" unknown
-	WireModel string       // Claude requestedModel; "" absent
-	Tier      string       // service tier; "" absent
-	Bedrock   bool         // provider evidence from the id, wire id or provider field
-	Terminal  bool         // the line has a non-null stop reason, or is a pi non-message usage row
-	Tokens    price.Tokens // nil pointer = counter absent on this line
-	RequestID string       // provider request id: Claude request id, pi validated OpenRouter response-body generation ID, or allowlisted providerResponse/header request id; "" absent
+	Run             RunKey       // from the line's sessionId/agentId, else from FileContext
+	ID              string       // Claude message.id; pi "<session>:<row id>"
+	At              time.Time    // valid only when HasTime
+	HasTime         bool         // false when the line has no parseable timestamp
+	Model           string       // observed model; "" unknown
+	WireModel       string       // Claude requestedModel; "" absent
+	Tier            string       // service tier; "" absent
+	Bedrock         bool         // provider evidence from the id, wire id or provider field
+	Terminal        bool         // the line has a non-null stop reason, or is a pi non-message usage row
+	Tokens          price.Tokens // nil pointer = counter absent on this line
+	RequestID       string       // provider request id: Claude request id, pi validated OpenRouter response-body generation ID, or allowlisted providerResponse/header request id; "" absent
+	ExtraRequestIDs []string     // additional distinct provider request ids for multi-request aggregated facts (e.g. multi-stage Pi compactions)
 
 	// OtherProvider is pi's recorded provider when it is not Amazon Bedrock: a lowercase identifier of at
 	// most 64 characters of [a-z0-9._-], or "?" when the recorded value is not one; "" when none is recorded

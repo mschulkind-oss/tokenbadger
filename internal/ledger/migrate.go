@@ -672,6 +672,43 @@ func (s *Store) migrateAntigravityHarness(ctx context.Context) error {
 	return rows.Err()
 }
 
+// migrateMultiRequestWireMatches upgrades schema 15 to 16 in one transaction: it replaces
+// the single-wire-per-fact unique index (wire_events_matched_unique) with two partial unique
+// indexes so explicit multi-request facts (e.g. multi-stage Pi compactions that record
+// distinct request_ids in requests) can match all their stage wire_events via request_id
+// without creating duplicate facts, while heuristic matching remains strictly 1-to-1.
+func (s *Store) migrateMultiRequestWireMatches(ctx context.Context) error {
+	var version int64
+	if err := s.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		return err
+	}
+	if version != 15 {
+		return nil
+	}
+	return s.write(ctx, func(tx *sql.Tx) (bool, error) {
+		var txVer int64
+		if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&txVer); err != nil {
+			return false, err
+		}
+		if txVer != 15 {
+			return false, nil
+		}
+		stmts := []string{
+			`DROP INDEX IF EXISTS wire_events_matched_unique`,
+			`CREATE UNIQUE INDEX IF NOT EXISTS wire_events_matched_heuristic_unique ON wire_events (matched_fact_id) WHERE matched_fact_id IS NOT NULL AND match_method = 'heuristic'`,
+			`CREATE UNIQUE INDEX IF NOT EXISTS wire_events_matched_fact_req_unique ON wire_events (matched_fact_id, request_id) WHERE matched_fact_id IS NOT NULL AND match_method = 'request_id' AND request_id != ''`,
+			`PRAGMA user_version = 16`,
+		}
+		for _, q := range stmts {
+			if _, err := tx.ExecContext(ctx, q); err != nil {
+				return false, err
+			}
+		}
+		_, err := bumpGeneration(ctx, tx)
+		return true, err
+	})
+}
+
 // tableHasColumn reports whether table already has column; it keeps a guard around ALTER for downgraded copies.
 func tableHasColumn(ctx context.Context, tx *sql.Tx, table, column string) (bool, error) {
 	rows, err := tx.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)

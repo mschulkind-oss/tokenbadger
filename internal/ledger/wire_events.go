@@ -777,9 +777,10 @@ func (s *Store) ReconcileWireEvents(ctx context.Context) (ReconcileWireResult, e
 	}
 
 	type wireMatch struct {
-		eventID string
-		factID  int64
-		method  string
+		eventID   string
+		factID    int64
+		requestID string
+		method    string
 	}
 	type uncheckedEvent struct {
 		eventID    string
@@ -832,11 +833,19 @@ ORDER BY at_ms ASC, event_id ASC`)
 		return res, err
 	}
 
+	type factReqKey struct {
+		factID    int64
+		requestID string
+	}
 	var matches []wireMatch
 	claimedFacts := make(map[int64]struct{})
+	claimedFactReqs := make(map[factReqKey]struct{})
 	matchedEvents := make(map[string]struct{})
 
 	// Phase A, Pass 1: exact request_id match for unchecked wire events via requests_request_id index.
+	// Multi-request aggregated facts (e.g. multi-stage Pi compactions) may have multiple distinct
+	// request_id rows pointing to the same fact_id; allow one wire event per (fact_id, request_id)
+	// while still marking claimedFacts so heuristic passes remain strictly 1-to-1.
 	for _, c := range unchecked {
 		if c.requestID == "" {
 			continue
@@ -845,7 +854,7 @@ ORDER BY at_ms ASC, event_id ASC`)
 FROM requests r
 WHERE r.request_id = ?
   AND r.fact_id IS NOT NULL
-  AND NOT EXISTS (SELECT 1 FROM wire_events w WHERE w.matched_fact_id = r.fact_id)
+  AND NOT EXISTS (SELECT 1 FROM wire_events w WHERE w.matched_fact_id = r.fact_id AND w.request_id = r.request_id)
 ORDER BY r.fact_id ASC`, c.requestID)
 		if err != nil {
 			return res, err
@@ -858,7 +867,7 @@ ORDER BY r.fact_id ASC`, c.requestID)
 				rrows.Close()
 				return res, err
 			}
-			if _, used := claimedFacts[fid]; used {
+			if _, used := claimedFactReqs[factReqKey{factID: fid, requestID: c.requestID}]; used {
 				continue
 			}
 			picked = fid
@@ -871,8 +880,9 @@ ORDER BY r.fact_id ASC`, c.requestID)
 		}
 		if found {
 			claimedFacts[picked] = struct{}{}
+			claimedFactReqs[factReqKey{factID: picked, requestID: c.requestID}] = struct{}{}
 			matchedEvents[c.eventID] = struct{}{}
-			matches = append(matches, wireMatch{eventID: c.eventID, factID: picked, method: "request_id"})
+			matches = append(matches, wireMatch{eventID: c.eventID, factID: picked, requestID: c.requestID, method: "request_id"})
 		}
 	}
 
@@ -894,8 +904,8 @@ ORDER BY r.fact_id ASC`, c.requestID)
 		rqRows, err := rdb.QueryContext(ctx, `SELECT r.fact_id, r.request_id
 FROM requests r
 WHERE r.fact_id > ? AND r.request_id != ''
-  AND NOT EXISTS (SELECT 1 FROM wire_events w WHERE w.matched_fact_id = r.fact_id)
-ORDER BY r.fact_id ASC`, lastFactID)
+  AND NOT EXISTS (SELECT 1 FROM wire_events w WHERE w.matched_fact_id = r.fact_id AND w.request_id = r.request_id)
+ORDER BY r.fact_id ASC, r.request_id ASC`, lastFactID)
 		if err != nil {
 			return res, err
 		}
@@ -913,7 +923,8 @@ ORDER BY r.fact_id ASC`, lastFactID)
 		}
 
 		for _, nr := range newReqs {
-			if _, used := claimedFacts[nr.factID]; used {
+			key := factReqKey(nr)
+			if _, used := claimedFactReqs[key]; used {
 				continue
 			}
 			wrows, err := rdb.QueryContext(ctx, `SELECT event_id
@@ -942,8 +953,9 @@ ORDER BY at_ms ASC, event_id ASC`, nr.requestID)
 			}
 			if pickedEvent != "" {
 				claimedFacts[nr.factID] = struct{}{}
+				claimedFactReqs[key] = struct{}{}
 				matchedEvents[pickedEvent] = struct{}{}
-				matches = append(matches, wireMatch{eventID: pickedEvent, factID: nr.factID, method: "request_id"})
+				matches = append(matches, wireMatch{eventID: pickedEvent, factID: nr.factID, requestID: nr.requestID, method: "request_id"})
 			}
 		}
 	}
@@ -1104,11 +1116,23 @@ ORDER BY ABS(at_ms - ?) ASC, event_id ASC`,
 		if err := s.write(ctx, func(tx *sql.Tx) (bool, error) {
 			var wrote int
 			for _, m := range chunk {
-				r, err := tx.ExecContext(ctx, `UPDATE wire_events
+				var (
+					r   sql.Result
+					err error
+				)
+				if m.method == "request_id" {
+					r, err = tx.ExecContext(ctx, `UPDATE wire_events
+SET matched_fact_id = ?, match_method = ?, reconcile_checked = 1
+WHERE event_id = ? AND matched_fact_id IS NULL
+  AND NOT EXISTS (SELECT 1 FROM wire_events w WHERE w.matched_fact_id = ? AND w.request_id = ?)`,
+						m.factID, m.method, m.eventID, m.factID, m.requestID)
+				} else {
+					r, err = tx.ExecContext(ctx, `UPDATE wire_events
 SET matched_fact_id = ?, match_method = ?, reconcile_checked = 1
 WHERE event_id = ? AND matched_fact_id IS NULL
   AND NOT EXISTS (SELECT 1 FROM wire_events w WHERE w.matched_fact_id = ?)`,
-					m.factID, m.method, m.eventID, m.factID)
+						m.factID, m.method, m.eventID, m.factID)
+				}
 				if err != nil {
 					return false, err
 				}
@@ -1328,11 +1352,10 @@ func populateTranscriptWireCoverage(ctx context.Context, db *sql.DB, sinceMS, un
   END AS provider_key,
   f.model,
   count(*) AS total,
-  coalesce(sum(CASE WHEN w.matched_fact_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS captured,
-  coalesce(sum(CASE WHEN w.matched_fact_id IS NULL THEN 1 ELSE 0 END), 0) AS missed,
-  coalesce(sum(CASE WHEN w.matched_fact_id IS NULL AND f.priced = 1 THEN f.cost_pico ELSE 0 END), 0) AS missed_cost_pico
-FROM facts f
-LEFT JOIN wire_events w ON w.matched_fact_id = f.id`+where+`
+  coalesce(sum(CASE WHEN EXISTS (SELECT 1 FROM wire_events w WHERE w.matched_fact_id = f.id) THEN 1 ELSE 0 END), 0) AS captured,
+  coalesce(sum(CASE WHEN NOT EXISTS (SELECT 1 FROM wire_events w WHERE w.matched_fact_id = f.id) THEN 1 ELSE 0 END), 0) AS missed,
+  coalesce(sum(CASE WHEN NOT EXISTS (SELECT 1 FROM wire_events w WHERE w.matched_fact_id = f.id) AND f.priced = 1 THEN f.cost_pico ELSE 0 END), 0) AS missed_cost_pico
+FROM facts f`+where+`
 GROUP BY f.harness, provider_key, f.model`, args...)
 	if err != nil {
 		return err

@@ -492,18 +492,19 @@ type runInfo struct {
 
 // obs folds the lines of one batch that mention one response.
 type obs struct {
-	harness       event.Harness
-	id            string
-	tok           [nTok]nint
-	terminal      bool
-	bedrock       bool
-	otherProvider string // first provider other than Bedrock a line recorded; "" none
-	at            nint
-	sel           modelSel
-	claims        map[int64]nint // run id -> earliest timestamp from that run
-	runOrder      []int64
-	requestID     string // first provider request id a line named; "" none
-	responseKind  string // first non-empty response kind a line recorded; "" none
+	harness         event.Harness
+	id              string
+	tok             [nTok]nint
+	terminal        bool
+	bedrock         bool
+	otherProvider   string // first provider other than Bedrock a line recorded; "" none
+	at              nint
+	sel             modelSel
+	claims          map[int64]nint // run id -> earliest timestamp from that run
+	runOrder        []int64
+	requestID       string   // first provider request id a line named; "" none
+	extraRequestIDs []string // additional distinct provider request ids for multi-request aggregated facts
+	responseKind    string   // first non-empty response kind a line recorded; "" none
 }
 
 // applier holds one transaction's state: run cache, pending rollup deltas, runs to relink.
@@ -756,9 +757,19 @@ func (a *applier) mergeObs(o *obs) error {
 		if err := a.twin(q, &nf, q.byTokens && o.requestID == ""); err != nil {
 			return err
 		}
-	} else if o.harness == event.Pi && o.requestID != "" {
-		if _, err := a.exec(insertPiRequestQ, o.requestID, nf.id); err != nil {
-			return err
+	} else if o.harness == event.Pi {
+		if o.requestID != "" {
+			if _, err := a.exec(insertPiRequestQ, o.requestID, nf.id); err != nil {
+				return err
+			}
+		}
+		for _, rid := range o.extraRequestIDs {
+			if rid == "" || rid == o.requestID {
+				continue
+			}
+			if _, err := a.exec(insertPiRequestQ, rid, nf.id); err != nil {
+				return err
+			}
 		}
 	}
 	return a.writeClaims(nf.id, changedClaims, claims)
@@ -1008,7 +1019,8 @@ func (a *applier) apply(b Batch) (int, error) {
 			if o == nil {
 				o = &obs{harness: resp.Run.Harness, id: resp.ID, tok: tok, terminal: resp.Terminal, bedrock: resp.Bedrock,
 					at: at, sel: sel, claims: map[int64]nint{r.id: at}, runOrder: []int64{r.id}, requestID: resp.RequestID,
-					responseKind: resp.Kind}
+					extraRequestIDs: append([]string(nil), resp.ExtraRequestIDs...),
+					responseKind:    resp.Kind}
 				o.otherProvider = boundProvider(resp.OtherProvider)
 				pending[key] = o
 				order = append(order, o)
@@ -1024,6 +1036,11 @@ func (a *applier) apply(b Batch) (int, error) {
 			o.at = minN(o.at, at)
 			if o.requestID == "" {
 				o.requestID = resp.RequestID
+			} else if resp.RequestID != "" && resp.RequestID != o.requestID {
+				o.extraRequestIDs = appendUniqueReqID(o.extraRequestIDs, o.requestID, resp.RequestID)
+			}
+			for _, rid := range resp.ExtraRequestIDs {
+				o.extraRequestIDs = appendUniqueReqID(o.extraRequestIDs, o.requestID, rid)
 			}
 			if o.responseKind == "" {
 				o.responseKind = resp.Kind
@@ -1121,4 +1138,16 @@ func (a *applier) apply(b Batch) (int, error) {
 	}
 
 	return a.facts, nil
+}
+
+func appendUniqueReqID(dst []string, primary, cand string) []string {
+	if cand == "" || cand == primary {
+		return dst
+	}
+	for _, existing := range dst {
+		if existing == cand {
+			return dst
+		}
+	}
+	return append(dst, cand)
 }
