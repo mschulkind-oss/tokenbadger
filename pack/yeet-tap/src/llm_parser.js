@@ -458,6 +458,13 @@ function buildAllowlistedRecord(conn, req, resp, procMeta) {
     provider === "openrouter" && req.path === "/api/v1/chat/completions" && isOpenRouterGenerationId(resp.bodyGenerationId);
   const requestId = scopedOpenRouter ? resp.bodyGenerationId : (resp.headerRequestId || "").slice(0, 128);
 
+  // Standalone Go *.test binaries talking to fake TLS mock transports (e.g. spoofed
+  // Host: api.openai.com or unknown host with no x-request-id) are unit tests, not
+  // real paid LLM calls. Real OpenAI endpoints always emit x-request-id on 2xx responses.
+  if (!procMeta.agent && isLocalTestBinary(procMeta.comm) && !requestId && (provider === "unknown" || provider === "openai")) {
+    return null;
+  }
+
   const hasTokens =
     resp.inputTokens > 0 ||
     resp.outputTokens > 0 ||

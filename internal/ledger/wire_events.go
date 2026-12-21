@@ -139,6 +139,7 @@ type TranscriptWireBreakdown struct {
 	Total          int64   `json:"total"`
 	Captured       int64   `json:"captured"`
 	Missed         int64   `json:"missed"`
+	ZeroToken      int64   `json:"zero_token,omitempty"`
 	MissedCostPico int64   `json:"missed_cost_pico"`
 	MissedUSD      float64 `json:"missed_usd"`
 }
@@ -184,6 +185,7 @@ type WireCoverageSummary struct {
 	TranscriptTotal          int64                     `json:"transcript_total"`
 	TranscriptCaptured       int64                     `json:"transcript_captured"`
 	TranscriptMissed         int64                     `json:"transcript_missed"`
+	TranscriptZeroToken      int64                     `json:"transcript_zero_token,omitempty"`
 	WireCapturePct           float64                   `json:"wire_capture_pct"`
 	TranscriptMissedCostPico int64                     `json:"transcript_missed_cost_pico"`
 	TranscriptMissedUSD      float64                   `json:"transcript_missed_usd"`
@@ -1326,10 +1328,8 @@ ORDER BY unlogged DESC, total DESC, %s ASC`, col, where, col, col), args...)
 }
 
 func populateTranscriptWireCoverage(ctx context.Context, db *sql.DB, sinceMS, untilMS int64, out *WireCoverageSummary) error {
-	// Exclude zero-token aborted/cancelled turns (which never carry a wire usage payload).
 	conds := []string{
 		"f.at_ms IS NOT NULL",
-		"(COALESCE(f.input, 0) + COALESCE(f.output, 0) + COALESCE(f.cache_read, 0) + COALESCE(f.cw5m, 0) + COALESCE(f.cw1h, 0) + COALESCE(f.cw_unsplit, 0)) > 0",
 	}
 	var args []any
 	if sinceMS > 0 {
@@ -1342,6 +1342,12 @@ func populateTranscriptWireCoverage(ctx context.Context, db *sql.DB, sinceMS, un
 	}
 	where := " WHERE " + strings.Join(conds, " AND ")
 
+	// Unmatched 0-token turns (aborted/empty completions with 0 input, output, and cache tokens)
+	// cannot produce a 2xx yeet-tap wire record (yeet-tap drops 2xx responses with 0 tokens).
+	// Report them explicitly in TranscriptZeroToken rather than counting them as missed wire capture.
+	const hasTokensExpr = `(COALESCE(f.input, 0) + COALESCE(f.output, 0) + COALESCE(f.cache_read, 0) + COALESCE(f.cw5m, 0) + COALESCE(f.cw1h, 0) + COALESCE(f.cw_unsplit, 0)) > 0`
+	const matchedExpr = `EXISTS (SELECT 1 FROM wire_events w WHERE w.matched_fact_id = f.id)`
+
 	rows, err := db.QueryContext(ctx, `SELECT
   f.harness,
   CASE
@@ -1351,10 +1357,11 @@ func populateTranscriptWireCoverage(ctx context.Context, db *sql.DB, sinceMS, un
     ELSE ''
   END AS provider_key,
   f.model,
-  count(*) AS total,
-  coalesce(sum(CASE WHEN EXISTS (SELECT 1 FROM wire_events w WHERE w.matched_fact_id = f.id) THEN 1 ELSE 0 END), 0) AS captured,
-  coalesce(sum(CASE WHEN NOT EXISTS (SELECT 1 FROM wire_events w WHERE w.matched_fact_id = f.id) THEN 1 ELSE 0 END), 0) AS missed,
-  coalesce(sum(CASE WHEN NOT EXISTS (SELECT 1 FROM wire_events w WHERE w.matched_fact_id = f.id) AND f.priced = 1 THEN f.cost_pico ELSE 0 END), 0) AS missed_cost_pico
+  coalesce(sum(CASE WHEN `+hasTokensExpr+` OR `+matchedExpr+` THEN 1 ELSE 0 END), 0) AS total,
+  coalesce(sum(CASE WHEN `+matchedExpr+` THEN 1 ELSE 0 END), 0) AS captured,
+  coalesce(sum(CASE WHEN `+hasTokensExpr+` AND NOT `+matchedExpr+` THEN 1 ELSE 0 END), 0) AS missed,
+  coalesce(sum(CASE WHEN NOT (`+hasTokensExpr+`) AND NOT `+matchedExpr+` THEN 1 ELSE 0 END), 0) AS zero_token,
+  coalesce(sum(CASE WHEN `+hasTokensExpr+` AND NOT `+matchedExpr+` AND f.priced = 1 THEN f.cost_pico ELSE 0 END), 0) AS missed_cost_pico
 FROM facts f`+where+`
 GROUP BY f.harness, provider_key, f.model`, args...)
 	if err != nil {
@@ -1365,7 +1372,7 @@ GROUP BY f.harness, provider_key, f.model`, args...)
 	byHarness := map[string]*TranscriptWireBreakdown{}
 	byProvider := map[string]*TranscriptWireBreakdown{}
 	byModel := map[string]*TranscriptWireBreakdown{}
-	add := func(m map[string]*TranscriptWireBreakdown, key string, total, captured, missed, missedCostPico int64) {
+	add := func(m map[string]*TranscriptWireBreakdown, key string, total, captured, missed, zeroToken, missedCostPico int64) {
 		b := m[key]
 		if b == nil {
 			b = &TranscriptWireBreakdown{Key: key}
@@ -1374,22 +1381,24 @@ GROUP BY f.harness, provider_key, f.model`, args...)
 		b.Total += total
 		b.Captured += captured
 		b.Missed += missed
+		b.ZeroToken += zeroToken
 		b.MissedCostPico += missedCostPico
 	}
 
 	for rows.Next() {
 		var harness, provider, model string
-		var total, captured, missed, missedCostPico int64
-		if err := rows.Scan(&harness, &provider, &model, &total, &captured, &missed, &missedCostPico); err != nil {
+		var total, captured, missed, zeroToken, missedCostPico int64
+		if err := rows.Scan(&harness, &provider, &model, &total, &captured, &missed, &zeroToken, &missedCostPico); err != nil {
 			return err
 		}
 		out.TranscriptTotal += total
 		out.TranscriptCaptured += captured
 		out.TranscriptMissed += missed
+		out.TranscriptZeroToken += zeroToken
 		out.TranscriptMissedCostPico += missedCostPico
-		add(byHarness, harness, total, captured, missed, missedCostPico)
-		add(byProvider, provider, total, captured, missed, missedCostPico)
-		add(byModel, model, total, captured, missed, missedCostPico)
+		add(byHarness, harness, total, captured, missed, zeroToken, missedCostPico)
+		add(byProvider, provider, total, captured, missed, zeroToken, missedCostPico)
+		add(byModel, model, total, captured, missed, zeroToken, missedCostPico)
 	}
 	if err := rows.Err(); err != nil {
 		return err

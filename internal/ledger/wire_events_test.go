@@ -1523,3 +1523,59 @@ func TestReconcileWireEvents_MultiRequestCompaction(t *testing.T) {
 			cov2.Matched, cov2.MatchedRequestID, cov2.Unlogged, cov2.UnloggedCostPico)
 	}
 }
+
+func TestWireCoverageSummary_ZeroTokenFactsSeparatedFromMissed(t *testing.T) {
+	ctx := context.Background()
+	s := openAt(t, stateDir(t), coldCacheTestCatalog(t))
+	defer s.Close()
+
+	base := time.Date(2026, 12, 21, 2, 0, 0, 0, time.UTC)
+	c := fileCursor(t, s, event.Pi, "/p/zero.jsonl", "/ws/zero", "zero-tok-sess", "", false)
+	k := event.RunKey{Harness: event.Pi, Session: "zero-tok-sess"}
+
+	// Fact 1: real token-bearing turn captured on the wire.
+	f1 := rsp{
+		run: k, id: "real-turn", model: "gemini-4-neon",
+		at: base, in: ip(1000), out: ip(200), terminal: true,
+	}.ev()
+	f1.OtherProvider = "github-copilot"
+	f1.RequestID = "req-real-1"
+
+	// Fact 2: zero-token aborted/empty turn (0 input, 0 output, 0 cache) — yeet-tap intentionally drops 2xx 0-token turns.
+	f2 := rsp{
+		run: k, id: "zero-turn", model: "gemini-4-neon",
+		at: base.Add(10 * time.Second), in: ip(0), out: ip(0), cr: ip(0), terminal: true,
+	}.ev()
+	f2.OtherProvider = "github-copilot"
+	f2.RequestID = "req-zero-2"
+
+	apply(t, s, c, rl(f1), rl(f2))
+
+	wirePath := filepath.Join(t.TempDir(), "wire-usage.jsonl")
+	line := fmt.Sprintf(`{"event_id":"w-real-1","at_ms":%d,"provider":"github-copilot","model":"gemini-4-neon","request_id":"req-real-1","input_tokens":1000,"output_tokens":200,"http_status":200,"pid":1111,"comm":"pi","agent":"pi","cwd":"/ws/zero"}`+"\n",
+		base.UnixMilli())
+	if err := os.WriteFile(wirePath, []byte(line), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if _, err := s.IngestWireJSONL(ctx, wirePath); err != nil {
+		t.Fatalf("IngestWireJSONL: %v", err)
+	}
+	if _, err := s.ReconcileWireEvents(ctx); err != nil {
+		t.Fatalf("ReconcileWireEvents: %v", err)
+	}
+
+	sum, err := s.WireCoverageSummary(ctx, base.Add(-time.Minute).UnixMilli(), base.Add(time.Minute).UnixMilli())
+	if err != nil {
+		t.Fatalf("WireCoverageSummary: %v", err)
+	}
+	if sum.TranscriptZeroToken != 1 {
+		t.Fatalf("TranscriptZeroToken = %d, want 1", sum.TranscriptZeroToken)
+	}
+	if sum.TranscriptTotal != 1 || sum.TranscriptCaptured != 1 || sum.TranscriptMissed != 0 {
+		t.Fatalf("Transcript coverage = total=%d captured=%d missed=%d, want 1/1/0 (zero-token fact must not count as missed capture)",
+			sum.TranscriptTotal, sum.TranscriptCaptured, sum.TranscriptMissed)
+	}
+	if sum.WireCapturePct != 100 {
+		t.Fatalf("WireCapturePct = %.2f, want 100", sum.WireCapturePct)
+	}
+}

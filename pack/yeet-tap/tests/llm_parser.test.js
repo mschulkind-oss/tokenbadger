@@ -1589,3 +1589,25 @@ test("StreamingInflate and LlmTapParser decode gzipped Anthropic SSE streams spl
   assert.equal(out[0].cache_write_tokens, 200);
   assert.equal(out[0].output_tokens, 321);
 });
+
+test("standalone Go *.test binary with spoofed Host: api.openai.com and no x-request-id is dropped, while real x-request-id calls are kept", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1797800000000;
+
+  // Fake unit test transport (e.g. forms-auto-qa/wharf pkg.test): spoofed Host: api.openai.com, no x-request-id.
+  const fakeReq = Buffer.from("POST /v1/chat/completions HTTP/1.1\r\nHost: api.openai.com\r\nContent-Type: application/json\r\n\r\n{}", "utf8");
+  const fakeBody = JSON.stringify({ model: "gpt-x", usage: { prompt_tokens: 128, completion_tokens: 64 } });
+  const fakeResp = Buffer.from(`HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${fakeBody.length}\r\n\r\n${fakeBody}`, "utf8");
+  parser.onTlsData({ dir: 0, pid: 2623764, connId: 101, data: fakeReq, tsMs: t0, comm: "pkg.test" });
+  const fakeOut = parser.onTlsData({ dir: 1, pid: 2623764, connId: 101, data: fakeResp, tsMs: t0 + 10, comm: "pkg.test" });
+  assert.equal(fakeOut.length, 0, "fake pkg.test response without x-request-id should be dropped");
+
+  // Real OpenAI call from a Go test binary (has real x-request-id header) MUST still be captured.
+  const realReq = Buffer.from("POST /v1/chat/completions HTTP/1.1\r\nHost: api.openai.com\r\nContent-Type: application/json\r\n\r\n{}", "utf8");
+  const realBody = JSON.stringify({ model: "gpt-6.1-sol", usage: { prompt_tokens: 500, completion_tokens: 100 } });
+  const realResp = Buffer.from(`HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nx-request-id: req_real_openai_123\r\nContent-Length: ${realBody.length}\r\n\r\n${realBody}`, "utf8");
+  parser.onTlsData({ dir: 0, pid: 2623765, connId: 102, data: realReq, tsMs: t0 + 100, comm: "pkg.test" });
+  const realOut = parser.onTlsData({ dir: 1, pid: 2623765, connId: 102, data: realResp, tsMs: t0 + 120, comm: "pkg.test" });
+  assert.equal(realOut.length, 1, "real OpenAI call with x-request-id must be preserved");
+  assert.equal(realOut[0].request_id, "req_real_openai_123");
+});

@@ -29,7 +29,7 @@ func init() {
 }
 
 func TestEmbeddedCatalogConverts(t *testing.T) {
-	if len(cat.rows) == 0 || cat.Revision() != "aws-list-2026-11-18-v2" {
+	if len(cat.rows) == 0 || cat.Revision() != "aws-list-2026-12-21-v1" {
 		t.Fatalf("rows=%d revision=%q", len(cat.rows), cat.Revision())
 	}
 	for _, r := range cat.rows {
