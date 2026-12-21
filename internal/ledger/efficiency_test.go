@@ -373,11 +373,13 @@ func TestSessionTimeBreakdown_MultiRequestFactDenominatorAndStageTimings(t *test
 	ev.ExtraRequestIDs = []string{"req-stage-1", "req-stage-2"}
 	apply(t, s, c, rl(ev))
 
-	// Three distinct stage wire events matching the single aggregated fact via exact request_id:
-	// stage 1: t+10s, duration 10s, ttft 1s
-	// stage 2: t+25s, duration 12s, ttft 2s
-	// stage 3: t+45s, duration 15s, ttft 3s
-	// Total active LLM time across all 3 stages = 37,000ms.
+	// Three distinct stage wire events matching the single aggregated fact via exact request_id.
+	// Wire at_ms is request START (llm_parser.js: req.startedAtMs), so:
+	//   stage 1: [base+10s, base+20s] (duration 10s, ttft 1s)
+	//   stage 2: [base+25s, base+37s] (duration 12s, ttft 2s)
+	//   stage 3: [base+45s, base+60s] (duration 15s, ttft 3s)
+	// Inter-stage gaps: (25-20) + (45-37) = 5s + 8s = 13,000ms.
+	// Total active/wall span: [base+10s, base+60s] = 50,000ms.
 	wireLines := strings.Join([]string{
 		fmt.Sprintf(`{"event_id":"w-s1","at_ms":%d,"provider":"bedrock","model":"global.openai.gpt-6.1-sol","request_id":"req-stage-1","input_tokens":100,"output_tokens":4000,"cache_write_tokens":200000,"ttft_ms":1000,"duration_ms":10000,"http_status":200,"pid":9001,"comm":"pi","agent":"pi","cwd":"/ws/eff"}`, base.Add(10*time.Second).UnixMilli()),
 		fmt.Sprintf(`{"event_id":"w-s2","at_ms":%d,"provider":"bedrock","model":"global.openai.gpt-6.1-sol","request_id":"req-stage-2","input_tokens":150,"output_tokens":4200,"cache_write_tokens":15000,"ttft_ms":2000,"duration_ms":12000,"http_status":200,"pid":9001,"comm":"pi","agent":"pi","cwd":"/ws/eff"}`, base.Add(25*time.Second).UnixMilli()),
@@ -417,7 +419,46 @@ func TestSessionTimeBreakdown_MultiRequestFactDenominatorAndStageTimings(t *test
 	if rep.StreamingMS != 31000 {
 		t.Fatalf("StreamingMS = %d, want 31000 (sum of all 3 stage streaming durations)", rep.StreamingMS)
 	}
-	if rep.LocalExecMS != 8000 {
-		t.Fatalf("LocalExecMS = %d, want 8000 (3s + 5s inter-stage gaps using per-stage wire timestamps)", rep.LocalExecMS)
+	if rep.LocalExecMS != 13000 {
+		t.Fatalf("LocalExecMS = %d, want 13000 (5s + 8s inter-stage gaps from start+duration intervals)", rep.LocalExecMS)
+	}
+	if rep.WallClockMS != 50000 || rep.ActiveMS != 50000 {
+		t.Fatalf("WallClockMS=%d ActiveMS=%d, want 50000/50000 for [base+10s, base+60s]", rep.WallClockMS, rep.ActiveMS)
+	}
+	if len(rep.BySession) != 1 {
+		t.Fatalf("len(BySession) = %d, want 1", len(rep.BySession))
+	}
+	wantFirst := base.Add(10 * time.Second).UnixMilli()
+	wantLast := base.Add(60 * time.Second).UnixMilli()
+	if rep.BySession[0].FirstMS != wantFirst || rep.BySession[0].LastMS != wantLast {
+		t.Fatalf("session bounds = [%d, %d], want [%d, %d]", rep.BySession[0].FirstMS, rep.BySession[0].LastMS, wantFirst, wantLast)
+	}
+
+	// Window edge: [base+25s, base+46s) includes stage 2 (start=25s) and stage 3 (start=45s), excludes stage 1 (start=10s).
+	edgeRep, err := s.SessionTimeBreakdown(ctx, SessionTimeBreakdownOptions{
+		SinceMS: base.Add(25 * time.Second).UnixMilli(),
+		UntilMS: base.Add(46 * time.Second).UnixMilli(),
+	})
+	if err != nil {
+		t.Fatalf("SessionTimeBreakdown(edge): %v", err)
+	}
+	if edgeRep.TranscriptFacts != 1 || edgeRep.Events != 2 || edgeRep.LocalExecMS != 8000 || edgeRep.WallClockMS != 35000 {
+		t.Fatalf("window edge breakdown = %+v, want TranscriptFacts=1 Events=2 LocalExecMS=8000 WallClockMS=35000", edgeRep)
+	}
+
+	// Missing duration on a multi-stage wire event: treated as instantaneous at wire.at_ms (no negative/shifted interval).
+	if _, err := s.db.ExecContext(ctx, `UPDATE wire_events SET duration_ms = NULL, ttft_ms = NULL WHERE event_id = 'w-s2'`); err != nil {
+		t.Fatalf("UPDATE w-s2: %v", err)
+	}
+	missRep, err := s.SessionTimeBreakdown(ctx, SessionTimeBreakdownOptions{
+		SinceMS: base.Add(-time.Minute).UnixMilli(),
+		UntilMS: base.Add(2 * time.Minute).UnixMilli(),
+	})
+	if err != nil {
+		t.Fatalf("SessionTimeBreakdown(missing dur): %v", err)
+	}
+	// Intervals: [10,20], [25,25], [45,60] -> gaps 5s + 20s = 25s, LLM wait 10s + 15s = 25s, wall 50s.
+	if missRep.TranscriptFacts != 1 || missRep.Events != 3 || missRep.TTFTMS != 4000 || missRep.StreamingMS != 21000 || missRep.LocalExecMS != 25000 || missRep.WallClockMS != 50000 {
+		t.Fatalf("missing-duration breakdown = %+v, want TranscriptFacts=1 Events=3 TTFT=4000 Stream=21000 LocalExec=25000 Wall=50000", missRep)
 	}
 }

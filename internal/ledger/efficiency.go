@@ -297,7 +297,14 @@ func sessionTimeBreakdown(ctx context.Context, db *sql.DB, opts SessionTimeBreak
 
 		evAtMS := fr.atMS
 		if hasWire && factWireCount[fr.factID] > 1 && fr.wireAtMS > 0 {
+			// Wire events record request START (req.startedAtMs), whereas
+			// timelineEvent.AtMS is the completion timestamp (evStartMS subtracts
+			// DurationMS). Convert START+duration to completion; when duration is
+			// missing or non-positive, treat the stage as instantaneous at wire.at_ms.
 			evAtMS = fr.wireAtMS
+			if fr.durationMS.Valid && fr.durationMS.Int64 > 0 {
+				evAtMS += fr.durationMS.Int64
+			}
 		}
 		ev := timelineEvent{
 			AtMS:     evAtMS,
