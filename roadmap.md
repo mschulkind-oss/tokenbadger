@@ -49,6 +49,8 @@ vantage:
 3. [Root `--help` contract](cmd/tokenbadger/main.go) — make `tokenbadger --help` / `-h` exit `0` on stdout with runnable examples (`goldfish check --level 1`) while keeping unknown commands nonzero.
 4. [Test timing in `just test` and `internal/activitycli` test speed](Justfile) — surface per-test timing in the normal `just test` loop and reduce `internal/activitycli`'s multi-minute runtime.
 5. [Stale doc anchor repair and superseded doc retirement](docs/archive/token-badger-overhaul.md) — repair the 13 stale anchors reported by `just check-doc-anchors` across overhaul/UI docs and QA records.
+6. [Per-jail self-cost query endpoint](cmd/tokenbadger/web.go) — expose a workspace-scoped model usage and cost query (`GET /api/v1/workspace-cost` / `tokenbadger cost`) for `yolo-jail`'s host-asserted scoping proxy (`TOKENBADGER-44-in-jail-self-cost-query-endpoint`).
+7. [Rewrite Python `bedrock-spend` engine and scripts to Go](engines/bedrock-spend/) — port `engines/bedrock-spend/*.py` and `.pi/skills/spend-breakdown/scripts/spend_breakdown.py` to Go and remove the 30 Python files flagged by `repo-audit --checks stack tokenbadger` (`TOKENBADGER-42-rewrite-bedrock-spend-python-to-go`).
 
 ## Blocked and External Waits
 
