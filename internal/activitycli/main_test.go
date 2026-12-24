@@ -13,7 +13,7 @@ func TestFlagsDefaultsRepeatedRootsAndSecurity(t *testing.T) {
 	if err != nil || o.listen != "127.0.0.1:8310" || o.stale != 15*time.Second || o.demo || o.allowNonLoopback {
 		t.Fatal(o, err)
 	}
-	if o.discovery != time.Minute || o.rescan != 2*time.Second {
+	if o.discovery != 10*time.Minute || o.rescan != 2*time.Second {
 		t.Fatal(o.discovery, o.rescan)
 	}
 	if o, err = parseOptions([]string{"--discovery-interval", "5s"}, &bytes.Buffer{}); err != nil || o.discovery != 5*time.Second {
@@ -49,6 +49,15 @@ func TestDemoNeverReadsRootAndShutsDown(t *testing.T) {
 	defer cancel()
 	if err := run(ctx, []string{"--demo", "--listen", "127.0.0.1:0", "--rescan-interval", "100ms"}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDiscoveryResumeIntervalFloor(t *testing.T) {
+	if got := discoveryResumeInterval(2 * time.Second); got != 10*time.Second {
+		t.Fatalf("discoveryResumeInterval(2s) = %v, want 10s", got)
+	}
+	if got := discoveryResumeInterval(30 * time.Second); got != 30*time.Second {
+		t.Fatalf("discoveryResumeInterval(30s) = %v, want 30s", got)
 	}
 }
 

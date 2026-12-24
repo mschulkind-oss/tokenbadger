@@ -52,6 +52,57 @@ func (r *Reader) Generation(ctx context.Context) (int64, error) {
 	return g, readErr(err)
 }
 
+// CacheProgress is the lightweight file-ingestion progress summary for heartbeats.
+type CacheProgress struct {
+	Phase          string
+	Complete       bool
+	FilesCompleted int64
+	FilesPending   int64
+	BytesCommitted int64
+}
+
+// CacheProgress queries only the tracked files table for heartbeat progress without
+// aggregating minute_totals or usage rows.
+func (r *Reader) CacheProgress(ctx context.Context) (CacheProgress, error) {
+	a, err := r.begin(ctx)
+	if err != nil {
+		return CacheProgress{}, err
+	}
+	defer a.close()
+	var current, behind, errored, bytesCommitted int64
+	err = a.each(`SELECT state, count(*), coalesce(sum(consumed), 0) FROM files GROUP BY state`, nil, func(rs *sql.Rows) error {
+		var state string
+		var n, consumed int64
+		if err := rs.Scan(&state, &n, &consumed); err != nil {
+			return err
+		}
+		bytesCommitted += consumed
+		switch FileState(state) {
+		case Current:
+			current = n
+		case Behind:
+			behind = n
+		case Errored:
+			errored = n
+		}
+		return nil
+	})
+	if err != nil {
+		return CacheProgress{}, readErr(err)
+	}
+	phase := "ready"
+	if behind > 0 {
+		phase = "updating"
+	}
+	return CacheProgress{
+		Phase:          phase,
+		Complete:       behind == 0 && errored == 0,
+		FilesCompleted: current,
+		FilesPending:   behind,
+		BytesCommitted: bytesCommitted,
+	}, nil
+}
+
 // UsageRows sums minute rows into segments [edges[i], edges[i+1]) of UTC minute numbers.
 func (r *Reader) UsageRows(ctx context.Context, edges []int64) (UsageRows, error) {
 	if len(edges) < 2 || !sort.SliceIsSorted(edges, func(i, j int) bool { return edges[i] <= edges[j] }) {

@@ -43,7 +43,7 @@ func (s *sleeper) Sleep(ctx context.Context, d time.Duration) error {
 		s.mu.Lock()
 		s.timers = append(s.timers, d)
 		s.mu.Unlock()
-		if d == FullScanEvery {
+		if d == FullScanEvery || d == FullScanWatchEvery {
 			<-ctx.Done()
 		}
 		return ctx.Err()

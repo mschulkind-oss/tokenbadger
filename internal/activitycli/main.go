@@ -25,12 +25,20 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/buildinfo"
 	"github.com/mschulkind-oss/tokenbadger/internal/collector"
 	config "github.com/mschulkind-oss/tokenbadger/internal/config"
-	usage "github.com/mschulkind-oss/tokenbadger/internal/ledger/usagev1"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/wire"
 	"github.com/mschulkind-oss/tokenbadger/internal/server"
 	"github.com/mschulkind-oss/tokenbadger/web"
 	"path/filepath"
 )
+
+const minDiscoveryResumeInterval = 10 * time.Second
+
+func discoveryResumeInterval(rescan time.Duration) time.Duration {
+	if rescan < minDiscoveryResumeInterval {
+		return minDiscoveryResumeInterval
+	}
+	return rescan
+}
 
 type repeated []string
 
@@ -67,7 +75,7 @@ func parseOptions(args []string, output io.Writer) (options, error) {
 	flags.DurationVar(&o.stale, "stale-after", 15*time.Second, "Observation staleness threshold (not agent death)")
 	flags.DurationVar(&o.terminal, "terminal-retention", 5*time.Minute, "Retain terminal observations for this view window; preserve active descendants")
 	flags.DurationVar(&o.rescan, "rescan-interval", 2*time.Second, "Bounded periodic rescan, in addition to fsnotify")
-	flags.DurationVar(&o.discovery, "discovery-interval", time.Minute, "Workspace discovery pass interval (5s to 1h); a partial traversal continues at --rescan-interval")
+	flags.DurationVar(&o.discovery, "discovery-interval", 10*time.Minute, "Workspace discovery pass interval (5s to 1h); a partial traversal continues at max(--rescan-interval, 10s)")
 	if err := flags.Parse(args); err != nil {
 		return o, err
 	}
@@ -240,7 +248,7 @@ func runWithStderr(ctx context.Context, args []string, stderr io.Writer) (result
 	defer cancel()
 	if discovery != nil {
 		done := make(chan struct{})
-		go func() { defer close(done); discovery.run(ctx, c, o.discovery, o.rescan) }()
+		go func() { defer close(done); discovery.run(ctx, c, o.discovery, discoveryResumeInterval(o.rescan)) }()
 		defer func() { cancel(); <-done }()
 	}
 	usageZone, err := config.Zone(profile.Timezone)
@@ -332,8 +340,6 @@ func runWithStderr(ctx context.Context, args []string, stderr io.Writer) (result
 			case <-ctx.Done():
 				return
 			case <-tick.C:
-				var snapshot usage.Snapshot
-				_ = json.Unmarshal(usageJSON(), &snapshot)
 				var quotaState struct {
 					Status string `json:"status"`
 				}
@@ -342,9 +348,11 @@ func runWithStderr(ctx context.Context, args []string, stderr io.Writer) (result
 				if discovery != nil {
 					event.Counters = map[string]int64{"discoveryUnchangedPasses": discovery.unchangedPasses()}
 				}
-				if c := snapshot.Cache; c != nil {
-					event.Progress = &diagnostics.Progress{Phase: c.Phase, Complete: c.Complete, FilesCompleted: c.FilesCompleted, FilesPending: c.FilesPending, BytesCommitted: c.BytesCommitted}
+				var progressSrc usageLedger
+				if !o.demo && ledgerReader != nil {
+					progressSrc = ledgerReader.(usageLedger)
 				}
+				event.Progress = heartbeatProgress(ctx, progressSrc)
 				_ = diagnosticLog.Emit(event)
 				if verbose {
 					var phase string

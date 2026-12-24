@@ -24,6 +24,18 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/quota"
 )
 
+// quotaAutoSyncOptions returns the SyncOptions for quota watch's background
+// OpenRouter sync. quota watch syncs OpenRouter key/activity/generations only
+// and must not run local.Scan over the full transcript corpus in the
+// background; reconciliation remains available on demand via
+// `tokenbadger openrouter sync --reconcile` or `openrouter reconcile`.
+func quotaAutoSyncOptions(durableDir string) provider.SyncOptions {
+	return provider.SyncOptions{
+		DurableDir: durableDir,
+		Reconcile:  false,
+	}
+}
+
 func runQuota(args []string, out, diag io.Writer) int {
 	if len(args) == 0 {
 		printQuotaHelp(diag)
@@ -65,11 +77,7 @@ func runQuota(args []string, out, diag io.Writer) int {
 		if interval <= 0 {
 			interval = 15 * time.Minute
 		}
-		autoSyncer := provider.NewAutoSyncer(provider.SyncOptions{
-			DurableDir:  reg.DurableDir(),
-			Reconcile:   userCfg.OpenRouter.ReconcileOnSync,
-			ScanOptions: defaultProviderSyncScanOptions(),
-		}, interval)
+		autoSyncer := provider.NewAutoSyncer(quotaAutoSyncOptions(reg.DurableDir()), interval)
 		autoSyncer.SetResultHandler(func(sum *provider.SyncSummary, err error) {
 			if sum != nil && sum.Status == "success" {
 				return

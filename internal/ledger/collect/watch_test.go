@@ -263,3 +263,46 @@ func TestFSWatcherReportsChanges(t *testing.T) {
 		t.Fatal("no event")
 	}
 }
+
+func TestWatchFullScanInterval(t *testing.T) {
+	hasTimer := func(sl *sleeper, want time.Duration) bool {
+		sl.mu.Lock()
+		defer sl.mu.Unlock()
+		for _, d := range sl.timers {
+			if d == want {
+				return true
+			}
+		}
+		return false
+	}
+
+	t.Run("healthy watcher uses FullScanWatchEvery", func(t *testing.T) {
+		w := newWS(t, t0)
+		s := newFakeStore()
+		sl := &sleeper{}
+		fw := newFakeWatcher()
+		op := opts(s, rootsOf(w.dir))
+		op.Sleep = sl.Sleep
+		op.NewWatcher = func() (Watcher, error) { return fw, nil }
+		c := New(op)
+		stop := running(t, c)
+		defer stop()
+		waitFor(t, "watch full-scan timer", func() bool {
+			return hasTimer(sl, FullScanWatchEvery)
+		})
+	})
+
+	t.Run("unavailable watcher uses FullScanEvery", func(t *testing.T) {
+		w := newWS(t, t0)
+		s := newFakeStore()
+		sl := &sleeper{}
+		op := opts(s, rootsOf(w.dir))
+		op.Sleep = sl.Sleep
+		c := New(op)
+		stop := running(t, c)
+		defer stop()
+		waitFor(t, "fallback full-scan timer", func() bool {
+			return hasTimer(sl, FullScanEvery)
+		})
+	})
+}

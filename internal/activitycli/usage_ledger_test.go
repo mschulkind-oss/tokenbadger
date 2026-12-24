@@ -15,6 +15,7 @@ import (
 
 	config "github.com/mschulkind-oss/tokenbadger/internal/config"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger"
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger/price"
 	usage "github.com/mschulkind-oss/tokenbadger/internal/ledger/usagev1"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/wire"
 )
@@ -231,5 +232,46 @@ func TestReportSubscriptionLineShowsCopilotEstimate(t *testing.T) {
 		if got := subscriptionLine(&c.sub); got != c.want {
 			t.Errorf("got %q\nwant %q", got, c.want)
 		}
+	}
+}
+
+type readyUsage struct{ r *ledger.Reader }
+
+func (u readyUsage) concrete(context.Context) (*ledger.Reader, error) { return u.r, nil }
+
+func TestHeartbeatProgressReadsFilesWithoutProjection(t *testing.T) {
+	ctx := context.Background()
+	if got := heartbeatProgress(ctx, nil); got != nil {
+		t.Fatalf("nil src = %+v, want nil", got)
+	}
+	if got := heartbeatProgress(ctx, failingUsage{errors.New("unavailable")}); got != nil {
+		t.Fatalf("failing src = %+v, want nil", got)
+	}
+	f := newLedgerServeFixture(t)
+	s := startNormalServe(t, f.profile)
+	awaitUsage(t, s.addr, func(u usage.Snapshot) bool {
+		return u.Status == "ready" && u.Windows != nil && u.Windows.AllTime.Observed.Events > 0
+	})
+	s.stop(t)
+
+	cat, err := price.Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := ledger.OpenReadOnly(ctx, f.state, cat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	got, err := r.CacheProgress(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Phase != "ready" || !got.Complete || got.FilesCompleted == 0 || got.BytesCommitted == 0 {
+		t.Fatalf("unexpected CacheProgress: %+v", got)
+	}
+	hp := heartbeatProgress(ctx, readyUsage{r})
+	if hp == nil || hp.Phase != got.Phase || hp.Complete != got.Complete || hp.FilesCompleted != got.FilesCompleted || hp.FilesPending != got.FilesPending || hp.BytesCommitted != got.BytesCommitted {
+		t.Fatalf("heartbeatProgress = %+v, want match %+v", hp, got)
 	}
 }

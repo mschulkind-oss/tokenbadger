@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/mschulkind-oss/tokenbadger/internal/diagnostics"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/project"
 	usage "github.com/mschulkind-oss/tokenbadger/internal/ledger/usagev1"
@@ -57,4 +58,29 @@ func ledgerUsageJSON(src usageLedger, loc *time.Location, now func() time.Time) 
 func demoUsageJSON(now time.Time) func() []byte {
 	b, _ := json.Marshal(usage.Demo(now))
 	return func() []byte { return append([]byte(nil), b...) }
+}
+
+// heartbeatProgress reads lightweight file-ingestion progress for serve.heartbeat
+// without triggering a full UsageRows / project.Snapshot aggregation.
+func heartbeatProgress(ctx context.Context, src usageLedger) *diagnostics.Progress {
+	if src == nil {
+		return nil
+	}
+	qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	r, err := src.concrete(qctx)
+	if err != nil {
+		return nil
+	}
+	p, err := r.CacheProgress(qctx)
+	if err != nil {
+		return nil
+	}
+	return &diagnostics.Progress{
+		Phase:          p.Phase,
+		Complete:       p.Complete,
+		FilesCompleted: p.FilesCompleted,
+		FilesPending:   p.FilesPending,
+		BytesCommitted: p.BytesCommitted,
+	}
 }

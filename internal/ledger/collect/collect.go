@@ -427,13 +427,18 @@ func (c *Collector) Run(ctx context.Context) error {
 			stopDebounce()
 			debounce = nil
 			stopFull()
-			fullTick, stopFull = c.after(ctx, FullScanEvery)
 			scan = func(ctx context.Context) error {
 				if err := c.scanFull(ctx); err != nil {
 					return err
 				}
 				ws.sync(c.lastDirs)
-				c.setWatch(ws.w != nil && !ws.failed)
+				watchOK := ws.w != nil && !ws.failed
+				c.setWatch(watchOK)
+				interval := FullScanEvery
+				if watchOK {
+					interval = FullScanWatchEvery
+				}
+				fullTick, stopFull = c.after(ctx, interval)
 				return nil
 			}
 		case partial:
@@ -555,10 +560,11 @@ type SyncResult struct {
 }
 
 const (
-	StepBytes     = 4 << 20  // one read step
-	MaxLine       = 64 << 20 // longest line read
-	Debounce      = 2 * time.Second
-	FullScanEvery = 60 * time.Second
-	RecentWindow  = 24 * time.Hour
-	SidecarMax    = 1 << 20 // larger sidecars are error sidecar-too-large
+	StepBytes          = 4 << 20  // one read step
+	MaxLine            = 64 << 20 // longest line read
+	Debounce           = 2 * time.Second
+	FullScanEvery      = 60 * time.Second
+	FullScanWatchEvery = 10 * time.Minute
+	RecentWindow       = 24 * time.Hour
+	SidecarMax         = 1 << 20 // larger sidecars are error sidecar-too-large
 )

@@ -551,3 +551,16 @@ func TestDefaultProviderSyncScanOptionsUsesCacheDir(t *testing.T) {
 		t.Fatalf("expected CacheDir under %q, got %q", cacheRoot, opts.CacheDir)
 	}
 }
+
+func TestQuotaAutoSyncOptionsDisablesReconcile(t *testing.T) {
+	opts := quotaAutoSyncOptions("/tmp/durable")
+	if opts.DurableDir != "/tmp/durable" {
+		t.Fatalf("DurableDir = %q, want /tmp/durable", opts.DurableDir)
+	}
+	if opts.Reconcile {
+		t.Fatalf("expected Reconcile=false for quota watch background sync")
+	}
+	if opts.ScanOptions != nil {
+		t.Fatalf("expected ScanOptions=nil when Reconcile is disabled, got %+v", opts.ScanOptions)
+	}
+}
