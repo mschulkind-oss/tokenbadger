@@ -1754,7 +1754,7 @@ func wirePerformanceSummary(ctx context.Context, db *sql.DB, sinceMS, untilMS in
 	}
 
 	rows, err := db.QueryContext(ctx, `SELECT
-  provider, model, http_status, ttft_ms, duration_ms,
+  provider, model, http_status, COALESCE(ttft_ms, 0), COALESCE(duration_ms, 0),
   input_tokens, output_tokens, cache_read_tokens
 FROM wire_events`+where, args...)
 	if err != nil {

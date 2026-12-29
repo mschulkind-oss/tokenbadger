@@ -515,6 +515,50 @@ func TestUnloggedWireSummaryAndPerformance(t *testing.T) {
 	}
 }
 
+func TestWirePerformanceSummaryNullableTiming(t *testing.T) {
+	dir := stateDir(t)
+	cat := testCatalog(t, "r1", "1")
+	s := openAt(t, dir, cat)
+	ctx := context.Background()
+
+	baseTime := time.Date(2026, 4, 15, 12, 0, 0, 0, time.UTC)
+	base := baseTime.UnixMilli()
+
+	// Non-streaming or error wire events omit ttft_ms and/or duration_ms, storing SQL NULL.
+	lines := strings.Join([]string{
+		fmt.Sprintf(`{"at_ms":%d,"provider":"anthropic","model":"claude-sonnet-4-5","request_id":"req-null-both","http_status":200,"input_tokens":100,"output_tokens":50,"agent":"claude"}`, base),
+		fmt.Sprintf(`{"at_ms":%d,"provider":"anthropic","model":"claude-sonnet-4-5","request_id":"req-null-ttft","http_status":200,"input_tokens":100,"output_tokens":50,"duration_ms":1000,"agent":"claude"}`, base+1000),
+		fmt.Sprintf(`{"at_ms":%d,"provider":"anthropic","model":"claude-sonnet-4-5","request_id":"req-null-err","http_status":502,"input_tokens":0,"output_tokens":0,"agent":"claude"}`, base+2000),
+		fmt.Sprintf(`{"at_ms":%d,"provider":"anthropic","model":"claude-sonnet-4-5","request_id":"req-full","http_status":200,"input_tokens":100,"output_tokens":50,"ttft_ms":200,"duration_ms":1200,"agent":"claude"}`, base+3000),
+	}, "\n") + "\n"
+
+	wirePath := filepath.Join(dir, "wire-nullable.jsonl")
+	if err := os.WriteFile(wirePath, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestWireJSONL(ctx, wirePath); err != nil {
+		t.Fatalf("IngestWireJSONL: %v", err)
+	}
+
+	perf, err := s.WirePerformanceSummary(ctx, base, base+10000, "", "")
+	if err != nil {
+		t.Fatalf("WirePerformanceSummary with NULL timing: %v", err)
+	}
+	if perf.TotalRequests != 4 || perf.OKRequests != 3 || perf.ErrorRequests != 1 || perf.HTTP5xxCount != 1 {
+		t.Fatalf("unexpected totals: %+v", perf)
+	}
+	if len(perf.Rows) != 1 {
+		t.Fatalf("expected 1 row, got %d", len(perf.Rows))
+	}
+	row := perf.Rows[0]
+	if row.P50TTFTMS == nil || *row.P50TTFTMS != 200 {
+		t.Fatalf("expected P50TTFTMS=200 (only non-null/positive TTFT), got %v", row.P50TTFTMS)
+	}
+	if row.P50DurationMS == nil || *row.P50DurationMS != 1000 {
+		t.Fatalf("expected P50DurationMS=1000, got %v", row.P50DurationMS)
+	}
+}
+
 func explainPlan(t *testing.T, s *Store, query string, args ...any) string {
 	t.Helper()
 	rows, err := s.db.Query("EXPLAIN QUERY PLAN "+query, args...)
