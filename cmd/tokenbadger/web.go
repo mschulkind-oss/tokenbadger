@@ -425,17 +425,25 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 	mux := http.NewServeMux()
 
 	reg := opts.Registry
-	if reg == nil {
+	if opts.DemoMode {
+		reg = nil
+	} else if reg == nil {
 		reg, _ = quota.NewRegistry("")
 	}
 	durableDir := ""
 	if reg != nil {
 		durableDir = reg.DurableDir()
 	}
-	edgesPath := filepath.Join(durableDir, "quota_edges.jsonl")
+	edgesPath := ""
+	if durableDir != "" {
+		edgesPath = filepath.Join(durableDir, "quota_edges.jsonl")
+	}
 	snapshotCache := opts.SnapshotCache
 	if snapshotCache == nil {
-		cacheRoot, _ := config.ResolveCacheDir("")
+		cacheRoot := ""
+		if !opts.DemoMode {
+			cacheRoot, _ = config.ResolveCacheDir("")
+		}
 		snapshotCache = newExploreSnapshotCache(cacheRoot)
 		if opts.DemoMode {
 			demoAt := time.Now().UTC()
@@ -457,10 +465,12 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 	// computing its own default. A missing file is a normal no-backfill state,
 	// never an error.
 	edgeAttributionPath := ""
-	if reg != nil {
-		edgeAttributionPath = resolveEdgeAttributionPath(opts.EdgeAttributionPath, nil, reg.DurableDir())
-	} else if opts.EdgeAttributionPath != "" {
-		edgeAttributionPath = opts.EdgeAttributionPath
+	if !opts.DemoMode {
+		if reg != nil {
+			edgeAttributionPath = resolveEdgeAttributionPath(opts.EdgeAttributionPath, nil, reg.DurableDir())
+		} else if opts.EdgeAttributionPath != "" {
+			edgeAttributionPath = opts.EdgeAttributionPath
+		}
 	}
 
 	writeWebJSONError := func(w http.ResponseWriter, status int, msg string) {
@@ -472,6 +482,22 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 	// GET /api/v1/system/doctor
 	mux.HandleFunc("/api/v1/system/doctor", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		if opts.DemoMode {
+			rep := DoctorReport{
+				Timestamp: time.Now().UTC().Format(time.RFC3339),
+				Summary:   "0 passed, 0 warnings, 0 failed (demo mode)",
+				Checks:    []DoctorCheckResult{},
+			}
+			env := serve.Build(rep, serve.Params{
+				AsOf:      time.Now().UTC(),
+				Grain:     "diagnostic",
+				N:         0,
+				NUnit:     "checks",
+				AgentLink: &serve.AgentLink{CLI: "tokenbadger doctor --json", Endpoint: "/api/v1/system/doctor"},
+			})
+			_ = json.NewEncoder(w).Encode(env)
+			return
+		}
 		rep := buildDoctorReport(false)
 		env := serve.Build(rep, serve.Params{
 			AsOf:      time.Now().UTC(),
@@ -504,6 +530,18 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 	// GET /api/v1/quota/edges
 	mux.HandleFunc("/api/v1/quota/edges", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		if opts.DemoMode {
+			env := serve.Build(EdgesResponse{Edges: []EdgeResponseItem{}}, serve.Params{
+				AsOf:      time.Now().UTC(),
+				Matched:   0,
+				Grain:     "quota_edge",
+				N:         0,
+				NUnit:     "edges",
+				AgentLink: &serve.AgentLink{CLI: "tokenbadger quota edges --json", Endpoint: r.URL.RequestURI()},
+			})
+			_ = json.NewEncoder(w).Encode(env)
+			return
+		}
 		query := r.URL.Query()
 		planFilter := query.Get("plan")
 		stepType := query.Get("step_type")
@@ -543,6 +581,19 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 
 		planFilter := r.URL.Query().Get("plan")
+		if opts.DemoMode {
+			report := derive.CorrelateEmpirical(nil, planFilter)
+			env := serve.Build(report, serve.Params{
+				AsOf:      time.Now().UTC(),
+				Matched:   0,
+				Grain:     "quota_edge",
+				N:         0,
+				NUnit:     "edges",
+				AgentLink: &serve.AgentLink{CLI: "tokenbadger quota correlate --json", Endpoint: r.URL.RequestURI()},
+			})
+			_ = json.NewEncoder(w).Encode(env)
+			return
+		}
 		edges, err := quota.ReadEdgesFile(edgesPath, 0, planFilter)
 		if err != nil {
 			writeWebJSONError(w, http.StatusInternalServerError, fmt.Sprintf("failed to read edges: %v", err))
@@ -570,6 +621,19 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 		planFilter := r.URL.Query().Get("plan")
 		if planFilter == "" {
 			planFilter = "metamuse-coder"
+		}
+		if opts.DemoMode {
+			report := derive.RunRegressionAnalysis(nil, planFilter)
+			env := serve.Build(report, serve.Params{
+				AsOf:      time.Now().UTC(),
+				Matched:   0,
+				Grain:     "quota_edge",
+				N:         0,
+				NUnit:     "edges",
+				AgentLink: &serve.AgentLink{CLI: "tokenbadger quota analysis --json", Endpoint: r.URL.RequestURI()},
+			})
+			_ = json.NewEncoder(w).Encode(env)
+			return
 		}
 		edges, err := quota.ReadEdgesFile(edgesPath, 0, planFilter)
 		if err != nil {
@@ -784,22 +848,37 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 	mode := "live"
 	if offline {
 		mode = "offline"
+	} else if opts.DemoMode {
+		mode = "demo"
+	}
+
+	usageSnapshot := opts.UsageSnapshot
+	quotaSnapshot := opts.QuotaSnapshot
+	quotaHistory := opts.QuotaHistory
+	ledgerReader := opts.Ledger
+	profilesFn := opts.Profiles
+	if opts.DemoMode {
+		usageSnapshot = nil
+		quotaSnapshot = nil
+		quotaHistory = nil
+		ledgerReader = nil
+		profilesFn = demoProfiles
 	}
 
 	return server.Handler(activityHub, server.Config{
 		Hosts:            hosts,
 		Origins:          origins,
 		Assets:           assets,
-		UsageSnapshot:    opts.UsageSnapshot,
-		QuotaSnapshot:    opts.QuotaSnapshot,
-		QuotaHistory:     opts.QuotaHistory,
+		UsageSnapshot:    usageSnapshot,
+		QuotaSnapshot:    quotaSnapshot,
+		QuotaHistory:     quotaHistory,
 		ProcessSnapshot:  opts.ProcessSnapshot,
-		Ledger:           opts.Ledger,
+		Ledger:           ledgerReader,
 		LedgerZone:       opts.LedgerZone,
 		Offline:          offline,
 		Mode:             mode,
 		DefaultProfile:   opts.DefaultProfile,
-		Profiles:         opts.Profiles,
+		Profiles:         profilesFn,
 		Freshness:        opts.Freshness,
 		TodayBrief:       todayBrief,
 		AnalyticsHandler: mux,
@@ -965,126 +1044,185 @@ func hasOfflineFlag(args []string) bool {
 	return false
 }
 
-// runWeb executes the web dashboard CLI subcommand.
-func runWeb(args []string, out, diag io.Writer) int {
-	defaultHost, defaultPort, userCfg := resolveWebBindDefaults("", hasOfflineFlag(args))
+func demoProfiles() ([]config.ProfileInfo, error) {
+	return []config.ProfileInfo{{Name: "default", Default: true, Exists: true}}, nil
+}
+
+func hasDemoFlag(args []string) bool {
+	active := false
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		trimmed := strings.TrimPrefix(a, "--")
+		if trimmed == a {
+			trimmed = strings.TrimPrefix(a, "-")
+		}
+		if trimmed == a {
+			continue
+		}
+		if trimmed == "demo" {
+			active = true
+		} else if val, ok := strings.CutPrefix(trimmed, "demo="); ok {
+			if b, err := strconv.ParseBool(val); err == nil {
+				active = b
+			}
+		}
+	}
+	return active
+}
+
+// prepareWebRuntime parses web CLI flags and wires runtime dependencies.
+// When --demo is active, it short-circuits all personal config, profile,
+// quota registry, ledger, cache, retained quota, and edge-attribution reads.
+func prepareWebRuntime(args []string, diag io.Writer) (webOptions, WebServerOptions, func(), int) {
+	noop := func() {}
+	defaultHost, defaultPort, userCfg := config.DefaultHost, convergedDefaultWebPort, config.DefaultUserConfig()
+	if !hasDemoFlag(args) {
+		defaultHost, defaultPort, userCfg = resolveWebBindDefaults("", hasOfflineFlag(args))
+	}
 
 	o, err := parseWebOptions(args, defaultHost, defaultPort, diag)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			return 0
+			return o, WebServerOptions{}, noop, 0
 		}
 		fmt.Fprintf(diag, "web flag error: %v\n", err)
-		return 1
+		return o, WebServerOptions{}, noop, 1
 	}
 
-	profile, err := config.Load(o.profile)
-	if err != nil {
-		fmt.Fprintf(diag, "profile error: %v\n", err)
-		return 1
-	}
+	var (
+		reg                 *quota.Registry
+		ledgerReader        *ledger.Reader
+		wireLedger          wire.Reader
+		snapshotCache       *exploreSnapshotCache
+		quotaSnapshotFn     func() []byte
+		quotaHistoryFn      func() []byte
+		profilesFn          func() ([]config.ProfileInfo, error)
+		edgeAttributionPath string
+		ledgerZone          string
+		defaultProfileName  string
+		snapshotActivity    activity.Snapshot
+	)
 
-	regCfgPath := ""
-	snapshotDir := ""
-	snapshotActivity := activity.Empty(time.Now().UTC())
-	if o.offline {
-		snapshotActivity.Mode = "offline"
-	} else if o.demoMode {
-		snapshotActivity = activity.Demo(time.Now().UTC())
-	} else {
-		snapshotActivity.Mode = "live"
-	}
-
-	if o.snapshotPath != "" {
-		info, statErr := os.Stat(o.snapshotPath)
-		if statErr != nil {
-			fmt.Fprintf(diag, "snapshot error: %v\n", statErr)
-			return 1
-		}
-		if info.IsDir() {
-			snapshotDir = o.snapshotPath
-			candidateQuotaCfg := filepath.Join(snapshotDir, "quota_config.json")
-			if _, stErr := os.Stat(candidateQuotaCfg); stErr == nil {
-				regCfgPath = candidateQuotaCfg
-			}
-		} else {
-			raw, readErr := os.ReadFile(o.snapshotPath)
-			if readErr != nil {
-				fmt.Fprintf(diag, "snapshot read error: %v\n", readErr)
-				return 1
-			}
-			var parsed activity.Snapshot
-			if jsonErr := json.Unmarshal(raw, &parsed); jsonErr != nil {
-				fmt.Fprintf(diag, "snapshot decode error: %v\n", jsonErr)
-				return 1
-			}
-			parsed.Mode = "offline"
-			snapshotActivity = parsed
-			snapshotDir = filepath.Dir(o.snapshotPath)
-		}
-	}
-
-	reg, err := quota.NewRegistry(regCfgPath)
-	if err != nil {
-		fmt.Fprintf(diag, "warning: registry init: %v\n", err)
-	}
-
-	durableDir := ""
-	if snapshotDir != "" {
-		durableDir = snapshotDir
-	} else if reg != nil {
-		durableDir = reg.DurableDir()
-	}
-
-	stateDir := profile.StateDir
-	if snapshotDir != "" {
-		stateDir = snapshotDir
-	}
-
-	ctx := context.Background()
-	ledgerReader, err := openOfflineOrLiveLedger(ctx, o.ledgerPath, snapshotDir, stateDir, o.ledgerPath != "")
-	if err != nil {
-		fmt.Fprintf(diag, "ledger error: %v\n", err)
-		return 1
-	}
-	if ledgerReader != nil {
-		defer ledgerReader.Close()
-	}
-
-	cacheRoot, _ := config.ResolveCacheDir("")
-	snapshotCache := newExploreSnapshotCache(cacheRoot)
 	if o.demoMode {
+		snapshotActivity = activity.Demo(time.Now().UTC())
+		snapshotCache = newExploreSnapshotCache("")
 		demoAt := time.Now().UTC()
 		demoRes := localfixture.DemoResult(demoAt)
 		snapshotCache.scan = func(string) local.Result {
 			return demoRes
 		}
+		defaultProfileName = "default"
+		profilesFn = demoProfiles
+	} else {
+		profile, err := config.Load(o.profile)
+		if err != nil {
+			fmt.Fprintf(diag, "profile error: %v\n", err)
+			return o, WebServerOptions{}, noop, 1
+		}
+
+		regCfgPath := ""
+		snapshotDir := ""
+		snapshotActivity = activity.Empty(time.Now().UTC())
+		if o.offline {
+			snapshotActivity.Mode = "offline"
+		} else {
+			snapshotActivity.Mode = "live"
+		}
+
+		if o.snapshotPath != "" {
+			info, statErr := os.Stat(o.snapshotPath)
+			if statErr != nil {
+				fmt.Fprintf(diag, "snapshot error: %v\n", statErr)
+				return o, WebServerOptions{}, noop, 1
+			}
+			if info.IsDir() {
+				snapshotDir = o.snapshotPath
+				candidateQuotaCfg := filepath.Join(snapshotDir, "quota_config.json")
+				if _, stErr := os.Stat(candidateQuotaCfg); stErr == nil {
+					regCfgPath = candidateQuotaCfg
+				}
+			} else {
+				raw, readErr := os.ReadFile(o.snapshotPath)
+				if readErr != nil {
+					fmt.Fprintf(diag, "snapshot read error: %v\n", readErr)
+					return o, WebServerOptions{}, noop, 1
+				}
+				var parsed activity.Snapshot
+				if jsonErr := json.Unmarshal(raw, &parsed); jsonErr != nil {
+					fmt.Fprintf(diag, "snapshot decode error: %v\n", jsonErr)
+					return o, WebServerOptions{}, noop, 1
+				}
+				parsed.Mode = "offline"
+				snapshotActivity = parsed
+				snapshotDir = filepath.Dir(o.snapshotPath)
+			}
+		}
+
+		reg, err = quota.NewRegistry(regCfgPath)
+		if err != nil {
+			fmt.Fprintf(diag, "warning: registry init: %v\n", err)
+		}
+
+		durableDir := ""
+		if snapshotDir != "" {
+			durableDir = snapshotDir
+		} else if reg != nil {
+			durableDir = reg.DurableDir()
+		}
+
+		stateDir := profile.StateDir
+		if snapshotDir != "" {
+			stateDir = snapshotDir
+		}
+
+		ctx := context.Background()
+		ledgerReader, err = openOfflineOrLiveLedger(ctx, o.ledgerPath, snapshotDir, stateDir, o.ledgerPath != "")
+		if err != nil {
+			fmt.Fprintf(diag, "ledger error: %v\n", err)
+			return o, WebServerOptions{}, noop, 1
+		}
+		if ledgerReader != nil {
+			wireLedger = ledgerReader
+		}
+
+		cacheRoot, _ := config.ResolveCacheDir("")
+		snapshotCache = newExploreSnapshotCache(cacheRoot)
+
+		quotaDir := filepath.Join(stateDir, "quota")
+		if _, stErr := os.Stat(quotaDir); stErr == nil {
+			quotaSnapshotFn = func() []byte {
+				s, _ := activityquota.ReadRetained(quotaDir, time.Now())
+				if o.offline {
+					s.Mode = "offline"
+				}
+				b, _ := json.Marshal(s)
+				return b
+			}
+			quotaHistoryFn = func() []byte {
+				_, h := activityquota.ReadRetained(quotaDir, time.Now())
+				if o.offline {
+					h.Mode = "offline"
+				}
+				b, _ := json.Marshal(h)
+				return b
+			}
+		}
+
+		if profile.Timezone != "Local" {
+			ledgerZone = profile.Timezone
+		}
+		defaultProfileName = o.profile
+		if defaultProfileName == "" {
+			defaultProfileName = "default"
+		}
+		edgeAttributionPath = edgeAttributionReadPath(userCfg, durableDir)
 	}
 
 	// OpenRouter auto-sync and quota probing are unconditionally disabled in
 	// offline mode and in the read-only web server.
 	_ = o.noAutoSync
-
-	var quotaSnapshotFn, quotaHistoryFn func() []byte
-	quotaDir := filepath.Join(stateDir, "quota")
-	if _, stErr := os.Stat(quotaDir); stErr == nil {
-		quotaSnapshotFn = func() []byte {
-			s, _ := activityquota.ReadRetained(quotaDir, time.Now())
-			if o.offline {
-				s.Mode = "offline"
-			}
-			b, _ := json.Marshal(s)
-			return b
-		}
-		quotaHistoryFn = func() []byte {
-			_, h := activityquota.ReadRetained(quotaDir, time.Now())
-			if o.offline {
-				h.Mode = "offline"
-			}
-			b, _ := json.Marshal(h)
-			return b
-		}
-	}
 
 	recorder := procstat.NewRecorder(procstat.SystemReader{}, os.Getpid(), time.Now().UTC(), 30*time.Second)
 	recorder.Sample(time.Now().UTC())
@@ -1094,32 +1232,15 @@ func runWeb(args []string, out, diag io.Writer) int {
 	}
 
 	activityHub := server.NewHub(snapshotActivity)
-	ledgerZone := ""
-	if profile.Timezone != "Local" {
-		ledgerZone = profile.Timezone
-	}
-	defaultProfileName := o.profile
-	if defaultProfileName == "" {
-		defaultProfileName = "default"
+	cleanup := func() {
+		if ledgerReader != nil {
+			ledgerReader.Close()
+		}
 	}
 
-	listener, err := net.Listen("tcp", o.listen)
-	if err != nil {
-		fmt.Fprintf(diag, "web server listen error: %v\n", err)
-		return 1
-	}
-	defer listener.Close()
-	_, actualPortStr, _ := net.SplitHostPort(listener.Addr().String())
-	actualPort, _ := strconv.Atoi(actualPortStr)
-
-	var wireLedger wire.Reader
-	if ledgerReader != nil {
-		wireLedger = ledgerReader
-	}
-
-	handler := NewWebHandler(WebServerOptions{
+	opts := WebServerOptions{
 		Host:                o.host,
-		Port:                actualPort,
+		Port:                o.port,
 		Registry:            reg,
 		SnapshotCache:       snapshotCache,
 		ActivityHub:         activityHub,
@@ -1130,17 +1251,40 @@ func runWeb(args []string, out, diag io.Writer) int {
 		Ledger:              wireLedger,
 		LedgerZone:          ledgerZone,
 		DefaultProfile:      defaultProfileName,
+		Profiles:            profilesFn,
 		QuotaSnapshot:       quotaSnapshotFn,
 		QuotaHistory:        quotaHistoryFn,
 		ProcessSnapshot:     processJSON,
-		EdgeAttributionPath: edgeAttributionReadPath(userCfg, durableDir),
+		EdgeAttributionPath: edgeAttributionPath,
 		TagsPath:            o.tagsPath,
 		// Eager snapshot warming: interactive Explore/Performance
 		// requests must never pay a ~26s cold scan (measured) when the
 		// ~0.3s warm aggregation is available. Test, demo, offline, and
 		// one-shot callers leave this false.
 		BackgroundRefresh: !o.demoMode && !o.offline,
-	})
+	}
+	return o, opts, cleanup, -1
+}
+
+// runWeb executes the web dashboard CLI subcommand.
+func runWeb(args []string, out, diag io.Writer) int {
+	o, serverOpts, cleanup, exitCode := prepareWebRuntime(args, diag)
+	if exitCode >= 0 {
+		return exitCode
+	}
+	defer cleanup()
+
+	listener, err := net.Listen("tcp", o.listen)
+	if err != nil {
+		fmt.Fprintf(diag, "web server listen error: %v\n", err)
+		return 1
+	}
+	defer listener.Close()
+	_, actualPortStr, _ := net.SplitHostPort(listener.Addr().String())
+	actualPort, _ := strconv.Atoi(actualPortStr)
+	serverOpts.Port = actualPort
+
+	handler := NewWebHandler(serverOpts)
 
 	srv := &http.Server{
 		Handler:           handler,
