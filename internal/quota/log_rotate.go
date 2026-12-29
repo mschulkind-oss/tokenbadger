@@ -62,7 +62,9 @@ func rotateJSONLFile(path string, maxBytes int64, maxArchives int) error {
 		}
 		return err
 	}
+	budget := int64(maxArchives) * maxBytes * 2
 	if fi.Size() < maxBytes {
+		pruneRotatedArchivesOverBudget(path, maxArchives, budget, false)
 		return nil
 	}
 
@@ -90,16 +92,16 @@ func rotateJSONLFile(path string, maxBytes int64, maxArchives int) error {
 	// Allow 2x headroom over maxArchives*maxBytes so normal archives that exceed
 	// maxBytes by one appended record are retained while pre-existing multi-GiB
 	// files are reclaimed as soon as a fresh archive rotates in.
-	pruneRotatedArchivesWithBudget(path, maxArchives, int64(maxArchives)*maxBytes*2)
+	pruneRotatedArchivesOverBudget(path, maxArchives, budget, true)
 	return nil
 }
 
 // pruneRotatedArchives removes numeric <path>.<N> archive files with N > maxArchives.
 func pruneRotatedArchives(path string, maxArchives int) {
-	pruneRotatedArchivesWithBudget(path, maxArchives, 0)
+	pruneRotatedArchivesOverBudget(path, maxArchives, 0, true)
 }
 
-func pruneRotatedArchivesWithBudget(path string, maxArchives int, maxTotalBytes int64) {
+func pruneRotatedArchivesOverBudget(path string, maxArchives int, maxTotalBytes int64, keepNewest bool) {
 	dir := filepath.Dir(path)
 	base := filepath.Base(path)
 	prefix := base + "."
@@ -136,12 +138,20 @@ func pruneRotatedArchivesWithBudget(path string, maxArchives int, maxTotalBytes 
 		}
 		kept = append(kept, archiveFile{num: n, path: fullPath, size: size})
 	}
-	if maxTotalBytes <= 0 || len(kept) <= 1 {
+	if maxTotalBytes <= 0 || len(kept) == 0 {
 		return
 	}
 	sort.Slice(kept, func(i, j int) bool { return kept[i].num < kept[j].num })
-	totalBytes := kept[0].size
-	for i := 1; i < len(kept); i++ {
+	start := 0
+	var totalBytes int64
+	if keepNewest {
+		if len(kept) <= 1 {
+			return
+		}
+		totalBytes = kept[0].size
+		start = 1
+	}
+	for i := start; i < len(kept); i++ {
 		if totalBytes+kept[i].size > maxTotalBytes {
 			for j := i; j < len(kept); j++ {
 				_ = os.Remove(kept[j].path)

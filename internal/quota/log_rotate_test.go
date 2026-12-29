@@ -286,3 +286,26 @@ func TestRotateJSONLFilePrunesOversizedArchiveBudget(t *testing.T) {
 		t.Fatalf("expected oversized .2 archive pruned by byte budget, err=%v", err)
 	}
 }
+
+func TestRotateJSONLFilePrunesOversizedArchiveBeforeRotation(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "quota_telemetry.jsonl")
+
+	// Pre-existing oversized .1 archive (500 bytes) while active file is below maxBytes=100 (budget=400).
+	if err := os.WriteFile(logPath+".1", make([]byte, 500), 0o644); err != nil {
+		t.Fatalf("write oversized .1: %v", err)
+	}
+	if err := os.WriteFile(logPath, make([]byte, 40), 0o644); err != nil {
+		t.Fatalf("write active: %v", err)
+	}
+
+	if err := rotateJSONLFile(logPath, 100, 2); err != nil {
+		t.Fatalf("rotateJSONLFile: %v", err)
+	}
+	if _, err := os.Stat(logPath); err != nil {
+		t.Fatalf("expected active log retained: %v", err)
+	}
+	if _, err := os.Stat(logPath + ".1"); !os.IsNotExist(err) {
+		t.Fatalf("expected oversized .1 archive pruned before rotation, err=%v", err)
+	}
+}
