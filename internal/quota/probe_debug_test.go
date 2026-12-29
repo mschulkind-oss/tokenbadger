@@ -117,6 +117,45 @@ func TestProbeDebugRedactsNestedTokenKeys(t *testing.T) {
 	}
 }
 
+func TestProbeDebugRedactsBearerAndAuthorizationTokens(t *testing.T) {
+	bearerTok := "eyJhbGciOiJIUzI1NiJ9.PLANTED-BEARER-PAYLOAD.sig_123"
+	authTok := "eyJhbGciOiJSUzI1NiJ9.PLANTED-AUTH-PAYLOAD.sig_456"
+
+	cases := []struct {
+		name  string
+		input string
+		token string
+	}{
+		{
+			name:  "standalone Bearer token",
+			input: "upstream error: Bearer " + bearerTok + " rejected",
+			token: bearerTok,
+		},
+		{
+			name:  "Authorization Bearer header",
+			input: "request failed with Authorization: Bearer " + authTok + " (401)",
+			token: authTok,
+		},
+		{
+			name:  "lowercase authorization bearer",
+			input: "authorization=bearer " + authTok,
+			token: authTok,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := redactForDebug(tc.input)
+			if strings.Contains(got, tc.token) {
+				t.Fatalf("%s survived redaction: %q", tc.name, got)
+			}
+			if !strings.Contains(got, redactedReplacement) {
+				t.Fatalf("%s missing redaction marker: %q", tc.name, got)
+			}
+		})
+	}
+}
+
 // A failed probe (no mock snapshot for any plan) must still leave a debug
 // record naming the error and the attempt duration; Tick itself stays green.
 func TestProbeDebugFailedProbeStillRecorded(t *testing.T) {

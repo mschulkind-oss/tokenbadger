@@ -280,14 +280,16 @@ var (
 	// "api_key": "value", api_key=value, api_key: value (stops at quote,
 	// comma, brace, whitespace or line end).
 	redactTextKV = regexp.MustCompile(`(?i)("?(?:[a-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key|auth|credential|cookie|session[_-]?key|private[_-]?key)[a-z0-9_.-]*)"?\s*[:=]\s*"?)([^"\s,;}]+)"?`)
-	redactBearer = regexp.MustCompile(`(?i)\bearer\s+[A-Za-z0-9._~+/=-]+`)
+	redactBearer = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+`)
 	// sk- / xox- style long secrets that may appear outside any key.
 	redactLongSecret = regexp.MustCompile(`\b(sk-[A-Za-z0-9_-]{8,}|xox[bpas]-[A-Za-z0-9-]+)\b`)
 )
 
 func redactTextFallback(text string) string {
-	text = redactTextKV.ReplaceAllString(text, `$1`+redactedReplacement)
+	// Run redactBearer before redactTextKV so "Authorization: Bearer <tok>"
+	// does not have "Bearer" replaced first and leave "<tok>" unredacted.
 	text = redactBearer.ReplaceAllString(text, "Bearer "+redactedReplacement)
+	text = redactTextKV.ReplaceAllString(text, `$1`+redactedReplacement)
 	text = redactLongSecret.ReplaceAllString(text, redactedReplacement)
 	return text
 }
