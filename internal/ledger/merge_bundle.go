@@ -283,6 +283,21 @@ func (s *Store) MergeBundle(ctx context.Context, r io.Reader, opts MergeOptions)
 		return id, nil
 	}
 
+	skipBackgroundFacts := map[FactKey]bool{}
+	for _, bq := range requests {
+		if bq.Twin || bq.FactKey == nil || !strings.HasPrefix(bq.FactKey.ResponseID, BackgroundPrefix) {
+			continue
+		}
+		var twinned int
+		err := tx.QueryRowContext(ctx, `SELECT 1 FROM requests WHERE harness = ? AND request_id = ? AND twin = 1 AND fact_id IS NOT NULL`,
+			bq.Harness, bq.RequestID).Scan(&twinned)
+		if err == nil {
+			skipBackgroundFacts[*bq.FactKey] = true
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return stats, writeErr(err)
+		}
+	}
+
 	for _, bf := range facts {
 		if _, err := ensureRun(bf.RunKey, bf.Workspace, bf.Role); err != nil {
 			return stats, writeErr(err)
@@ -325,6 +340,10 @@ func (s *Store) MergeBundle(ctx context.Context, r io.Reader, opts MergeOptions)
 		exists := err == nil
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return stats, writeErr(err)
+		}
+		if !exists && skipBackgroundFacts[FactKey{Harness: bf.Harness, ResponseID: bf.ResponseID}] {
+			stats.FactsSkipped++
+			continue
 		}
 		if exists {
 			old.at, old.sel.at = fromNull(at), fromNull(mat)
@@ -502,13 +521,6 @@ func (s *Store) MergeBundle(ctx context.Context, r io.Reader, opts MergeOptions)
 			return stats, writeErr(err)
 		}
 
-		// Absorb background fact if an untwinned request is now twinned to a transcript fact.
-		if !oldTwin && bq.Twin && oldFactID.Valid && resolvedFactID.Valid && oldFactID.Int64 != resolvedFactID.Int64 {
-			if err := a.dropFact(oldFactID.Int64); err != nil {
-				return stats, writeErr(err)
-			}
-		}
-
 		newTwin := oldTwin || bq.Twin
 		newRecorded := oldRecorded || bq.Recorded
 		newByTokens := oldByTok
@@ -582,6 +594,19 @@ func (s *Store) MergeBundle(ctx context.Context, r io.Reader, opts MergeOptions)
 				return stats, writeErr(err)
 			}
 			stats.RequestsMerged++
+		}
+
+		// Absorb background fact after updating requests.fact_id so the FK constraint is satisfied.
+		if !oldTwin && bq.Twin && oldFactID.Valid && resolvedFactID.Valid && oldFactID.Int64 != resolvedFactID.Int64 {
+			if err := a.dropFact(oldFactID.Int64); err != nil {
+				return stats, writeErr(err)
+			}
+		}
+		// Drop any orphan background fact if an already-twinned request received an untwinned background bundle.
+		if oldTwin && !bq.Twin && resolvedFactID.Valid && oldFactID.Valid && resolvedFactID.Int64 != oldFactID.Int64 {
+			if err := a.dropFact(resolvedFactID.Int64); err != nil {
+				return stats, writeErr(err)
+			}
 		}
 	}
 

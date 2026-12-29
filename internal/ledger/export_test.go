@@ -368,3 +368,150 @@ func TestExportSchemaV13WithoutResponseKind(t *testing.T) {
 		}
 	}
 }
+
+func TestMergeBundleBackgroundVsTwinnedBidirectional(t *testing.T) {
+	ctx := context.Background()
+	cat := embedded(t)
+
+	// Direction 1: target holds an untwinned background fact + request,
+	// incoming bundle holds the twinned transcript fact + request.
+	t.Run("target_background_incoming_twinned", func(t *testing.T) {
+		dirT := stateDir(t)
+		sT := openAt(t, dirT, cat)
+		cuT := fileCursor(t, sT, event.Claude, "/t/.cloud-usage/claude-v2/c.jsonl", "/ws", "", "", false)
+		apply(t, sT, cuT, cloudRec{
+			id:      "req-1",
+			session: "s1",
+			qs:      "repl_main_thread",
+			at:      t0,
+			bedrock: true,
+			in:      100,
+			out:     50,
+			cr:      20,
+			cw:      10,
+		}.line())
+
+		dirSrc := stateDir(t)
+		sSrc := openAt(t, dirSrc, cat)
+		tlSrc := fileCursor(t, sSrc, event.Claude, "/src/s1.jsonl", "/ws", "s1", "", false)
+		apply(t, sSrc, tlSrc, rl(event.Response{
+			Run:       event.RunKey{Harness: event.Claude, Session: "s1"},
+			ID:        "resp-1",
+			RequestID: "req-1",
+			At:        t0,
+			HasTime:   true,
+			Model:     fable,
+			Bedrock:   true,
+			Terminal:  true,
+			Tokens:    price.Tokens{Input: ip(100), Output: ip(50), CacheRead: ip(20), CacheWrite5m: ip(10)},
+		}))
+
+		var buf bytes.Buffer
+		if _, err := sSrc.Export(ctx, &buf, ExportOptions{Now: func() time.Time { return t0 }}); err != nil {
+			t.Fatalf("Export: %v", err)
+		}
+
+		if _, err := sT.MergeBundle(ctx, bytes.NewReader(buf.Bytes()), MergeOptions{}); err != nil {
+			t.Fatalf("MergeBundle: %v", err)
+		}
+
+		if got := rows(t, sT.db, `SELECT response_id, input, output FROM facts`); !reflect.DeepEqual(got, []string{"resp-1|100|50"}) {
+			t.Fatalf("facts = %v, want [resp-1|100|50]", got)
+		}
+		if got := rows(t, sT.db, `SELECT q.request_id, f.response_id, q.twin, q.recorded FROM requests q JOIN facts f ON f.id = q.fact_id`); !reflect.DeepEqual(got, []string{"req-1|resp-1|1|1"}) {
+			t.Fatalf("requests = %v, want [req-1|resp-1|1|1]", got)
+		}
+		if got := q1(t, sT, `SELECT coalesce(sum(output), 0) FROM run_totals`); got != "50" {
+			t.Fatalf("run_totals output = %s, want 50", got)
+		}
+
+		rT, err := OpenReadOnly(ctx, dirT, cat)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rT.Close()
+		v, err := rT.Verify(ctx)
+		if err != nil || !v.OK {
+			t.Fatalf("Verify failed: ok=%v err=%v diffs=%+v", v.OK, err, v.Differences)
+		}
+
+		st2, err := sT.MergeBundle(ctx, bytes.NewReader(buf.Bytes()), MergeOptions{})
+		if err != nil {
+			t.Fatalf("second MergeBundle: %v", err)
+		}
+		if st2.FactsInserted != 0 || st2.FactsUpdated != 0 || st2.RequestsMerged != 0 || st2.GenerationAfter != st2.GenerationBefore {
+			t.Fatalf("second MergeBundle not idempotent: %+v", st2)
+		}
+	})
+
+	// Direction 2: target holds a twinned transcript fact + request,
+	// incoming bundle holds the untwinned background fact + request.
+	t.Run("target_twinned_incoming_background", func(t *testing.T) {
+		dirT := stateDir(t)
+		sT := openAt(t, dirT, cat)
+		tlT := fileCursor(t, sT, event.Claude, "/t/s1.jsonl", "/ws", "s1", "", false)
+		apply(t, sT, tlT, rl(event.Response{
+			Run:       event.RunKey{Harness: event.Claude, Session: "s1"},
+			ID:        "resp-1",
+			RequestID: "req-1",
+			At:        t0,
+			HasTime:   true,
+			Model:     fable,
+			Bedrock:   true,
+			Terminal:  true,
+			Tokens:    price.Tokens{Input: ip(100), Output: ip(50), CacheRead: ip(20), CacheWrite5m: ip(10)},
+		}))
+
+		dirSrc := stateDir(t)
+		sSrc := openAt(t, dirSrc, cat)
+		cuSrc := fileCursor(t, sSrc, event.Claude, "/src/.cloud-usage/claude-v2/c.jsonl", "/ws", "", "", false)
+		apply(t, sSrc, cuSrc, cloudRec{
+			id:      "req-1",
+			session: "s1",
+			qs:      "repl_main_thread",
+			at:      t0,
+			bedrock: true,
+			in:      100,
+			out:     50,
+			cr:      20,
+			cw:      10,
+		}.line())
+
+		var buf bytes.Buffer
+		if _, err := sSrc.Export(ctx, &buf, ExportOptions{Now: func() time.Time { return t0 }}); err != nil {
+			t.Fatalf("Export: %v", err)
+		}
+
+		if _, err := sT.MergeBundle(ctx, bytes.NewReader(buf.Bytes()), MergeOptions{}); err != nil {
+			t.Fatalf("MergeBundle: %v", err)
+		}
+
+		if got := rows(t, sT.db, `SELECT response_id, input, output FROM facts`); !reflect.DeepEqual(got, []string{"resp-1|100|50"}) {
+			t.Fatalf("facts = %v, want [resp-1|100|50]", got)
+		}
+		if got := rows(t, sT.db, `SELECT q.request_id, f.response_id, q.twin, q.recorded, q.query_source FROM requests q JOIN facts f ON f.id = q.fact_id`); !reflect.DeepEqual(got, []string{"req-1|resp-1|1|1|repl_main_thread"}) {
+			t.Fatalf("requests = %v, want [req-1|resp-1|1|1|repl_main_thread]", got)
+		}
+		if got := q1(t, sT, `SELECT coalesce(sum(output), 0) FROM run_totals`); got != "50" {
+			t.Fatalf("run_totals output = %s, want 50", got)
+		}
+
+		rT, err := OpenReadOnly(ctx, dirT, cat)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rT.Close()
+		v, err := rT.Verify(ctx)
+		if err != nil || !v.OK {
+			t.Fatalf("Verify failed: ok=%v err=%v diffs=%+v", v.OK, err, v.Differences)
+		}
+
+		st2, err := sT.MergeBundle(ctx, bytes.NewReader(buf.Bytes()), MergeOptions{})
+		if err != nil {
+			t.Fatalf("second MergeBundle: %v", err)
+		}
+		if st2.FactsInserted != 0 || st2.FactsUpdated != 0 || st2.RequestsMerged != 0 || st2.GenerationAfter != st2.GenerationBefore {
+			t.Fatalf("second MergeBundle not idempotent: %+v", st2)
+		}
+	})
+}
