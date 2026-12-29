@@ -3,7 +3,9 @@ package derive
 import (
 	"encoding/json"
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
+	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -197,5 +199,37 @@ func TestRawComparisonRequestedSettingsProvenance(t *testing.T) {
 	got := samples(in)
 	if got[0].settings != known.CohortKey() || got[0].settings == got[1].settings || got[2].settings != "unknown" {
 		t.Fatalf("settings strata: %+v", got)
+	}
+}
+
+func TestRenderComparisonTextNilBlendedPerMUSD(t *testing.T) {
+	blended := 0.003
+	r := Comparison{
+		Status: "ok",
+		Counterfactuals: &pricing.CounterfactualSuite{
+			BaselineCard: "v1",
+			ParityBasis:  "observed_cache_hit_rate",
+			Candidates: []pricing.CounterfactualResult{
+				{
+					CardVersion:          "v1",
+					Route:                "cache-only",
+					BlendedPerMUSD:       &blended,
+					ActiveBlendedPerMUSD: nil,
+				},
+				{
+					CardVersion:          "v2",
+					Route:                "both-nil",
+					BlendedPerMUSD:       nil,
+					ActiveBlendedPerMUSD: nil,
+				},
+			},
+		},
+	}
+	text := RenderComparisonText(r)
+	if !strings.Contains(text, "blended $0.003000/Mtok (vs base unknown%), active n/a (vs base unknown%)") {
+		t.Fatalf("unexpected nil active blended rendering:\n%s", text)
+	}
+	if !strings.Contains(text, "blended n/a (vs base unknown%), active n/a (vs base unknown%)") {
+		t.Fatalf("unexpected nil blended rendering:\n%s", text)
 	}
 }

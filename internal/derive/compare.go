@@ -417,6 +417,12 @@ func RenderComparisonText(r Comparison) string {
 		}
 		return fmt.Sprintf("%.3f", *v)
 	}
+	perMtok := func(v *float64) string {
+		if v == nil {
+			return "n/a"
+		}
+		return fmt.Sprintf("$%.6f/Mtok", *v)
+	}
 	show := func(label string, s RouteStats) {
 		fmt.Fprintf(&b, "- %s: n=%d; completion ms n=%d excluded=%d p50=%s p90=%s; output tokens/client completion second n=%d excluded=%d p50=%s p90=%s weighted=%s; first content ms n=%d p50=%s p90=%s; prompt p50=%s output p50=%s cache share p50=%s.\n", label, s.Population, s.CompletionMS.Eligible, s.CompletionMS.Excluded, value(s.CompletionMS.P50), value(s.CompletionMS.P90), s.OutputRate.Eligible, s.OutputRate.Excluded, value(s.OutputRate.P50), value(s.OutputRate.P90), value(s.WeightedRate), s.FirstContentMS.Eligible, value(s.FirstContentMS.P50), value(s.FirstContentMS.P90), value(s.Prompt.P50), value(s.Output.P50), value(s.CacheShare.P50))
 		keys := []string{}
@@ -458,8 +464,8 @@ func RenderComparisonText(r Comparison) string {
 				fmt.Fprintf(&b, "- %s (%s): %s\n", c.CardVersion, c.Route, c.NullReason)
 				continue
 			}
-			fmt.Fprintf(&b, "- %s (%s): blended $%.6f/Mtok (vs base %s%%), active $%.6f/Mtok (vs base %s%%)\n",
-				c.CardVersion, c.Route, *c.BlendedPerMUSD, value(c.VsBaselinePct), *c.ActiveBlendedPerMUSD, value(c.ActiveVsBaselinePct))
+			fmt.Fprintf(&b, "- %s (%s): blended %s (vs base %s%%), active %s (vs base %s%%)\n",
+				c.CardVersion, c.Route, perMtok(c.BlendedPerMUSD), value(c.VsBaselinePct), perMtok(c.ActiveBlendedPerMUSD), value(c.ActiveVsBaselinePct))
 		}
 	}
 	if len(r.PeakScheduleExposures) > 0 {
