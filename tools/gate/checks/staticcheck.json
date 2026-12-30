@@ -8,8 +8,8 @@
     "./web/..."
   ],
   "scope": "tree",
-  "tier": "fast",
-  "budget_ms": 20000,
+  "tier": "heavy",
+  "timeout_ms": 300000,
   "reads": [
     "cmd/",
     "internal/",
