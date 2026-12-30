@@ -27,13 +27,23 @@ struct {
 	__type(value, u8);
 } active_loopback_sks SEC(".maps");
 
+#define MAX_READ_IOVS 4
+
+struct tcp_read_seg {
+	u64 base;
+	u32 len;
+	u32 _pad;
+};
+
 struct tcp_read_args {
 	u64 sk;
-	u64 buf;
+	u32 nr_segs;
+	u32 _pad;
+	struct tcp_read_seg segs[MAX_READ_IOVS];
 };
 
 struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
 	__uint(max_entries, 16384);
 	__type(key, u64);
 	__type(value, struct tcp_read_args);
@@ -57,18 +67,49 @@ static __always_inline struct iov_iter *msg_iter(struct msghdr *msg)
 	return (void *)msg + bpf_core_field_offset(struct msghdr, msg_iter);
 }
 
-static __always_inline u64 iter_base(struct msghdr *msg)
+static __always_inline bool capture_read_args(struct sock *sk, struct msghdr *msg, struct tcp_read_args *a)
 {
 	struct iov_iter *it = msg_iter(msg);
 	u8 type = BPF_CORE_READ(it, iter_type);
 
+	a->sk = (u64)sk;
+	a->nr_segs = 0;
+
 	if (type == bpf_core_enum_value(enum iter_type, ITER_UBUF)) {
-		return (u64)BPF_CORE_READ(it, ubuf);
+		u64 base = (u64)BPF_CORE_READ(it, ubuf);
+		u64 ulen = (u64)BPF_CORE_READ(it, count);
+		if (!base || ulen == 0) {
+			return false;
+		}
+		a->segs[0].base = base;
+		a->segs[0].len  = ulen > 0xffffffffULL ? 0xffffffffU : (u32)ulen;
+		a->nr_segs = 1;
+		return true;
 	}
 	if (type != bpf_core_enum_value(enum iter_type, ITER_IOVEC)) {
-		return 0;
+		return false;
 	}
-	return (u64)BPF_CORE_READ(iter_iov(it), iov_base);
+
+	const struct iovec *iov = iter_iov(it);
+	u64 nr = BPF_CORE_READ(it, nr_segs);
+	if (!iov || nr == 0) {
+		return false;
+	}
+#pragma unroll
+	for (int i = 0; i < MAX_READ_IOVS; i++) {
+		if ((u64)i >= nr) {
+			break;
+		}
+		struct iovec v = {};
+		if (bpf_probe_read_kernel(&v, sizeof(v), &iov[i]) != 0) {
+			break;
+		}
+		u64 vlen = (u64)v.iov_len;
+		a->segs[i].base = (u64)v.iov_base;
+		a->segs[i].len  = vlen > 0xffffffffULL ? 0xffffffffU : (u32)vlen;
+		a->nr_segs = (u32)(i + 1);
+	}
+	return a->nr_segs > 0;
 }
 
 static __always_inline bool is_loopback_addr(struct sock *sk)
@@ -196,15 +237,11 @@ int BPF_KPROBE(probe_tcp_recvmsg_enter, struct sock *sk, struct msghdr *msg)
 	if (!is_loopback_bridge(sk)) {
 		return 0;
 	}
-	u64 base = iter_base(msg);
-	if (!base) {
+	struct tcp_read_args a = {};
+	if (!capture_read_args(sk, msg, &a)) {
 		return 0;
 	}
 	u64 pid_tgid = bpf_get_current_pid_tgid();
-	struct tcp_read_args a = {
-		.sk  = (u64)sk,
-		.buf = base,
-	};
 	bpf_map_update_elem(&active_tcp_reads, &pid_tgid, &a, BPF_ANY);
 	return 0;
 }
@@ -213,18 +250,31 @@ SEC("kretprobe/tcp_recvmsg")
 int BPF_KRETPROBE(probe_tcp_recvmsg_exit)
 {
 	u64 pid_tgid = bpf_get_current_pid_tgid();
-	struct tcp_read_args *a = bpf_map_lookup_elem(&active_tcp_reads, &pid_tgid);
-	if (!a) {
+	struct tcp_read_args *a_ptr = bpf_map_lookup_elem(&active_tcp_reads, &pid_tgid);
+	if (!a_ptr) {
 		return 0;
 	}
-	u64 sk  = a->sk;
-	u64 buf = a->buf;
+	struct tcp_read_args a = *a_ptr;
 	bpf_map_delete_elem(&active_tcp_reads, &pid_tgid);
 
 	s32 rc = (s32)PT_REGS_RC(ctx);
 	if (rc <= 0) {
 		return 0;
 	}
-	emit_tls_chunks(sk, buf, (u32)rc, TLS_DIR_READ);
+	u32 rem = (u32)rc;
+#pragma unroll
+	for (int i = 0; i < MAX_READ_IOVS; i++) {
+		if ((u32)i >= a.nr_segs || rem == 0) {
+			break;
+		}
+		u64 base = a.segs[i].base;
+		u32 seg_len = a.segs[i].len;
+		if (!base || seg_len == 0) {
+			continue;
+		}
+		u32 take = rem < seg_len ? rem : seg_len;
+		emit_tls_chunks(a.sk, base, take, TLS_DIR_READ);
+		rem -= take;
+	}
 	return 0;
 }

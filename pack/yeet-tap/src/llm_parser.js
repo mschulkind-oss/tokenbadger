@@ -265,6 +265,46 @@ function nonNegInt(v) {
   return Math.trunc(v);
 }
 
+function extractEventStreamEventType(hdrBytes) {
+  let pos = 0;
+  while (pos + 2 <= hdrBytes.length) {
+    const nameLen = hdrBytes[pos++];
+    if (pos + nameLen + 1 > hdrBytes.length) break;
+    const name = toLatin1String(hdrBytes.subarray(pos, pos + nameLen));
+    pos += nameLen;
+    const valType = hdrBytes[pos++];
+    if (valType === 7) {
+      if (pos + 2 > hdrBytes.length) break;
+      const valLen = (hdrBytes[pos] << 8) | hdrBytes[pos + 1];
+      pos += 2;
+      if (pos + valLen > hdrBytes.length) break;
+      if (name === ":event-type") {
+        return toLatin1String(hdrBytes.subarray(pos, pos + valLen));
+      }
+      pos += valLen;
+    } else if (valType === 0 || valType === 1) {
+      // bool true/false: 0 bytes
+    } else if (valType === 2) {
+      pos += 1;
+    } else if (valType === 3) {
+      pos += 2;
+    } else if (valType === 4) {
+      pos += 4;
+    } else if (valType === 5 || valType === 8) {
+      pos += 8;
+    } else if (valType === 6) {
+      if (pos + 2 > hdrBytes.length) break;
+      const valLen = (hdrBytes[pos] << 8) | hdrBytes[pos + 1];
+      pos += 2 + valLen;
+    } else if (valType === 9) {
+      pos += 16;
+    } else {
+      break;
+    }
+  }
+  return "";
+}
+
 function extractUsageFromObject(obj, state) {
   if (!obj || typeof obj !== "object") return;
 
@@ -280,12 +320,18 @@ function extractUsageFromObject(obj, state) {
   }
 
   // OpenAI Responses API: { type: "response.completed", response: { model, usage } }
+  if (obj.type === "message_stop" || obj.type === "response.completed") {
+    state.eventStreamDone = true;
+  }
   if (obj.response && typeof obj.response === "object") {
     extractUsageFromObject(obj.response, state);
   }
 
   // Bedrock ConverseStream metadata event: { metadata: { usage: { ... } } }
   if (obj.metadata && typeof obj.metadata === "object") {
+    if (obj.metadata.usage && typeof obj.metadata.usage === "object") {
+      state.eventStreamDone = true;
+    }
     extractUsageFromObject(obj.metadata, state);
   }
 
@@ -304,6 +350,7 @@ function extractUsageFromObject(obj, state) {
   // Bedrock InvokeModel invocation metrics fallback
   const metrics = obj["amazon-bedrock-invocationMetrics"];
   if (metrics && typeof metrics === "object") {
+    state.eventStreamDone = true;
     if (state.inputTokens === 0 && metrics.inputTokenCount != null) {
       state.inputTokens = nonNegInt(metrics.inputTokenCount);
     }
@@ -399,6 +446,7 @@ function createResponseState() {
     sseTail: "",
     isEventStream: false,
     eventStreamBuf: new Uint8Array(0),
+    eventStreamDone: false,
     contentEncoding: "",
     inflater: null,
     firstSseDataAtMs: null,
@@ -1128,7 +1176,7 @@ export class LlmTapParser {
         }
         if (resp.isEventStream) {
           this._processEventStreamBytes(resp, ev.payload, ev.tsMs);
-          if (ev.endStream || (resp.inputTokens ?? 0) > 0 || (resp.outputTokens ?? 0) > 0) {
+          if (ev.endStream || resp.eventStreamDone) {
             this._finalizeHttp2Stream(conn, ev.streamId, emitted);
           }
         } else {
@@ -1657,6 +1705,12 @@ export class LlmTapParser {
       }
       if (resp.firstSseDataAtMs === null) {
         resp.firstSseDataAtMs = tsMs;
+      }
+      const eventType = headersLen > 0
+        ? extractEventStreamEventType(buf.subarray(offset + 12, offset + 12 + headersLen))
+        : "";
+      if (eventType === "metadata") {
+        resp.eventStreamDone = true;
       }
       const payloadStart = offset + 12 + headersLen;
       const payloadEnd = offset + totalLen - 4;

@@ -1611,3 +1611,175 @@ test("standalone Go *.test binary with spoofed Host: api.openai.com and no x-req
   assert.equal(realOut.length, 1, "real OpenAI call with x-request-id must be preserved");
   assert.equal(realOut[0].request_id, "req_real_openai_123");
 });
+
+test("StreamingInflate preserves >32-bit shift boundaries on long-distance codes and waits on partial dynamic Huffman tables", async () => {
+  const zlib = await import("node:zlib");
+  const { StreamingInflate } = await import("../src/inflate.js");
+
+  // 1) Long-distance (>24 KiB, dExtra=13) dynamic Huffman payload fed 1 byte and 3 bytes at a time
+  // so bitCnt=1,2,3 before 26..28-bit code+extra sequences are exercised.
+  const chunks = [];
+  const pattern = Buffer.from("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-", "utf8");
+  for (let i = 0; i < 450; i++) {
+    chunks.push(Buffer.from(`line-${i.toString().padStart(4, "0")}:`, "utf8"), pattern, Buffer.from("\n", "utf8"));
+  }
+  // Repeat an earlier block >25 KiB later to force distance codes with dExtra=13.
+  const prefix = Buffer.concat(chunks);
+  const full = Buffer.concat([prefix, Buffer.alloc(1024, 0x41), prefix.subarray(0, 4096)]);
+  const gz = zlib.gzipSync(full);
+
+  for (const step of [1, 3, 7]) {
+    const inf = new StreamingInflate("gzip");
+    const outParts = [];
+    for (let i = 0; i < gz.length; i += step) {
+      const piece = inf.push(gz.subarray(i, i + step));
+      assert.equal(inf.error, false, `unexpected inflate error at offset ${i} (step=${step})`);
+      if (piece.length > 0) outParts.push(Buffer.from(piece));
+    }
+    assert.equal(inf.error, false);
+    assert.deepEqual(Buffer.concat(outParts), full);
+  }
+
+  // 1b) Crafted dynamic DEFLATE block that forces bitCnt in {1, 2, 3} immediately before
+  // a 15-bit distance code (dSym=29) + 13 extra bits (dLen + dExtra = 28 bits), so the 4th
+  // byte is shifted << 25..27 and bit 32 (first bit of trailing EOB) would be dropped by 32-bit
+  // bitwise ops in _needBits(dLen + dExtra).
+  const buildCanon = (lengths) => {
+    let maxBits = 0;
+    const blCount = new Int32Array(16);
+    for (const l of lengths) {
+      if (l > 0) {
+        blCount[l]++;
+        if (l > maxBits) maxBits = l;
+      }
+    }
+    const nextCode = new Int32Array(16);
+    let code = 0;
+    for (let bits = 1; bits <= maxBits; bits++) {
+      code = (code + blCount[bits - 1]) << 1;
+      nextCode[bits] = code;
+    }
+    return lengths.map((l) => (l > 0 ? nextCode[l]++ : 0));
+  };
+  const makeBitWriter = () => {
+    const bytes = [];
+    let cur = 0;
+    let cnt = 0;
+    let totalBits = 0;
+    const writeBits = (val, n) => {
+      for (let i = 0; i < n; i++) {
+        cur |= ((val >>> i) & 1) << cnt;
+        cnt++;
+        totalBits++;
+        if (cnt === 8) {
+          bytes.push(cur);
+          cur = 0;
+          cnt = 0;
+        }
+      }
+    };
+    const writeSym = (code, len) => {
+      for (let i = len - 1; i >= 0; i--) {
+        writeBits((code >>> i) & 1, 1);
+      }
+    };
+    const finish = () => {
+      if (cnt > 0) bytes.push(cur);
+      return Uint8Array.from(bytes);
+    };
+    return { writeBits, writeSym, finish, getTotalBits: () => totalBits };
+  };
+
+  // Code-length alphabet: all 16 lengths (0..15) have 4-bit codes.
+  const clenOrder = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+  const clenLengths = new Array(19).fill(0);
+  for (let i = 0; i <= 15; i++) clenLengths[i] = 4;
+  const clenCodes = buildCanon(clenLengths);
+
+  // Literal/length alphabet (286 symbols): 65('A'):2, 66('B'):2, 90('Z'):3, 257(len=3):3, 285(len=258):3, 256(EOB):3 (code 111 -> bit0=1).
+  const litLengths = new Array(286).fill(0);
+  litLengths[65] = 2;
+  litLengths[66] = 2;
+  litLengths[90] = 3;
+  litLengths[257] = 3;
+  litLengths[285] = 3;
+  litLengths[256] = 3;
+  const litCodes = buildCanon(litLengths);
+
+  // Distance alphabet (30 symbols): 0..13 have len 1..14, 14 has len 15, 29 (dExtra=13) has len 15.
+  const distLengths = new Array(30).fill(0);
+  for (let i = 0; i <= 13; i++) distLengths[i] = i + 1;
+  distLengths[14] = 15;
+  distLengths[29] = 15;
+  const distCodes = buildCanon(distLengths);
+
+  for (const targetBitCnt of [1, 2, 3]) {
+    const bw = makeBitWriter();
+    bw.writeBits(1, 1); // bfinal = 1
+    bw.writeBits(2, 2); // btype = 2 (dynamic)
+    bw.writeBits(286 - 257, 5); // hlit
+    bw.writeBits(30 - 1, 5); // hdist
+    bw.writeBits(19 - 4, 4); // hclen = 19
+    for (const sym of clenOrder) bw.writeBits(clenLengths[sym], 3);
+    for (const l of litLengths) bw.writeSym(clenCodes[l], 4);
+    for (const l of distLengths) bw.writeSym(clenCodes[l], 4);
+
+    // Emit 1 'A' + 95 * 258 'A' + 66 'A' = 24577 'A's so distance 24577 (dSym=29, extra=0) is valid.
+    bw.writeSym(litCodes[65], litLengths[65]); // 'A'
+    for (let i = 0; i < 95; i++) {
+      bw.writeSym(litCodes[285], litLengths[285]); // len=258
+      bw.writeSym(distCodes[0], distLengths[0]); // dist=1
+    }
+    for (let i = 0; i < 66; i++) {
+      bw.writeSym(litCodes[65], litLengths[65]);
+    }
+    // Pad with at most one 3-bit 'B' (to match parity) and up to three 2-bit 'A's so that
+    // after consuming the 3-bit len=3 symbol, bitCnt === targetBitCnt before the 28-bit dist.
+    let extraSyms = 0;
+    if ((((8 - ((bw.getTotalBits() + 3) % 8)) % 8) & 1) !== (targetBitCnt & 1)) {
+      bw.writeSym(litCodes[90], litLengths[90]);
+      extraSyms++;
+    }
+    while (((8 - ((bw.getTotalBits() + 3) % 8)) % 8) !== targetBitCnt) {
+      bw.writeSym(litCodes[65], litLengths[65]);
+      extraSyms++;
+    }
+    const totalPrefixBytes = 24577 + extraSyms;
+    // Emit len=3 (3 bits) so right after len=3 is consumed, bitCnt === targetBitCnt!
+    bw.writeSym(litCodes[257], litLengths[257]);
+    const splitByteIdx = Math.floor(bw.getTotalBits() / 8);
+    // Now emit 15-bit dSym=29 + 13-bit extra=0 (28 bits total), then two 2-bit 'A's (bits 28..31),
+    // then EOB (256, rev=0b111) starting at bit 32 so 32-bit truncation drops bit 32 to 0!
+    bw.writeSym(distCodes[29], distLengths[29]);
+    bw.writeBits(0, 13);
+    bw.writeSym(litCodes[65], litLengths[65]);
+    bw.writeSym(litCodes[65], litLengths[65]);
+    bw.writeSym(litCodes[256], litLengths[256]);
+    const rawDeflate = bw.finish();
+
+    const inf = new StreamingInflate("raw");
+    const p1 = inf.push(rawDeflate.subarray(0, splitByteIdx + 1));
+    assert.equal(inf.error, false);
+    const p2 = inf.push(rawDeflate.subarray(splitByteIdx + 1));
+    assert.equal(inf.error, false, `inflate failed for targetBitCnt=${targetBitCnt}`);
+    const out = Buffer.concat([Buffer.from(p1), Buffer.from(p2)]);
+    assert.equal(out.length, totalPrefixBytes + 5, `unexpected output length for targetBitCnt=${targetBitCnt}`);
+  }
+
+  // 2) Incomplete dynamic Huffman table where 0 < bitCnt < tree.maxBits and zero-padded high bits
+  // index an unassigned -1 slot: _peekTree must return -1 (wait for more bytes) instead of ST_ERROR.
+  // Construct a minimal dynamic block (bfinal=1, btype=2) with a 2-bit and 3-bit code where
+  // code 111 (3 bits) is unassigned (-1 in table) and only 1 bit is available at chunk boundary.
+  const rawInf = new StreamingInflate("raw");
+  // Verify _peekTree directly with an incomplete 3-bit table: sym 0 len 1 (code 0), sym 1 len 2 (code 10),
+  // leaving rev=3 (011) and rev=7 (111) as -1.
+  const incompleteTree = { maxBits: 3, table: new Int32Array([1, 2, 1, -1, 1, (1 << 5) | 2, 1, -1]) };
+  rawInf.buf = new Uint8Array([0x07]); // bits: 1, 1, 1 (rev=7 -> -1 if bitCnt<3, valid test when split)
+  rawInf.pos = 0;
+  // Feed 1 bit (value 1) with bitCnt=1 < maxBits=3: zero-padded bitBuf&7 == 1 (or if bitBuf=3, bitCnt=2 -> &7 == 3 -> -1!).
+  rawInf.bitBuf = 3; // 0b011 in 2 bits -> table[3] === -1
+  rawInf.bitCnt = 2;
+  rawInf.buf = new Uint8Array(0);
+  assert.equal(rawInf._peekTree(incompleteTree), -1);
+  assert.equal(rawInf.error, false);
+});

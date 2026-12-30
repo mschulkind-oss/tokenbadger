@@ -1,4 +1,4 @@
-/* Minimal userspace stub of <bpf/bpf_helpers.h> for testing tls_common.h */
+/* Minimal userspace stub of <bpf/bpf_helpers.h> for testing bpf programs */
 #ifndef TB_TEST_BPF_HELPERS_H
 #define TB_TEST_BPF_HELPERS_H
 
@@ -17,6 +17,7 @@ void *bpf_ringbuf_reserve(void *ringbuf, u64 size, u64 flags);
 void  bpf_ringbuf_submit(void *data, u64 flags);
 void  bpf_ringbuf_discard(void *data, u64 flags);
 long  bpf_probe_read_user(void *dst, u32 size, const void *unsafe_ptr);
+long  bpf_probe_read_kernel(void *dst, u32 size, const void *unsafe_ptr);
 void *bpf_map_lookup_elem(void *map, const void *key);
 long  bpf_map_update_elem(void *map, const void *key, const void *value, u64 flags);
 long  bpf_map_delete_elem(void *map, const void *key);

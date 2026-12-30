@@ -18,7 +18,7 @@ struct gotls_read_args {
 };
 
 struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
 	__uint(max_entries, 16384);
 	__type(key, struct gotls_call_key);
 	__type(value, struct gotls_read_args);

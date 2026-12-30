@@ -82,8 +82,11 @@ const ST_DYN_HDR = 5;
 const ST_DYN_CLEN = 6;
 const ST_DYN_LENS = 7;
 const ST_DECODE = 8;
-const ST_DONE = 9;
-const ST_ERROR = 10;
+const ST_DECODE_LEN_EXTRA = 9;
+const ST_DECODE_DIST = 10;
+const ST_DECODE_DIST_EXTRA = 11;
+const ST_DONE = 12;
+const ST_ERROR = 13;
 
 export class StreamingInflate {
   constructor(mode = "gzip") {
@@ -110,6 +113,7 @@ export class StreamingInflate {
     this.distTree = null;
     this.pendingLen = 0;
     this.pendingDist = 0;
+    this.pendingExtra = 0;
     this.error = false;
   }
 
@@ -169,6 +173,7 @@ export class StreamingInflate {
     const mask = (1 << tree.maxBits) - 1;
     const entry = tree.table[this.bitBuf & mask];
     if (entry < 0) {
+      if (this.bitCnt < tree.maxBits) return -1;
       this.state = ST_ERROR;
       this.error = true;
       return -2;
@@ -338,53 +343,72 @@ export class StreamingInflate {
         this.pendingLen = 0;
         this.state = ST_DECODE;
       } else if (this.state === ST_DECODE) {
-        while (true) {
-          if (this.pendingLen === 0) {
-            const entry = this._peekTree(this.litTree);
-            if (entry < 0) return;
-            const sym = entry >>> 5;
-            const len = entry & 31;
-            if (sym < 256) {
-              this._takeBits(len);
-              this._emitByte(sym, out);
-              continue;
-            }
-            if (sym === 256) {
-              this._takeBits(len);
-              this.state = this.bfinal ? ST_DONE : ST_BLOCK_HDR;
-              break;
-            }
-            const li = sym - 257;
-            if (li >= LEN_BASE.length) {
-              this.state = ST_ERROR;
-              this.error = true;
-              return;
-            }
-            const extra = LEN_EXTRA[li];
-            if (!this._needBits(len + extra)) return;
+        while (this.state === ST_DECODE) {
+          const entry = this._peekTree(this.litTree);
+          if (entry < 0) return;
+          const sym = entry >>> 5;
+          const len = entry & 31;
+          if (sym < 256) {
             this._takeBits(len);
-            this.pendingLen = LEN_BASE[li] + (extra > 0 ? this._takeBits(extra) : 0);
+            this._emitByte(sym, out);
+            continue;
           }
-          const dEntry = this._peekTree(this.distTree);
-          if (dEntry < 0) return;
-          const dSym = dEntry >>> 5;
-          const dLen = dEntry & 31;
-          if (dSym >= DIST_BASE.length) {
+          if (sym === 256) {
+            this._takeBits(len);
+            this.state = this.bfinal ? ST_DONE : ST_BLOCK_HDR;
+            break;
+          }
+          const li = sym - 257;
+          if (li >= LEN_BASE.length) {
             this.state = ST_ERROR;
             this.error = true;
             return;
           }
-          const dExtra = DIST_EXTRA[dSym];
-          if (!this._needBits(dLen + dExtra)) return;
-          this._takeBits(dLen);
-          const dist = DIST_BASE[dSym] + (dExtra > 0 ? this._takeBits(dExtra) : 0);
+          this._takeBits(len);
+          this.pendingLen = LEN_BASE[li];
+          this.pendingExtra = LEN_EXTRA[li];
+          this.state = this.pendingExtra > 0 ? ST_DECODE_LEN_EXTRA : ST_DECODE_DIST;
+        }
+      } else if (this.state === ST_DECODE_LEN_EXTRA) {
+        if (!this._needBits(this.pendingExtra)) return;
+        this.pendingLen += this._takeBits(this.pendingExtra);
+        this.pendingExtra = 0;
+        this.state = ST_DECODE_DIST;
+      } else if (this.state === ST_DECODE_DIST) {
+        const dEntry = this._peekTree(this.distTree);
+        if (dEntry < 0) return;
+        const dSym = dEntry >>> 5;
+        const dLen = dEntry & 31;
+        if (dSym >= DIST_BASE.length) {
+          this.state = ST_ERROR;
+          this.error = true;
+          return;
+        }
+        this._takeBits(dLen);
+        this.pendingDist = DIST_BASE[dSym];
+        this.pendingExtra = DIST_EXTRA[dSym];
+        if (this.pendingExtra > 0) {
+          this.state = ST_DECODE_DIST_EXTRA;
+        } else {
           let copyLen = this.pendingLen;
           this.pendingLen = 0;
           while (copyLen-- > 0) {
-            const b = this.win[(this.winPos - dist) & 32767];
+            const b = this.win[(this.winPos - this.pendingDist) & 32767];
             this._emitByte(b, out);
           }
+          this.state = ST_DECODE;
         }
+      } else if (this.state === ST_DECODE_DIST_EXTRA) {
+        if (!this._needBits(this.pendingExtra)) return;
+        const dist = this.pendingDist + this._takeBits(this.pendingExtra);
+        this.pendingExtra = 0;
+        let copyLen = this.pendingLen;
+        this.pendingLen = 0;
+        while (copyLen-- > 0) {
+          const b = this.win[(this.winPos - dist) & 32767];
+          this._emitByte(b, out);
+        }
+        this.state = ST_DECODE;
       }
     }
   }

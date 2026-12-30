@@ -1110,3 +1110,42 @@ test("bridge rejects malformed/short records without corrupting valid accounting
   assert.equal(rec.input_tokens, 333);
   assert.equal(rec.output_tokens, 77);
 });
+
+test("BPF connection and call-tracking maps use BPF_MAP_TYPE_LRU_HASH", () => {
+  const bpfDir = path.resolve(__dirname, "../bpf");
+  const tlsCommon = fs.readFileSync(path.join(bpfDir, "tls_common.h"), "utf8");
+  const tlsGotls = fs.readFileSync(path.join(bpfDir, "tls_gotls.bpf.c"), "utf8");
+  const loopbackTap = fs.readFileSync(path.join(bpfDir, "loopback_tap.bpf.c"), "utf8");
+
+  const assertLruMap = (src, mapName) => {
+    const re = new RegExp(`struct\\s*\\{[^}]*__uint\\(type,\\s*BPF_MAP_TYPE_LRU_HASH\\)[^}]*\\}\\s*${mapName}\\s+SEC\\("\\.maps"\\)`);
+    assert.match(src, re, `${mapName} must use BPF_MAP_TYPE_LRU_HASH`);
+  };
+
+  assertLruMap(tlsCommon, "active_reads");
+  assertLruMap(tlsCommon, "active_writes");
+  assertLruMap(tlsCommon, "conn_req_state");
+  assertLruMap(tlsGotls, "gotls_active_calls");
+  assertLruMap(loopbackTap, "active_tcp_reads");
+});
+
+test("loopback_tap.bpf.c multi-segment ITER_IOVEC tcp_recvmsg bounds each emit_tls_chunks call to segment length", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const os = await import("node:os");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tb-loopback-recvmsg-"));
+  try {
+    const cSrc = path.resolve(__dirname, "loopback_recvmsg_test.c");
+    const stubsDir = path.resolve(__dirname, "bpf_stubs");
+    const bpfDir = path.resolve(__dirname, "../bpf");
+    const outBin = path.join(tmp, "loopback_recvmsg_test");
+    execFileSync(
+      "cc",
+      ["-Wall", "-Wextra", "-Werror", "-Wno-unknown-pragmas", "-I", stubsDir, "-I", bpfDir, cSrc, "-o", outBin],
+      { encoding: "utf8" },
+    );
+    const out = execFileSync(outBin, [], { encoding: "utf8" }).trim();
+    assert.match(out, /all assertions passed/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

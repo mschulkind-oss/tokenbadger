@@ -1638,3 +1638,90 @@ test("cross-protocol SSL* reuse: HTTP/2 -> HTTP/1.1 flushes open H2 stream once 
   assert.equal(parser.stats.h2WriteResyncs, 0);
   assert.equal(parser.stats.emitted, 2);
 });
+
+test("HTTP/2 Bedrock InvokeModelWithResponseStream does not finalize prematurely on message_start input_tokens", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_003_000_000;
+
+  const makeChunkEvFrame = (innerObj) => {
+    const b64 = Buffer.from(JSON.stringify(innerObj), "utf8").toString("base64");
+    const payload = textEncoder.encode(JSON.stringify({ bytes: b64 }));
+    const name = textEncoder.encode(":event-type");
+    const val = textEncoder.encode("chunk");
+    const hdrs = new Uint8Array(1 + name.length + 1 + 2 + val.length);
+    let p = 0;
+    hdrs[p++] = name.length;
+    hdrs.set(name, p); p += name.length;
+    hdrs[p++] = 7;
+    hdrs[p++] = (val.length >> 8) & 0xff;
+    hdrs[p++] = val.length & 0xff;
+    hdrs.set(val, p);
+    const totalLen = 12 + hdrs.length + payload.length + 4;
+    const frame = new Uint8Array(totalLen);
+    const dv = new DataView(frame.buffer);
+    dv.setUint32(0, totalLen, false);
+    dv.setUint32(4, hdrs.length, false);
+    dv.setUint32(8, 0, false);
+    frame.set(hdrs, 12);
+    frame.set(payload, 12 + hdrs.length);
+    dv.setUint32(totalLen - 4, 0, false);
+    return frame;
+  };
+
+  const reqWire = concatBytes(
+    HTTP2_PREFACE,
+    makeFrame(
+      FRAME_HEADERS,
+      FLAG_END_HEADERS | FLAG_END_STREAM,
+      1,
+      concatBytes(
+        encodeHpackIndexed(3),
+        encodeHpackIndexed(7),
+        encodeHpackLiteralInc(":authority", "bedrock-runtime.us-east-1.amazonaws.com", 1),
+        encodeHpackLiteralInc(":path", "/model/global.anthropic.claude-opus-4-6-v1/invoke-with-response-stream", 4),
+      ),
+    ),
+  );
+  parser.onTlsData({ dir: 0, pid: 4002, connId: 17, data: reqWire, tsMs: t0, comm: "pi" });
+
+  const respHdrs = makeFrame(
+    FRAME_HEADERS,
+    FLAG_END_HEADERS,
+    1,
+    concatBytes(
+      encodeHpackIndexed(8),
+      encodeHpackLiteralInc("content-type", "application/vnd.amazon.eventstream", 31),
+      encodeHpackLiteralInc("x-amzn-requestid", "amzn-req-invoke-1"),
+    ),
+  );
+  assert.equal(parser.onTlsData({ dir: 1, pid: 4002, connId: 17, data: respHdrs, tsMs: t0 + 100, comm: "pi" }).length, 0);
+
+  // Frame 1: message_start has input_tokens > 0 and output_tokens: 1, without endStream.
+  const f1 = makeChunkEvFrame({
+    type: "message_start",
+    message: { model: "claude-opus-4-6-v1", usage: { input_tokens: 500, output_tokens: 1 } },
+  });
+  const mid1 = parser.onTlsData({ dir: 1, pid: 4002, connId: 17, data: makeFrame(FRAME_DATA, 0, 1, f1), tsMs: t0 + 150, comm: "pi" });
+  assert.equal(mid1.length, 0, "must not finalize on message_start token count");
+
+  // Frame 2: message_delta with final output_tokens=2150, still without endStream.
+  const f2 = makeChunkEvFrame({
+    type: "message_delta",
+    usage: { output_tokens: 2150 },
+  });
+  const mid2 = parser.onTlsData({ dir: 1, pid: 4002, connId: 17, data: makeFrame(FRAME_DATA, 0, 1, f2), tsMs: t0 + 4900, comm: "pi" });
+  assert.equal(mid2.length, 0, "must not finalize before message_stop or END_STREAM");
+
+  // Frame 3: message_stop finalizes the stream even before END_STREAM.
+  const f3 = makeChunkEvFrame({
+    type: "message_stop",
+    "amazon-bedrock-invocationMetrics": { inputTokenCount: 500, outputTokenCount: 2150 },
+  });
+  const out = parser.onTlsData({ dir: 1, pid: 4002, connId: 17, data: makeFrame(FRAME_DATA, 0, 1, f3), tsMs: t0 + 5000, comm: "pi" });
+  assert.equal(out.length, 1);
+  assert.equal(out[0].provider, "bedrock");
+  assert.equal(out[0].input_tokens, 500);
+  assert.equal(out[0].output_tokens, 2150);
+  assert.equal(out[0].ttft_ms, 150);
+  assert.equal(out[0].duration_ms, 5000);
+});
