@@ -326,3 +326,109 @@ func TestSDKSpeedNeverPoolsProducerGrains(t *testing.T) {
 		t.Fatalf("TTFT pooled across SDK producer grains: %+v", d.Grains)
 	}
 }
+
+func TestCoreSpeedRows_RFC3339PurposeBoundaryAndConvention(t *testing.T) {
+	since := time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC)
+	res := local.Result{
+		CoreEvidence: local.CoreEvidence{
+			Attempts: []local.CoreRecord{
+				{
+					"grain":              "transport_generation_attempt",
+					"time":               "2026-10-10T01:00:00Z",
+					"selected_model":     "claude-sonnet-4-5",
+					"requested_provider": "anthropic",
+					"repo":               "alpha",
+					"agent":              "claude",
+					"purpose":            "assistant",
+					"outcome":            "success",
+					"timing": map[string]any{
+						"completion_boundary":     "adapter_terminal",
+						"completed_offset_ms":     1000.0,
+						"first_content_offset_ms": 200.0,
+					},
+					"usage": map[string]any{
+						"input":                  100.0,
+						"cache_read":             200.0,
+						"cache_write":            50.0,
+						"output":                 40.0,
+						"input_count_convention": "unknown",
+					},
+				},
+				{
+					"grain":              "transport_generation_attempt",
+					"time":               "2026-10-10T01:05:00Z",
+					"selected_model":     "claude-sonnet-4-5",
+					"requested_provider": "anthropic",
+					"repo":               "alpha",
+					"purpose":            "title",
+					"outcome":            "success",
+					"timing": map[string]any{
+						"completion_boundary": "adapter_terminal",
+						"completed_offset_ms": 500.0,
+					},
+				},
+				{
+					"grain":              "transport_generation_attempt",
+					"time":               "2026-10-10T01:10:00Z",
+					"selected_model":     "claude-sonnet-4-5",
+					"requested_provider": "anthropic",
+					"repo":               "alpha",
+					"purpose":            "assistant",
+					"outcome":            "success",
+					"timing": map[string]any{
+						"completion_boundary": "stream_chunk",
+						"completed_offset_ms": 500.0,
+					},
+				},
+			},
+		},
+	}
+
+	rows := coreSpeedRows(res)
+	if len(rows) != 3 {
+		t.Fatalf("coreSpeedRows = %d, want 3", len(rows))
+	}
+	f := Filter{Since: since}
+	if rows[0].time.IsZero() || !f.matchesSpeedSample(rows[0]) {
+		t.Fatalf("RFC3339 string timestamp was not parsed: %v", rows[0].time)
+	}
+	if rows[0].prompt != nil || rows[0].cache != nil {
+		t.Fatalf("unknown input_count_convention should leave prompt/cache nil, got prompt=%v cache=%v", rows[0].prompt, rows[0].cache)
+	}
+	if !rows[1].invalid {
+		t.Fatalf("non-assistant purpose should be marked invalid")
+	}
+	if !rows[2].invalid {
+		t.Fatalf("non-adapter_terminal boundary should be marked invalid")
+	}
+}
+
+func TestTokstatsAndLegacySpeedRows_ExcludeAmbiguousIdentity(t *testing.T) {
+	dur := int64(1000)
+	start := int64(1000)
+	end := int64(2000)
+	res := local.Result{
+		Observations: []local.Observation{
+			{
+				Disposition: "ambiguous_identity",
+				Grain:       "tokstats",
+				TokStats:    &local.TokStats{DurationMS: &dur},
+			},
+			{
+				Disposition: "ambiguous_identity",
+				Grain:       "legacy_tokrate",
+				Performance: &local.Performance{RatesFrom: "usage", AnchoredBy: "turn_start", TurnStartedAt: &start, EndedAt: &end},
+			},
+		},
+	}
+	for _, s := range tokstatsSpeedRows(res) {
+		if !s.invalid || s.completion != nil {
+			t.Fatalf("ambiguous_identity tokstats row should be invalid with nil completion: %+v", s)
+		}
+	}
+	for _, s := range legacySpeedRows(res) {
+		if !s.invalid || s.completion != nil {
+			t.Fatalf("ambiguous_identity legacy row should be invalid with nil completion: %+v", s)
+		}
+	}
+}

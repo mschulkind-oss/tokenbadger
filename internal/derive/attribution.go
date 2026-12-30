@@ -92,6 +92,9 @@ func MatchPlanObservation(planID string, obs local.Observation) bool {
 	case "openrouter":
 		return obs.Provider == "openrouter" || strings.Contains(obs.Model, "floor")
 	default:
+		if planID == "" {
+			return false
+		}
 		return strings.Contains(obs.Provider, planID) || strings.Contains(obs.Model, planID)
 	}
 }
@@ -114,6 +117,10 @@ func obsIsAttributable(o local.Observation) bool {
 // [start, end] over collected local.Scan observations. A non-burn edge (reset
 // or window switch) or a window with no matching observations yields (nil, nil).
 func AttributeEdgeWindow(obs []local.Observation, plan *quota.Plan, planID string, nonBurn bool, start, end time.Time) (*quota.TokenBreakdown, map[string]quota.EdgeModelStats) {
+	return attributeEdgeWindow(obs, plan, planID, nonBurn, start, end, false)
+}
+
+func attributeEdgeWindow(obs []local.Observation, plan *quota.Plan, planID string, nonBurn bool, start, end time.Time, exclusiveStart bool) (*quota.TokenBreakdown, map[string]quota.EdgeModelStats) {
 	if nonBurn || len(obs) == 0 {
 		return nil, nil
 	}
@@ -125,7 +132,11 @@ func AttributeEdgeWindow(obs []local.Observation, plan *quota.Plan, planID strin
 		if !obsIsAttributable(o) {
 			continue
 		}
-		if o.Time.Before(start) || o.Time.After(end) {
+		if exclusiveStart {
+			if !o.Time.After(start) || o.Time.After(end) {
+				continue
+			}
+		} else if o.Time.Before(start) || o.Time.After(end) {
 			continue
 		}
 		if !MatchPlanObservation(planID, o) {
@@ -186,7 +197,8 @@ func AttributeEdges(edges []*quota.EdgeRecord, obs []local.Observation, reg *quo
 		if e == nil {
 			continue
 		}
-		byPlan[e.Plan] = append(byPlan[e.Plan], e)
+		normPlan := quota.NormalizePlanID(e.Plan)
+		byPlan[normPlan] = append(byPlan[normPlan], e)
 	}
 
 	planIDs := make([]string, 0, len(byPlan))
@@ -210,7 +222,7 @@ func AttributeEdges(edges []*quota.EdgeRecord, obs []local.Observation, reg *quo
 		for _, e := range group {
 			windowRoll := e.WindowRoll
 			if prev != nil && prev.ResetsAt != nil && e.ResetsAt != nil {
-				windowRoll = quota.ResetsAtRebase(prev.ResetsAt, e.ResetsAt, e.StartTime.Sub(prev.EndTime))
+				windowRoll = windowRoll || quota.ResetsAtRebase(prev.ResetsAt, e.ResetsAt, e.StartTime.Sub(prev.EndTime))
 			}
 
 			var prevEnd time.Time
@@ -218,8 +230,9 @@ func AttributeEdges(edges []*quota.EdgeRecord, obs []local.Observation, reg *quo
 				prevEnd = prev.EndTime
 			}
 			start := ResolveEdgeWindowStart(prevEnd, prev != nil, windowRoll, e.ResetsAt, e.WindowMinutes, e.StartTime)
+			exclusiveStart := prev != nil && !windowRoll && start.Equal(prev.EndTime)
 			nonBurn := quota.EdgeIsNonBurn(e)
-			tokens, models := AttributeEdgeWindow(obs, plan, planID, nonBurn, start, e.EndTime)
+			tokens, models := attributeEdgeWindow(obs, plan, planID, nonBurn, start, e.EndTime, exclusiveStart)
 
 			attr := EdgeTokenAttribution{
 				EdgeID:      EdgeBackfillKey(e),

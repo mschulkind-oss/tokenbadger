@@ -260,3 +260,18 @@ func TestDedupeAntigravitySegmentsPreservesWorkspaceOnTie(t *testing.T) {
 		t.Fatalf("expected Workspace preserved on rankRepo tie, got %+v", out)
 	}
 }
+
+func TestSelectAntigravityWindowSeries_SeparatesSameMinutePools(t *testing.T) {
+	base := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	edges := []*quota.EdgeRecord{
+		{EdgeID: "g1", Plan: "antigravity", WindowMinutes: 300, HeadlineWindowLabel: "Gemini", WindowGroup: "gemini", StartTime: base, EndTime: base.Add(10 * time.Minute), DeltaPercent: 60},
+		{EdgeID: "c1", Plan: "antigravity", WindowMinutes: 300, HeadlineWindowLabel: "Claude & GPT OSS", WindowGroup: "claude", StartTime: base, EndTime: base.Add(10 * time.Minute), DeltaPercent: 60},
+	}
+	rep, err := ComputeAntigravityUsage(edges, nil, AntigravityUsageOptions{Window: "current", By: "workspace"})
+	if err != nil {
+		t.Fatalf("ComputeAntigravityUsage: %v", err)
+	}
+	if rep.ObservedDeltaPercent != 60 {
+		t.Fatalf("ObservedDeltaPercent = %v, want 60 (pools must not be summed to 120%%)", rep.ObservedDeltaPercent)
+	}
+}

@@ -416,15 +416,48 @@ func selectAntigravityWindowSeries(edges []*quota.EdgeRecord, window string) ([]
 		return nil, nil
 	}
 
-	var out []*quota.EdgeRecord
+	var poolEdges []*quota.EdgeRecord
 	for _, e := range agy {
 		if e.WindowMinutes == targetMinutes {
-			out = append(out, e)
+			poolEdges = append(poolEdges, e)
 		}
 	}
-	if len(out) == 0 {
+	if len(poolEdges) == 0 {
 		return nil, nil
 	}
+
+	// Partition by (HeadlineWindowLabel, WindowGroup) so distinct Antigravity
+	// pools sharing the same WindowMinutes (e.g. 300m "Gemini" vs "Claude & GPT OSS"
+	// or two 10080m "Weekly" pools) are never pooled together.
+	type poolKey struct {
+		label string
+		group string
+	}
+	pools := map[poolKey][]*quota.EdgeRecord{}
+	var keys []poolKey
+	for _, e := range poolEdges {
+		k := poolKey{label: e.HeadlineWindowLabel, group: e.WindowGroup}
+		if _, ok := pools[k]; !ok {
+			keys = append(keys, k)
+		}
+		pools[k] = append(pools[k], e)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if window != "weekly" {
+			gi, gj := keys[i].label == "Gemini", keys[j].label == "Gemini"
+			if gi != gj {
+				return gi
+			}
+		}
+		if len(pools[keys[i]]) != len(pools[keys[j]]) {
+			return len(pools[keys[i]]) > len(pools[keys[j]])
+		}
+		if keys[i].label != keys[j].label {
+			return keys[i].label < keys[j].label
+		}
+		return keys[i].group < keys[j].group
+	})
+	out := pools[keys[0]]
 	sort.SliceStable(out, func(i, j int) bool {
 		return usageEdgeTime(out[i]).Before(usageEdgeTime(out[j]))
 	})

@@ -12,11 +12,10 @@ import (
 )
 
 // isCalibratableBurnEdge reports whether an edge represents genuine quota
-// burn eligible for calibration. Non-burn edges (resets, window switches),
-// non-positive deltas, and gap-recovery edges (whose delta accumulated over
-// a collection hole, H3 / §6.4) are excluded.
+// burn eligible for calibration. Non-burn edges (resets, window rolls, window
+// switches), non-positive deltas, and gap-recovery edges are excluded.
 func isCalibratableBurnEdge(e *quota.EdgeRecord) bool {
-	return e != nil && !quota.EdgeIsNonBurn(e) && !e.GapRecovery && e.DeltaPercent > 0
+	return quota.EdgeCountsAsConsumption(e)
 }
 
 // CalibrationResult is the unified quota calibration derivation over recorded
@@ -232,7 +231,7 @@ func deriveEmpiricalReport(edges []*quota.EdgeRecord, planFilter string) *Empiri
 
 	var targetEdges []*quota.EdgeRecord
 	for _, e := range edges {
-		if e == nil {
+		if e == nil || e.WindowSeries {
 			continue
 		}
 		if planFilter != "" && quota.NormalizePlanID(e.Plan) != planFilter {
@@ -487,7 +486,7 @@ func deriveRegressionReport(edges []*quota.EdgeRecord, normPlan string) *PlanReg
 func runMuseRegression(edges []*quota.EdgeRecord) *PlanRegressionReport {
 	var museEdges []*quota.EdgeRecord
 	for _, e := range edges {
-		if e != nil && quota.NormalizePlanID(e.Plan) == "metamuse-coder" {
+		if e != nil && !e.WindowSeries && quota.NormalizePlanID(e.Plan) == "metamuse-coder" {
 			museEdges = append(museEdges, e)
 		}
 	}
@@ -516,6 +515,10 @@ func priorMuseReport(totalEdges int, clean []*quota.EdgeRecord) *PlanRegressionR
 		deltaPct += e.DeltaPercent
 		if e.Tokens != nil {
 			totTokens += e.Tokens.Total
+		} else {
+			for _, stats := range e.Models {
+				totTokens += stats.TotalTokens
+			}
 		}
 	}
 
@@ -637,9 +640,21 @@ func priorMuseReport(totalEdges int, clean []*quota.EdgeRecord) *PlanRegressionR
 func solveMuseOLS(totalEdges []*quota.EdgeRecord, clean []*quota.EdgeRecord, cleanWithTokens []*quota.EdgeRecord) *PlanRegressionReport {
 	var sumTokens int64
 	var sumDelta float64
+	var sumListCost float64
 	for _, e := range cleanWithTokens {
 		if e.Tokens != nil {
 			sumTokens += e.Tokens.Total
+			sumListCost += e.Tokens.ListCost
+		} else {
+			for _, stats := range e.Models {
+				sumTokens += stats.TotalTokens
+				sumListCost += stats.ListCost
+			}
+		}
+		if e.Tokens != nil && e.Tokens.ListCost == 0 && len(e.Models) > 0 {
+			for _, stats := range e.Models {
+				sumListCost += stats.ListCost
+			}
 		}
 		sumDelta += e.DeltaPercent
 	}
@@ -658,13 +673,18 @@ func solveMuseOLS(totalEdges []*quota.EdgeRecord, clean []*quota.EdgeRecord, cle
 	se := avgBurn * (1.0 / math.Sqrt(float64(len(cleanWithTokens))))
 
 	rep.Economics.TokensPerOnePercent = int64(float64(sumTokens) / sumDelta)
+	if sumListCost > 0 {
+		costPerPct := sumListCost / sumDelta
+		weekly := math.Round(costPerPct*10000) / 100
+		rep.Economics.ListCostPerOnePercentUSD = math.Round(costPerPct*100) / 100
+		rep.Economics.Implied100PctWeeklyAllowanceUSD = weekly
+		rep.Economics.EffectiveDiscountMultiplier = weeklyAllowanceDiscount(weekly, rep.Economics.SubscriptionBasePriceUSD)
+	}
 
 	var hasModels bool
 	type mAcc struct {
 		tokens int64
 		calls  int
-		dotY   float64
-		dotSq  float64
 	}
 	mStats := make(map[string]*mAcc)
 
@@ -679,9 +699,6 @@ func solveMuseOLS(totalEdges []*quota.EdgeRecord, clean []*quota.EdgeRecord, cle
 				}
 				mStats[mNorm].tokens += stats.TotalTokens
 				mStats[mNorm].calls += stats.Calls
-				mTokM := float64(stats.TotalTokens) / 1e6
-				mStats[mNorm].dotY += mTokM * e.DeltaPercent
-				mStats[mNorm].dotSq += mTokM * mTokM
 			}
 		}
 	}
@@ -710,42 +727,97 @@ func solveMuseOLS(totalEdges []*quota.EdgeRecord, clean []*quota.EdgeRecord, cle
 		return rep
 	}
 
-	updateModelBurn := func(modelName string, listCost float64) {
-		acc := mStats[modelName]
-		if acc == nil || acc.tokens <= 0 || acc.dotSq <= 0 {
-			return
-		}
-		bRate := acc.dotY / acc.dotSq
-		if bRate <= 0 {
-			return
-		}
-		bSE := bRate * (1.0 / math.Sqrt(float64(len(cleanWithTokens))))
-		rep.BurnRates[modelName] = FeatureBurnRate{
-			Feature:                      modelName,
-			BurnRatePctPerMillion:        math.Round(bRate*10000) / 10000,
-			StdError:                     math.Round(bSE*10000) / 10000,
-			CILower:                      math.Round(math.Max(0.0001, bRate-1.96*bSE)*10000) / 10000,
-			CIUpper:                      math.Round((bRate+1.96*bSE)*10000) / 10000,
-			TokensPerOnePercent:          int64(1e6 / bRate),
-			TokensPerOnePercentErr:       int64((1e6 / (bRate * bRate)) * bSE),
-			EquivalentListCostPerMillion: listCost,
-			Source:                       "measured",
+	type museModelSpec struct {
+		name     string
+		listCost float64
+	}
+	knownSpecs := []museModelSpec{
+		{name: "muse-spark-1.3-contributor", listCost: 0.20},
+		{name: "muse-wonder-1.0-contributor", listCost: 7.20},
+		{name: "muse-wonder-full-1.0-contributor", listCost: 15.00},
+	}
+	var activeSpecs []museModelSpec
+	specIdx := make(map[string]int)
+	for _, spec := range knownSpecs {
+		if acc := mStats[spec.name]; acc != nil && acc.tokens > 0 {
+			specIdx[spec.name] = len(activeSpecs)
+			activeSpecs = append(activeSpecs, spec)
 		}
 	}
 
-	updateModelBurn("muse-spark-1.3-contributor", 0.20)
-	updateModelBurn("muse-wonder-1.0-contributor", 7.20)
-	updateModelBurn("muse-wonder-full-1.0-contributor", 15.00)
+	if len(activeSpecs) > 0 {
+		var rows [][]float64
+		var ys []float64
+		for _, e := range cleanWithTokens {
+			row := make([]float64, len(activeSpecs))
+			hasActive := false
+			for m, stats := range e.Models {
+				mNorm := strings.TrimSuffix(m, "[200k]")
+				mNorm = strings.TrimSuffix(mNorm, "[1m]")
+				if idx, ok := specIdx[mNorm]; ok && stats.TotalTokens > 0 {
+					row[idx] += float64(stats.TotalTokens) / 1e6
+					hasActive = true
+				}
+			}
+			if hasActive {
+				rows = append(rows, row)
+				ys = append(ys, e.DeltaPercent)
+			}
+		}
+		if beta, inv, ok := solveNormalEquations(rows, ys); ok {
+			allPositive := true
+			for _, b := range beta {
+				if b <= 0 {
+					allPositive = false
+					break
+				}
+			}
+			if allPositive {
+				df := len(rows) - len(activeSpecs)
+				var sse float64
+				if df > 0 {
+					for i, row := range rows {
+						pred := 0.0
+						for j := range activeSpecs {
+							pred += beta[j] * row[j]
+						}
+						r := ys[i] - pred
+						sse += r * r
+					}
+				}
+				for j, spec := range activeSpecs {
+					bRate := beta[j]
+					var bSE float64
+					if df > 0 {
+						if v := (sse / float64(df)) * inv[j][j]; v > 0 {
+							bSE = math.Sqrt(v)
+						}
+					} else {
+						bSE = bRate * (1.0 / math.Sqrt(float64(len(cleanWithTokens))))
+					}
+					rep.BurnRates[spec.name] = FeatureBurnRate{
+						Feature:                      spec.name,
+						BurnRatePctPerMillion:        math.Round(bRate*10000) / 10000,
+						StdError:                     math.Round(bSE*10000) / 10000,
+						CILower:                      math.Round(math.Max(0.0001, bRate-1.96*bSE)*10000) / 10000,
+						CIUpper:                      math.Round((bRate+1.96*bSE)*10000) / 10000,
+						TokensPerOnePercent:          int64(1e6 / bRate),
+						TokensPerOnePercentErr:       int64((1e6 / (bRate * bRate)) * bSE),
+						EquivalentListCostPerMillion: spec.listCost,
+						Source:                       "measured",
+					}
+				}
+			}
+		}
+	}
 
-	sBurn := rep.BurnRates["muse-spark-1.3-contributor"].BurnRatePctPerMillion
-	wfBurn := rep.BurnRates["muse-wonder-full-1.0-contributor"].BurnRatePctPerMillion
-	w1Burn := rep.BurnRates["muse-wonder-1.0-contributor"].BurnRatePctPerMillion
+	sBR := rep.BurnRates["muse-spark-1.3-contributor"]
+	wfBR := rep.BurnRates["muse-wonder-full-1.0-contributor"]
+	w1BR := rep.BurnRates["muse-wonder-1.0-contributor"]
 
-	sSE := rep.BurnRates["muse-spark-1.3-contributor"].StdError
-	wfSE := rep.BurnRates["muse-wonder-full-1.0-contributor"].StdError
-	w1SE := rep.BurnRates["muse-wonder-1.0-contributor"].StdError
-
-	if sBurn > 0 && wfBurn > 0 {
+	if sBR.Source == "measured" && wfBR.Source == "measured" && sBR.BurnRatePctPerMillion > 0 && wfBR.BurnRatePctPerMillion > 0 {
+		sBurn, wfBurn := sBR.BurnRatePctPerMillion, wfBR.BurnRatePctPerMillion
+		sSE, wfSE := sBR.StdError, wfBR.StdError
 		wfRatio := math.Round((wfBurn/sBurn)*10) / 10
 		ratioSE := (wfBurn / sBurn) * math.Sqrt((wfSE/wfBurn)*(wfSE/wfBurn)+(sSE/sBurn)*(sSE/sBurn))
 		for i := range rep.Multipliers {
@@ -759,7 +831,9 @@ func solveMuseOLS(totalEdges []*quota.EdgeRecord, clean []*quota.EdgeRecord, cle
 			}
 		}
 	}
-	if sBurn > 0 && w1Burn > 0 {
+	if sBR.Source == "measured" && w1BR.Source == "measured" && sBR.BurnRatePctPerMillion > 0 && w1BR.BurnRatePctPerMillion > 0 {
+		sBurn, w1Burn := sBR.BurnRatePctPerMillion, w1BR.BurnRatePctPerMillion
+		sSE, w1SE := sBR.StdError, w1BR.StdError
 		w1Ratio := math.Round((w1Burn/sBurn)*10) / 10
 		ratioSE := (w1Burn / sBurn) * math.Sqrt((w1SE/w1Burn)*(w1SE/w1Burn)+(sSE/sBurn)*(sSE/sBurn))
 		rep.Multipliers = append([]SolvedMultiplier{
@@ -1259,7 +1333,7 @@ func round4(v float64) float64 { return math.Round(v*10000) / 10000 }
 func runCodexRegression(edges []*quota.EdgeRecord) *PlanRegressionReport {
 	var targetEdges []*quota.EdgeRecord
 	for _, e := range edges {
-		if e == nil {
+		if e == nil || e.WindowSeries {
 			continue
 		}
 		if e.Plan == "" || strings.EqualFold(e.Plan, "openai-codex") || strings.EqualFold(e.Plan, "codex") {

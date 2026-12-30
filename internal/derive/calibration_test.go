@@ -568,3 +568,129 @@ func TestEmpiricalReport_RecognizesGPT63AstraAndLabelsSource(t *testing.T) {
 		t.Errorf("empirical Codex fee = %v, want 100", emp.OverallAverages.SubscriptionBasePriceUSD)
 	}
 }
+
+func TestCalibrate_ExcludesWindowRollAndWindowSeries(t *testing.T) {
+	edges := []*quota.EdgeRecord{
+		{
+			Plan: "metamuse-coder", DeltaPercent: 1.0,
+			Tokens: &quota.TokenBreakdown{Total: 1_000_000, ListCost: 15.0},
+			Models: map[string]quota.EdgeModelStats{
+				"muse-wonder-full-1.0-contributor": {TotalTokens: 1_000_000, ListCost: 15.0},
+			},
+		},
+		{
+			Plan: "metamuse-coder", DeltaPercent: 5.0, WindowRoll: true,
+			Tokens: &quota.TokenBreakdown{Total: 5_000_000, ListCost: 75.0},
+		},
+		{
+			Plan: "metamuse-coder", DeltaPercent: 10.0, WindowSeries: true,
+			Tokens: &quota.TokenBreakdown{Total: 10_000_000, ListCost: 150.0},
+		},
+	}
+	cal := Calibrate(edges, "metamuse-coder")
+	if cal.Report().ActiveEdges != 1 || cal.Report().TotalDeltaPercent != 1.0 {
+		t.Fatalf("Report active=%d delta=%v, want 1 / 1.0", cal.Report().ActiveEdges, cal.Report().TotalDeltaPercent)
+	}
+	if cal.Empirical().CalibrationDataset.TotalEdgesAnalyzed != 2 {
+		t.Fatalf("Empirical TotalEdgesAnalyzed=%d, want 2 (WindowSeries excluded)", cal.Empirical().CalibrationDataset.TotalEdgesAnalyzed)
+	}
+	if cal.Regression().TotalEdgesAnalyzed != 2 || cal.Regression().ActiveEdges != 1 {
+		t.Fatalf("Muse Regression TotalEdgesAnalyzed=%d ActiveEdges=%d, want 2 / 1", cal.Regression().TotalEdgesAnalyzed, cal.Regression().ActiveEdges)
+	}
+
+	codexEdges := []*quota.EdgeRecord{
+		codexFixtureEdge("c1", 1.0, map[string]quota.EdgeModelStats{"gpt-6.3-astra": {TotalTokens: 1_000_000, ListCost: 2.0}}, 2.0),
+		{Plan: "openai-codex", DeltaPercent: 1.0, WindowRoll: true, Tokens: &quota.TokenBreakdown{Total: 1_000_000}},
+		{Plan: "openai-codex", DeltaPercent: 1.0, WindowSeries: true, Tokens: &quota.TokenBreakdown{Total: 1_000_000}},
+	}
+	codexReg := RunRegressionAnalysis(codexEdges, "openai-codex")
+	if codexReg.TotalEdgesAnalyzed != 2 || codexReg.ActiveEdges != 1 {
+		t.Fatalf("Codex Regression TotalEdgesAnalyzed=%d ActiveEdges=%d, want 2 / 1", codexReg.TotalEdgesAnalyzed, codexReg.ActiveEdges)
+	}
+}
+
+func TestSolveMuseOLS_JointFitModelsOnlyAndEconomics(t *testing.T) {
+	// True rates: wonder-full = 2.0%/M, spark = 0.5%/M.
+	// Edges carry Models without Tokens, and have multi-model mixes.
+	edges := []*quota.EdgeRecord{
+		{
+			Plan: "metamuse-coder", DeltaPercent: 3.0, // 1M*2.0 + 2M*0.5 = 3.0
+			Models: map[string]quota.EdgeModelStats{
+				"muse-wonder-full-1.0-contributor": {TotalTokens: 1_000_000, ListCost: 15.0},
+				"muse-spark-1.3-contributor":       {TotalTokens: 2_000_000, ListCost: 0.4},
+			},
+		},
+		{
+			Plan: "metamuse-coder", DeltaPercent: 4.5, // 2M*2.0 + 1M*0.5 = 4.5
+			Models: map[string]quota.EdgeModelStats{
+				"muse-wonder-full-1.0-contributor": {TotalTokens: 2_000_000, ListCost: 30.0},
+				"muse-spark-1.3-contributor":       {TotalTokens: 1_000_000, ListCost: 0.2},
+			},
+		},
+		{
+			Plan: "metamuse-coder", DeltaPercent: 3.5, // 1M*2.0 + 3M*0.5 = 3.5
+			Models: map[string]quota.EdgeModelStats{
+				"muse-wonder-full-1.0-contributor": {TotalTokens: 1_000_000, ListCost: 15.0},
+				"muse-spark-1.3-contributor":       {TotalTokens: 3_000_000, ListCost: 0.6},
+			},
+		},
+	}
+	reg := RunRegressionAnalysis(edges, "metamuse-coder")
+	if reg.Status != "calibrating" {
+		t.Fatalf("expected calibrating even when e.Tokens is nil, got %q", reg.Status)
+	}
+	wf := reg.BurnRates["muse-wonder-full-1.0-contributor"]
+	sp := reg.BurnRates["muse-spark-1.3-contributor"]
+	if wf.Source != "measured" || math.Abs(wf.BurnRatePctPerMillion-2.0) > 1e-3 {
+		t.Fatalf("wonder-full burn = %+v, want measured ~2.0", wf)
+	}
+	if sp.Source != "measured" || math.Abs(sp.BurnRatePctPerMillion-0.5) > 1e-3 {
+		t.Fatalf("spark burn = %+v, want measured ~0.5", sp)
+	}
+	// Economics should reflect actual ListCost ($61.20 / 11.0% = $5.56/1%), not hardcoded $2.50.
+	if math.Abs(reg.Economics.ListCostPerOnePercentUSD-5.56) > 0.02 {
+		t.Fatalf("ListCostPerOnePercentUSD = %v, want ~5.56", reg.Economics.ListCostPerOnePercentUSD)
+	}
+
+	// When only wonder-full is measured, ratio to spark must stay "prior".
+	singleModelEdges := []*quota.EdgeRecord{
+		{
+			Plan: "metamuse-coder", DeltaPercent: 2.0,
+			Models: map[string]quota.EdgeModelStats{
+				"muse-wonder-full-1.0-contributor": {TotalTokens: 1_000_000, ListCost: 15.0},
+			},
+		},
+		{
+			Plan: "metamuse-coder", DeltaPercent: 4.0,
+			Models: map[string]quota.EdgeModelStats{
+				"muse-wonder-full-1.0-contributor": {TotalTokens: 2_000_000, ListCost: 30.0},
+			},
+		},
+	}
+	singleReg := RunRegressionAnalysis(singleModelEdges, "metamuse-coder")
+	for _, m := range singleReg.Multipliers {
+		if m.Name == "Wonder Full : Spark Contributor Ratio" && m.Source != "prior" {
+			t.Fatalf("ratio with unmeasured spark must stay prior, got %q", m.Source)
+		}
+	}
+}
+
+func TestPartitionEdgesByWindow_SeparatesPoolsAndWindowSeries(t *testing.T) {
+	reset := time.Date(2026, 10, 17, 9, 0, 0, 0, time.UTC)
+	edges := []*quota.EdgeRecord{
+		{EdgeID: "g1", Plan: "antigravity", HeadlineWindowLabel: "Gemini", WindowGroup: "gemini", WindowMinutes: 300, DeltaPercent: 70, ResetsAt: &reset},
+		{EdgeID: "c1", Plan: "antigravity", HeadlineWindowLabel: "Claude & GPT OSS", WindowGroup: "claude", WindowMinutes: 300, DeltaPercent: 70, ResetsAt: &reset},
+		{EdgeID: "w1", Plan: "antigravity", HeadlineWindowLabel: "Weekly", WindowGroup: "gemini", WindowMinutes: 10080, WindowSeries: true, DeltaPercent: 20, ResetsAt: &reset},
+	}
+	windows := PartitionEdgesByWindow(edges, "antigravity")
+	if len(windows) != 3 {
+		t.Fatalf("expected 3 separate windows, got %d (%+v)", len(windows), windows)
+	}
+	rep, err := CorrelateEdgesByWindow(edges, "antigravity")
+	if err != nil {
+		t.Fatalf("CorrelateEdgesByWindow: %v", err)
+	}
+	if len(rep) == 0 {
+		t.Fatalf("expected non-empty report")
+	}
+}

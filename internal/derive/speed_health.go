@@ -63,15 +63,16 @@ func EndpointHealth(res local.Result, f Filter, grain string) EndpointHealthPayl
 	}
 
 	type cellStats struct {
-		family    string
-		provider  string
-		n         int
-		nSuccess  int
-		nTTFT     int
-		stalls    int
-		maxTTFT   *float64
-		ttftRow   *TTFTRow
-		ctxCohort *ContextCohort
+		family     string
+		provider   string
+		n          int
+		nSuccess   int
+		hasOutcome bool
+		nTTFT      int
+		stalls     int
+		maxTTFT    *float64
+		ttftRow    *TTFTRow
+		ctxCohort  *ContextCohort
 	}
 	cells := map[string]*cellStats{}
 	ensureCell := func(fam, prov string) *cellStats {
@@ -106,15 +107,21 @@ func EndpointHealth(res local.Result, f Filter, grain string) EndpointHealthPayl
 	// Scan the single grain's samples for queue-stall counts, max TTFT, and
 	// uptime/success counts.
 	for _, s := range collectGrain(res, grain) {
-		if !gf.matchesSpeedSample(s) || s.invalid {
+		if !gf.matchesSpeedSample(s) || s.conflicted {
+			continue
+		}
+		if s.invalid && !s.failed {
 			continue
 		}
 		c := ensureCell(pricing.ModelFamily(s.model), s.provider)
 		c.n++
-		if s.completion != nil && *s.completion > 0 {
-			c.nSuccess++
+		if s.hasOutcome {
+			c.hasOutcome = true
+			if !s.failed && s.completion != nil && *s.completion > 0 {
+				c.nSuccess++
+			}
 		}
-		if s.firstContent != nil && *s.firstContent >= 0 {
+		if !s.invalid && s.firstContent != nil && *s.firstContent >= 0 {
 			c.nTTFT++
 			if *s.firstContent > QueueStallTTFTMS {
 				c.stalls++
@@ -145,7 +152,7 @@ func EndpointHealth(res local.Result, f Filter, grain string) EndpointHealthPayl
 			TTFTMaxMS:       c.maxTTFT,
 			InsufficientN:   true,
 		}
-		if c.n > 0 {
+		if c.n > 0 && c.hasOutcome {
 			up := float64(c.nSuccess) / float64(c.n) * 100
 			row.UptimePct = &up
 		}

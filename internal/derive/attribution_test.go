@@ -233,3 +233,39 @@ func TestAttributeEdges_SlidingDriftClampsToWindowStart(t *testing.T) {
 		t.Errorf("stale previous-window usage leaked into the drift edge: %+v", curr.Tokens)
 	}
 }
+
+func TestAttributeEdges_BoundaryNoDoubleCountWindowRollAndPlanNorm(t *testing.T) {
+	t0 := time.Date(2026, 10, 17, 10, 0, 0, 0, time.UTC)
+	t1 := t0.Add(5 * time.Minute)
+	t2 := t0.Add(10 * time.Minute)
+	t3 := t0.Add(15 * time.Minute)
+	r1 := t0.Add(5 * time.Hour)
+	r2 := t2.Add(5 * time.Hour)
+
+	edges := []*quota.EdgeRecord{
+		{EdgeID: "e1", Plan: "openai", StartTime: t0, EndTime: t1, ResetsAt: &r1, WindowMinutes: 300, DeltaPercent: 1},
+		{EdgeID: "e2", Plan: "openai-codex", StartTime: t1, EndTime: t2, ResetsAt: &r1, WindowMinutes: 300, DeltaPercent: 1},
+		{EdgeID: "e3", Plan: "openai-codex", StartTime: t2, EndTime: t3, ResetsAt: &r2, WindowMinutes: 300, DeltaPercent: 1, WindowRoll: true},
+	}
+	// Observation at exact boundary t1 should belong only to e1 (not double-counted into e2),
+	// and e3 has WindowRoll=true which must not be cleared by ResetsAtRebase.
+	obs := []local.Observation{
+		makeObs(t1, "openai-codex", "gpt-6.3-astra", 100, 0, 50, 0),
+	}
+	got := AttributeEdges(edges, obs, nil)
+	e1 := attrByID(t, got, "e1")
+	e2 := attrByID(t, got, "e2")
+	e3 := attrByID(t, got, "e3")
+	if e1.Tokens == nil || e1.Tokens.Total != 150 {
+		t.Fatalf("e1 tokens = %+v, want 150", e1.Tokens)
+	}
+	if e2.Tokens != nil {
+		t.Fatalf("e2 tokens = %+v, want nil (boundary obs at t1 must not double-count)", e2.Tokens)
+	}
+	if e3.Tokens != nil {
+		t.Fatalf("e3 tokens = %+v, want nil (WindowRoll=true re-bases to t2)", e3.Tokens)
+	}
+	if MatchPlanObservation("", makeObs(t0, "anything", "any", 1, 0, 1, 0)) {
+		t.Fatalf("MatchPlanObservation(\"\") must return false")
+	}
+}

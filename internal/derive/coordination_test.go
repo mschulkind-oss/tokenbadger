@@ -823,3 +823,49 @@ func localfixtureSubscription() pricing.Subscription {
 		MeasuredAt: &m, Source: "owner",
 	}
 }
+
+func TestCoordination_GrainSeparationTagBoundsAndAgentFilter(t *testing.T) {
+	c := card(t)
+	stream1 := pairedSDK("st-1", "alpha", "a1", "2026-10-10T01:00:00Z", 100)
+	stream1.RootRunKey, stream1.FrameRunKey = "r1", "r1"
+	stream1.Grain = SpeedGrainSDKStream
+
+	stream2 := pairedSDK("st-2", "alpha", "a1", "2026-10-10T01:02:00Z", 100)
+	stream2.RootRunKey, stream2.FrameRunKey = "r1", "f2"
+	stream2.Grain = SpeedGrainSDKStream
+
+	msg1 := pairedSDK("ms-1", "alpha", "a1", "2026-10-10T01:00:00Z", 100)
+	msg1.RootRunKey, msg1.FrameRunKey = "r1", "r1"
+	msg1.Grain = SpeedGrainSDKMessage
+
+	frameless := pairedSDK("fl-1", "alpha", "a1", "2026-10-10T01:05:00Z", 7)
+	frameless.Grain = SpeedGrainSDKStream
+
+	res := local.Result{
+		SDKObservations: []local.SDKObservation{stream1, stream2, msg1, frameless},
+		Observations:    []local.Observation{transcriptRow("alpha", "a3", "2026-10-10T01:10:00Z", 30)},
+		WorkflowAgents: []local.WorkflowAgent{
+			wfLane("run-in", "alpha", coordFloorModel, "a1", "2026-10-10T01:00:00Z", "2026-10-10T01:20:00Z", laneTokens(10, 5, 0), nil),
+			wfLane("run-out", "alpha", coordFloorModel, "a2", "2026-10-10T03:00:00Z", "2026-10-10T03:20:00Z", laneTokens(10, 5, 0), nil),
+		},
+	}
+
+	f := coordWindow()
+	f.TagSince = briefAt("2026-10-10T00:30:00Z")
+	f.TagUntil = briefAt("2026-10-10T02:00:00Z")
+	f.Agent = "pi"
+
+	got := Coordination(res, f, &c, nil).Rollups
+	if got.Runs != 1 {
+		t.Fatalf("Runs = %d, want 1 (run-out excluded by TagUntil)", got.Runs)
+	}
+	if got.SplitTokens == nil || *got.SplitTokens != 200 {
+		t.Fatalf("SplitTokens = %v, want 200 (sdk_assistant_message must not double-count)", got.SplitTokens)
+	}
+	if got.RoleUnknownTokens == nil || *got.RoleUnknownTokens != 7 {
+		t.Fatalf("RoleUnknownTokens = %v, want 7 (SDK unknown only, not 7+30)", got.RoleUnknownTokens)
+	}
+	if got.OutcomeDenominator != 3 {
+		t.Fatalf("OutcomeDenominator = %d, want 3 (one grain only)", got.OutcomeDenominator)
+	}
+}

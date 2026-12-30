@@ -131,3 +131,44 @@ func TestEndpointHealthQueueStallsAndDecodeDegradation(t *testing.T) {
 		t.Fatalf("or-upstream status = %q, want not_available_for_grain", upstream.Status)
 	}
 }
+
+func TestEndpointHealth_CoreUptimeIncludesFailuresAndTokstatsOmitsUptime(t *testing.T) {
+	base := time.Date(2026, 10, 11, 12, 0, 0, 0, time.UTC)
+	res := local.Result{
+		CoreEvidence: local.CoreEvidence{
+			Attempts: []local.CoreRecord{
+				{
+					"grain": "transport_generation_attempt", "time": base,
+					"selected_model": "claude-sonnet-4-5", "requested_provider": "anthropic",
+					"purpose": "assistant", "outcome": "success",
+					"timing": map[string]any{"completion_boundary": "adapter_terminal", "completed_offset_ms": 500.0},
+				},
+				{
+					"grain": "transport_generation_attempt", "time": base.Add(time.Minute),
+					"selected_model": "claude-sonnet-4-5", "requested_provider": "anthropic",
+					"purpose": "assistant", "outcome": "error",
+					"timing": map[string]any{"completion_boundary": "adapter_terminal"},
+				},
+			},
+		},
+	}
+	coreHealth := EndpointHealth(res, Filter{}, SpeedGrainCore)
+	if len(coreHealth.Rows) != 1 {
+		t.Fatalf("core rows = %d, want 1", len(coreHealth.Rows))
+	}
+	if coreHealth.Rows[0].N != 2 || coreHealth.Rows[0].NSuccess != 1 || coreHealth.Rows[0].UptimePct == nil || *coreHealth.Rows[0].UptimePct != 50.0 {
+		t.Fatalf("core uptime = %+v, want N=2 NSuccess=1 UptimePct=50", coreHealth.Rows[0])
+	}
+
+	dur := int64(500)
+	tokRes := local.Result{
+		Observations: []local.Observation{{
+			Disposition: "included", Grain: "tokstats", Provider: "anthropic", Model: "claude-sonnet-4-5", Time: base,
+			TokStats: &local.TokStats{DurationMS: &dur},
+		}},
+	}
+	tokHealth := EndpointHealth(tokRes, Filter{}, SpeedGrainTokstats)
+	if len(tokHealth.Rows) != 1 || tokHealth.Rows[0].UptimePct != nil {
+		t.Fatalf("tokstats without outcome evidence should have nil UptimePct, got %+v", tokHealth.Rows)
+	}
+}

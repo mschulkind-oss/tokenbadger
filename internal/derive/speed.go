@@ -94,11 +94,12 @@ func EraWindowForLocal(era string, since, asOf time.Time) (time.Time, time.Time,
 // first-content share the grain boundary; prompt/output/cache/reasoning
 // are token counters for workload description and regression.
 type speedSample struct {
-	model, provider, repo            string
+	model, provider, repo, agent     string
 	time                             time.Time
 	prompt, output, cache, reasoning *float64
 	completion, firstContent         *float64
-	invalid                          bool
+	invalid, conflicted, failed      bool
+	hasOutcome                       bool
 }
 
 func (f Filter) matchesSpeedSample(s speedSample) bool {
@@ -112,6 +113,9 @@ func (f Filter) matchesSpeedSample(s speedSample) bool {
 		return false
 	}
 	if !f.TagUntil.IsZero() && s.time.After(f.TagUntil) {
+		return false
+	}
+	if f.Agent != "" && s.agent != f.Agent {
 		return false
 	}
 	if len(f.Models) > 0 {
@@ -204,14 +208,21 @@ func sdkSpeedRows(res local.Result, producerGrain string) []speedSample {
 			continue
 		}
 		p, c := promptCounts(x.Tokens)
-		s := speedSample{model: x.Model, provider: x.Provider, repo: x.Repo, time: x.Time,
-			prompt: p, output: numPtr(x.Tokens.Output.Value), cache: c, reasoning: numPtr(x.Tokens.Reasoning.Value)}
+		s := speedSample{model: x.Model, provider: x.Provider, repo: x.Repo, agent: "pi", time: x.Time,
+			prompt: p, output: numPtr(x.Tokens.Output.Value), cache: c, reasoning: numPtr(x.Tokens.Reasoning.Value),
+			hasOutcome: true}
 		if x.Disposition == "excluded_conflict" || x.Pairing == "conflict" {
 			s.invalid = true
+			s.conflicted = true
 			out = append(out, s)
 			continue
 		}
-		if x.Outcome == "success" && x.CompletedMS != nil && *x.CompletedMS > 0 {
+		if x.Outcome != "success" {
+			s.failed = true
+			out = append(out, s)
+			continue
+		}
+		if x.CompletedMS != nil && *x.CompletedMS > 0 {
 			v := *x.CompletedMS
 			s.completion = &v
 			if x.FirstContentMS != nil && *x.FirstContentMS >= 0 {
@@ -231,8 +242,14 @@ func tokstatsSpeedRows(res local.Result) []speedSample {
 			continue
 		}
 		p, c := promptCounts(x.Tokens)
-		s := speedSample{model: x.Model, provider: x.Provider, repo: x.Repo, time: x.Time,
+		s := speedSample{model: x.Model, provider: x.Provider, repo: x.Repo, agent: x.Agent, time: x.Time,
 			prompt: p, output: numPtr(x.Tokens.Output.Value), cache: c, reasoning: numPtr(x.Tokens.Reasoning.Value)}
+		if x.Disposition == "ambiguous_identity" {
+			s.invalid = true
+			s.conflicted = true
+			out = append(out, s)
+			continue
+		}
 		t := x.TokStats
 		if t.FirstDeltaInvalid {
 			s.invalid = true
@@ -262,8 +279,14 @@ func legacySpeedRows(res local.Result) []speedSample {
 			continue
 		}
 		p, c := promptCounts(x.Tokens)
-		s := speedSample{model: x.Model, provider: x.Provider, repo: x.Repo, time: x.Time,
+		s := speedSample{model: x.Model, provider: x.Provider, repo: x.Repo, agent: x.Agent, time: x.Time,
 			prompt: p, output: numPtr(x.Tokens.Output.Value), cache: c, reasoning: numPtr(x.Tokens.Reasoning.Value)}
+		if x.Disposition == "ambiguous_identity" {
+			s.invalid = true
+			s.conflicted = true
+			out = append(out, s)
+			continue
+		}
 		t := x.Performance
 		if t.RatesFrom != "usage" || t.AnchoredBy != "turn_start" || t.TurnStartedAt == nil || t.EndedAt == nil || *t.EndedAt <= *t.TurnStartedAt {
 			out = append(out, s)
@@ -288,12 +311,37 @@ func coreSpeedRows(res local.Result) []speedSample {
 		}
 		tm, u := speedRecord(x["timing"]), speedRecord(x["usage"])
 		var t time.Time
-		if b, ok := x["time"].(time.Time); ok {
-			t = b
+		switch v := x["time"].(type) {
+		case time.Time:
+			t = v
+		case string:
+			if parsed, err := time.Parse(time.RFC3339Nano, v); err == nil {
+				t = parsed
+			}
 		}
-		s := speedSample{model: speedLabel(x, "selected_model"), provider: speedLabel(x, "requested_provider"), repo: speedLabel(x, "repo"), time: t, output: speedNumeric(u, "output")}
-		if speedLabel(x, "disposition") == "excluded_conflict" || speedLabel(x, "outcome") != "success" {
+		s := speedSample{
+			model:      speedLabel(x, "selected_model"),
+			provider:   speedLabel(x, "requested_provider"),
+			repo:       speedLabel(x, "repo"),
+			agent:      speedLabel(x, "agent"),
+			time:       t,
+			output:     speedNumeric(u, "output"),
+			hasOutcome: true,
+		}
+		if speedLabel(x, "disposition") == "excluded_conflict" {
 			s.invalid = true
+			s.conflicted = true
+			out = append(out, s)
+			continue
+		}
+		if speedLabel(x, "purpose") != "assistant" || speedLabel(tm, "completion_boundary") != "adapter_terminal" {
+			s.invalid = true
+			out = append(out, s)
+			continue
+		}
+		if speedLabel(x, "outcome") != "success" {
+			s.invalid = true
+			s.failed = true
 			out = append(out, s)
 			continue
 		}
@@ -306,13 +354,19 @@ func coreSpeedRows(res local.Result) []speedSample {
 		in, read, write := speedNumeric(u, "input"), speedNumeric(u, "cache_read"), speedNumeric(u, "cache_write")
 		if in != nil && read != nil && write != nil {
 			p := *in
-			if speedLabel(u, "input_count_convention") == "excludes_cache" {
+			switch speedLabel(u, "input_count_convention") {
+			case "excludes_cache":
 				p += *read + *write
+			case "includes_cache":
+			default:
+				in = nil
 			}
-			s.prompt = &p
-			if p > 0 {
-				c := *read / p
-				s.cache = &c
+			if in != nil {
+				s.prompt = &p
+				if p > 0 {
+					c := *read / p
+					s.cache = &c
+				}
 			}
 		}
 		out = append(out, s)

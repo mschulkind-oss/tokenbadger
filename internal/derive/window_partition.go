@@ -37,9 +37,13 @@ func validateWindowDeltaPercent(plan string, resetsAt *time.Time, totalDelta flo
 
 // EdgeWindow is a group of recorded edges belonging to a single quota reset window.
 type EdgeWindow struct {
-	Plan     string
-	ResetsAt *time.Time
-	Edges    []*quota.EdgeRecord
+	Plan                string
+	WindowSeries        bool
+	WindowGroup         string
+	HeadlineWindowLabel string
+	WindowMinutes       int
+	ResetsAt            *time.Time
+	Edges               []*quota.EdgeRecord
 }
 
 // PartitionEdgesByWindow partitions recorded edges by plan and quota window
@@ -75,15 +79,28 @@ func PartitionEdgesByWindow(edges []*quota.EdgeRecord, planFilter string) []Edge
 		return filtered[i].EdgeID < filtered[j].EdgeID
 	})
 
+	type nilWindowKey struct {
+		plan                string
+		windowSeries        bool
+		windowGroup         string
+		headlineWindowLabel string
+		windowMinutes       int
+	}
 	var windows []*EdgeWindow
-	nilIdxByPlan := map[string]int{}
+	nilIdxByPool := map[nilWindowKey]int{}
 
 	for _, e := range filtered {
 		planID := quota.NormalizePlanID(e.Plan)
 		if e.ResetsAt != nil {
 			matchedIdx := -1
 			for i, w := range windows {
-				if w.Plan == planID && w.ResetsAt != nil && sameResetsAtWindow(w.ResetsAt, e.ResetsAt) {
+				if w.Plan == planID &&
+					w.WindowSeries == e.WindowSeries &&
+					w.WindowGroup == e.WindowGroup &&
+					w.HeadlineWindowLabel == e.HeadlineWindowLabel &&
+					w.WindowMinutes == e.WindowMinutes &&
+					w.ResetsAt != nil &&
+					sameResetsAtWindow(w.ResetsAt, e.ResetsAt) {
 					matchedIdx = i
 					break
 				}
@@ -91,8 +108,12 @@ func PartitionEdgesByWindow(edges []*quota.EdgeRecord, planFilter string) []Edge
 			if matchedIdx < 0 {
 				t := e.ResetsAt.UTC()
 				windows = append(windows, &EdgeWindow{
-					Plan:     planID,
-					ResetsAt: &t,
+					Plan:                planID,
+					WindowSeries:        e.WindowSeries,
+					WindowGroup:         e.WindowGroup,
+					HeadlineWindowLabel: e.HeadlineWindowLabel,
+					WindowMinutes:       e.WindowMinutes,
+					ResetsAt:            &t,
 				})
 				matchedIdx = len(windows) - 1
 			}
@@ -100,11 +121,24 @@ func PartitionEdgesByWindow(edges []*quota.EdgeRecord, planFilter string) []Edge
 			continue
 		}
 
-		idx, ok := nilIdxByPlan[planID]
+		nk := nilWindowKey{
+			plan:                planID,
+			windowSeries:        e.WindowSeries,
+			windowGroup:         e.WindowGroup,
+			headlineWindowLabel: e.HeadlineWindowLabel,
+			windowMinutes:       e.WindowMinutes,
+		}
+		idx, ok := nilIdxByPool[nk]
 		if !ok {
-			windows = append(windows, &EdgeWindow{Plan: planID})
+			windows = append(windows, &EdgeWindow{
+				Plan:                planID,
+				WindowSeries:        e.WindowSeries,
+				WindowGroup:         e.WindowGroup,
+				HeadlineWindowLabel: e.HeadlineWindowLabel,
+				WindowMinutes:       e.WindowMinutes,
+			})
 			idx = len(windows) - 1
-			nilIdxByPlan[planID] = idx
+			nilIdxByPool[nk] = idx
 		}
 		w := windows[idx]
 		hadBurn := false
@@ -116,7 +150,7 @@ func PartitionEdgesByWindow(edges []*quota.EdgeRecord, planFilter string) []Edge
 		}
 		w.Edges = append(w.Edges, e)
 		if hadBurn && (e.IsReset || e.WindowRoll || e.WindowSwitch) {
-			delete(nilIdxByPlan, planID)
+			delete(nilIdxByPool, nk)
 		}
 	}
 

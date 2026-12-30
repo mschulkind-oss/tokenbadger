@@ -413,3 +413,39 @@ func TestBuildRunSummaryMixedGrainPriceRollup(t *testing.T) {
 		t.Fatalf("want mixed_grains_not_pooled, got val=%v reason=%q", got.Pricing.ActualUSD, got.NullReasons["pricing.actual_usd"])
 	}
 }
+
+func TestBuildRunSummary_AgentScopeDoesNotLeakTTFT(t *testing.T) {
+	t0 := time.Date(2026, 12, 17, 16, 0, 0, 0, time.UTC)
+	piTTFT := 100.0
+	piDur := int64(500)
+	claudeTTFT := 900.0
+	claudeDur := int64(1500)
+	res := local.Result{
+		Observations: []local.Observation{
+			{
+				IdentityKey: "pi-1", Disposition: "included", Agent: "pi", Model: "claude-sonnet-4-5", Provider: "anthropic",
+				Grain: "tokstats", Time: t0,
+				Tokens:   local.Tokens{Input: local.Token{Value: i64p(100), Fidelity: "observed"}},
+				TokStats: &local.TokStats{FirstDeltaMS: &piTTFT, DurationMS: &piDur},
+			},
+			{
+				IdentityKey: "cl-1", Disposition: "included", Agent: "claude", Model: "claude-sonnet-4-5", Provider: "anthropic",
+				Grain: "tokstats", Time: t0,
+				Tokens:   local.Tokens{Input: local.Token{Value: i64p(100), Fidelity: "observed"}},
+				TokStats: &local.TokStats{FirstDeltaMS: &claudeTTFT, DurationMS: &claudeDur},
+			},
+		},
+	}
+	got, err := BuildRunSummary(res, RunSummaryOptions{
+		AsOf:         t0,
+		GeneratedAt:  t0,
+		Agent:        "claude",
+		PPIShapeMode: "none",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Activity.TTFTMSP50 == nil || *got.Activity.TTFTMSP50 != 900.0 {
+		t.Fatalf("claude TTFTMSP50 = %v, want 900 (pi sample leaked)", got.Activity.TTFTMSP50)
+	}
+}

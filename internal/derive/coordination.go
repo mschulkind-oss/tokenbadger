@@ -352,6 +352,12 @@ func (f Filter) intervalInWindow(start, end time.Time) bool {
 	if !f.AsOf.IsZero() && start.After(f.AsOf) {
 		return false
 	}
+	if !f.TagSince.IsZero() && end.Before(f.TagSince) {
+		return false
+	}
+	if !f.TagUntil.IsZero() && start.After(f.TagUntil) {
+		return false
+	}
 	return true
 }
 
@@ -434,15 +440,36 @@ func blendedOf(t pricing.Totals) Blended {
 // conflict disposition are local's own facts (reconcileSDK); this pass never
 // re-pairs.
 func sdkPaired(res local.Result, f Filter) []local.SDKObservation {
-	out := make([]local.SDKObservation, 0, len(res.SDKObservations))
+	matched := make([]local.SDKObservation, 0, len(res.SDKObservations))
+	grainCounts := map[string]int{}
 	for _, x := range res.SDKObservations {
 		if x.Pairing != "paired" || x.Disposition == "excluded_conflict" {
 			continue
 		}
-		if !f.matches(local.Observation{Repo: x.Repo, Model: x.Model, Provider: x.Provider, Time: x.Time}) {
+		if !f.matches(local.Observation{Agent: "pi", Repo: x.Repo, Model: x.Model, Provider: x.Provider, Time: x.Time}) {
 			continue
 		}
-		out = append(out, x)
+		matched = append(matched, x)
+		if x.Grain != "" {
+			grainCounts[x.Grain]++
+		}
+	}
+	out := matched
+	if len(grainCounts) > 1 {
+		pops := make([]GrainPopulation, 0, len(grainCounts))
+		for g, n := range grainCounts {
+			pops = append(pops, GrainPopulation{Grain: g, N: n})
+		}
+		picked, _ := PickGrain(pops)
+		if picked != "" {
+			filtered := make([]local.SDKObservation, 0, len(matched))
+			for _, x := range matched {
+				if x.Grain == picked {
+					filtered = append(filtered, x)
+				}
+			}
+			out = filtered
+		}
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Time.Equal(out[j].Time) {
@@ -716,7 +743,7 @@ func coordinationRollups(res local.Result, f Filter, pop coordinationPopulation,
 	// The unpaired views are counted, never mixed: an open call has no
 	// outcome, so it can be neither ok nor error.
 	for _, x := range res.SDKObservations {
-		if !f.matches(local.Observation{Repo: x.Repo, Model: x.Model, Provider: x.Provider, Time: x.Time}) {
+		if !f.matches(local.Observation{Agent: "pi", Repo: x.Repo, Model: x.Model, Provider: x.Provider, Time: x.Time}) {
 			continue
 		}
 		switch x.Pairing {
@@ -804,18 +831,21 @@ func roleOf(x local.SDKObservation) string {
 	return RoleWorker
 }
 
-// roleUnknownTokens is every in-scope token row whose ancestry resolves no
-// role: the transcript observations, whose ancestry the tree does not hold,
-// plus the paired SDK rows whose frame keys are incomplete. It is reported
-// beside the split and enters neither segment.
+// roleUnknownTokens reports tokens whose ancestry resolves no role without
+// pooling across evidence bases: when frameless/orphan SDK observations are
+// present, only the SDK unknown count is returned; otherwise transcript
+// additive rows are summed.
 func roleUnknownTokens(res local.Result, f Filter, sdkUnknown *int64, sdkMissing bool) *int64 {
-	var total *int64
-	missing := sdkMissing
-	for _, o := range additiveRows(res, f) {
-		total, missing = addToken(total, o.Tokens.Total.Value, missing)
+	if sdkMissing {
+		return nil
 	}
 	if sdkUnknown != nil {
-		total, missing = addToken(total, sdkUnknown, missing)
+		return sdkUnknown
+	}
+	var total *int64
+	missing := false
+	for _, o := range additiveRows(res, f) {
+		total, missing = addToken(total, o.Tokens.Total.Value, missing)
 	}
 	if missing {
 		return nil
@@ -832,7 +862,7 @@ func excludedConflicts(res local.Result, f Filter) int {
 		if x.Pairing != "conflict" && x.Disposition != "excluded_conflict" {
 			continue
 		}
-		if !f.matches(local.Observation{Repo: x.Repo, Model: x.Model, Provider: x.Provider, Time: x.Time}) {
+		if !f.matches(local.Observation{Agent: "pi", Repo: x.Repo, Model: x.Model, Provider: x.Provider, Time: x.Time}) {
 			continue
 		}
 		n++
