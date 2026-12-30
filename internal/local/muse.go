@@ -30,7 +30,7 @@ func museObservation(m map[string]json.RawMessage, session string) (Observation,
 		return Observation{}, false
 	}
 	if s := str(obj(m["stream"]), "id"); s != "" {
-		session = s
+		session = ProtectedIdentity(s)
 	}
 	p := obj(m["payload"])
 	ev := obj(p["event"])
@@ -54,8 +54,8 @@ func museObservation(m map[string]json.RawMessage, session string) (Observation,
 	}
 	x := Observation{
 		Agent:    "muse",
-		ID:       id,
-		Session:  session,
+		ID:       ProtectedIdentity(id),
+		Session:  ProtectedIdentity(session),
 		Time:     museMicros(field(m, "recorded_at")),
 		Model:    label(str(ev, "model")),
 		Provider: "meta",
@@ -86,7 +86,7 @@ func museMicros(n *int64) time.Time {
 func museSessionFromRel(rel string) string {
 	parts := strings.Split(filepath.ToSlash(rel), "/")
 	if len(parts) >= 2 {
-		return parts[len(parts)-2]
+		return ProtectedIdentity(parts[len(parts)-2])
 	}
 	return ""
 }

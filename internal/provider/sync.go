@@ -1866,8 +1866,8 @@ func SyncOpenRouter(ctx context.Context, opts SyncOptions) (*SyncSummary, error)
 		fetchSince := since
 		progressStart := since.UTC()
 		if progress := readSyncProgress(opts.DurableDir); progress != nil {
-			rows := readExistingGenerations(filepath.Join(opts.DurableDir, syncProgressRowsFilename))
-			if since.Equal(progress.WindowStart) && since.Before(progress.Cursor) &&
+			rows, err := readExistingGenerations(filepath.Join(opts.DurableDir, syncProgressRowsFilename))
+			if err == nil && since.Equal(progress.WindowStart) && since.Before(progress.Cursor) &&
 				progress.Cursor.Before(now) && len(rows) > 0 {
 				for _, g := range rows {
 					if g != nil && g.GenerationID != "" {
@@ -1918,7 +1918,16 @@ func SyncOpenRouter(ctx context.Context, opts SyncOptions) (*SyncSummary, error)
 
 	// Merge with any existing generations
 	summary.GenerationsFile = genFile
-	existingGens := readExistingGenerations(genFile)
+	existingGens, readErr := readExistingGenerations(genFile)
+	if readErr != nil {
+		cause := fmt.Errorf("failed reading existing generations: %w", readErr)
+		componentFailures = append(componentFailures, syncComponentError{
+			component: SyncComponentStorage,
+			category:  ClassifySyncError(cause),
+			err:       cause,
+		})
+		return persistSyncFailure(opts.DurableDir, summary, prior, now, componentFailures, "error", false, cause)
+	}
 
 	allGensMap := make(map[string]*UpstreamGeneration)
 	for _, g := range existingGens {
@@ -2076,10 +2085,13 @@ func generationDataEqual(a, b *UpstreamGeneration) bool {
 		a.cachedTokensAbsent == b.cachedTokensAbsent
 }
 
-func readExistingGenerations(path string) []*UpstreamGeneration {
+func readExistingGenerations(path string) ([]*UpstreamGeneration, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
 	}
 	defer f.Close()
 
@@ -2096,7 +2108,10 @@ func readExistingGenerations(path string) []*UpstreamGeneration {
 			res = append(res, &g)
 		}
 	}
-	return res
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return res, nil
 }
 
 func compactSyncSummaryForDisk(summary *SyncSummary) *SyncSummary {

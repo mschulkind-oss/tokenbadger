@@ -134,7 +134,7 @@ func Reconcile(observed []ObservedBucket, billed []BilledBucket, statuses []Prov
 	seenStatus := make(map[string]bool)
 
 	for _, st := range statuses {
-		prov := strings.TrimSpace(st.Provider)
+		prov := canonicalProvider(st.Provider)
 		if prov == "" {
 			continue
 		}
@@ -334,10 +334,15 @@ func evaluateBucket(k bucketKey, obs, bill bucketTotals, threshold float64) eval
 		return ev
 	}
 
-	// Token match check: both sides must be non-null.
+	tokensAbsentBoth := obs.tokens == nil && bill.tokens == nil
+	costAbsentBoth := obs.cost == nil && bill.cost == nil
+
+	// Token match check: both sides must be non-null (unless both lack tokens).
 	const floatEpsilon = 1e-12
 	tokenMatch := false
-	if ev.tokenDrift != nil {
+	if tokensAbsentBoth {
+		tokenMatch = true
+	} else if ev.tokenDrift != nil {
 		if *bill.tokens > 0 {
 			tokenRatio := math.Abs(float64(*ev.tokenDrift)) / float64(*bill.tokens)
 			tokenMatch = tokenRatio <= threshold+floatEpsilon
@@ -346,15 +351,17 @@ func evaluateBucket(k bucketKey, obs, bill bucketTotals, threshold float64) eval
 		}
 	}
 
-	// Cost match check: both sides must be non-null; drift_ratio is nil when billed_cost <= 0.
+	// Cost match check: both sides must be non-null (unless both lack cost); drift_ratio is nil when billed_cost <= 0.
 	costMatch := false
-	if ev.driftRatio != nil {
+	if costAbsentBoth {
+		costMatch = true
+	} else if ev.driftRatio != nil {
 		costMatch = math.Abs(*ev.driftRatio) <= threshold+floatEpsilon
 	} else if ev.costDrift != nil && *bill.cost == 0 && *obs.cost == 0 {
 		costMatch = true
 	}
 
-	if tokenMatch && costMatch {
+	if !(tokensAbsentBoth && costAbsentBoth) && tokenMatch && costMatch {
 		ev.matched = true
 		return ev
 	}

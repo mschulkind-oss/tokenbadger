@@ -529,7 +529,7 @@ func processStatuslineRecords(res *Result, records []parsedStatuslineRecord) {
 			if e.RemainingFraction != nil {
 				v := *e.RemainingFraction
 				lastFraction[key] = &v
-			} else if !seenKey {
+			} else {
 				lastFraction[key] = nil
 			}
 			if seenKey && !fractionChanged(prevFraction, e.RemainingFraction) {
@@ -575,6 +575,10 @@ func processStatuslineRecords(res *Result, records []parsedStatuslineRecord) {
 					d.CounterReset = false
 					d.AmbiguousOrder = true
 					res.Stats.AmbiguousOrderPayloads++
+				}
+				if d.CounterReset || d.AmbiguousOrder {
+					d.InputDelta = nil
+					d.OutputDelta = nil
 				}
 			}
 			if observedAt != nil {

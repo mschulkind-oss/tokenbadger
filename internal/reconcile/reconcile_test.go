@@ -319,3 +319,62 @@ func TestReconcile_DeterministicSort(t *testing.T) {
 		}
 	}
 }
+
+func TestReconcile_ProviderStatusCanonicalization(t *testing.T) {
+	observed := []ObservedBucket{
+		{Provider: "openrouter", Day: "2026-12-07", Model: "gpt-4.1", Tokens: i64(100), ShadowCostUSD: f64(0.1)},
+		{Provider: "bedrock", Day: "2026-12-07", Model: "claude-opus-5-5", Tokens: i64(100), ShadowCostUSD: f64(0.2)},
+	}
+	statuses := []ProviderStatus{
+		{Provider: "OpenRouter", Status: ProviderUnreachable, Detail: "timeout"},
+		{Provider: "openrouter-200k", Status: ProviderUnreachable, Detail: "dup"},
+		{Provider: "Bedrock", Status: ProviderNoAPI, Detail: "disabled"},
+	}
+	res := Reconcile(observed, nil, statuses, Options{})
+	if len(res.Findings) != 2 {
+		t.Fatalf("expected 2 deduplicated status findings (no bucket findings), got %d: %+v", len(res.Findings), res.Findings)
+	}
+	for _, f := range res.Findings {
+		if f.ReasonClass != ReasonProviderUnreachable && f.ReasonClass != ReasonNoProviderAPI {
+			t.Fatalf("unexpected non-status finding: %+v", f)
+		}
+	}
+}
+
+func TestReconcile_TokenOnlyAndCostOnlyBucketsMatch(t *testing.T) {
+	t.Run("token-only match and mismatch", func(t *testing.T) {
+		obs := []ObservedBucket{
+			{Provider: "bedrock", Day: "2026-12-07", Model: "m1", Tokens: i64(1000), ShadowCostUSD: nil},
+			{Provider: "bedrock", Day: "2026-12-07", Model: "m2", Tokens: i64(1000), ShadowCostUSD: nil},
+		}
+		bill := []BilledBucket{
+			{Provider: "bedrock", Day: "2026-12-07", Model: "m1", Tokens: i64(1000), CostUSD: nil},
+			{Provider: "bedrock", Day: "2026-12-07", Model: "m2", Tokens: i64(1500), CostUSD: nil},
+		}
+		res := Reconcile(obs, bill, nil, Options{})
+		if len(res.Findings) != 1 {
+			t.Fatalf("expected 1 finding (m2 token mismatch), got %d: %+v", len(res.Findings), res.Findings)
+		}
+		if res.Findings[0].Model != "m2" || res.Findings[0].ReasonClass != ReasonMissingEvents {
+			t.Fatalf("unexpected finding: %+v", res.Findings[0])
+		}
+	})
+
+	t.Run("cost-only match and mismatch", func(t *testing.T) {
+		obs := []ObservedBucket{
+			{Provider: "bedrock", Day: "2026-12-07", Model: "m1", Tokens: nil, ShadowCostUSD: f64(1.50)},
+			{Provider: "bedrock", Day: "2026-12-07", Model: "m2", Tokens: nil, ShadowCostUSD: f64(1.50)},
+		}
+		bill := []BilledBucket{
+			{Provider: "bedrock", Day: "2026-12-07", Model: "m1", Tokens: nil, CostUSD: f64(1.50)},
+			{Provider: "bedrock", Day: "2026-12-07", Model: "m2", Tokens: nil, CostUSD: f64(2.50)},
+		}
+		res := Reconcile(obs, bill, nil, Options{})
+		if len(res.Findings) != 1 {
+			t.Fatalf("expected 1 finding (m2 cost mismatch), got %d: %+v", len(res.Findings), res.Findings)
+		}
+		if res.Findings[0].Model != "m2" || res.Findings[0].ReasonClass != ReasonPriceMismatch {
+			t.Fatalf("unexpected finding: %+v", res.Findings[0])
+		}
+	})
+}

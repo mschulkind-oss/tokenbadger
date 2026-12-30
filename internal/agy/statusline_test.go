@@ -203,6 +203,49 @@ func TestAGYStatuslineQuotaEdgesOnlyOnFractionChange(t *testing.T) {
 	}
 }
 
+func TestAGYStatuslineRepeatedNilFractionDoesNotEmitDuplicateEdges(t *testing.T) {
+	in := strings.Join([]string{
+		envelope("2026-10-16T10:00:00Z", `{"model":{"id":"m1"},"quota":{"b":{"remaining_fraction":0.8,"reset_in_seconds":3600}},"conversation_id":"c1"}`),
+		envelope("2026-10-16T10:01:00Z", `{"model":{"id":"m1"},"quota":{"b":{"reset_in_seconds":3540}},"conversation_id":"c1"}`),
+		envelope("2026-10-16T10:02:00Z", `{"model":{"id":"m1"},"quota":{"b":{"reset_in_seconds":3480}},"conversation_id":"c1"}`),
+		envelope("2026-10-16T10:03:00Z", `{"model":{"id":"m1"},"quota":{"b":{"remaining_fraction":0.7,"reset_in_seconds":3420}},"conversation_id":"c1"}`),
+	}, "\n") + "\n"
+	res := Ingest(strings.NewReader(in))
+	if res.Stats.QuotaObservations != 4 {
+		t.Fatalf("expected 4 quota observations, got %d", res.Stats.QuotaObservations)
+	}
+	if len(res.QuotaEdges) != 3 {
+		t.Fatalf("expected 3 edges (0.8, nil, 0.7), got %d: %+v", len(res.QuotaEdges), res.QuotaEdges)
+	}
+	if res.QuotaEdges[1].RemainingFraction != nil {
+		t.Fatalf("expected second edge to have nil RemainingFraction, got %+v", res.QuotaEdges[1])
+	}
+	if res.QuotaEdges[2].RemainingFraction == nil || *res.QuotaEdges[2].RemainingFraction != 0.7 || res.QuotaEdges[2].ObservationCount != 4 {
+		t.Fatalf("expected third edge to have 0.7 and ObservationCount 4, got %+v", res.QuotaEdges[2])
+	}
+}
+
+func TestAGYStatuslinePartialCounterResetClearsBothDeltas(t *testing.T) {
+	in := strings.Join([]string{
+		envelope("2026-10-16T10:00:00Z", `{"model":{"id":"m1"},"conversation_id":"c1","context_window":{"total_input_tokens":100,"total_output_tokens":50}}`),
+		envelope("2026-10-16T10:01:00Z", `{"model":{"id":"m1"},"conversation_id":"c1","context_window":{"total_input_tokens":20,"total_output_tokens":80}}`),
+		envelope("2026-10-16T10:02:00Z", `{"model":{"id":"m1"},"conversation_id":"c1","context_window":{"total_input_tokens":30,"total_output_tokens":90}}`),
+		envelope("2026-10-16T10:02:00Z", `{"model":{"id":"m1"},"conversation_id":"c1","context_window":{"total_input_tokens":25,"total_output_tokens":100}}`),
+	}, "\n") + "\n"
+	res := Ingest(strings.NewReader(in))
+	if len(res.TokenDeltas) != 4 {
+		t.Fatalf("expected 4 token deltas, got %d", len(res.TokenDeltas))
+	}
+	reset := res.TokenDeltas[1]
+	if !reset.CounterReset || reset.AmbiguousOrder || reset.InputDelta != nil || reset.OutputDelta != nil {
+		t.Fatalf("counter reset must clear both deltas: %+v", reset)
+	}
+	ambig := res.TokenDeltas[3]
+	if !ambig.AmbiguousOrder || ambig.CounterReset || ambig.InputDelta != nil || ambig.OutputDelta != nil {
+		t.Fatalf("ambiguous order must clear both deltas: %+v", ambig)
+	}
+}
+
 func TestAGYStatuslineCurrentUsageNullIsAbsent(t *testing.T) {
 	line := envelope("2026-10-16T10:00:00Z", `{"model":{"id":"m1"},"conversation_id":"c1","context_window":{"current_usage":null}}`)
 	res := Ingest(strings.NewReader(line + "\n"))

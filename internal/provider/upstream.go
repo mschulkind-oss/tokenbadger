@@ -458,10 +458,13 @@ func timingKey(r UpstreamTimingRow) string {
 }
 
 // readTimingLog reads the durable timing log; missing file yields no rows.
-func readTimingLog(path string) []UpstreamTimingRow {
+func readTimingLog(path string) ([]UpstreamTimingRow, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
 	}
 	defer f.Close()
 	var res []UpstreamTimingRow
@@ -477,7 +480,10 @@ func readTimingLog(path string) []UpstreamTimingRow {
 			res = append(res, r)
 		}
 	}
-	return res
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return res, nil
 }
 
 // mergeTimingLog merges fetched rows into the durable log by provider x
@@ -488,8 +494,12 @@ func mergeTimingLog(durableDir string, fetched []UpstreamTimingRow) (int, error)
 		return 0, err
 	}
 	path := filepath.Join(durableDir, TimingLogFile)
+	existing, err := readTimingLog(path)
+	if err != nil {
+		return 0, err
+	}
 	merged := make(map[string]UpstreamTimingRow)
-	for _, r := range readTimingLog(path) {
+	for _, r := range existing {
 		merged[timingKey(r)] = r
 	}
 	for _, r := range fetched {
@@ -551,7 +561,8 @@ func mergeTimingLog(durableDir string, fetched []UpstreamTimingRow) (int, error)
 // ReadTimingLog reads the durable timing log for analysis views.
 func ReadTimingLog(durableDir string) []UpstreamTimingRow {
 	durableDir = resolveProviderDurableDir(durableDir)
-	return readTimingLog(filepath.Join(durableDir, TimingLogFile))
+	rows, _ := readTimingLog(filepath.Join(durableDir, TimingLogFile))
+	return rows
 }
 
 // UnmarshalJSON decodes a persisted generation record and decides whether its
@@ -617,7 +628,8 @@ func (g UpstreamGeneration) MarshalJSON() ([]byte, error) {
 // A missing file yields no records.
 func ReadGenerationsLog(durableDir string) []*UpstreamGeneration {
 	durableDir = resolveProviderDurableDir(durableDir)
-	return readExistingGenerations(filepath.Join(durableDir, "openrouter_generations.jsonl"))
+	gens, _ := readExistingGenerations(filepath.Join(durableDir, "openrouter_generations.jsonl"))
+	return gens
 }
 
 // ProviderShareCell is one provider's share of requests/cost for a day x model.

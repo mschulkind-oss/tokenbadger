@@ -83,10 +83,11 @@ type Observation struct {
 	RequestedSettings             *RequestedSettings `json:"requested_settings,omitempty"`
 	MessageRequestedThinkingLevel *MessageThinking   `json:"message_requested_thinking_level,omitempty"`
 	// ID and Home are internal matching keys. Callers must not serialize these fields.
-	ID      string `json:"-"`
-	Session string `json:"-"`
-	Home    string `json:"-"`
-	Source  string `json:"-"`
+	ID              string `json:"-"`
+	IsUpstreamGenID bool   `json:"-"`
+	Session         string `json:"-"`
+	Home            string `json:"-"`
+	Source          string `json:"-"`
 }
 type Coverage struct {
 	Status        string     `json:"status"`
@@ -668,7 +669,8 @@ func add(x Observation, h Home, source string, c *Coverage, r *Result, seen map[
 	key := x.Agent + "/" + x.Provider + "/" + x.ID
 	x.IdentityKey = hashKey(key)
 	x.Disposition = "included"
-	if strings.HasPrefix(x.ID, "gen_") && !(x.Agent == "claude" && seen[key].ID != "") {
+	isGen := x.IsUpstreamGenID || strings.HasPrefix(x.ID, "gen_")
+	if isGen && !(x.Agent == "claude" && seen[key].ID != "") {
 		for _, other := range gen[x.ID] {
 			prev := seen[other]
 			if prev.Model == x.Model && prev.Provider == x.Provider && abs(prev.Time.Sub(x.Time)) <= time.Minute {
@@ -685,7 +687,7 @@ func add(x Observation, h Home, source string, c *Coverage, r *Result, seen map[
 		markRequestConflict(r, x, old)
 		key += "/" + source
 		x.ID += "/" + hashKey(source)
-		if !strings.HasPrefix(x.ID, "gen_") {
+		if !isGen {
 			r.Conflicts++
 			warn("identity_conflict", x.Agent)
 		}

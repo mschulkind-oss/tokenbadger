@@ -27,11 +27,11 @@ func TestMuseSessionModelCompleted(t *testing.T) {
 	for _, x := range r.Observations {
 		byID[x.ID] = x
 	}
-	a, ok := byID["rec-1"]
+	a, ok := byID[ProtectedIdentity("rec-1")]
 	if !ok {
 		t.Fatalf("missing retained_frame child observation: %+v", r.Observations)
 	}
-	if a.Agent != "muse" || a.Provider != "meta" || a.Model != "muse-ember-1.0-contributor" || a.Session != "sess-1" {
+	if a.Agent != "muse" || a.Provider != "meta" || a.Model != "muse-ember-1.0-contributor" || a.Session != ProtectedIdentity("sess-1") {
 		t.Fatalf("identity: %+v", a)
 	}
 	if *a.Tokens.Input.Value != 50770 || *a.Tokens.Output.Value != 15 || *a.Tokens.CacheRead.Value != 0 {
@@ -44,7 +44,7 @@ func TestMuseSessionModelCompleted(t *testing.T) {
 	if a.Time.IsZero() {
 		t.Fatalf("time must come from recorded_at: %+v", a)
 	}
-	b := byID["rec-2"]
+	b := byID[ProtectedIdentity("rec-2")]
 	if *b.Tokens.Input.Value != 3702 || *b.Tokens.CacheRead.Value != 3700 || *b.Tokens.Output.Value != 153 {
 		t.Fatalf("tokens: %+v", b.Tokens)
 	}

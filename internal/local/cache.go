@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -42,7 +43,7 @@ type fileCache struct {
 // cache hits never re-parse a whole-file JSON envelope. v7 (a single
 // JSON document) is still readable; misses rewrite as v8.
 const (
-	sessionCacheVersion   = 11
+	sessionCacheVersion   = 12
 	sessionCacheVersionV7 = 7
 )
 
@@ -340,7 +341,9 @@ func projectMap(m map[string]json.RawMessage) (json.RawMessage, map[string]json.
 			v["kind"], _ = jsonMarshal(k)
 		}
 		if len(m["usage"]) > 0 {
-			u := selectFields(obj(m["usage"]), "input", "output", "cacheRead", "cacheWrite", "cacheWrite1h", "reasoning", "cost")
+			rawUsage := obj(m["usage"])
+			u := selectFields(rawUsage, "input", "output", "cacheRead", "cacheWrite", "cacheWrite1h", "reasoning")
+			projectUsageCost(u, rawUsage)
 			if len(u) > 0 {
 				v["usage"], _ = jsonMarshal(u)
 			}
@@ -356,6 +359,16 @@ func projectMap(m map[string]json.RawMessage) (json.RawMessage, map[string]json.
 	for _, k := range []string{"message", "payload"} {
 		p := obj(m[k])
 		q := selectFields(p, "id", "responseId", "response_id", "role", "model", "model_provider", "provider", "type")
+		genProbe := str(p, "responseId")
+		if genProbe == "" {
+			genProbe = str(p, "id")
+		}
+		if genProbe == "" {
+			genProbe = str(p, "response_id")
+		}
+		if strings.HasPrefix(genProbe, "gen_") {
+			q["isUpstreamGenId"] = json.RawMessage(`true`)
+		}
 		protectFields(q, "id", "responseId", "response_id")
 		if k == "message" && str(p, "role") == "assistant" {
 			if raw, ok := p["thinkingLevel"]; ok {
@@ -383,7 +396,10 @@ func projectMap(m map[string]json.RawMessage) (json.RawMessage, map[string]json.
 				}
 			}
 		}
-		u := selectFields(obj(p["usage"]), "input", "output", "cacheRead", "cacheWrite", "reasoning", "cost", "provider", "input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "cached_input_tokens", "cache_write_input_tokens", "reasoning_output_tokens")
+		rawUsage := obj(p["usage"])
+		u := selectFields(rawUsage, "input", "output", "cacheRead", "cacheWrite", "reasoning", "input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "cached_input_tokens", "cache_write_input_tokens", "reasoning_output_tokens")
+		projectUsageCost(u, rawUsage)
+		projectUsageProvider(u, rawUsage)
 		q["usage"], _ = jsonMarshal(u)
 		if perf := parsePerformance(p["tokRate"]); perf != nil {
 			q["tokRate"], _ = jsonMarshal(perf)
@@ -635,6 +651,57 @@ func protectFields(m map[string]json.RawMessage, keys ...string) {
 		if s := str(m, k); s != "" {
 			m[k], _ = jsonMarshal(ProtectedIdentity(s))
 		}
+	}
+}
+
+func validatedNonNegCost(raw json.RawMessage) (json.RawMessage, bool) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, false
+	}
+	var f float64
+	if jsonUnmarshal(raw, &f) == nil && f >= 0 && !math.IsNaN(f) && !math.IsInf(f, 0) {
+		b, err := jsonMarshal(f)
+		return b, err == nil
+	}
+	var s string
+	if jsonUnmarshal(raw, &s) == nil {
+		trimmed := strings.TrimSpace(s)
+		if trimmed != "" {
+			if parsed, err := strconv.ParseFloat(trimmed, 64); err == nil && parsed >= 0 && !math.IsNaN(parsed) && !math.IsInf(parsed, 0) {
+				b, merr := jsonMarshal(trimmed)
+				return b, merr == nil
+			}
+		}
+	}
+	return nil, false
+}
+
+func projectUsageCost(dst, src map[string]json.RawMessage) {
+	cRaw, ok := src["cost"]
+	if !ok || len(cRaw) == 0 || string(cRaw) == "null" {
+		return
+	}
+	if v, ok := validatedNonNegCost(cRaw); ok {
+		dst["cost"] = v
+		return
+	}
+	c := obj(cRaw)
+	if tot, ok := validatedNonNegCost(c["total"]); ok {
+		dst["cost"], _ = jsonMarshal(map[string]json.RawMessage{"total": tot})
+	}
+}
+
+func projectUsageProvider(dst, src map[string]json.RawMessage) {
+	pRaw, ok := src["provider"]
+	if !ok || len(pRaw) == 0 || string(pRaw) == "null" {
+		return
+	}
+	p := obj(pRaw)
+	r := obj(p["raw"])
+	if cost, ok := validatedNonNegCost(r["cost"]); ok {
+		dst["provider"], _ = jsonMarshal(map[string]any{
+			"raw": map[string]json.RawMessage{"cost": cost},
+		})
 	}
 }
 func SessionKey(s string) string { return sessionPublicKey(s) }

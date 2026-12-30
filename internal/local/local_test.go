@@ -76,7 +76,7 @@ func TestCopilotMessageOutputFallback(t *testing.T) {
 		t.Fatalf("want one output-only observation, got %+v", r.Observations)
 	}
 	o := r.Observations[0]
-	if o.ID != "abc/message-output" || o.Provider != "github-copilot" || o.Model != "claude-opus-4.6" || o.Tokens.Output.Value == nil || *o.Tokens.Output.Value != 15 || o.Tokens.Total.Value == nil || *o.Tokens.Total.Value != 15 || o.Tokens.Input.Value != nil {
+	if o.ID != ProtectedIdentity("abc")+"/message-output" || o.Provider != "github-copilot" || o.Model != "claude-opus-4.6" || o.Tokens.Output.Value == nil || *o.Tokens.Output.Value != 15 || o.Tokens.Total.Value == nil || *o.Tokens.Total.Value != 15 || o.Tokens.Input.Value != nil {
 		t.Fatalf("message-output fallback: %+v", o)
 	}
 }
@@ -89,7 +89,7 @@ func TestCopilotShutdownSuppressesFallback(t *testing.T) {
 		`{"type":"session.shutdown","timestamp":"2026-09-20T00:02:00Z","data":{"totalPremiumRequests":1,"modelMetrics":{"m":{"usage":{"inputTokens":1,"outputTokens":10,"cacheReadTokens":0,"cacheWriteTokens":0}}}}}` + "\n"
 	put(t, d, "copilot/session-state/abc/events.jsonl", line)
 	r := run(d)
-	if len(r.Observations) != 1 || r.Observations[0].ID == "abc/message-output" {
+	if len(r.Observations) != 1 || r.Observations[0].ID == ProtectedIdentity("abc")+"/message-output" {
 		t.Fatalf("shutdown must suppress the message fallback: %+v", r.Observations)
 	}
 }

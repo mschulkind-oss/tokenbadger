@@ -118,7 +118,10 @@ func TestOpenRouterGenerationsJSONLRotationAndRetention(t *testing.T) {
 		t.Fatalf("active generations size = %d, want <= %d", fi.Size(), maxBytes)
 	}
 
-	activeGens := readExistingGenerations(activePath)
+	activeGens, err := readExistingGenerations(activePath)
+	if err != nil {
+		t.Fatalf("readExistingGenerations(active): %v", err)
+	}
 	if len(activeGens) == 0 {
 		t.Fatal("expected newest generations in active file")
 	}
@@ -166,16 +169,28 @@ func TestOpenRouterGenerationsJSONLSteadyStateNoThrashing(t *testing.T) {
 
 	// Simulate steady-state incremental syncs (1 new generation per sync, reading active file + appending).
 	for i := 8; i < 12; i++ {
-		existing := readExistingGenerations(activePath)
+		existing, err := readExistingGenerations(activePath)
+		if err != nil {
+			t.Fatalf("sync %d readExistingGenerations: %v", i, err)
+		}
 		merged := append(existing, makeGen(i))
 		if err := atomicWriteJSONLWithLimits(dir, generationsFilename, merged, maxBytes, maxArchives); err != nil {
 			t.Fatalf("sync %d atomicWriteJSONLWithLimits: %v", i, err)
 		}
 	}
 
-	active := readExistingGenerations(activePath)
-	arch1 := readExistingGenerations(activePath + ".1")
-	arch2 := readExistingGenerations(activePath + ".2")
+	active, err := readExistingGenerations(activePath)
+	if err != nil {
+		t.Fatalf("readExistingGenerations(active): %v", err)
+	}
+	arch1, err := readExistingGenerations(activePath + ".1")
+	if err != nil {
+		t.Fatalf("readExistingGenerations(.1): %v", err)
+	}
+	arch2, err := readExistingGenerations(activePath + ".2")
+	if err != nil {
+		t.Fatalf("readExistingGenerations(.2): %v", err)
+	}
 
 	if len(active) < 2 || len(arch1) < 2 || len(arch2) < 2 {
 		t.Fatalf("expected multi-item archives without thrashing, got active=%d .1=%d .2=%d", len(active), len(arch1), len(arch2))

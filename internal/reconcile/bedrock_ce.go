@@ -15,6 +15,7 @@ import (
 // `aws ce get-cost-and-usage --output json` fields needed for Bedrock billing reconciliation.
 type CostExplorerResponse struct {
 	ResultsByTime []CostExplorerPeriod `json:"ResultsByTime"`
+	NextPageToken string               `json:"NextPageToken"`
 }
 
 // CostExplorerPeriod is one daily bucket from AWS Cost Explorer.
@@ -44,6 +45,12 @@ type CostExplorerDimensionValuesResponse struct {
 	DimensionValues []struct {
 		Value string `json:"Value"`
 	} `json:"DimensionValues"`
+	NextPageToken string `json:"NextPageToken"`
+}
+
+var runAWSCLI = func(ctx context.Context, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "aws", args...)
+	return cmd.Output()
 }
 
 // ParseBedrockCEServiceDimensions extracts all Bedrock-related SERVICE names from
@@ -55,6 +62,10 @@ func ParseBedrockCEServiceDimensions(raw []byte) ([]string, error) {
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return nil, fmt.Errorf("parse bedrock cost explorer dimension values: %w", err)
 	}
+	return extractBedrockCEServiceDimensions(resp), nil
+}
+
+func extractBedrockCEServiceDimensions(resp CostExplorerDimensionValuesResponse) []string {
 	seen := make(map[string]struct{}, len(resp.DimensionValues))
 	out := make([]string, 0, len(resp.DimensionValues))
 	for _, dv := range resp.DimensionValues {
@@ -69,7 +80,7 @@ func ParseBedrockCEServiceDimensions(raw []byte) ([]string, error) {
 		out = append(out, v)
 	}
 	sort.Strings(out)
-	return out, nil
+	return out
 }
 
 func isBedrockCEService(service string) bool {
@@ -86,6 +97,10 @@ func ParseBedrockCostExplorerJSON(raw []byte) ([]BilledBucket, error) {
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return nil, fmt.Errorf("parse bedrock cost explorer json: %w", err)
 	}
+	return parseBedrockCostExplorerResponse(resp)
+}
+
+func parseBedrockCostExplorerResponse(resp CostExplorerResponse) ([]BilledBucket, error) {
 	if len(resp.ResultsByTime) == 0 {
 		return nil, nil
 	}
@@ -337,24 +352,41 @@ func normalizeBedrockServiceName(service string) string {
 // for the given date window and returns all Bedrock services ("Amazon Bedrock" plus
 // any "*(Amazon Bedrock Edition)" third-party model services).
 func DiscoverBedrockCEServices(ctx context.Context, startDate, endDate string) ([]string, error) {
-	cmd := exec.CommandContext(ctx, "aws", "ce", "get-dimension-values",
-		"--time-period", fmt.Sprintf("Start=%s,End=%s", startDate, endDate),
-		"--dimension", "SERVICE",
-	)
-	out, err := cmd.Output()
-	if err != nil {
-		if ee, ok := err.(*exec.ExitError); ok {
-			msg := strings.TrimSpace(string(ee.Stderr))
-			if msg != "" {
-				return nil, fmt.Errorf("aws ce get-dimension-values failed: %s", msg)
-			}
+	var combined CostExplorerDimensionValuesResponse
+	seenTokens := make(map[string]bool)
+	nextToken := ""
+	for {
+		args := []string{
+			"ce", "get-dimension-values",
+			"--output", "json",
+			"--time-period", fmt.Sprintf("Start=%s,End=%s", startDate, endDate),
+			"--dimension", "SERVICE",
 		}
-		return nil, fmt.Errorf("aws ce get-dimension-values: %w", err)
+		if nextToken != "" {
+			args = append(args, "--next-page-token", nextToken)
+		}
+		out, err := runAWSCLI(ctx, args...)
+		if err != nil {
+			if ee, ok := err.(*exec.ExitError); ok {
+				msg := strings.TrimSpace(string(ee.Stderr))
+				if msg != "" {
+					return nil, fmt.Errorf("aws ce get-dimension-values failed: %s", msg)
+				}
+			}
+			return nil, fmt.Errorf("aws ce get-dimension-values: %w", err)
+		}
+		var page CostExplorerDimensionValuesResponse
+		if err := json.Unmarshal(out, &page); err != nil {
+			return nil, fmt.Errorf("parse bedrock cost explorer dimension values: %w", err)
+		}
+		combined.DimensionValues = append(combined.DimensionValues, page.DimensionValues...)
+		if page.NextPageToken == "" || seenTokens[page.NextPageToken] {
+			break
+		}
+		seenTokens[page.NextPageToken] = true
+		nextToken = page.NextPageToken
 	}
-	services, err := ParseBedrockCEServiceDimensions(out)
-	if err != nil {
-		return nil, err
-	}
+	services := extractBedrockCEServiceDimensions(combined)
 	if len(services) == 0 {
 		return []string{"Amazon Bedrock"}, nil
 	}
@@ -386,22 +418,42 @@ func FetchBedrockCostExplorer(ctx context.Context, startDate, endDate string) ([
 	if err != nil {
 		return nil, fmt.Errorf("marshal bedrock cost explorer filter: %w", err)
 	}
-	cmd := exec.CommandContext(ctx, "aws", "ce", "get-cost-and-usage",
-		"--time-period", fmt.Sprintf("Start=%s,End=%s", startDate, endDate),
-		"--granularity", "DAILY",
-		"--metrics", "UnblendedCost", "UsageQuantity",
-		"--group-by", "Type=DIMENSION,Key=SERVICE", "Type=DIMENSION,Key=USAGE_TYPE",
-		"--filter", string(filterBytes),
-	)
-	out, err := cmd.Output()
-	if err != nil {
-		if ee, ok := err.(*exec.ExitError); ok {
-			msg := strings.TrimSpace(string(ee.Stderr))
-			if msg != "" {
-				return nil, fmt.Errorf("aws ce get-cost-and-usage failed: %s", msg)
-			}
+	var combined CostExplorerResponse
+	seenTokens := make(map[string]bool)
+	nextToken := ""
+	for {
+		args := []string{
+			"ce", "get-cost-and-usage",
+			"--output", "json",
+			"--time-period", fmt.Sprintf("Start=%s,End=%s", startDate, endDate),
+			"--granularity", "DAILY",
+			"--metrics", "UnblendedCost", "UsageQuantity",
+			"--group-by", "Type=DIMENSION,Key=SERVICE", "Type=DIMENSION,Key=USAGE_TYPE",
+			"--filter", string(filterBytes),
 		}
-		return nil, fmt.Errorf("aws ce get-cost-and-usage: %w", err)
+		if nextToken != "" {
+			args = append(args, "--next-page-token", nextToken)
+		}
+		out, err := runAWSCLI(ctx, args...)
+		if err != nil {
+			if ee, ok := err.(*exec.ExitError); ok {
+				msg := strings.TrimSpace(string(ee.Stderr))
+				if msg != "" {
+					return nil, fmt.Errorf("aws ce get-cost-and-usage failed: %s", msg)
+				}
+			}
+			return nil, fmt.Errorf("aws ce get-cost-and-usage: %w", err)
+		}
+		var page CostExplorerResponse
+		if err := json.Unmarshal(out, &page); err != nil {
+			return nil, fmt.Errorf("parse bedrock cost explorer json: %w", err)
+		}
+		combined.ResultsByTime = append(combined.ResultsByTime, page.ResultsByTime...)
+		if page.NextPageToken == "" || seenTokens[page.NextPageToken] {
+			break
+		}
+		seenTokens[page.NextPageToken] = true
+		nextToken = page.NextPageToken
 	}
-	return ParseBedrockCostExplorerJSON(out)
+	return parseBedrockCostExplorerResponse(combined)
 }

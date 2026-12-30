@@ -128,9 +128,9 @@ func runSessionFile(o Options, t sessionTask) sessionOutcome {
 			artifactSession = ProtectedIdentity(prefix)
 		}
 	}
-	rollout := strings.TrimSuffix(filepath.Base(t.path), ".jsonl")
+	rollout := ProtectedIdentity(strings.TrimSuffix(filepath.Base(t.path), ".jsonl"))
 	if t.agent == "copilot" {
-		session = strings.Split(t.rel, string(filepath.Separator))[0]
+		session = ProtectedIdentity(strings.Split(t.rel, string(filepath.Separator))[0])
 	}
 	// Copilot stores that never wrote a shutdown with modelMetrics still carry
 	// per-message output tokens and compaction usage. They are emitted only
@@ -183,7 +183,7 @@ func runSessionFile(o Options, t sessionTask) sessionOutcome {
 				rej("unsupported_format")
 				return
 			}
-			x = Observation{Agent: "claude", ID: str(msg, "id"), Time: stamp(str(m, "timestamp")), Model: label(str(msg, "model")), Provider: "unknown"}
+			x = Observation{Agent: "claude", ID: str(msg, "id"), IsUpstreamGenID: strings.HasPrefix(str(msg, "id"), "gen_") || string(msg["isUpstreamGenId"]) == "true", Time: stamp(str(m, "timestamp")), Model: label(str(msg, "model")), Provider: "unknown"}
 			x.Tokens = Tokens{Input: observed(field(u, "input_tokens")), Output: observed(field(u, "output_tokens")), CacheRead: observed(field(u, "cache_read_input_tokens")), CacheWrite: observed(field(u, "cache_creation_input_tokens")), Reasoning: observed(nil)}
 			// A zero from a bridged marketplace model is not proof of zero usage.
 			if strings.Contains(x.Model, "[1m]") || strings.HasPrefix(x.Model, "glm-") {
@@ -283,7 +283,8 @@ func runSessionFile(o Options, t sessionTask) sessionOutcome {
 			if rowSession == "" {
 				rowSession = session
 			}
-			x = Observation{Agent: "pi", ID: id, Session: rowSession, Kind: rowKind, Time: stamp(str(m, "timestamp")), Model: label(rowModel), Provider: label(rowProvider)}
+			isGen := typ == "message" && (strings.HasPrefix(id, "gen_") || string(msg["isUpstreamGenId"]) == "true")
+			x = Observation{Agent: "pi", ID: id, IsUpstreamGenID: isGen, Session: rowSession, Kind: rowKind, Time: stamp(str(m, "timestamp")), Model: label(rowModel), Provider: label(rowProvider)}
 			if typ == "message" {
 				x.Performance = parsePerformance(msg["tokRate"])
 				x.TokStats = parseTokStats(msg["tokStats"], msg, m)
@@ -313,7 +314,7 @@ func runSessionFile(o Options, t sessionTask) sessionOutcome {
 				rej("unsupported_format")
 				return
 			}
-			x = Observation{Agent: "codex", ID: rollout + "/" + str(p, "response_id"), Time: stamp(str(m, "timestamp")), Model: model, Provider: provider}
+			x = Observation{Agent: "codex", ID: rollout + "/" + ProtectedIdentity(str(p, "response_id")), Time: stamp(str(m, "timestamp")), Model: model, Provider: provider}
 			if str(p, "response_id") == "" {
 				x.ID = ""
 			}

@@ -62,6 +62,7 @@ const partialLoadCap = 64 << 20
 // current task's Home/Source.
 type storedObservation struct {
 	ID                            string             `json:"id"`
+	IsUpstreamGenID               bool               `json:"is_upstream_gen_id,omitempty"`
 	Session                       string             `json:"session,omitempty"`
 	Agent                         string             `json:"agent"`
 	Kind                          string             `json:"kind,omitempty"`
@@ -101,6 +102,7 @@ type storedPartial struct {
 func freezeObservation(x Observation) storedObservation {
 	return storedObservation{
 		ID:                            x.ID,
+		IsUpstreamGenID:               x.IsUpstreamGenID,
 		Session:                       x.Session,
 		Agent:                         x.Agent,
 		Kind:                          x.Kind,
@@ -123,6 +125,7 @@ func freezeObservation(x Observation) storedObservation {
 func thawObservation(s storedObservation) Observation {
 	return Observation{
 		ID:                            s.ID,
+		IsUpstreamGenID:               s.IsUpstreamGenID,
 		Session:                       s.Session,
 		Agent:                         s.Agent,
 		Kind:                          s.Kind,

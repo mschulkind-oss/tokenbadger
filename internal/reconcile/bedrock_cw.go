@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"os/exec"
 	"sort"
 	"strings"
 	"time"
@@ -178,11 +177,12 @@ func FetchBedrockCloudWatch(ctx context.Context, startTime, endTime time.Time) (
 	if !endTime.After(startTime) {
 		return nil, fmt.Errorf("fetch bedrock cloudwatch: end time %s must be after start time %s", endTime.Format(time.RFC3339), startTime.Format(time.RFC3339))
 	}
-	listCmd := exec.CommandContext(ctx, "aws", "cloudwatch", "list-metrics",
+	listOut, err := runAWSCLI(ctx,
+		"cloudwatch", "list-metrics",
+		"--output", "json",
 		"--namespace", "AWS/Bedrock",
 		"--metric-name", "Invocations",
 	)
-	listOut, err := listCmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("aws cloudwatch list-metrics failed: %w", err)
 	}
@@ -234,12 +234,13 @@ func FetchBedrockCloudWatch(ctx context.Context, startTime, endTime time.Time) (
 		if merr != nil {
 			return nil, fmt.Errorf("marshal cloudwatch metric queries: %w", merr)
 		}
-		cmd := exec.CommandContext(ctx, "aws", "cloudwatch", "get-metric-data",
+		out, cerr := runAWSCLI(ctx,
+			"cloudwatch", "get-metric-data",
+			"--output", "json",
 			"--start-time", startISO,
 			"--end-time", endISO,
 			"--metric-data-queries", string(qJSON),
 		)
-		out, cerr := cmd.Output()
 		if cerr != nil {
 			return nil, fmt.Errorf("aws cloudwatch get-metric-data failed: %w", cerr)
 		}

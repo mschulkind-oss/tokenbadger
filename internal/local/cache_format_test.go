@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -143,7 +144,7 @@ func TestSessionCacheV8RoundTrip(t *testing.T) {
 	path := cacheFile(t, dir)
 	b, _ := os.ReadFile(path)
 	h, _, ok := splitHeader(b)
-	if !ok || h.Version != 11 || h.Count != len(want) || h.Stamp == "" {
+	if !ok || h.Version != sessionCacheVersion || h.Count != len(want) || h.Stamp == "" {
 		t.Fatalf("not v8 NDJSON: ok=%v header=%+v", ok, h)
 	}
 
@@ -185,7 +186,7 @@ func TestSessionCacheStampMismatchFallsBack(t *testing.T) {
 		t.Fatalf("re-parse content mismatch: %q", log.raw)
 	}
 	b, _ := os.ReadFile(cacheFile(t, dir))
-	if h, _, ok := splitHeader(b); !ok || h.Version != 11 || h.Count != len(want) {
+	if h, _, ok := splitHeader(b); !ok || h.Version != sessionCacheVersion || h.Count != len(want) {
 		t.Fatalf("cache not rewritten as v8: ok=%v header=%+v", ok, h)
 	}
 }
@@ -197,7 +198,7 @@ func TestSessionCacheStaleVersionFallsBack(t *testing.T) {
 	want := projectAll(t, cacheFormatLines)
 	dir := t.TempDir()
 	st, _ := os.Stat(src)
-	old := cacheHeader{Version: 10, Stamp: fingerprint(st), Warnings: []string{"stale"}, Count: len(want)}
+	old := cacheHeader{Version: sessionCacheVersion - 1, Stamp: fingerprint(st), Warnings: []string{"stale"}, Count: len(want)}
 	path := filepath.Join(dir, hashKey(src)+".json")
 	writeLinesCache(path, old, want)
 
@@ -214,7 +215,7 @@ func TestSessionCacheStaleVersionFallsBack(t *testing.T) {
 		t.Fatalf("re-parse content mismatch: %q", log.raw)
 	}
 	b, _ := os.ReadFile(path)
-	if h, _, ok := splitHeader(b); !ok || h.Version != 11 || h.Count != len(want) {
+	if h, _, ok := splitHeader(b); !ok || h.Version != sessionCacheVersion || h.Count != len(want) {
 		t.Fatalf("stale cache not rewritten at current version: ok=%v header=%+v", ok, h)
 	}
 }
@@ -238,5 +239,109 @@ func TestSessionCacheCorruptV8FallsBack(t *testing.T) {
 	}
 	if !equalStrings(log.raw, rawStrings(want)) {
 		t.Fatalf("re-parse content mismatch: %q", log.raw)
+	}
+}
+
+func TestProjectMapFiltersUsageProviderAndCost(t *testing.T) {
+	line := []byte(`{"type":"message","id":"m1","timestamp":"2026-10-08T12:00:00Z","message":{"role":"assistant","model":"m","provider":"openrouter","responseId":"gen_abc","usage":{"input":10,"output":5,"cost":{"total":0.0456,"secret_note":"LEAK_NOTE"},"provider":{"extra":"LEAK_META","raw":{"cost":0.0123,"secret_debug":"LEAK_DEBUG"}}}}}`)
+	out, _ := projectMap(obj(line))
+	s := string(out)
+	for _, forbidden := range []string{"LEAK_NOTE", "LEAK_META", "LEAK_DEBUG", "gen_abc"} {
+		if strings.Contains(s, forbidden) {
+			t.Fatalf("projected cache line leaked %q: %s", forbidden, s)
+		}
+	}
+	if !strings.Contains(s, `"isUpstreamGenId":true`) {
+		t.Fatalf("projected cache line missing isUpstreamGenId marker: %s", s)
+	}
+	u := obj(obj(obj(out)["message"])["usage"])
+	usd, src := extractActualUSD(u)
+	if usd == nil || *usd != "0.0123" || src != ActualUSDSourceProviderRawCost {
+		t.Fatalf("extractActualUSD after projection = (%v, %q), want (0.0123, %q)", usd, src, ActualUSDSourceProviderRawCost)
+	}
+
+	badCost := []byte(`{"type":"message","id":"m2","timestamp":"2026-10-08T12:00:00Z","message":{"role":"assistant","model":"m","provider":"openrouter","usage":{"input":10,"output":5,"cost":{"total":-0.5},"provider":{"raw":{"cost":"not-a-number"}}}}}`)
+	badOut, _ := projectMap(obj(badCost))
+	badU := obj(obj(obj(badOut)["message"])["usage"])
+	if _, ok := badU["cost"]; ok {
+		t.Fatalf("negative cost must not be projected: %s", badOut)
+	}
+	if _, ok := badU["provider"]; ok {
+		t.Fatalf("non-numeric provider.raw.cost must not be projected: %s", badOut)
+	}
+}
+
+func TestScanGenIDConflictDetectionAcrossProviders(t *testing.T) {
+	home := t.TempDir()
+	cacheDir := filepath.Join(t.TempDir(), "cache")
+	put(t, home, "pi/agent/sessions/a.jsonl",
+		`{"type":"session","version":3,"id":"s-pi","timestamp":"2026-10-08T12:00:00Z"}`+"\n"+
+			`{"type":"message","id":"e1","timestamp":"2026-10-08T12:00:01Z","message":{"role":"assistant","model":"m-a","provider":"openrouter","responseId":"gen_shared_7","usage":{"input":10,"output":5}}}`+"\n")
+	put(t, home, "claude/projects/p/c.jsonl",
+		`{"type":"assistant","timestamp":"2026-10-08T12:00:02Z","message":{"id":"gen_shared_7","model":"m-b","usage":{"input_tokens":10,"output_tokens":5}}}`+"\n")
+
+	r := Scan(Options{
+		NoDefaults: true,
+		CacheDir:   cacheDir,
+		Homes:      []Home{{Path: home, Repo: "projects/sample", Label: "fixture", Explicit: true}},
+	})
+	if r.Conflicts == 0 {
+		t.Fatalf("expected gen_ identity conflict across scanned files, got Conflicts=0: %+v", r.Observations)
+	}
+	// Warm partial-cache replay must preserve the same conflict detection.
+	r2 := Scan(Options{
+		NoDefaults: true,
+		CacheDir:   cacheDir,
+		Homes:      []Home{{Path: home, Repo: "projects/sample", Label: "fixture", Explicit: true}},
+	})
+	if r2.Conflicts == 0 || r2.Collection.PartialsReused != 2 {
+		t.Fatalf("expected gen_ identity conflict on partial-cache replay, got Conflicts=%d PartialsReused=%d", r2.Conflicts, r2.Collection.PartialsReused)
+	}
+}
+
+func TestPartialCacheNoRawIDsForCodexCopilotMuse(t *testing.T) {
+	home := t.TempDir()
+	cacheDir := filepath.Join(t.TempDir(), "cache")
+	put(t, home, "codex/sessions/2026/10/08/rollout-secret-123.jsonl",
+		`{"timestamp":"2026-10-08T12:00:00Z","type":"turn_context","payload":{"model":"gpt-5.4"}}`+"\n"+
+			`{"timestamp":"2026-10-08T12:00:01Z","type":"token_usage_record","payload":{"response_id":"resp-secret-codex","usage":{"input_tokens":10,"output_tokens":5}}}`+"\n")
+	put(t, home, "copilot/session-state/secret-copilot-uuid/events.jsonl",
+		`{"type":"session.start","timestamp":"2026-10-08T12:00:00Z","data":{"selectedModel":"claude-opus-4.5"}}`+"\n"+
+			`{"type":"assistant.message","timestamp":"2026-10-08T12:00:01Z","data":{"outputTokens":5}}`+"\n")
+	put(t, home, "local/share/muse/sessions/2026/11/11/secret-muse-sess/session.jsonl",
+		`{"schema_version":1,"id":"secret-muse-rec","stream":{"kind":"session","id":"secret-muse-stream"},"recorded_at":1794379007000000,"payload_type":"runtime.session","payload":{"event":{"kind":"model_completed","model":"muse-ember-1.0-contributor","usage":{"input_tokens":10,"output_tokens":5,"cache_read_tokens":0}}}}`+"\n")
+
+	r := Scan(Options{
+		NoDefaults: true,
+		CacheDir:   cacheDir,
+		Homes:      []Home{{Path: home, Repo: "projects/sample", Label: "fixture", Explicit: true}},
+	})
+	if len(r.Observations) != 3 {
+		t.Fatalf("expected 3 observations from fixture stores, got %d: %+v", len(r.Observations), r.Observations)
+	}
+
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	partialCount := 0
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), "-partial.json") {
+			continue
+		}
+		partialCount++
+		raw, err := os.ReadFile(filepath.Join(cacheDir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := string(raw)
+		for _, secret := range []string{"rollout-secret-123", "resp-secret-codex", "secret-copilot-uuid", "secret-muse-sess", "secret-muse-rec", "secret-muse-stream"} {
+			if strings.Contains(s, secret) {
+				t.Fatalf("partial cache %s leaked raw identity %q: %s", e.Name(), secret, s)
+			}
+		}
+	}
+	if partialCount != 3 {
+		t.Fatalf("expected 3 -partial.json sidecars, got %d", partialCount)
 	}
 }

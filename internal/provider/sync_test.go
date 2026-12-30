@@ -1281,8 +1281,8 @@ func TestSyncOpenRouterFailurePersistsHealthPreservesDataAndRecovers(t *testing.
 	if recovered.LastSuccessAt == nil || !recovered.LastSuccessAt.After(firstSuccess) {
 		t.Fatalf("recovery did not advance last success: %v", recovered.LastSuccessAt)
 	}
-	if recovered.GenerationsCount != 2 || len(readExistingGenerations(genFile)) != 2 {
-		t.Fatalf("recovery did not preserve existing generations and add new: %+v", recovered)
+	if gens, err := readExistingGenerations(genFile); err != nil || recovered.GenerationsCount != 2 || len(gens) != 2 {
+		t.Fatalf("recovery did not preserve existing generations and add new: %+v err=%v", recovered, err)
 	}
 }
 
@@ -1721,8 +1721,8 @@ func TestAutoSyncerHealthPersistenceFailureAndRecovery(t *testing.T) {
 	if health.Status != "ok" || health.LastErrorCategory != "" || health.ConsecutiveFailures != 0 {
 		t.Fatalf("unexpected recovered health: %+v", health)
 	}
-	if gens := readExistingGenerations(filepath.Join(tmpDir, "openrouter_generations.jsonl")); len(gens) != 2 {
-		t.Fatalf("recovery did not preserve/add generations: got %d", len(gens))
+	if gens, err := readExistingGenerations(filepath.Join(tmpDir, "openrouter_generations.jsonl")); err != nil || len(gens) != 2 {
+		t.Fatalf("recovery did not preserve/add generations: got %d err=%v", len(gens), err)
 	}
 }
 
@@ -2241,9 +2241,9 @@ func TestSyncOpenRouterResumesInterruptedBackfillFromProgress(t *testing.T) {
 	if progress.Cursor.UTC().Format(time.RFC3339) != gotRightStart {
 		t.Fatalf("progress cursor = %v, want %s", progress.Cursor, gotRightStart)
 	}
-	progressRows := readExistingGenerations(filepath.Join(tmpDir, syncProgressRowsFilename))
-	if len(progressRows) != 1 || progressRows[0].GenerationID != "gen-left" {
-		t.Fatalf("progress rows = %+v, want only gen-left", progressRows)
+	progressRows, err := readExistingGenerations(filepath.Join(tmpDir, syncProgressRowsFilename))
+	if err != nil || len(progressRows) != 1 || progressRows[0].GenerationID != "gen-left" {
+		t.Fatalf("progress rows = %+v err=%v, want only gen-left", progressRows, err)
 	}
 
 	failSecondLeaf.Store(false)
@@ -2270,9 +2270,9 @@ func TestSyncOpenRouterResumesInterruptedBackfillFromProgress(t *testing.T) {
 	if len(resumedQueries) != 3 || resumedQueries[0] != gotRightStart {
 		t.Fatalf("resumed queries = %v, want leaf starting at %s", resumedQueries, gotRightStart)
 	}
-	gens := readExistingGenerations(genFile)
-	if len(gens) != 2 {
-		t.Fatalf("merged generations = %d, want 2", len(gens))
+	gens, err := readExistingGenerations(genFile)
+	if err != nil || len(gens) != 2 {
+		t.Fatalf("merged generations = %d err=%v, want 2", len(gens), err)
 	}
 	for _, name := range []string{syncProgressFilename, syncProgressRowsFilename} {
 		if _, err := os.Stat(filepath.Join(tmpDir, name)); !os.IsNotExist(err) {
@@ -2348,9 +2348,9 @@ func TestSyncOpenRouterDiscardsStaleProgressForDifferentWindow(t *testing.T) {
 	if summary.GenerationsCount != 1 {
 		t.Fatalf("generations count = %d, want 1 (stale progress must not mix in)", summary.GenerationsCount)
 	}
-	gens := readExistingGenerations(filepath.Join(tmpDir, generationsFilename))
-	if len(gens) != 1 || gens[0].GenerationID != "gen-fresh" {
-		t.Fatalf("generations = %+v, want only gen-fresh", gens)
+	gens, err := readExistingGenerations(filepath.Join(tmpDir, generationsFilename))
+	if err != nil || len(gens) != 1 || gens[0].GenerationID != "gen-fresh" {
+		t.Fatalf("generations = %+v err=%v, want only gen-fresh", gens, err)
 	}
 	if _, err := os.Stat(filepath.Join(tmpDir, syncProgressFilename)); !os.IsNotExist(err) {
 		t.Fatalf("stale progress not cleared: %v", err)
@@ -2426,9 +2426,9 @@ func TestSyncOpenRouterDiscardsStaleProgressForPartialOverlap(t *testing.T) {
 	if summary.GenerationsCount != 1 {
 		t.Fatalf("generations count = %d, want 1 (pre-since progress rows must not mix in)", summary.GenerationsCount)
 	}
-	gens := readExistingGenerations(filepath.Join(tmpDir, generationsFilename))
-	if len(gens) != 1 || gens[0].GenerationID != "gen-new" {
-		t.Fatalf("generations = %+v, want only gen-new", gens)
+	gens, err := readExistingGenerations(filepath.Join(tmpDir, generationsFilename))
+	if err != nil || len(gens) != 1 || gens[0].GenerationID != "gen-new" {
+		t.Fatalf("generations = %+v err=%v, want only gen-new", gens, err)
 	}
 	for _, name := range []string{syncProgressFilename, syncProgressRowsFilename} {
 		if _, err := os.Stat(filepath.Join(tmpDir, name)); !os.IsNotExist(err) {
@@ -2932,5 +2932,98 @@ func TestSyncOpenRouter_IncrementalSinceStillReconcilesHistoricalSessions(t *tes
 	}
 	if summary.Reconciliation.MatchedTurns != 1 {
 		t.Fatalf("MatchedTurns = %d, want 1 (historical Dec 10 session should reconcile even when opts.Since is incremental Dec 16)", summary.Reconciliation.MatchedTurns)
+	}
+}
+
+func TestReadExistingGenerationsAndSyncAbortOnReadError(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	// Missing file is not an error.
+	gens, err := readExistingGenerations(filepath.Join(tmpDir, "missing.jsonl"))
+	if err != nil || len(gens) != 0 {
+		t.Fatalf("missing file: got (%d, %v), want (0, nil)", len(gens), err)
+	}
+
+	// Oversized line (> 4 MiB scanner max) must return an error, not a truncated slice.
+	genFile := filepath.Join(tmpDir, generationsFilename)
+	oversized := `{"generation_id":"gen-old","model":"m","created_at":"2026-12-10T00:00:00Z"}` + "\n" +
+		strings.Repeat("x", 4*1024*1024+16) + "\n"
+	if err := os.WriteFile(genFile, []byte(oversized), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readExistingGenerations(genFile); err == nil {
+		t.Fatal("expected scanner error on oversized line in readExistingGenerations")
+	}
+
+	now := time.Now().UTC()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/key":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"usage": 1.0}})
+		case "/api/v1/activity":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
+		case "/api/v1/analytics/query":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+				"metadata": map[string]any{"truncated": false, "row_count": 1},
+				"data": []any{map[string]any{
+					"generation_id": "gen-new", "model": "m", "provider": "p", "session_id": "s",
+					"tokens_prompt": 10, "tokens_completion": 5, "cached_tokens": 0,
+					"total_usage": 0.001, "created_at": now.Add(-time.Minute).Format(time.RFC3339),
+				}},
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	summary, err := SyncOpenRouter(context.Background(), SyncOptions{
+		Since:         now.Add(-time.Hour),
+		DurableDir:    tmpDir,
+		OpenRouterURL: ts.URL,
+		APIKey:        "test-key",
+		ManagementKey: "test-mgmt-key",
+		Client:        ts.Client(),
+	})
+	if err == nil {
+		t.Fatalf("expected SyncOpenRouter to fail on generations read error, got summary=%+v", summary)
+	}
+	raw, readBackErr := os.ReadFile(genFile)
+	if readBackErr != nil {
+		t.Fatal(readBackErr)
+	}
+	if string(raw) != oversized {
+		t.Fatal("SyncOpenRouter overwrote existing generations file despite read error")
+	}
+}
+
+func TestReadTimingLogAndMergeAbortOnReadError(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	// Missing file is not an error.
+	rows, err := readTimingLog(filepath.Join(tmpDir, TimingLogFile))
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("missing timing file: got (%d, %v), want (0, nil)", len(rows), err)
+	}
+
+	// Oversized line (> 1 MiB scanner max) must abort mergeTimingLog without overwriting.
+	timingFile := filepath.Join(tmpDir, TimingLogFile)
+	oversized := `{"provider":"p","model":"m","day":"2026-12-10"}` + "\n" +
+		strings.Repeat("x", 1024*1024+16) + "\n"
+	if err := os.WriteFile(timingFile, []byte(oversized), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readTimingLog(timingFile); err == nil {
+		t.Fatal("expected scanner error on oversized line in readTimingLog")
+	}
+	if _, err := mergeTimingLog(tmpDir, []UpstreamTimingRow{{Provider: "p2", Model: "m2", Day: "2026-12-11"}}); err == nil {
+		t.Fatal("expected mergeTimingLog to fail when existing timing log cannot be read")
+	}
+	raw, readBackErr := os.ReadFile(timingFile)
+	if readBackErr != nil {
+		t.Fatal(readBackErr)
+	}
+	if string(raw) != oversized {
+		t.Fatal("mergeTimingLog overwrote existing timing log despite read error")
 	}
 }
