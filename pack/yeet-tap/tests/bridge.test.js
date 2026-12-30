@@ -16,6 +16,7 @@ import {
   RUSTLS_TAP,
   TLS_TAPS,
   attachTaps,
+  buildGotlsRetAttachments,
   cleanCString,
   createTapBridge,
   parseBoringsslSpecs,
@@ -953,6 +954,33 @@ test("tls_common.h C layout and bucketed reserves (256/1024/4096) pass host-comp
   }
 });
 
+test("buildGotlsRetAttachments attaches only target.readRetOffsets.length probes (no duplicate slot 0 fan-out)", () => {
+  const attachments = buildGotlsRetAttachments(
+    GOTLS_TAP,
+    { binary: "/usr/local/bin/agy", readRetOffsets: [0x1000, 0x2000] },
+    4321,
+  );
+  assert.equal(attachments.length, 2);
+  assert.deepEqual(
+    attachments.map((a) => [a.prog, a.opts.offset, a.opts.pid]),
+    [
+      ["uprobe_gotls_read_ret_0", 0x1000, 4321],
+      ["uprobe_gotls_read_ret_1", 0x2000, 4321],
+    ],
+  );
+  assert.throws(
+    () =>
+      buildGotlsRetAttachments(
+        GOTLS_TAP,
+        { binary: "/usr/local/bin/agy", readRetOffsets: new Array(GOTLS_TAP.maxRetProbes + 1).fill(0x10) },
+      ),
+    /ret offsets \(max/,
+  );
+  const mainSrc = fs.readFileSync(MAIN_JS_PATH, "utf8");
+  assert.match(mainSrc, /\bbuildGotlsRetAttachments\b/);
+  assert.doesNotMatch(mainSrc, /target\.readRetOffsets\[i\]\s*\?\?\s*target\.readRetOffsets\[0\]/);
+});
+
 test("discover-gotls-targets.py enforces *.old exclusion, active-PID preference, content-hash dedup, and max-targets cap", async () => {
   const { spawnSync } = await import("node:child_process");
   const baseDir = process.env.YOLO_DURABLE_DIR || path.dirname(fileURLToPath(import.meta.url));
@@ -1394,4 +1422,31 @@ test("loopback_tap.bpf.c multi-segment ITER_IOVEC tcp_recvmsg bounds each emit_t
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("buildGotlsRetAttachments attaches only target.readRetOffsets.length probes (no duplicate slot 0 fan-out)", () => {
+  const attachments = buildGotlsRetAttachments(
+    GOTLS_TAP,
+    { binary: "/usr/local/bin/agy", readRetOffsets: [0x1000, 0x2000] },
+    4321,
+  );
+  assert.equal(attachments.length, 2);
+  assert.deepEqual(
+    attachments.map((a) => [a.prog, a.opts.offset, a.opts.pid]),
+    [
+      ["uprobe_gotls_read_ret_0", 0x1000, 4321],
+      ["uprobe_gotls_read_ret_1", 0x2000, 4321],
+    ],
+  );
+  assert.throws(
+    () =>
+      buildGotlsRetAttachments(
+        GOTLS_TAP,
+        { binary: "/usr/local/bin/agy", readRetOffsets: new Array(GOTLS_TAP.maxRetProbes + 1).fill(0x10) },
+      ),
+    /ret offsets \(max/,
+  );
+  const mainSrc = fs.readFileSync(MAIN_JS_PATH, "utf8");
+  assert.match(mainSrc, /\bbuildGotlsRetAttachments\b/);
+  assert.doesNotMatch(mainSrc, /target\.readRetOffsets\[i\]\s*\?\?\s*target\.readRetOffsets\[0\]/);
 });

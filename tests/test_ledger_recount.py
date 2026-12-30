@@ -220,6 +220,31 @@ class RecountTest(unittest.TestCase):
             else:
                 self.assertIn("claude-sonnet-5-5", out.getvalue())
 
+    def test_price_handles_empty_or_30m_only_cache_write_map(self):
+        entries = [(
+            {
+                "model": "openai.gpt-6.1-sol",
+                "route": "global",
+                "tier": "standard",
+                "input": "2",
+                "output": "10",
+                "cache_read": "0.1",
+                "cache_write": {},
+            },
+            None,
+            None,
+        )]
+        from decimal import Decimal
+        tokens_no_cw = {"input": 1_000_000, "output": 0, "cacheRead": 0, "cacheWrite5m": 0, "cacheWrite1h": 0}
+        cost, _, reason = rc.price(tokens_no_cw, "openai.gpt-6.1-sol", "global", 0, Decimal("1000000"), entries)
+        self.assertIsNone(reason)
+        self.assertEqual(cost, Decimal("2"))
+
+        tokens_5m = {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite5m": 100, "cacheWrite1h": 0}
+        cost, _, reason = rc.price(tokens_5m, "openai.gpt-6.1-sol", "global", 0, Decimal("1000000"), entries)
+        self.assertIsNone(cost)
+        self.assertEqual(reason, "cache-write-5m-rate-missing")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -5,7 +5,7 @@
 
 import { BpfObject, RingBuf, HashMap } from "yeet:bpf";
 import { LlmTapParser, DEFAULT_AGENTS } from "./llm_parser.js";
-import { attachTaps, createTapBridge, resolveTapArgs } from "./bridge.js";
+import { attachTaps, buildGotlsRetAttachments, createTapBridge, resolveTapArgs } from "./bridge.js";
 
 async function attachProcTree(onProcRecord) {
   const obj = new BpfObject({ exe: "../bin/proc_tree.bpf.o", base: import.meta.dirname })
@@ -140,18 +140,8 @@ async function attachGotlsTap(spec, target, pid, onTlsRecord) {
     offset: target.readEnterOffset,
     ...pidOpt,
   });
-  if (target.readRetOffsets.length > spec.maxRetProbes) {
-    throw new Error(
-      `${target.binary} has ${target.readRetOffsets.length} ret offsets (max ${spec.maxRetProbes})`
-    );
-  }
-  for (let i = 0; i < spec.maxRetProbes; i++) {
-    obj = obj.attach(`${spec.readRetProgPrefix}_${i}`, {
-      kind: "uprobe",
-      binary: target.binary,
-      offset: target.readRetOffsets[i] ?? target.readRetOffsets[0],
-      ...pidOpt,
-    });
+  for (const { prog, opts } of buildGotlsRetAttachments(spec, target, pid)) {
+    obj = obj.attach(prog, opts);
   }
   const control = await obj.start();
   const sub = await new RingBuf(control, "tls_rb").subscribe(

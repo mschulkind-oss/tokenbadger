@@ -20,6 +20,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import urllib.error
 import urllib.request
@@ -72,6 +73,10 @@ def scrape_release_v2(dest_dir: Path, release_label: str = RELEASE_V2) -> dict:
             downloaded[name] = target_path
         except urllib.error.URLError as e:
             print(f"Warning: Failed to fetch {url}: {e}", file=sys.stderr)
+
+    missing_required = [req for req in ("table", "categories") if req not in downloaded]
+    if missing_required:
+        raise RuntimeError(f"Missing required LiveBench 2.0 assets: {', '.join(missing_required)}")
 
     # Process and compute normalized summary
     table_csv = downloaded["table"].read_text(encoding="utf-8")
@@ -225,14 +230,21 @@ def main():
     out_base = Path(args.out_dir).resolve()
     v2_dir = out_base / args.release_label
     print(f"Scraping LiveBench 2.0 into {v2_dir}...")
-    v2_res = scrape_release_v2(v2_dir, args.release_label)
+    try:
+        v2_res = scrape_release_v2(v2_dir, args.release_label)
+    except RuntimeError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
     print(f"Scraped {v2_res['models_count']} models. Leaderboard saved to: {v2_res['leaderboard_summary']}")
 
-    # Create/update symlink latest
+    # Create/update relative symlink latest
     latest_symlink = out_base / "latest"
     if latest_symlink.is_symlink() or latest_symlink.exists():
-        latest_symlink.unlink()
-    latest_symlink.symlink_to(v2_dir, target_is_directory=True)
+        if latest_symlink.is_dir() and not latest_symlink.is_symlink():
+            shutil.rmtree(latest_symlink)
+        else:
+            latest_symlink.unlink()
+    latest_symlink.symlink_to(args.release_label, target_is_directory=True)
 
     if args.all_releases:
         print(f"Scraping {len(RELEASES_V1)} historical v1 releases...")

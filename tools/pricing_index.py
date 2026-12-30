@@ -136,9 +136,15 @@ def load_subscription_dollars(conn, models):
         m = by_ledger_model.get(model)
         if m is None:
             continue
+        w5_rate = m.get("cache_write")
+        if w5_rate is None:
+            w5_rate = m["input"]
+        w1_rate = m.get("cache_write_1h")
+        if w1_rate is None:
+            w1_rate = w5_rate
         usage[minute][m["key"]] += (
             inp * m["input"] + out * m["output"] + read * m["cache_read"]
-            + (w5 + wu) * m["cache_write"] + w1 * m["cache_write_1h"]) / 1e6
+            + (w5 + wu) * w5_rate + w1 * w1_rate) / 1e6
     return usage
 
 
@@ -296,7 +302,13 @@ def weights_document(data, fits, counts, readings, seat_price, generated):
             weights[window] = round(value, 6) if identified else None
         models[m["subscription_model"]] = {
             "name": m["name"],
-            "usd_per_million_tokens": {k: m[k] for k in ("input", "output", "cache_read", "cache_write", "cache_write_1h")},
+            "usd_per_million_tokens": {
+                "input": m["input"],
+                "output": m["output"],
+                "cache_read": m["cache_read"],
+                "cache_write": m.get("cache_write"),
+                "cache_write_1h": m.get("cache_write_1h"),
+            },
             "percent_per_usd": weights}
     stamp = lambda t: datetime.datetime.fromtimestamp(t, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     return {

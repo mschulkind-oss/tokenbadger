@@ -207,11 +207,16 @@ def price(tokens, model, route, ts, per, entries):
     e = found[0]
     if any(tokens[c] is None for c in CLASSES):
         return None, False, "token-class-missing"
+    cw = e.get("cache_write") or {}
+    if tokens["cacheWrite5m"] and "5m" not in cw:
+        return None, False, "cache-write-5m-rate-missing"
+    if tokens["cacheWrite1h"] and "1h" not in cw:
+        return None, False, "cache-write-1h-rate-missing"
     rates = {
         "input": Decimal(e["input"]), "output": Decimal(e["output"]),
         "cacheRead": Decimal(e["cache_read"]),
-        "cacheWrite5m": Decimal(e["cache_write"]["5m"]),
-        "cacheWrite1h": Decimal(e["cache_write"]["1h"]),
+        "cacheWrite5m": Decimal(cw["5m"]) if "5m" in cw else Decimal(0),
+        "cacheWrite1h": Decimal(cw["1h"]) if "1h" in cw else Decimal(0),
     }
     long_ctx = False
     threshold = e.get("long_context_threshold")

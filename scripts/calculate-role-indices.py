@@ -197,22 +197,29 @@ def get_shrunk_task_score(
     suite_data = breakdown.get(suite, {})
     models = suite_data.get("models", {})
     model_data = models.get(model, {}) if isinstance(models, dict) else {}
-    raw_s = float(model_data.get("scores", {}).get(task, 0.0)) if isinstance(model_data, dict) else 0.0
+    scores = model_data.get("scores", {}) if isinstance(model_data, dict) else {}
     n_tasks, _ = get_task_info(breakdown, suite, task)
 
     prior = model_suite_scores.get(model, {}).get(suite)
     if prior is None or prior == 0.0:
         prior = grand_task_means.get(suite, {}).get(task, 50.0)
 
-    # Empirical Bayes shrinkage: (n * raw + M * prior) / (n + M)
-    shrunk_s = (n_tasks * raw_s + prior_weight * prior) / (n_tasks + prior_weight)
+    if isinstance(scores, dict) and task in scores and scores[task] is not None:
+        raw_s = float(scores[task])
+        # Empirical Bayes shrinkage: (n * raw + M * prior) / (n + M)
+        shrunk_s = (n_tasks * raw_s + prior_weight * prior) / (n_tasks + prior_weight)
+        eff_n = n_tasks
+    else:
+        raw_s = float(prior)
+        shrunk_s = float(prior)
+        eff_n = 0
 
     # Wilson / Laplace smoothed standard error for proportion
     p = shrunk_s / 100.0
-    var_p = (p * (1.0 - p) + 0.25 / n_tasks) / (n_tasks + 1.0)
+    var_p = (p * (1.0 - p) + 0.25 / max(1, eff_n)) / (eff_n + 1.0)
     se_s = 100.0 * math.sqrt(max(0.0, var_p))
 
-    return raw_s, shrunk_s, se_s, n_tasks
+    return raw_s, shrunk_s, se_s, eff_n
 
 
 def compute_composite_role(

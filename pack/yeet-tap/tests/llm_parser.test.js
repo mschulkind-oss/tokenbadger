@@ -1783,3 +1783,82 @@ test("StreamingInflate preserves >32-bit shift boundaries on long-distance codes
   assert.equal(rawInf._peekTree(incompleteTree), -1);
   assert.equal(rawInf.error, false);
 });
+
+test("HTTP/2 _finalizeHttp2Stream preserves non-model req.path and snapshotStats counts null-protocol conns", () => {
+  const parser = new LlmTapParser();
+  const t0 = 1_765_000_995_000;
+  const conn = parser._getOrCreateConn(9001, 1, t0, 0, "node", "/tmp");
+  conn.protocol = "http2";
+  conn.lastHost = "api.anthropic.com";
+  conn.lastModelPath = "/models/claude-sonnet-4:streamGenerateContent";
+
+  // 1. Valid non-model path must NOT be overwritten by lastModelPath.
+  const emitted = [];
+  conn.h2Streams.set(1, {
+    req: {
+      method: "POST",
+      host: "api.anthropic.com",
+      path: "/v1/messages",
+      startedAtMs: t0,
+    },
+    resp: {
+      status: 200,
+      contentType: "application/json",
+      isSse: false,
+      isEventStream: false,
+      bodyBuf: JSON.stringify({ model: "claude-sonnet-4", usage: { input_tokens: 10, output_tokens: 5 } }),
+      lastByteAtMs: t0 + 10,
+      firstSseDataAtMs: null,
+      model: "",
+      headerRequestId: "",
+      bodyGenerationId: "",
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      reasoningTokens: 0,
+      _headersForDetect: {},
+    },
+    lastActivityMs: t0 + 10,
+  });
+  parser._finalizeHttp2Stream(conn, 1, emitted);
+  assert.equal(emitted.length, 1);
+  assert.equal(emitted[0].path, "/v1/messages");
+
+  // 2. Empty or "/" path falls back to lastModelPath.
+  conn.h2Streams.set(3, {
+    req: {
+      method: "POST",
+      host: "generativelanguage.googleapis.com",
+      path: "/",
+      startedAtMs: t0 + 20,
+    },
+    resp: {
+      status: 200,
+      contentType: "application/json",
+      isSse: false,
+      isEventStream: false,
+      bodyBuf: JSON.stringify({ usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 4 } }),
+      lastByteAtMs: t0 + 30,
+      firstSseDataAtMs: null,
+      model: "",
+      headerRequestId: "",
+      bodyGenerationId: "",
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      reasoningTokens: 0,
+      _headersForDetect: {},
+    },
+    lastActivityMs: t0 + 30,
+  });
+  parser._finalizeHttp2Stream(conn, 3, emitted);
+  assert.equal(emitted.length, 2);
+  assert.equal(emitted[1].path, "/models/claude-sonnet-4:streamGenerateContent");
+
+  // 3. Unclassified connection (protocol === null) increments unknownProtoConns.
+  parser._getOrCreateConn(9002, 2, t0 + 40, 0, "node", "/tmp");
+  const stats = parser.snapshotStats();
+  assert.equal(stats.unknownProtoConns, 1);
+});

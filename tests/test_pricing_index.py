@@ -303,6 +303,29 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("no usage recorded", err.getvalue())
 
+    def test_subscription_model_without_cache_write_rates_does_not_keyerror(self):
+        models = [{"key": "m", "name": "M", "subscription_model": "model-m",
+                   "input": 2.0, "output": 10.0, "cache_read": 0.2, "cache_write": None}]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "ledger.sqlite")
+            ledger(path, [{
+                "minute": 100, "workspace": "w", "harness": "claude", "model": "model-m", "role": "main",
+                "sub_responses": 1, "sub_input": 1_000_000, "sub_output": 0, "sub_cache_read": 0,
+                "sub_cw5m": 500_000, "sub_cw1h": 500_000, "sub_cw_unsplit": 0,
+            }])
+            conn = sqlite3.connect(path)
+            try:
+                usage = pi.load_subscription_dollars(conn, models)
+            finally:
+                conn.close()
+        self.assertAlmostEqual(usage[100]["m"], 4.0)
+
+        fits = {"five_hour": {"m": {"dollars": 1, "points_per_dollar": 0.2, "range": (0.1, 0.3)}},
+                "seven_day": {"m": {"dollars": 1, "points_per_dollar": 0.1, "range": (0.05, 0.2)}}}
+        doc = pi.weights_document({"models": models}, fits, {"five_hour": 1, "seven_day": 1}, [], 100, T0)
+        self.assertIsNone(doc["models"]["model-m"]["usd_per_million_tokens"]["cache_write"])
+        self.assertIsNone(doc["models"]["model-m"]["usd_per_million_tokens"]["cache_write_1h"])
+
 
 if __name__ == "__main__":
     unittest.main()

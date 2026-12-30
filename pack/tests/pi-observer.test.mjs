@@ -121,3 +121,24 @@ test("shell output commits do not storm read-only scans, terminal lifecycle does
   assert.ok(!JSON.stringify(h.writes).includes(SECRET));
   await h.fire("session_shutdown");
 });
+test("failed session_start initialization does not leak claim and allows subsequent retry", async () => {
+  const h = piHarness();
+  const origOn = h.events.on.bind(h.events);
+  let failOnce = true;
+  h.events.on = (event, fn) => {
+    if (failOnce) {
+      failOnce = false;
+      throw new Error("transient event bus error");
+    }
+    return origOn(event, fn);
+  };
+  await h.fire("session_start");
+  assert.equal(h.writes.length, 0);
+
+  await h.fire("session_start");
+  await until(() =>
+    h.writes.some((s) => s.capabilities.children === "partial"),
+  );
+  assert.ok(h.writes.length >= 1);
+  await h.fire("session_shutdown");
+});

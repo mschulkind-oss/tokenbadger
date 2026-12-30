@@ -174,7 +174,6 @@ export function installObserver(
       const key = `${sidHash(sid)}:${ctx.cwd}`;
       if (current || claims().has(key)) return;
       const root = sourceRoot(ctx.cwd, env.TOKENBADGER_ACTIVITY_ROOT);
-      claims().set(key, token);
       const activity = new Activity({
         harness: "pi",
         producerId: `pi-${randomUUID()}`,
@@ -202,7 +201,6 @@ export function installObserver(
         rescan: false,
         stopped: false,
       };
-      current = c;
       c.off.push(
         pi.events.on(RPC_READY, () => {
           void scan(c);
@@ -218,6 +216,8 @@ export function installObserver(
         void scan(c);
       }, options.heartbeatMs ?? 5000);
       c.timer.unref();
+      current = c;
+      claims().set(key, token);
       void scan(c);
     } catch {
       fail();

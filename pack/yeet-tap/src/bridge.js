@@ -118,6 +118,28 @@ async function runWithConcurrency(items, concurrency, fn) {
   return results;
 }
 
+export function buildGotlsRetAttachments(spec, target, pid) {
+  if (target.readRetOffsets.length > spec.maxRetProbes) {
+    throw new Error(
+      `${target.binary} has ${target.readRetOffsets.length} ret offsets (max ${spec.maxRetProbes})`
+    );
+  }
+  const pidOpt = pid !== undefined ? { pid } : {};
+  const attachments = [];
+  for (let i = 0; i < target.readRetOffsets.length; i++) {
+    attachments.push({
+      prog: `${spec.readRetProgPrefix}_${i}`,
+      opts: {
+        kind: "uprobe",
+        binary: target.binary,
+        offset: target.readRetOffsets[i],
+        ...pidOpt,
+      },
+    });
+  }
+  return attachments;
+}
+
 export async function attachTaps({
   binaries = [],
   pid,

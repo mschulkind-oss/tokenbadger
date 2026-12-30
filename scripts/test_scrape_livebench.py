@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Unit tests for scrape-livebench.py."""
 
+import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
+import urllib.error
 
 SCRIPT = Path(__file__).with_name("scrape-livebench.py")
 
@@ -55,10 +59,44 @@ class ScrapeLiveBenchTests(unittest.TestCase):
         beam = next(m for m in data if m["model"] == "beam-1.0")
         self.assertNotIn("pricing", beam)
 
-        # Check symlink
+        # Check relative symlink
         latest = out_dir / "latest"
         self.assertTrue(latest.is_symlink())
+        self.assertEqual(os.readlink(latest), "2026-10-18")
         self.assertEqual(latest.resolve(), v2_dir.resolve())
+
+    def test_missing_required_assets_aborts_cleanly(self):
+        spec = importlib.util.spec_from_file_location("scrape_livebench", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        with mock.patch.object(mod, "fetch_url", side_effect=urllib.error.URLError("offline")):
+            with self.assertRaises(RuntimeError):
+                mod.scrape_release_v2(self.root / "out", "2026-10-18")
+
+    def test_existing_latest_directory_is_replaced_with_relative_symlink(self):
+        spec = importlib.util.spec_from_file_location("scrape_livebench", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        out_dir = self.root / "livebench"
+        (out_dir / "latest").mkdir(parents=True)
+        (out_dir / "latest" / "stale.txt").write_text("stale", encoding="utf-8")
+
+        def fake_fetch(url):
+            if "table_" in url:
+                return b"model,coding\nm1,80.0\n"
+            if "categories_" in url:
+                return b"{}"
+            raise urllib.error.URLError("not needed")
+
+        with mock.patch.object(mod, "fetch_url", side_effect=fake_fetch), \
+             mock.patch.object(sys, "argv", [str(SCRIPT), "--out-dir", str(out_dir), "--release-label", "2026-10-18"]):
+            mod.main()
+
+        latest = out_dir / "latest"
+        self.assertTrue(latest.is_symlink())
+        self.assertEqual(os.readlink(latest), "2026-10-18")
 
 
 if __name__ == "__main__":

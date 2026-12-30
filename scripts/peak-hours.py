@@ -63,8 +63,8 @@ def is_peak(instant: dt.datetime) -> bool:
 def boundaries(now: dt.datetime, count: int = 6) -> list[tuple[dt.datetime, bool]]:
     """The next transitions, as (instant, becomes_peak) pairs. Minute resolution."""
     out: list[tuple[dt.datetime, bool]] = []
-    cur = now.replace(second=0, microsecond=0) + dt.timedelta(minutes=1)
-    state = is_peak(cur)
+    state = is_peak(now)
+    cur = now.replace(second=0, microsecond=0)
     for _ in range(60 * 24 * 10):
         nxt = cur + dt.timedelta(minutes=1)
         s = is_peak(nxt)
@@ -82,23 +82,55 @@ def fmt(instant: dt.datetime, tz: ZoneInfo) -> str:
     return loc.strftime("%a %Y-%m-%d %H:%M %Z")
 
 
-def weekly_table(tz: ZoneInfo) -> None:
-    """The atomic-night view plus daytime, by local weekday."""
+def local_peak_windows(day: dt.date, tz: ZoneInfo) -> list[tuple[dt.datetime, dt.datetime]]:
+    """Derive peak [start, end) intervals within a local calendar day from UTC rules."""
+    day_start = dt.datetime(day.year, day.month, day.day, 0, 0, tzinfo=tz)
+    next_day = day + dt.timedelta(days=1)
+    day_end = dt.datetime(next_day.year, next_day.month, next_day.day, 0, 0, tzinfo=tz)
+    u_start = day_start.astimezone(dt.timezone.utc)
+    u_end = day_end.astimezone(dt.timezone.utc)
+
+    windows: list[tuple[dt.datetime, dt.datetime]] = []
+    cur_date = (u_start - dt.timedelta(days=1)).date()
+    end_date = u_end.date()
+    while cur_date <= end_date:
+        if cur_date.weekday() < 5:
+            for h_start, h_end in PEAK_UTC:
+                p_start = dt.datetime(cur_date.year, cur_date.month, cur_date.day, h_start, 0, tzinfo=dt.timezone.utc)
+                p_end = dt.datetime(cur_date.year, cur_date.month, cur_date.day, h_end, 0, tzinfo=dt.timezone.utc)
+                s = max(p_start, u_start)
+                e = min(p_end, u_end)
+                if s < e:
+                    windows.append((s.astimezone(tz), e.astimezone(tz)))
+        cur_date += dt.timedelta(days=1)
+
+    windows.sort(key=lambda w: w[0])
+    merged: list[tuple[dt.datetime, dt.datetime]] = []
+    for s, e in windows:
+        if merged and s <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+        else:
+            merged.append((s, e))
+    return merged
+
+
+def weekly_table(tz: ZoneInfo, now: dt.datetime | None = None) -> None:
+    """Weekly peak windows derived dynamically from UTC transitions in tz."""
+    ref = (now or dt.datetime.now(dt.timezone.utc)).astimezone(tz)
+    monday = ref.date() - dt.timedelta(days=ref.weekday())
     print(f"Weekly view in {tz.key} (peak = 2x, off-peak = half)\n")
-    print(f"{'local day':12s} {'00:00-02:00':12s} {'02:00-06:00':12s} {'06:00-21:00':12s} {'21:00-24:00':12s}")
-    base = dt.date(2026, 9, 21)  # a Monday
+    print(f"{'local day':16s} {'peak windows'}")
     for i in range(7):
-        day = base + dt.timedelta(days=i)
-        cells = []
-        for h1, h2 in ((0, 2), (2, 6), (6, 21), (21, 24)):
-            s = dt.datetime(day.year, day.month, day.day, h1, tzinfo=tz)
-            # sample the middle of the span, avoiding DST seams
-            mid = s + dt.timedelta(hours=max(0.5, (h2 - h1) / 2))
-            cells.append("PEAK" if is_peak(mid) else "clear")
-        print(f"{day.strftime('%a %Y-%m-%d'):12s} " + " ".join(f"{c:12s}" for c in cells))
-    print("\n  A NIGHT is 21:00 -> 06:00 next morning. In ET, Sun-Thu nights are")
-    print("  entirely peak and Fri/Sat nights are entirely clear -- never half.")
-    print("  The 02:00-06:00 column belongs to the night that started the evening before.")
+        day = monday + dt.timedelta(days=i)
+        windows = local_peak_windows(day, tz)
+        if windows:
+            win_str = ", ".join(
+                f"{s.strftime('%H:%M')}-{e.strftime('%H:%M') if e.date() == day else '24:00'}"
+                for s, e in windows
+            )
+        else:
+            win_str = "off-peak (all day)"
+        print(f"{day.strftime('%a %Y-%m-%d'):16s} {win_str}")
 
 
 def main() -> int:
@@ -125,13 +157,11 @@ def main() -> int:
 
     if args.week:
         print()
-        weekly_table(tz)
+        weekly_table(tz, now)
 
     print("\nnext boundaries:")
     for when, becomes in boundaries(now):
         print(f"  {fmt(when, tz):28s} -> {'PEAK' if becomes else 'off-peak'}")
-        if len(boundaries(now)) > 4:
-            pass
 
     if args.cost:
         unc, out, cr = (float(x) for x in args.cost.split(","))

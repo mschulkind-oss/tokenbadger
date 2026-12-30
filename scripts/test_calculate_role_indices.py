@@ -161,6 +161,29 @@ class CalculateRoleIndicesTests(unittest.TestCase):
         self.assertIsNone(unpriced["leaf_blended_cost_per_mtok"])
         self.assertEqual(priced["cost_per_1k_output"], 0.0006)
 
+    def test_missing_task_score_falls_back_to_prior_not_zero(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("calc_role_indices", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        breakdown = {
+            "Coding": {
+                "tasks": [{"name": "TaskA", "tasks": 10}, {"name": "TaskB", "tasks": 10}],
+                "models": {
+                    "partial-model": {"scores": {"TaskA": 80.0}},
+                    "other-model": {"scores": {"TaskA": 60.0, "TaskB": 60.0}},
+                },
+            }
+        }
+        model_suites, grand_means = mod.compute_model_suite_scores(breakdown)
+        raw_s, shrunk_s, _, eff_n = mod.get_shrunk_task_score(
+            breakdown, "Coding", "TaskB", "partial-model", model_suites, grand_means
+        )
+        self.assertEqual(eff_n, 0)
+        self.assertAlmostEqual(raw_s, 80.0)
+        self.assertAlmostEqual(shrunk_s, 80.0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1204,7 +1204,7 @@ export class LlmTapParser {
     if (!req.path && conn.lastPath) req.path = conn.lastPath;
     if (
       conn.lastModelPath &&
-      !(/^\/model\/[^/]+\//.test(req.path || "") || /\/models\/[^/:]+:/.test(req.path || ""))
+      (!req.path || req.path === "/")
     ) {
       req.path = conn.lastModelPath;
     }
@@ -1818,7 +1818,7 @@ export class LlmTapParser {
     let h2ReadBufStalled = 0;
     let unknownProtoConns = 0;
     for (const conn of this.conns.values()) {
-      if (conn.protocol === "unknown") unknownProtoConns++;
+      if (conn.protocol === null) unknownProtoConns++;
       if (conn.protocol === "http2") {
         h2PendingStreams += conn.h2Streams.size;
         for (const stream of conn.h2Streams.values()) {
