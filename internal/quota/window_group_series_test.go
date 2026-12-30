@@ -1,6 +1,8 @@
 package quota
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -56,5 +58,40 @@ func TestWindowSeriesKeyIncludesGroup(t *testing.T) {
 	}
 	if got := windowSeriesKey("", "Gemini", 300); got != "Gemini/300" {
 		t.Fatalf("ungrouped key = %q, want legacy Gemini/300", got)
+	}
+}
+
+func TestWindowSeriesForPlanSeparatesGroups(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "quota_telemetry.jsonl")
+	t1 := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	t2 := t1.Add(time.Minute)
+	r1 := t1.Add(48 * time.Hour)
+	body := `{"plan":"antigravity","timestamp":"` + t1.Format(time.RFC3339) + `","used_percent":4,"window_minutes":300,"headline_window_label":"5-Hour","headline_window_group":"Claude & GPT Models","windows":[` +
+		`{"group":"Gemini Models","label":"Weekly","window_minutes":10080,"used_percent":50,"resets_at":"` + r1.Format(time.RFC3339) + `"},` +
+		`{"group":"Claude & GPT Models","label":"Weekly","window_minutes":10080,"used_percent":15,"resets_at":"` + r1.Format(time.RFC3339) + `"}]}` + "\n" +
+		`{"plan":"antigravity","timestamp":"` + t2.Format(time.RFC3339) + `","used_percent":4,"window_minutes":300,"headline_window_label":"5-Hour","headline_window_group":"Claude & GPT Models","windows":[` +
+		`{"group":"Gemini Models","label":"Weekly","window_minutes":10080,"used_percent":52,"resets_at":"` + r1.Format(time.RFC3339) + `"},` +
+		`{"group":"Claude & GPT Models","label":"Weekly","window_minutes":10080,"used_percent":16,"resets_at":"` + r1.Format(time.RFC3339) + `"}]}` + "\n"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := WindowSeriesForPlan(path, "antigravity", time.Time{}, 0)
+	if err != nil {
+		t.Fatalf("WindowSeriesForPlan: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("got %d series, want 2 separate grouped series: %+v", len(got), got)
+	}
+	byGroup := map[string]PlanWindowSeries{}
+	for _, s := range got {
+		byGroup[s.Group] = s
+	}
+	if len(byGroup["Gemini Models"].Points) != 2 || byGroup["Gemini Models"].Points[0].UsedPercent != 50 || byGroup["Gemini Models"].Points[1].UsedPercent != 52 {
+		t.Errorf("Gemini Models series = %+v", byGroup["Gemini Models"])
+	}
+	if len(byGroup["Claude & GPT Models"].Points) != 2 || byGroup["Claude & GPT Models"].Points[0].UsedPercent != 15 || byGroup["Claude & GPT Models"].Points[1].UsedPercent != 16 {
+		t.Errorf("Claude & GPT Models series = %+v", byGroup["Claude & GPT Models"])
 	}
 }

@@ -255,11 +255,12 @@ type PendingResetState struct {
 
 // TrackerState holds in-memory current state written atomically to quota_state.json.
 type TrackerState struct {
-	LastSnapshots map[string]*QuotaSnapshot     `json:"last_snapshots"`
-	LastEdgeTimes map[string]time.Time          `json:"last_edge_times"`
-	PendingResets map[string]*PendingResetState `json:"pending_resets,omitempty"`
-	BuildVersion  string                        `json:"build_version,omitempty"`
-	Updated       time.Time                     `json:"updated"`
+	LastSnapshots       map[string]*QuotaSnapshot     `json:"last_snapshots"`
+	LastWindowSnapshots map[string]*QuotaSnapshot     `json:"last_window_snapshots,omitempty"`
+	LastEdgeTimes       map[string]time.Time          `json:"last_edge_times"`
+	PendingResets       map[string]*PendingResetState `json:"pending_resets,omitempty"`
+	BuildVersion        string                        `json:"build_version,omitempty"`
+	Updated             time.Time                     `json:"updated"`
 }
 
 // Tracker orchestrates periodic zero-token probing and edge recording.
@@ -666,7 +667,14 @@ func (t *Tracker) Tick(ctx context.Context) ([]*EdgeRecord, error) {
 			// Every other reported window gets its own edge series, so burn
 			// in a non-headline pool (antigravity's weekly pools) is logged
 			// even though the headline series never measures it.
-			for _, we := range t.createWindowEdges(plan, prev, snap) {
+			// When a headline reset is pending (keepPrevSnapshot), advance
+			// the non-headline baseline independently so moved non-headline
+			// windows do not emit duplicate edges against the frozen pre.
+			windowPrev := prev
+			if ws := t.state.LastWindowSnapshots[plan.ID]; ws != nil {
+				windowPrev = ws
+			}
+			for _, we := range t.createWindowEdges(plan, windowPrev, snap) {
 				newEdges = append(newEdges, we)
 				if err := t.appendEdge(we); err != nil {
 					edgeErrs = append(edgeErrs, plan.ID+"/"+we.HeadlineWindowLabel+": "+err.Error())
@@ -680,6 +688,12 @@ func (t *Tracker) Tick(ctx context.Context) ([]*EdgeRecord, error) {
 
 		if !keepPrevSnapshot {
 			t.state.LastSnapshots[plan.ID] = snap
+			delete(t.state.LastWindowSnapshots, plan.ID)
+		} else {
+			if t.state.LastWindowSnapshots == nil {
+				t.state.LastWindowSnapshots = make(map[string]*QuotaSnapshot)
+			}
+			t.state.LastWindowSnapshots[plan.ID] = snap
 		}
 		return out
 	}
@@ -1120,6 +1134,7 @@ func (t *Tracker) createWindowEdges(plan *Plan, prev, curr *QuotaSnapshot) []*Ed
 							Source:              curr.Source,
 							WindowRoll:          roll,
 							HeadlineWindowLabel: w.Label,
+							WindowGroup:         w.Group,
 							WindowSeries:        true,
 						})
 					}
@@ -1145,6 +1160,7 @@ func (t *Tracker) createWindowEdges(plan *Plan, prev, curr *QuotaSnapshot) []*Ed
 						Source:              candSnap.Source,
 						WindowRoll:          roll,
 						HeadlineWindowLabel: w.Label,
+						WindowGroup:         w.Group,
 						WindowSeries:        true,
 					})
 					delete(t.state.PendingResets, seriesKey)
@@ -1166,6 +1182,7 @@ func (t *Tracker) createWindowEdges(plan *Plan, prev, curr *QuotaSnapshot) []*Ed
 							Source:              curr.Source,
 							WindowRoll:          bRoll,
 							HeadlineWindowLabel: w.Label,
+							WindowGroup:         w.Group,
 							WindowSeries:        true,
 						})
 					}
@@ -1265,13 +1282,22 @@ func MarkWindowRolls(edges []*EdgeRecord) {
 	sort.SliceStable(ordered, func(i, j int) bool {
 		return ordered[i].EndTime.After(ordered[j].EndTime)
 	})
-	newerByPlan := map[string]*EdgeRecord{}
+	type rollKey struct {
+		planID       string
+		windowSeries bool
+		seriesKey    string
+	}
+	newerByPlan := map[rollKey]*EdgeRecord{}
 	for _, e := range ordered {
 		planID := NormalizePlanID(e.Plan)
-		if prev, ok := newerByPlan[planID]; ok {
+		k := rollKey{planID: planID, windowSeries: e.WindowSeries}
+		if e.WindowSeries {
+			k.seriesKey = windowSeriesKey(e.WindowGroup, e.HeadlineWindowLabel, e.WindowMinutes)
+		}
+		if prev, ok := newerByPlan[k]; ok {
 			prev.WindowRoll = windowRestartBetween(e, prev)
 		}
-		newerByPlan[planID] = e
+		newerByPlan[k] = e
 	}
 }
 
@@ -1377,6 +1403,7 @@ func ReadEdgesFile(edgesLogPath string, limit int, planFilter string) ([]*EdgeRe
 
 	var edges []*EdgeRecord
 	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	for scanner.Scan() {
 		var edge EdgeRecord
 		if err := json.Unmarshal(scanner.Bytes(), &edge); err == nil {
@@ -1384,6 +1411,9 @@ func ReadEdgesFile(edgesLogPath string, limit int, planFilter string) ([]*EdgeRe
 				edges = append(edges, &edge)
 			}
 		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
 	}
 
 	edges = canonicalizeEdgePlan(edges)

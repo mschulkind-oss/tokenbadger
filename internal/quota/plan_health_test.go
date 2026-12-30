@@ -623,3 +623,29 @@ func BenchmarkPlanHealthReportForDir(b *testing.B) {
 		_ = PlanHealthReportForDir(dir, now)
 	}
 }
+
+func TestComputePlanHealthRecoversAfterTransientFailure(t *testing.T) {
+	now := testHealthNow()
+	latest := map[string]*QuotaSnapshot{
+		"openai-codex": testSnap("openai-codex", 1*time.Minute, 12),
+	}
+	lastSuccess := map[string]time.Time{
+		"openai-codex": now.Add(-1 * time.Minute),
+	}
+	gaps := []*CollectionGap{
+		{
+			Timestamp: now.Add(-5 * time.Minute),
+			Plan:      "openai-codex",
+			Kind:      "tick_skip",
+			Reason:    "transient error",
+		},
+	}
+	got := healthByPlan(ComputePlanHealth(now, []string{"openai-codex"}, latest, lastSuccess, gaps, nil))
+	h := got["openai-codex"]
+	if h.Status != PlanHealthOK {
+		t.Fatalf("status = %q, want ok after newer successful reading", h.Status)
+	}
+	if h.LastError != "" {
+		t.Fatalf("LastError = %q, want empty after recovery", h.LastError)
+	}
+}

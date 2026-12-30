@@ -116,6 +116,11 @@ func canonicalizeEdgePlan(edges []*EdgeRecord) []*EdgeRecord {
 		orig := e.Plan
 		canon := NormalizePlanID(orig)
 		key := canon + "\x00" + e.EndTime.UTC().Format(time.RFC3339Nano)
+		if e.WindowSeries {
+			key += "\x00series\x00" + windowSeriesKey(e.WindowGroup, e.HeadlineWindowLabel, e.WindowMinutes)
+		} else {
+			key += "\x00headline"
+		}
 		if i, ok := idxByKey[key]; ok {
 			if orig != keptOrig[key] && preferPlanID(orig, keptOrig[key]) == orig {
 				e.Plan = canon

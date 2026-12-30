@@ -297,3 +297,42 @@ func TestCheckEarlyResetsMissingLogIsNotAnError(t *testing.T) {
 		t.Fatalf("got %d findings, want 0", len(got))
 	}
 }
+
+func TestCheckEarlyResetsSeparatesGroupsAndAllowsJitter(t *testing.T) {
+	start := time.Date(2026, 10, 23, 13, 0, 0, 0, time.UTC)
+	gemReset := "2026-10-24T03:47:44Z"
+	claudeReset := "2026-10-24T04:00:00Z"
+	rows := make([]string, 0, 22)
+	for i := 0; i < 21; i++ {
+		ts := start.Add(time.Duration(i) * 30 * time.Second).UTC().Format(time.RFC3339)
+		// Wobble Gemini reset by 1s on odd polls (within ResetAuditTolerance).
+		gRes := gemReset
+		if i%2 == 1 {
+			gRes = "2026-10-24T03:47:45Z"
+		}
+		rows = append(rows, fmt.Sprintf(
+			`{"plan":"antigravity","timestamp":%q,"used_percent":0,"windows":[`+
+				`{"group":"Gemini Models","label":"Weekly","window_minutes":10080,"used_percent":21,"resets_at":%q},`+
+				`{"group":"Claude & GPT Models","label":"Weekly","window_minutes":10080,"used_percent":10,"resets_at":%q}]}`,
+			ts, gRes, claudeReset,
+		))
+	}
+	// Early reset in Gemini Models only; Claude & GPT Models stays pinned.
+	rows = append(rows, fmt.Sprintf(
+		`{"plan":"antigravity","timestamp":"2026-10-23T13:22:16Z","used_percent":0,"windows":[`+
+			`{"group":"Gemini Models","label":"Weekly","window_minutes":10080,"used_percent":0,"resets_at":"2026-10-30T13:22:05Z"},`+
+			`{"group":"Claude & GPT Models","label":"Weekly","window_minutes":10080,"used_percent":10,"resets_at":%q}]}`,
+		claudeReset,
+	))
+
+	got, err := CheckEarlyResets(writeResetAuditLog(t, rows), time.Time{})
+	if err != nil {
+		t.Fatalf("CheckEarlyResets: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("got %d findings, want 1: %+v", len(got), got)
+	}
+	if got[0].PinnedSecs < ResetAuditPinSpan.Seconds() {
+		t.Errorf("PinnedSecs = %v, want >= %v", got[0].PinnedSecs, ResetAuditPinSpan.Seconds())
+	}
+}

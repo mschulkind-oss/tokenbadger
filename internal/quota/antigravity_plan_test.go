@@ -106,3 +106,18 @@ func TestProbeAntigravity_ResolvesUltraPlanAndCaches(t *testing.T) {
 		t.Fatalf("server hits = %d, want 1", hits.Load())
 	}
 }
+
+func TestResolveAntigravityPlanNilClientDoesNotPanic(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"currentTier":{"id":"free-tier","name":"Free"}}`))
+	}))
+	defer srv.Close()
+
+	np := &NativeProber{
+		AgyLoadCodeAssistURL: srv.URL,
+		agyTokenLookup:       func(context.Context) string { return "test-at" },
+	}
+	if got := np.resolveAntigravityPlan(context.Background(), agyFixtureNow); got != "Free" {
+		t.Fatalf("resolveAntigravityPlan() = %q, want Free", got)
+	}
+}

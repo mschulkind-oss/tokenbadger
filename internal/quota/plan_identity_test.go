@@ -302,3 +302,41 @@ func TestAggregationMergesSplitPlanHistory(t *testing.T) {
 		t.Errorf("ReadEdges saw %d edges, want 3 merged", len(edges))
 	}
 }
+
+func TestCanonicalizeEdgePlanPreservesSimultaneousWindowSeries(t *testing.T) {
+	ts := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	edges := []*EdgeRecord{
+		{
+			Plan:                "antigravity",
+			EndTime:             ts,
+			HeadlineWindowLabel: "5-Hour",
+			WindowGroup:         "Claude & GPT Models",
+			WindowMinutes:       300,
+			WindowSeries:        false,
+			ToPercent:           10,
+		},
+		{
+			Plan:                "antigravity",
+			EndTime:             ts,
+			HeadlineWindowLabel: "Weekly",
+			WindowGroup:         "Gemini Models",
+			WindowMinutes:       10080,
+			WindowSeries:        true,
+			ToPercent:           20,
+		},
+		{
+			Plan:                "antigravity",
+			EndTime:             ts,
+			HeadlineWindowLabel: "Weekly",
+			WindowGroup:         "Claude & GPT Models",
+			WindowMinutes:       10080,
+			WindowSeries:        true,
+			ToPercent:           30,
+		},
+	}
+
+	got := canonicalizeEdgePlan(edges)
+	if len(got) != 3 {
+		t.Fatalf("canonicalizeEdgePlan dropped simultaneous edges: got %d, want 3", len(got))
+	}
+}

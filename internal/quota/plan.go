@@ -237,6 +237,9 @@ func (r *Registry) load() error {
 
 	// Merge plans, preserving defaults for missing fields
 	for id, p := range diskConfig.Plans {
+		if p == nil {
+			continue
+		}
 		if existing, ok := r.config.Plans[id]; ok {
 			existing.Enabled = p.Enabled
 			if p.PlanType != "" {

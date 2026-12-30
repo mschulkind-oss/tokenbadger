@@ -89,6 +89,7 @@ type EarlyReset struct {
 // other.
 type resetSeriesKey struct {
 	plan    string
+	group   string
 	label   string
 	minutes int
 }
@@ -106,6 +107,7 @@ type resetSeriesState struct {
 
 // resetObservation is one window reading from one telemetry row.
 type resetObservation struct {
+	group   string
 	label   string
 	minutes int
 	instant time.Time
@@ -144,7 +146,7 @@ func CheckEarlyResets(telemetryPath string, since time.Time) ([]EarlyReset, erro
 			continue
 		}
 		for _, o := range resetObservations(row) {
-			key := resetSeriesKey{plan: row.Plan, label: o.label, minutes: o.minutes}
+			key := resetSeriesKey{plan: row.Plan, group: o.group, label: o.label, minutes: o.minutes}
 			st := states[key]
 			if st == nil {
 				states[key] = &resetSeriesState{
@@ -156,7 +158,11 @@ func CheckEarlyResets(telemetryPath string, since time.Time) ([]EarlyReset, erro
 				}
 				continue
 			}
-			if o.instant.Equal(st.instant) {
+			diff := o.instant.Sub(st.instant)
+			if diff < 0 {
+				diff = -diff
+			}
+			if diff <= ResetAuditTolerance {
 				st.lastSeen = row.Timestamp
 				st.percent, st.hasPct = o.percent, o.hasPct
 				continue
@@ -240,6 +246,7 @@ func resetObservations(row telemetryScanRow) []resetObservation {
 			continue
 		}
 		obs := resetObservation{
+			group:   w.Group,
 			label:   w.Label,
 			minutes: w.WindowMinutes,
 			instant: *w.ResetsAt,
@@ -248,7 +255,7 @@ func resetObservations(row telemetryScanRow) []resetObservation {
 		}
 		dup := false
 		for _, seen := range out {
-			if seen.label == obs.label && seen.minutes == obs.minutes && seen.instant.Equal(obs.instant) {
+			if seen.group == obs.group && seen.label == obs.label && seen.minutes == obs.minutes && seen.instant.Equal(obs.instant) {
 				dup = true
 				break
 			}

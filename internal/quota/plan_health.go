@@ -299,9 +299,13 @@ func ComputePlanHealth(now time.Time, plans []string, latest map[string]*QuotaSn
 			}
 			ph.SuccessAgeSecs = &age
 		}
+		hasActiveFailure := false
 		if len(ms) > 0 {
 			sort.Slice(ms, func(i, j int) bool { return ms[i].at.After(ms[j].at) })
-			ph.LastError = truncateHealthError(redactForDebug(ms[0].err))
+			if !hasSuccess || ms[0].at.After(successAt) {
+				hasActiveFailure = true
+				ph.LastError = truncateHealthError(redactForDebug(ms[0].err))
+			}
 		}
 		// Status keys on the last SUCCESSFUL reading: a fresh sentinel row is
 		// not a reading, so it cannot make a plan ok. missing = never a real
@@ -309,7 +313,7 @@ func ComputePlanHealth(now time.Time, plans []string, latest map[string]*QuotaSn
 		missing := !hasSuccess
 		expired := hasSuccess && now.Sub(successAt) > PlanHealthFailAfter
 		switch {
-		case len(ms) > 0 && freshAny:
+		case hasActiveFailure && freshAny:
 			ph.Status = PlanHealthFailing
 		case (missing || expired) && freshAny:
 			// Ticks proceed but this plan records no successful reading: a
@@ -407,6 +411,7 @@ type WindowPoint struct {
 // WindowMinutes is that headline value (possibly 0/unknown, labeled
 // honestly via WindowLabelFor).
 type PlanWindowSeries struct {
+	Group         string `json:"group,omitempty"`
 	WindowMinutes int    `json:"window_minutes"`
 	Label         string `json:"label"`
 	SingleWindow  bool   `json:"single_window"`

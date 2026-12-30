@@ -169,7 +169,7 @@ func (n *NativeProber) resolveAntigravityPlan(ctx context.Context, now time.Time
 		req.Header.Set("Accept", "application/json")
 		req.Header.Set("User-Agent", agyLoadCodeAssistUA)
 
-		resp, err := n.client.Do(req)
+		resp, err := n.httpClient().Do(req)
 		if err != nil {
 			continue
 		}

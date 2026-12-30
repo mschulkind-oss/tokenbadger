@@ -56,7 +56,7 @@ const (
 	// row-level legacy-numeric rule); v5 stores O(plans) latest/last_success
 	// maps and bounds per-plan series history. Any other version is ignored and
 	// the source rescanned rather than read through a narrower row shape.
-	telemetryCacheVersion = 5
+	telemetryCacheVersion = 6
 	// telemetryCompactThreshold bounds per-plan row retention in memory and on
 	// disk so an append-only telemetry log cannot grow the cache unboundedly.
 	// When a plan reaches telemetryCompactThreshold rows, older rows beyond
@@ -121,6 +121,7 @@ type telemetryRow struct {
 	// HeadlineWindowLabel is the reported window name, one of the identity
 	// signals HasWindowIdentity accepts.
 	HeadlineWindowLabel string `json:"headline_window_label,omitempty"`
+	HeadlineWindowGroup string `json:"headline_window_group,omitempty"`
 }
 
 // telemetryScanRow decodes one telemetry line into the derived row. resets_at
@@ -177,6 +178,7 @@ type telemetryScanRow struct {
 	UsedUSD             tolerantFloat     `json:"cost_usd"`
 	LimitUSD            tolerantFloat     `json:"limit_usd"`
 	HeadlineWindowLabel string            `json:"headline_window_label"`
+	HeadlineWindowGroup string            `json:"headline_window_group"`
 }
 
 // row converts a decoded line into the summary row, keeping resets_at only
@@ -194,6 +196,7 @@ func (s telemetryScanRow) row() telemetryRow {
 		UsedUSD:             s.UsedUSD.val,
 		LimitUSD:            s.LimitUSD.val,
 		HeadlineWindowLabel: s.HeadlineWindowLabel,
+		HeadlineWindowGroup: s.HeadlineWindowGroup,
 	}
 }
 
@@ -211,12 +214,13 @@ func (r telemetryRow) snapshot() *QuotaSnapshot {
 		UsedUSD:             r.UsedUSD,
 		LimitUSD:            r.LimitUSD,
 		HeadlineWindowLabel: r.HeadlineWindowLabel,
+		HeadlineWindowGroup: r.HeadlineWindowGroup,
 		RawText:             r.RawText,
 	}
 	if len(r.Windows) > 0 {
 		s.Windows = make([]QuotaWindow, len(r.Windows))
 		for i, w := range r.Windows {
-			s.Windows[i] = QuotaWindow{Label: w.Label, UsedPercent: w.UsedPercent, WindowMinutes: w.WindowMinutes, NoPercent: w.NoPercent, Disabled: w.Disabled, ResetsAt: w.ResetsAt}
+			s.Windows[i] = QuotaWindow{Group: w.Group, Label: w.Label, UsedPercent: w.UsedPercent, WindowMinutes: w.WindowMinutes, NoPercent: w.NoPercent, Disabled: w.Disabled, ResetsAt: w.ResetsAt}
 		}
 	}
 	return s
@@ -225,6 +229,7 @@ func (r telemetryRow) snapshot() *QuotaSnapshot {
 // telemetryWindow keeps only the window fields the series builder reads, so a
 // malformed resets_at on an otherwise usable row cannot drop it.
 type telemetryWindow struct {
+	Group         string     `json:"group,omitempty"`
 	Label         string     `json:"label,omitempty"`
 	UsedPercent   float64    `json:"used_percent"`
 	WindowMinutes int        `json:"window_minutes,omitempty"`
@@ -246,6 +251,7 @@ func (w *telemetryWindow) UnmarshalJSON(data []byte) error {
 	// The instant decodes via tolerantTime so a non-string resets_at cannot
 	// fail the entry: only a valid instant is kept.
 	var aux struct {
+		Group         string       `json:"group"`
 		Label         string       `json:"label"`
 		UsedPercent   float64      `json:"used_percent"`
 		WindowMinutes int          `json:"window_minutes"`
@@ -257,6 +263,7 @@ func (w *telemetryWindow) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	*w = telemetryWindow{
+		Group:         aux.Group,
 		Label:         aux.Label,
 		UsedPercent:   aux.UsedPercent,
 		WindowMinutes: aux.WindowMinutes,
@@ -1136,6 +1143,7 @@ func windowSeriesFromPlans(plans map[string][]telemetryRow, plan string, since t
 	// pool whose instant only slides with wall-clock time keeps one series,
 	// exactly as the pre-instance key did.
 	type pool struct {
+		group   string
 		minutes int
 		label   string
 	}
@@ -1183,7 +1191,7 @@ func windowSeriesFromPlans(plans map[string][]telemetryRow, plan string, since t
 				continue
 			}
 			seen[normalizeWindowEntry(w)] = struct{}{}
-			p := pool{minutes: w.WindowMinutes, label: w.Label}
+			p := pool{group: w.Group, minutes: w.WindowMinutes, label: w.Label}
 			ps := poolStateOf[p]
 			if ps == nil {
 				ps = &poolState{anchors: map[string]int{}}
@@ -1244,6 +1252,9 @@ func windowSeriesFromPlans(plans map[string][]telemetryRow, plan string, since t
 		if keys[i].minutes != keys[j].minutes {
 			return keys[i].minutes < keys[j].minutes
 		}
+		if keys[i].group != keys[j].group {
+			return keys[i].group < keys[j].group
+		}
 		if keys[i].label != keys[j].label {
 			return keys[i].label < keys[j].label
 		}
@@ -1252,6 +1263,7 @@ func windowSeriesFromPlans(plans map[string][]telemetryRow, plan string, since t
 	out := make([]PlanWindowSeries, 0, len(keys)+1)
 	for _, k := range keys {
 		out = append(out, PlanWindowSeries{
+			Group:         k.group,
 			WindowMinutes: k.minutes,
 			Label:         WindowLabelFor(k.minutes, k.label),
 			ResetsAt:      windowResets[k],
@@ -1266,7 +1278,7 @@ func windowSeriesFromPlans(plans map[string][]telemetryRow, plan string, since t
 			Points:        decimate(singlePts),
 		})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].WindowMinutes < out[j].WindowMinutes })
+	sort.SliceStable(out, func(i, j int) bool { return out[i].WindowMinutes < out[j].WindowMinutes })
 	return out
 }
 
@@ -1274,6 +1286,7 @@ func windowSeriesFromPlans(plans map[string][]telemetryRow, plan string, since t
 // reported tuple. Pointers cannot key the dedupe map (equal instants at
 // different addresses would never match), so the instant joins as text.
 type windowEntryKey struct {
+	group   string
 	label   string
 	minutes int
 	percent float64
@@ -1284,6 +1297,7 @@ type windowEntryKey struct {
 // normalizeWindowEntry maps one entry to its comparable dedupe key.
 func normalizeWindowEntry(w telemetryWindow) windowEntryKey {
 	return windowEntryKey{
+		group:   w.Group,
 		label:   w.Label,
 		minutes: w.WindowMinutes,
 		percent: w.UsedPercent,
