@@ -181,7 +181,7 @@ func (t *Tracker) flagStaleRestart(planID string, prev *QuotaSnapshot, curr time
 		}
 		return nil
 	}
-	if t.state == nil {
+	if t.state == nil || t.state.Updated.IsZero() || curr.Before(t.state.Updated) {
 		return nil
 	}
 	if age := curr.Sub(t.state.Updated); age > threshold {
@@ -201,7 +201,11 @@ func (t *Tracker) flagStaleRestart(planID string, prev *QuotaSnapshot, curr time
 // registered id so a split identity never yields two plan entries; an empty
 // plan id stays a global marker and is always included.
 func (t *Tracker) ReadGaps(limit int, planFilter string) ([]*CollectionGap, error) {
-	f, err := os.Open(t.gapsLog)
+	t.mu.Lock()
+	gapsLog := t.gapsLog
+	t.mu.Unlock()
+
+	f, err := os.Open(gapsLog)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil

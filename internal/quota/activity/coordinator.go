@@ -28,8 +28,12 @@ const (
 
 	// claude429BaseBackoff and claude429MaxBackoff enforce a coordinated
 	// cooldown floor on HTTP 429 even when Anthropic returns Retry-After: 0.
-	claude429BaseBackoff = 5 * time.Minute
-	claude429MaxBackoff  = 30 * time.Minute
+	// claude429RetryAfterCap bounds extreme/malformed Retry-After headers so a
+	// single response cannot block all processes indefinitely.
+	claude429BaseBackoff   = 5 * time.Minute
+	claude429MaxBackoff    = 30 * time.Minute
+	claude429RetryAfterCap = 1 * time.Hour
+	claudeCoordEntryTTL    = 24 * time.Hour
 
 	claudeCoordLockFile  = "claude_usage.lock"
 	claudeCoordCacheFile = "claude_usage_cache.json"
@@ -160,6 +164,7 @@ func FetchClaudeUsageCoordinated(
 	// This rejects known-unwritable cache paths with 0 upstream HTTP calls and
 	// prevents repeated uncoordinated requests when shared state cannot be saved.
 	// (An unavoidable post-request I/O failure mid-flight still surfaces an error.)
+	pruneCoordState(&state, now)
 	if err := saveCoordState(cachePath, state); err != nil {
 		return ClaudeUsageResponse{}, fmt.Errorf("claude usage coordination cache unwritable: %w", err)
 	}
@@ -177,6 +182,7 @@ func FetchClaudeUsageCoordinated(
 		entry.ObservedAt = now
 		entry.BackoffUntil = now.Add(backoff)
 		state.Entries[tokenKey] = entry
+		pruneCoordState(&state, now)
 		if err := saveCoordState(cachePath, state); err != nil {
 			return ClaudeUsageResponse{}, fmt.Errorf("persist claude usage coordination backoff: %w", err)
 		}
@@ -192,6 +198,7 @@ func FetchClaudeUsageCoordinated(
 			Consecutive429s: 0,
 			RawBody:         append([]byte(nil), resp.RawBody...),
 		}
+		pruneCoordState(&state, now)
 		if err := saveCoordState(cachePath, state); err != nil {
 			return ClaudeUsageResponse{}, fmt.Errorf("persist claude usage coordination cache: %w", err)
 		}
@@ -229,11 +236,28 @@ func computeClaude429Backoff(consecutive int, retryAfter *float64) time.Duration
 	}
 	if retryAfter != nil && *retryAfter > 0 {
 		ra := durationFromSeconds(*retryAfter)
+		if ra > claude429RetryAfterCap {
+			ra = claude429RetryAfterCap
+		}
 		if ra > backoff {
 			backoff = ra
 		}
 	}
 	return backoff
+}
+
+func pruneCoordState(state *claudeCoordState, now time.Time) {
+	if state == nil || len(state.Entries) == 0 {
+		return
+	}
+	for k, e := range state.Entries {
+		nextExpired := e.NextAllowedAt.IsZero() || now.Sub(e.NextAllowedAt) > claudeCoordEntryTTL
+		backoffExpired := e.BackoffUntil.IsZero() || now.Sub(e.BackoffUntil) > claudeCoordEntryTTL
+		obsExpired := e.ObservedAt.IsZero() || now.Sub(e.ObservedAt) > claudeCoordEntryTTL
+		if nextExpired && backoffExpired && obsExpired {
+			delete(state.Entries, k)
+		}
+	}
 }
 
 func resolveCoordCacheDir(override string) string {

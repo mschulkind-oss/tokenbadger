@@ -406,7 +406,19 @@ func RunCacheQuotaExperiment(
 		result.Status = ExperimentStatusCompleted
 	}
 
-	result.Fit = fitQuotaWeights(result.Observations)
+	if result.Status == ExperimentStatusCompleted {
+		result.Fit = fitQuotaWeights(result.Observations)
+	} else {
+		reason := result.AbortReason
+		if reason == "" {
+			reason = string(result.Status)
+		}
+		result.Fit = QuotaWeightsFit{
+			State:            "unmeasured",
+			Branch:           "unmeasured",
+			UnmeasuredReason: reason,
+		}
+	}
 	return result, nil
 }
 
@@ -457,7 +469,7 @@ func checkDuringRequestAnomaly(before, after WindowState, jumpThreshold float64)
 // via ordinary least squares and computes standard errors for each parameter.
 func fitQuotaWeights(obs []ProbeObservation) QuotaWeightsFit {
 	const numParams = 4
-	if len(obs) < numParams {
+	if len(obs) <= numParams {
 		return QuotaWeightsFit{
 			State:            "unmeasured",
 			Branch:           "unmeasured",

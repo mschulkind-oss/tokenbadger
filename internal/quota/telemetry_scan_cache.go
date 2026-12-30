@@ -61,8 +61,10 @@ const (
 	// disk so an append-only telemetry log cannot grow the cache unboundedly.
 	// When a plan reaches telemetryCompactThreshold rows, older rows beyond
 	// telemetryKeepRecentRows are stride-compacted to MaxWindowSeriesPoints.
-	telemetryCompactThreshold = 8192
-	telemetryKeepRecentRows   = 2048
+	telemetryCompactThreshold   = 8192
+	telemetryKeepRecentRows     = 2048
+	telemetryPersistBaseBackoff = 30 * time.Second
+	telemetryPersistMaxBackoff  = 5 * time.Minute
 	// telemetryCacheDirName is the private cache subdirectory under the
 	// resolved XDG cache directory.
 	telemetryCacheDirName = "quota-cache"
@@ -323,7 +325,9 @@ type TelemetryScanCache struct {
 	// a request. The flag only keeps the rewrite off the request's own work; a
 	// request can still WAIT on mu while that rewrite (or a warm) holds it (see
 	// startBackgroundWarm). Guarded by mu.
-	backgroundPersist bool
+	backgroundPersist   bool
+	persistBackoffUntil time.Time
+	persistFailures     int
 }
 
 // TelemetryCacheLimits bounds disk growth in quota-cache. Zero or negative
@@ -846,8 +850,9 @@ func scanTelemetryRowsInto(
 }
 
 // compactTelemetryPlanRows keeps the newest telemetryKeepRecentRows uncompacted
-// and stride-samples the older prefix down to MaxWindowSeriesPoints so
-// in-memory and on-disk telemetry summaries stay bounded.
+// and time-bucket samples the older prefix down to MaxWindowSeriesPoints so
+// in-memory and on-disk telemetry summaries stay bounded without exponentially
+// decaying already-compacted older segments.
 func compactTelemetryPlanRows(rows []telemetryRow) []telemetryRow {
 	if len(rows) < telemetryCompactThreshold || len(rows) <= telemetryKeepRecentRows {
 		return rows
@@ -866,8 +871,33 @@ func compactTelemetryPlanRows(rows []telemetryRow) []telemetryRow {
 		copy(compacted[len(prefix):], recent)
 		return compacted
 	}
-	stride := (len(prefix) + target - 1) / target
 	compacted = make([]telemetryRow, 0, target+len(recent)+1)
+	t0 := prefix[0].Timestamp
+	t1 := prefix[len(prefix)-1].Timestamp
+	if !t0.IsZero() && t1.After(t0) {
+		bucketWidth := t1.Sub(t0) / time.Duration(target)
+		if bucketWidth > 0 {
+			lastBucket := -1
+			for _, r := range prefix {
+				b := int(r.Timestamp.Sub(t0) / bucketWidth)
+				if b < 0 {
+					b = 0
+				} else if b >= target {
+					b = target - 1
+				}
+				if b != lastBucket {
+					compacted = append(compacted, r)
+					lastBucket = b
+				}
+			}
+			if compacted[len(compacted)-1].Timestamp != prefix[len(prefix)-1].Timestamp {
+				compacted = append(compacted, prefix[len(prefix)-1])
+			}
+			compacted = append(compacted, recent...)
+			return compacted
+		}
+	}
+	stride := (len(prefix) + target - 1) / target
 	for i := 0; i < len(prefix); i += stride {
 		compacted = append(compacted, prefix[i])
 	}
@@ -1007,6 +1037,10 @@ func (c *TelemetryScanCache) persistLocked(path string, e *telemetrySummary) {
 	if !c.enabled {
 		return
 	}
+	now := time.Now()
+	if !c.persistBackoffUntil.IsZero() && now.Before(c.persistBackoffUntil) {
+		return
+	}
 	if e.havePersisted && e.offset == e.persistedOffset {
 		return
 	}
@@ -1040,12 +1074,22 @@ func (c *TelemetryScanCache) persistLocked(path string, e *telemetrySummary) {
 		return
 	}
 	if err := atomicWriteCacheFile(c.snapshotPath(path), b); err != nil {
-		// The cache dir turned out to be unwritable after all (e.g. the
-		// durable dir is a read-only mount). Serve the in-memory summary
-		// from here on; never fail the read over a cache miss.
-		c.enabled = false
+		// Transient write failure (e.g. brief ENOSPC): back off before
+		// retrying disk persistence rather than permanently disabling it.
+		c.persistFailures++
+		shift := c.persistFailures - 1
+		if shift > 4 {
+			shift = 4
+		}
+		backoff := telemetryPersistBaseBackoff << shift
+		if backoff > telemetryPersistMaxBackoff {
+			backoff = telemetryPersistMaxBackoff
+		}
+		c.persistBackoffUntil = now.Add(backoff)
 		return
 	}
+	c.persistFailures = 0
+	c.persistBackoffUntil = time.Time{}
 	e.persistedOffset = e.offset
 	e.havePersisted = true
 	c.pruneCacheLocked(time.Now())

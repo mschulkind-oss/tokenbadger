@@ -285,11 +285,11 @@ func TestSnapshotFreshnessDistinguishesStaleErrorsAndClockSkew(t *testing.T) {
 		latest := &Observation{Status: latestStatus, ObservedAt: latestAt, NextAttemptAt: latestAt.Add(time.Minute), Windows: []Window{}, Edges: []Edge{}}
 		return &accountState{source: credentialSource{key: "claude-test", label: "Claude credential source 1"}, current: current, latest: latest}
 	}
-	fresh := makeSnapshot(now, []*accountState{state(now.Add(-180*time.Second), now, "ok")}, nil)
+	fresh := makeSnapshot(now, []*accountState{state(now.Add(-DefaultClaudePollInterval), now, "ok")}, nil)
 	if fresh.Accounts[0].Freshness != "fresh" {
-		t.Fatalf("180-second observation not fresh: %+v", fresh.Accounts[0])
+		t.Fatalf("poll-interval observation not fresh: %+v", fresh.Accounts[0])
 	}
-	stale := makeSnapshot(now, []*accountState{state(now.Add(-181*time.Second), now, "ok")}, nil)
+	stale := makeSnapshot(now, []*accountState{state(now.Add(-(DefaultClaudePollInterval + 61*time.Second)), now, "ok")}, nil)
 	if stale.Accounts[0].Freshness != "stale" {
 		t.Fatalf("old observation not stale: %+v", stale.Accounts[0])
 	}

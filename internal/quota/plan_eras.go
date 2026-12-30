@@ -209,7 +209,7 @@ func ApplyPlanEraFilter(edges []*EdgeRecord, planID string, eras []PlanEra, requ
 		return edges, nil, nil
 	}
 
-	sort.Slice(matching, func(i, j int) bool {
+	sort.SliceStable(matching, func(i, j int) bool {
 		return matching[i].Since.Before(matching[j].Since)
 	})
 	for i := 0; i+1 < len(matching); i++ {
@@ -217,10 +217,13 @@ func ApplyPlanEraFilter(edges []*EdgeRecord, planID string, eras []PlanEra, requ
 	}
 
 	selected := matching[len(matching)-1]
-	if strings.TrimSpace(requestedTier) != "" {
+	if req := strings.TrimSpace(requestedTier); req != "" {
+		normReq := NormalizeObservedTier(normPlan, req)
 		found := false
-		for _, w := range matching {
-			if strings.EqualFold(w.Tier, strings.TrimSpace(requestedTier)) {
+		for i := len(matching) - 1; i >= 0; i-- {
+			w := matching[i]
+			wNorm := NormalizeObservedTier(normPlan, w.Tier)
+			if strings.EqualFold(w.Tier, req) || (normReq != "" && (strings.EqualFold(w.Tier, normReq) || (wNorm != "" && strings.EqualFold(wNorm, normReq)))) {
 				selected = w
 				found = true
 				break

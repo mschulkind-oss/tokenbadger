@@ -145,7 +145,14 @@ func generateUnitWithLaunchPath(opts UnitOptions) (string, string) {
 		dbDir = "%h/" + strings.TrimPrefix(dbDir, "~/")
 	}
 
-	execStart := fmt.Sprintf("%s quota watch --interval %d", execPath, intervalSec)
+	execPath = strings.Map(func(r rune) rune {
+		if r == '\x00' || r == '\r' || r == '\n' {
+			return -1
+		}
+		return r
+	}, execPath)
+	quotedExec := quoteSystemdExecArg(execPath)
+	execStart := fmt.Sprintf("%s quota watch --interval %d", quotedExec, intervalSec)
 	var launchPath string
 	var launchComment string
 	if opts.UseYoloHost {
@@ -163,7 +170,7 @@ func generateUnitWithLaunchPath(opts UnitOptions) (string, string) {
 		if supportsCredsOnly {
 			yoloHostArgs = "--credentials-only " + yoloHostArgs
 		}
-		execStart = fmt.Sprintf("/bin/sh -c 'if command -v yolo >/dev/null 2>&1; then exec yolo host %s %s quota watch --interval %d; elif [ -x %%h/.local/bin/yolo ]; then exec %%h/.local/bin/yolo host %s %s quota watch --interval %d; else exec %s quota watch --interval %d; fi'", yoloHostArgs, execPath, intervalSec, yoloHostArgs, execPath, intervalSec, execPath, intervalSec)
+		execStart = fmt.Sprintf(`/bin/sh -c 'if command -v yolo >/dev/null 2>&1; then exec yolo host %s "$1" quota watch --interval %d; elif [ -x %%h/.local/bin/yolo ]; then exec %%h/.local/bin/yolo host %s "$1" quota watch --interval %d; else exec "$1" quota watch --interval %d; fi' _ %s`, yoloHostArgs, intervalSec, yoloHostArgs, intervalSec, intervalSec, quotedExec)
 	}
 
 	return fmt.Sprintf(`# %s.service
@@ -295,8 +302,14 @@ func InstallWithOptions(opts InstallOptions) (*ServiceInstallResult, error) {
 	}
 
 	// 2. Also write unit file to durable directory for host access
-	durableUnit := filepath.Join(resolveDurableDir(), ServiceFile)
-	_ = os.WriteFile(durableUnit, []byte(unitContent), 0644)
+	durableDir := resolveDurableDir()
+	if mkErr := os.MkdirAll(durableDir, 0755); mkErr != nil {
+		return nil, fmt.Errorf("create durable dir %q: %w", durableDir, mkErr)
+	}
+	durableUnit := filepath.Join(durableDir, ServiceFile)
+	if writeErr := os.WriteFile(durableUnit, []byte(unitContent), 0644); writeErr != nil {
+		return nil, fmt.Errorf("write durable unit %q: %w", durableUnit, writeErr)
+	}
 	if res.UnitPath == "" {
 		res.UnitPath = durableUnit
 	}
@@ -357,7 +370,9 @@ rm -f ~/.config/systemd/user/llm-quota-watcher.service
 systemctl --user status %s --no-pager
 `, installArgs, ServiceFile)
 
-	_ = os.WriteFile(hostScriptPath, []byte(scriptContent), 0755)
+	if writeErr := os.WriteFile(hostScriptPath, []byte(scriptContent), 0755); writeErr != nil {
+		return nil, fmt.Errorf("write host install script %q: %w", hostScriptPath, writeErr)
+	}
 	res.HostScript = hostScriptPath
 	res.Message = fmt.Sprintf("Systemd not active in container. Unit created at %s.\nTo enable and restart on host, run:\n  bash %s", res.UnitPath, hostScriptPath)
 	if launchPath != "" {
@@ -532,6 +547,16 @@ type ActivityDeployOptions struct {
 
 func systemdQuote(arg string) string {
 	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, `%`, `%%`, `$`, `$$`).Replace(arg) + `"`
+}
+
+func quoteSystemdExecArg(arg string) string {
+	if arg == "%h" {
+		return `"%h"`
+	}
+	if strings.HasPrefix(arg, "%h/") {
+		return `"%h/` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, `%`, `%%`, `$`, `$$`).Replace(arg[3:]) + `"`
+	}
+	return systemdQuote(arg)
 }
 
 // User-owned group-writable directories are an explicit choice of the user

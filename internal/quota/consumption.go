@@ -58,11 +58,11 @@ func ConsumptionWithinWindow(edges []*EdgeRecord) float64 {
 		prev := prevByPlan[planID]
 		prevByPlan[planID] = e
 
+		if windowRestarted(e, prev) {
+			ceiling.set = false
+			continue
+		}
 		if !EdgeCountsAsConsumption(e) {
-			if windowRestarted(e, prev) {
-				ceiling.set = false
-				continue
-			}
 			if !ceiling.set || e.FromPercent > ceiling.level {
 				ceiling.level = e.FromPercent
 			}

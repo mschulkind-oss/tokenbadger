@@ -269,8 +269,8 @@ func (s *Service) run(ctx context.Context, o Options, call sampler, lockDir stri
 			}
 		}
 		generated := o.Now().UTC()
+		sortObservations(observations)
 		visibleObservations := recentObservations(observations, generated)
-		sortObservations(visibleObservations)
 		truncated := j.truncated || len(visibleObservations) < len(observations)
 		snapshot := makeSnapshot(generated, states, diagnostics)
 		snapshot.Retention.Truncated = truncated
@@ -330,7 +330,7 @@ func makeSnapshot(now time.Time, states []*accountState, diags []Diagnostic) Sna
 				if age < -5*time.Second {
 					a.Freshness = "unknown"
 					s.Diagnostics = incrementDiagnostic(s.Diagnostics, "clock-skew")
-				} else if age <= 180*time.Second {
+				} else if age <= DefaultClaudePollInterval+60*time.Second {
 					a.Freshness = "fresh"
 				} else {
 					a.Freshness = "stale"
@@ -500,11 +500,13 @@ func sortObservations(observations []Observation) {
 }
 func recentObservations(observations []Observation, now time.Time) []Observation {
 	cutoff := now.UTC().AddDate(0, 0, -RetentionDays)
-	first := 0
-	for first < len(observations) && observations[first].ObservedAt.Before(cutoff) {
-		first++
+	out := make([]Observation, 0, len(observations))
+	for _, obs := range observations {
+		if !obs.ObservedAt.Before(cutoff) {
+			out = append(out, obs)
+		}
 	}
-	return append([]Observation{}, observations[first:]...)
+	return out
 }
 func sameInt(a, b *int) bool {
 	if a == nil || b == nil {

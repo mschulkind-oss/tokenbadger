@@ -34,10 +34,10 @@ func TestGenerateUnit(t *testing.T) {
 	if !strings.Contains(unit, "EnvironmentFile=-%h/.config/tokenbadger/env") {
 		t.Errorf("expected tokenbadger EnvironmentFile directive in unit:\n%s", unit)
 	}
-	if !strings.Contains(unit, `yolo host --credentials-only --with-credentials "$${TOKENBADGER_YOLO_GRANTS:-all}" -- %h/.local/bin/tokenbadger quota watch --interval 30`) {
+	if !strings.Contains(unit, `yolo host --credentials-only --with-credentials "$${TOKENBADGER_YOLO_GRANTS:-all}" -- "$1" quota watch --interval 30`) {
 		t.Errorf("expected yolo host credentials-only ExecStart line in unit:\n%s", unit)
 	}
-	if !strings.Contains(unit, "else exec %h/.local/bin/tokenbadger quota watch --interval 30; fi") {
+	if !strings.Contains(unit, `else exec "$1" quota watch --interval 30; fi' _ "%h/.local/bin/tokenbadger"`) {
 		t.Errorf("expected direct fallback ExecStart in unit:\n%s", unit)
 	}
 }
@@ -74,6 +74,7 @@ func TestGenerateUnitWithOptions_UseYoloHost(t *testing.T) {
 func TestInstallWithOptions(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("HOME", tmpDir)
+	t.Setenv("TOKENBADGER_DB_DIR", t.TempDir())
 	binDir := t.TempDir()
 	writeFakeYolo(t, binDir, `echo "  --credentials-only  fast path"`)
 	t.Setenv("PATH", binDir)
@@ -251,6 +252,7 @@ func TestYoloHostCapabilityProbeAndSharedDecision(t *testing.T) {
 	t.Run("UseYoloHost false omits yolo comment and launch path message", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		t.Setenv("HOME", tmpDir)
+		t.Setenv("TOKENBADGER_DB_DIR", t.TempDir())
 		binDir := t.TempDir()
 		writeFakeYolo(t, binDir, `echo "  --credentials-only"`)
 		t.Setenv("PATH", binDir)

@@ -2,6 +2,7 @@ package activity
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -220,6 +221,16 @@ func (j *journal) replay(now time.Time) ([]Observation, error) {
 		if e != nil {
 			j.diagnostics = incrementDiagnostic(j.diagnostics, "history-read-failed")
 			continue
+		}
+		if start > 0 {
+			if nl := bytes.IndexByte(b, '\n'); nl >= 0 {
+				b = b[nl+1:]
+			} else {
+				b = nil
+			}
+		}
+		if len(b) > 0 && len(content) > 0 && b[len(b)-1] != '\n' {
+			b = append(b, '\n')
 		}
 		content = append(b, content...)
 	}

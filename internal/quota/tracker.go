@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/buildinfo"
@@ -326,6 +327,7 @@ type PeriodicTask struct {
 	Interval time.Duration
 	LastRun  time.Time
 	Fn       func(ctx context.Context)
+	running  atomic.Bool
 }
 
 // NewTracker constructs a Tracker configured for durable logging.
@@ -796,9 +798,15 @@ func (t *Tracker) Tick(ctx context.Context) ([]*EdgeRecord, error) {
 	now := time.Now().UTC()
 	for _, task := range t.periodicTasks {
 		if task.LastRun.IsZero() || now.Sub(task.LastRun) >= task.Interval {
-			task.LastRun = now
-			fn := task.Fn
-			go fn(context.Background())
+			if task.running.CompareAndSwap(false, true) {
+				task.LastRun = now
+				fn := task.Fn
+				tsk := task
+				go func() {
+					defer tsk.running.Store(false)
+					fn(ctx)
+				}()
+			}
 		}
 	}
 
@@ -855,6 +863,10 @@ func headlineWindowMoved(prev, curr *QuotaSnapshot) bool {
 	return prev.headlineIdentity().present() && !prev.headlineIdentity().same(curr.headlineIdentity())
 }
 
+func isUSDBalanceSnapshot(s *QuotaSnapshot) bool {
+	return s != nil && s.BalanceUSD != nil && (s.Currency == "" || strings.EqualFold(s.Currency, "USD"))
+}
+
 // isEdgeTransition reports whether a poll pair is a change worth recording: a
 // percent move, a balance move, or a window redefinition. The edge log is a
 // change-only projection of telemetry, so an unchanged identity with an
@@ -863,7 +875,7 @@ func (t *Tracker) isEdgeTransition(prev, curr *QuotaSnapshot) bool {
 	if curr.UsedPercent != prev.UsedPercent {
 		return true
 	}
-	if curr.BalanceUSD != nil && prev.BalanceUSD != nil {
+	if isUSDBalanceSnapshot(curr) && isUSDBalanceSnapshot(prev) {
 		diff := math.Abs(*curr.BalanceUSD - *prev.BalanceUSD)
 		if diff >= 0.005 {
 			return true
@@ -948,12 +960,12 @@ func (t *Tracker) createEdge(plan *Plan, prev, curr *QuotaSnapshot, pinSwitched 
 	isReset := delta < 0
 
 	var fromBal, toBal, deltaUSD *float64
-	if prev.BalanceUSD != nil || curr.BalanceUSD != nil {
-		if prev.BalanceUSD != nil {
+	if isUSDBalanceSnapshot(prev) || isUSDBalanceSnapshot(curr) {
+		if isUSDBalanceSnapshot(prev) {
 			fb := *prev.BalanceUSD
 			fromBal = &fb
 		}
-		if curr.BalanceUSD != nil {
+		if isUSDBalanceSnapshot(curr) {
 			tb := *curr.BalanceUSD
 			toBal = &tb
 		}

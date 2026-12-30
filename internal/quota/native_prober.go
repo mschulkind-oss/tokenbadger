@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -22,7 +23,7 @@ import (
 
 const (
 	nativePerVendorTimeout      = 10 * time.Second
-	nativeProbeAllTimeout       = 15 * time.Second
+	nativeProbeAllTimeout       = 30 * time.Second
 	nativeMaxBodyBytes          = 64 << 10
 	nativeMaxConcurrency        = 6
 	nativeBaseBackoff           = 60 * time.Second
@@ -988,11 +989,15 @@ func parseDeepSeekQuota(planID string, now time.Time, body []byte) (*QuotaSnapsh
 	if cur == "" {
 		cur = "USD"
 	}
+	var balUSD *float64
+	if strings.EqualFold(cur, "USD") {
+		balUSD = &bal
+	}
 
 	return &QuotaSnapshot{
 		Plan:           planID,
 		Timestamp:      now,
-		BalanceUSD:     &bal,
+		BalanceUSD:     balUSD,
 		Currency:       cur,
 		Windows:        []QuotaWindow{{Label: "Balance", NoPercent: true}},
 		RawPayload:     truncateRawPayload(string(body)),
@@ -1515,7 +1520,7 @@ func parseHTTPRetryAfter(value string, now time.Time) *float64 {
 	if value == "" {
 		return nil
 	}
-	if secs, err := strconv.ParseFloat(value, 64); err == nil && secs >= 0 {
+	if secs, err := strconv.ParseFloat(value, 64); err == nil && !math.IsNaN(secs) && !math.IsInf(secs, 0) && secs >= 0 {
 		return &secs
 	}
 	if t, err := http.ParseTime(value); err == nil {
@@ -1534,11 +1539,21 @@ func parseFlexibleFloat(raw json.RawMessage) (float64, error) {
 	}
 	var f float64
 	if err := json.Unmarshal(raw, &f); err == nil {
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0, errors.New("non-finite float")
+		}
 		return f, nil
 	}
 	var s string
 	if err := json.Unmarshal(raw, &s); err == nil {
-		return strconv.ParseFloat(strings.TrimSpace(s), 64)
+		v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+		if err != nil {
+			return 0, err
+		}
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return 0, errors.New("non-finite float")
+		}
+		return v, nil
 	}
 	return 0, errors.New("not numeric")
 }
