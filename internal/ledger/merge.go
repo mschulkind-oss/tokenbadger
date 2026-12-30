@@ -509,26 +509,34 @@ type obs struct {
 
 // applier holds one transaction's state: run cache, pending rollup deltas, runs to relink.
 type applier struct {
-	ctx       context.Context
-	tx        *sql.Tx
-	cat       *price.Catalog
-	baseStmts map[string]*sql.Stmt
-	stmts     map[string]*sql.Stmt
-	runs      map[event.RunKey]*runInfo
-	byID      map[int64]*runInfo
-	minutes   map[minuteKey]*[nContrib]int64
-	totals    map[int64]*runDelta
-	bounds    map[int64]bool
-	relink    map[int64]bool
-	stored    map[[2]string]request // requests rows as last loaded or saved
-	settle    map[string]settling   // Claude sessions to settle
-	facts     int
+	ctx        context.Context
+	tx         *sql.Tx
+	cat        *price.Catalog
+	baseStmts  map[string]*sql.Stmt
+	stmts      map[string]*sql.Stmt
+	runs       map[event.RunKey]*runInfo
+	byID       map[int64]*runInfo
+	minutes    map[minuteKey]*[nContrib]int64
+	totals     map[int64]*runDelta
+	bounds     map[int64]bool
+	relink     map[int64]bool
+	stored     map[[2]string]request // requests rows as last loaded or saved
+	settle     map[string]settling   // Claude sessions to settle
+	dirtyFacts map[int64]struct{}
+	facts      int
 }
 
 func newApplier(ctx context.Context, tx *sql.Tx, cat *price.Catalog, baseStmts map[string]*sql.Stmt) *applier {
 	return &applier{ctx: ctx, tx: tx, cat: cat, baseStmts: baseStmts, stmts: map[string]*sql.Stmt{}, runs: map[event.RunKey]*runInfo{},
 		byID: map[int64]*runInfo{}, minutes: map[minuteKey]*[nContrib]int64{}, totals: map[int64]*runDelta{},
-		bounds: map[int64]bool{}, relink: map[int64]bool{}, stored: map[[2]string]request{}, settle: map[string]settling{}}
+		bounds: map[int64]bool{}, relink: map[int64]bool{}, stored: map[[2]string]request{}, settle: map[string]settling{},
+		dirtyFacts: map[int64]struct{}{}}
+}
+
+func (a *applier) markDirtyFact(id int64) {
+	if id > 0 {
+		a.dirtyFacts[id] = struct{}{}
+	}
 }
 
 func (a *applier) close() {
@@ -762,6 +770,9 @@ func (a *applier) mergeObs(o *obs) error {
 			if _, err := a.exec(insertPiRequestQ, o.requestID, nf.id); err != nil {
 				return err
 			}
+			if exists {
+				a.markDirtyFact(nf.id)
+			}
 		}
 		for _, rid := range o.extraRequestIDs {
 			if rid == "" || rid == o.requestID {
@@ -769,6 +780,9 @@ func (a *applier) mergeObs(o *obs) error {
 			}
 			if _, err := a.exec(insertPiRequestQ, rid, nf.id); err != nil {
 				return err
+			}
+			if exists {
+				a.markDirtyFact(nf.id)
 			}
 		}
 	}
@@ -926,7 +940,12 @@ func (a *applier) flush() error {
 			return err
 		}
 	}
-	a.minutes, a.totals, a.bounds = map[minuteKey]*[nContrib]int64{}, map[int64]*runDelta{}, map[int64]bool{}
+	if len(a.dirtyFacts) > 0 {
+		if err := recordWireReconcileDirtyFactsTx(a.ctx, a.tx, a.dirtyFacts); err != nil {
+			return err
+		}
+	}
+	a.minutes, a.totals, a.bounds, a.dirtyFacts = map[minuteKey]*[nContrib]int64{}, map[int64]*runDelta{}, map[int64]bool{}, map[int64]struct{}{}
 	return nil
 }
 

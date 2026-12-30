@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -183,12 +184,14 @@ func normalizeVerdict(v Verdict) (Verdict, error) {
 	return v, nil
 }
 
+const verdictTimestampLayout = "2006-01-02T15:04:05.000000000Z"
+
 func insertVerdictTx(ctx context.Context, tx *sql.Tx, v Verdict) error {
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO verdicts (verdict_id, session_id, run_id, value, source, recorded_at, scale_version, note)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		v.VerdictID, v.SessionID, v.RunID, string(v.Value), v.Source,
-		v.RecordedAt.Format(time.RFC3339Nano), v.ScaleVersion, v.Note,
+		v.RecordedAt.UTC().Format(verdictTimestampLayout), v.ScaleVersion, v.Note,
 	); err != nil {
 		return err
 	}
@@ -357,6 +360,14 @@ func listVerdicts(ctx context.Context, db *sql.DB, f VerdictFilter) ([]Verdict, 
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	// Sort chronologically in Go so legacy rows stored with RFC3339Nano
+	// (omitting ".000000000" on whole seconds) still sort accurately.
+	slices.SortStableFunc(out, func(a, b Verdict) int {
+		return b.RecordedAt.Compare(a.RecordedAt)
+	})
+	for i := range out {
+		idxByID[out[i].VerdictID] = i
 	}
 	if len(out) == 0 {
 		return out, nil

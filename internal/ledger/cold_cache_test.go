@@ -306,10 +306,12 @@ func TestColdCacheAttribution_MultiRequestFactNotDuplicated(t *testing.T) {
 		run: k, id: "turn-1", model: "claude-sonnet-4",
 		at: base, in: ip(100), cr: ip(10000), w5: ip(0), w1: ip(0), out: ip(10), terminal: true,
 	}.ev()
+	ev1.Kind = event.ResponseKindAssistant
 	ev2 := rsp{
 		run: k, id: "compaction-cold", model: "claude-sonnet-4",
 		at: base.Add(20 * time.Minute), in: ip(200), cr: ip(0), w5: ip(4000), w1: ip(0), out: ip(500), terminal: true,
 	}.ev()
+	ev2.Kind = event.ResponseKindAssistant
 	ev2.RequestID = "cold-req-3"
 	ev2.ExtraRequestIDs = []string{"cold-req-1", "cold-req-2"}
 	apply(t, s, c, rl(ev1), rl(ev2))
@@ -342,4 +344,114 @@ func TestColdCacheAttribution_MultiRequestFactNotDuplicated(t *testing.T) {
 	if rep.RebuildCostPico != wantPico {
 		t.Fatalf("RebuildCostPico = %d, want %d", rep.RebuildCostPico, wantPico)
 	}
+}
+
+func TestColdCacheAttribution_UnsplitGuardRunPartitionAndReset(t *testing.T) {
+	ctx := context.Background()
+	const wantPico = int64(13_800_000_000)
+
+	t.Run("unsplit_not_double_counted", func(t *testing.T) {
+		s := openAt(t, stateDir(t), coldCacheTestCatalog(t))
+		defer s.Close()
+
+		res, err := s.db.ExecContext(ctx,
+			`INSERT INTO runs (harness, session_id, agent_id, role, workspace) VALUES ('claude', 's-unsplit', '', 'main', '/ws')`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runID, _ := res.LastInsertId()
+		base := time.Date(2026, 12, 22, 1, 0, 0, 0, time.UTC).UnixMilli()
+		for i, tc := range []struct {
+			id        string
+			at        int64
+			cr, w5, u int64
+		}{
+			{"t1", base, 10000, 0, 0},
+			{"t2", base + 20*60*1000, 0, 4000, 4000},
+		} {
+			if _, err := s.db.ExecContext(ctx, `
+				INSERT INTO facts (
+					harness, response_id, run_id, workspace, role, at_ms, model,
+					terminal, input, output, cache_read, cw5m, cw1h, cw_unsplit,
+					priced, cost_pico, catalog_revision, bedrock, other_provider, channel, response_kind
+				) VALUES ('claude', ?, ?, '/ws', 'main', ?, 'claude-sonnet-4', 1, 100, 10, ?, ?, 0, ?, 1, 0, 'cold-test-r1', 1, '', 'metered', '')`,
+				tc.id, runID, tc.at, tc.cr, tc.w5, tc.u); err != nil {
+				t.Fatalf("insert %d: %v", i, err)
+			}
+		}
+
+		rep, err := s.ColdCacheAttribution(ctx, ColdCacheOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Events != 1 || rep.RebuildCostPico != wantPico {
+			t.Fatalf("got Events=%d RebuildCostPico=%d, want 1 and %d", rep.Events, rep.RebuildCostPico, wantPico)
+		}
+	})
+
+	t.Run("interleaved_runs_same_session_isolated", func(t *testing.T) {
+		s := openAt(t, stateDir(t), coldCacheTestCatalog(t))
+		defer s.Close()
+
+		c := fileCursor(t, s, event.Claude, "/p/sub.jsonl", "/ws/sub", "s-shared", "", false)
+		mainKey := claudeKey("s-shared", "")
+		subKey := claudeKey("s-shared", "worker-1")
+		base := time.Date(2026, 12, 22, 2, 0, 0, 0, time.UTC)
+		apply(t, s, c,
+			rl(rsp{run: mainKey, id: "m1", model: "claude-sonnet-4", at: base, in: ip(100), cr: ip(20000), out: ip(10), terminal: true}.ev()),
+			rl(rsp{run: subKey, id: "w1", model: "claude-sonnet-4", at: base.Add(10 * time.Second), in: ip(100), cr: ip(0), w5: ip(5000), out: ip(10), terminal: true}.ev()),
+			rl(rsp{run: mainKey, id: "m2", model: "claude-sonnet-4", at: base.Add(20 * time.Second), in: ip(100), cr: ip(21000), out: ip(10), terminal: true}.ev()),
+		)
+
+		rep, err := s.ColdCacheAttribution(ctx, ColdCacheOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Events != 0 {
+			t.Fatalf("Events = %d, want 0 across interleaved independent runs", rep.Events)
+		}
+	})
+
+	t.Run("non_terminal_excluded_and_compaction_resets", func(t *testing.T) {
+		s := openAt(t, stateDir(t), coldCacheTestCatalog(t))
+		defer s.Close()
+
+		res, err := s.db.ExecContext(ctx,
+			`INSERT INTO runs (harness, session_id, agent_id, role, workspace) VALUES ('pi', 's-reset', '', 'main', '/ws')`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runID, _ := res.LastInsertId()
+		base := time.Date(2026, 12, 22, 3, 0, 0, 0, time.UTC).UnixMilli()
+		for _, tc := range []struct {
+			id       string
+			at       int64
+			terminal int
+			kind     string
+			cr, w5   int64
+		}{
+			{"a1", base, 1, "assistant", 20000, 0},
+			{"comp", base + 1000, 1, "compaction", 1000, 0},
+			{"nonterm", base + 2000, 0, "assistant", 0, 5000},
+			{"a2", base + 3000, 1, "assistant", 0, 5000},
+		} {
+			if _, err := s.db.ExecContext(ctx, `
+				INSERT INTO facts (
+					harness, response_id, run_id, workspace, role, at_ms, model,
+					terminal, input, output, cache_read, cw5m, cw1h, cw_unsplit,
+					priced, cost_pico, catalog_revision, bedrock, other_provider, channel, response_kind
+				) VALUES ('pi', ?, ?, '/ws', 'main', ?, 'claude-sonnet-4', ?, 100, 10, ?, ?, 0, 0, 1, 0, 'cold-test-r1', 1, '', 'metered', ?)`,
+				tc.id, runID, tc.at, tc.terminal, tc.cr, tc.w5, tc.kind); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		rep, err := s.ColdCacheAttribution(ctx, ColdCacheOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Events != 0 {
+			t.Fatalf("Events = %d, want 0 after compaction reset and non-terminal exclusion", rep.Events)
+		}
+	})
 }

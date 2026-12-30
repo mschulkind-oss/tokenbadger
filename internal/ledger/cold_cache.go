@@ -137,7 +137,9 @@ func (r *Reader) ColdCacheAttribution(ctx context.Context, opts ColdCacheOptions
 
 type coldCacheFactRow struct {
 	factID        int64
+	runID         int64
 	harness       string
+	responseKind  string
 	sessionID     string
 	workspace     string
 	atMS          int64
@@ -162,7 +164,7 @@ func (f coldCacheFactRow) cacheWrite() int64 {
 	if f.cw1h.Valid {
 		total += f.cw1h.Int64
 	}
-	if f.cwUnsplit.Valid {
+	if !f.cw5m.Valid && !f.cw1h.Valid && f.cwUnsplit.Valid {
 		total += f.cwUnsplit.Int64
 	}
 	return total
@@ -230,30 +232,40 @@ func coldCacheAttribution(ctx context.Context, db *sql.DB, cat *price.Catalog, o
 		curr coldCacheFactRow
 	}
 	var transitions []transition
-	for i := 1; i < len(facts); i++ {
-		prev := facts[i-1]
-		curr := facts[i]
-		if prev.harness != curr.harness || prev.sessionID != curr.sessionID {
+	var prev *coldCacheFactRow
+	for i := range facts {
+		curr := &facts[i]
+		if !isCacheRetentionAssistantTurn(curr.harness, curr.responseKind) {
+			prev = nil
+			continue
+		}
+		if prev == nil || prev.runID != curr.runID {
+			prev = curr
 			continue
 		}
 		if opts.Provider != "" {
 			if !strings.EqualFold(curr.effectiveProvider(), opts.Provider) {
+				prev = curr
 				continue
 			}
 		}
 		prevWarm := prev.warmTokens()
 		if prevWarm < opts.MinWarmTokens {
+			prev = curr
 			continue
 		}
 		// curr.cache_read < 0.25 * prev.warm_tokens  <=>  4 * curr.cache_read < prev.warm_tokens
 		if 4*curr.cacheRead >= prevWarm {
+			prev = curr
 			continue
 		}
 		currCW := curr.cacheWrite()
 		if currCW < opts.MinWarmTokens && curr.input < opts.MinWarmTokens {
+			prev = curr
 			continue
 		}
-		transitions = append(transitions, transition{prev: prev, curr: curr})
+		transitions = append(transitions, transition{prev: *prev, curr: *curr})
+		prev = curr
 	}
 	if len(transitions) == 0 {
 		return report, nil
@@ -701,7 +713,7 @@ func ledgerTableExists(ctx context.Context, db *sql.DB, name string) (bool, erro
 }
 
 func loadColdCacheFacts(ctx context.Context, db *sql.DB, opts ColdCacheOptions, hasWireTable bool) ([]coldCacheFactRow, error) {
-	conds := []string{"f.at_ms IS NOT NULL"}
+	conds := []string{"f.terminal = 1", "f.at_ms IS NOT NULL"}
 	var args []any
 	if opts.SinceMS > 0 {
 		conds = append(conds, "f.at_ms >= ?")
@@ -716,7 +728,7 @@ func loadColdCacheFacts(ctx context.Context, db *sql.DB, opts ColdCacheOptions, 
 	var query string
 	if hasWireTable {
 		query = fmt.Sprintf(`SELECT
-  f.id, f.harness, r.session_id, f.workspace, f.at_ms,
+  f.id, f.run_id, f.harness, f.response_kind, r.session_id, f.workspace, f.at_ms,
   f.model, f.wire_model, f.tier, f.bedrock, f.other_provider,
   COALESCE(f.input, 0), COALESCE(f.cache_read, 0),
   f.cw5m, f.cw1h, f.cw_unsplit,
@@ -729,10 +741,10 @@ func loadColdCacheFacts(ctx context.Context, db *sql.DB, opts ColdCacheOptions, 
 FROM facts f
 JOIN runs r ON r.id = f.run_id
 WHERE %s
-ORDER BY f.harness ASC, r.session_id ASC, f.at_ms ASC, f.id ASC`, where)
+ORDER BY f.run_id ASC, f.at_ms ASC, f.id ASC`, where)
 	} else {
 		query = fmt.Sprintf(`SELECT
-  f.id, f.harness, r.session_id, f.workspace, f.at_ms,
+  f.id, f.run_id, f.harness, f.response_kind, r.session_id, f.workspace, f.at_ms,
   f.model, f.wire_model, f.tier, f.bedrock, f.other_provider,
   COALESCE(f.input, 0), COALESCE(f.cache_read, 0),
   f.cw5m, f.cw1h, f.cw_unsplit,
@@ -740,7 +752,7 @@ ORDER BY f.harness ASC, r.session_id ASC, f.at_ms ASC, f.id ASC`, where)
 FROM facts f
 JOIN runs r ON r.id = f.run_id
 WHERE %s
-ORDER BY f.harness ASC, r.session_id ASC, f.at_ms ASC, f.id ASC`, where)
+ORDER BY f.run_id ASC, f.at_ms ASC, f.id ASC`, where)
 	}
 
 	rows, err := db.QueryContext(ctx, query, args...)
@@ -754,7 +766,9 @@ ORDER BY f.harness ASC, r.session_id ASC, f.at_ms ASC, f.id ASC`, where)
 		var r coldCacheFactRow
 		if err := rows.Scan(
 			&r.factID,
+			&r.runID,
 			&r.harness,
+			&r.responseKind,
 			&r.sessionID,
 			&r.workspace,
 			&r.atMS,

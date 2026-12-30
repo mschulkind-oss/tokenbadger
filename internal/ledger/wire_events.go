@@ -3,6 +3,7 @@ package ledger
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -28,10 +30,11 @@ const (
 	// WireTimingGrain is the dedicated timing grain for eBPF wire events.
 	WireTimingGrain = "ebpf_wire"
 
-	wireIngestBatchSize      = 1000
-	wireReconcileWriteBatch  = 500
-	wireCursorPrefix         = "wire_cursor:"
-	wireReconcileMaxFactMeta = "wire_reconcile_max_fact_id"
+	wireIngestBatchSize         = 1000
+	wireReconcileWriteBatch     = 500
+	wireCursorPrefix            = "wire_cursor:"
+	wireReconcileMaxFactMeta    = "wire_reconcile_max_fact_id"
+	wireReconcileDirtyFactsMeta = "wire_reconcile_dirty_facts"
 )
 
 var (
@@ -721,7 +724,7 @@ func (s *Store) ResetWireIngest(ctx context.Context) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM wire_events`); err != nil {
 			return false, err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM meta WHERE key LIKE ? OR key = ?`, wireCursorPrefix+"%", wireReconcileMaxFactMeta); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM meta WHERE key LIKE ? OR key IN (?, ?)`, wireCursorPrefix+"%", wireReconcileMaxFactMeta, wireReconcileDirtyFactsMeta); err != nil {
 			return false, err
 		}
 		if _, err := bumpGeneration(ctx, tx); err != nil {
@@ -813,6 +816,11 @@ func (s *Store) ReconcileWireEvents(ctx context.Context) (ReconcileWireResult, e
 		return res, err
 	}
 
+	dirtyFactIDs, dirtySet, err := loadWireReconcileDirtyFacts(ctx, rdb)
+	if err != nil {
+		return res, err
+	}
+
 	// Collect newly-ingested wire events (reconcile_checked = 0).
 	var unchecked []uncheckedEvent
 	rows, err := rdb.QueryContext(ctx, `SELECT event_id, request_id, at_ms, COALESCE(duration_ms, 0), model, input_tokens, cache_read_tokens, output_tokens, reasoning_tokens
@@ -891,37 +899,47 @@ ORDER BY r.fact_id ASC`, c.requestID)
 	// Reserve exact matches for checked events before either heuristic pass.
 	// A zero watermark can mean wire events arrived before the first fact.
 	var hasCheckedUnmatched int
-	if curMaxFactID > lastFactID {
+	if curMaxFactID > lastFactID || len(dirtyFactIDs) > 0 {
 		if err := rdb.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM wire_events WHERE matched_fact_id IS NULL AND reconcile_checked = 1)`).Scan(&hasCheckedUnmatched); err != nil {
 			return res, err
 		}
 	}
 	if hasCheckedUnmatched == 1 {
-		// Delta Pass 1: newly-facted requests matched against wire_events_request_id.
+		// Delta Pass 1: newly-facted or mutated requests matched against wire_events_request_id.
 		type newReq struct {
 			factID    int64
 			requestID string
 		}
 		var newReqs []newReq
-		rqRows, err := rdb.QueryContext(ctx, `SELECT r.fact_id, r.request_id
+		for _, df := range wireFactDeltaFilters("r.fact_id", lastFactID, dirtyFactIDs) {
+			rqRows, err := rdb.QueryContext(ctx, `SELECT r.fact_id, r.request_id
 FROM requests r
-WHERE r.fact_id > ? AND r.request_id != ''
+WHERE `+df.where+` AND r.request_id != ''
   AND NOT EXISTS (SELECT 1 FROM wire_events w WHERE w.matched_fact_id = r.fact_id AND w.request_id = r.request_id)
-ORDER BY r.fact_id ASC, r.request_id ASC`, lastFactID)
-		if err != nil {
-			return res, err
-		}
-		for rqRows.Next() {
-			var nr newReq
-			if err := rqRows.Scan(&nr.factID, &nr.requestID); err != nil {
-				rqRows.Close()
+ORDER BY r.fact_id ASC, r.request_id ASC`, df.args...)
+			if err != nil {
 				return res, err
 			}
-			newReqs = append(newReqs, nr)
+			for rqRows.Next() {
+				var nr newReq
+				if err := rqRows.Scan(&nr.factID, &nr.requestID); err != nil {
+					rqRows.Close()
+					return res, err
+				}
+				newReqs = append(newReqs, nr)
+			}
+			rqRows.Close()
+			if err := rqRows.Err(); err != nil {
+				return res, err
+			}
 		}
-		rqRows.Close()
-		if err := rqRows.Err(); err != nil {
-			return res, err
+		if len(dirtyFactIDs) > maxWireDirtyFactBatch {
+			slices.SortFunc(newReqs, func(a, b newReq) int {
+				if c := cmp.Compare(a.factID, b.factID); c != 0 {
+					return c
+				}
+				return cmp.Compare(a.requestID, b.requestID)
+			})
 		}
 
 		for _, nr := range newReqs {
@@ -1031,25 +1049,32 @@ ORDER BY ABS(f.at_ms - ?) ASC, f.id ASC`,
 			output    int64
 		}
 		var newFacts []newFact
-		nfRows, err := rdb.QueryContext(ctx, `SELECT f.id, f.at_ms, f.model, f.wire_model, COALESCE(f.input, 0), COALESCE(f.cache_read, 0), COALESCE(f.output, 0)
+		for _, df := range wireFactDeltaFilters("f.id", lastFactID, dirtyFactIDs) {
+			nfRows, err := rdb.QueryContext(ctx, `SELECT f.id, f.at_ms, f.model, f.wire_model, COALESCE(f.input, 0), COALESCE(f.cache_read, 0), COALESCE(f.output, 0)
 FROM facts f
-WHERE f.id > ? AND f.at_ms IS NOT NULL
+WHERE `+df.where+` AND f.at_ms IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM wire_events w WHERE w.matched_fact_id = f.id)
-ORDER BY f.id ASC`, lastFactID)
-		if err != nil {
-			return res, err
-		}
-		for nfRows.Next() {
-			var nf newFact
-			if err := nfRows.Scan(&nf.id, &nf.atMS, &nf.model, &nf.wireModel, &nf.input, &nf.cacheRead, &nf.output); err != nil {
-				nfRows.Close()
+ORDER BY f.id ASC`, df.args...)
+			if err != nil {
 				return res, err
 			}
-			newFacts = append(newFacts, nf)
+			for nfRows.Next() {
+				var nf newFact
+				if err := nfRows.Scan(&nf.id, &nf.atMS, &nf.model, &nf.wireModel, &nf.input, &nf.cacheRead, &nf.output); err != nil {
+					nfRows.Close()
+					return res, err
+				}
+				newFacts = append(newFacts, nf)
+			}
+			nfRows.Close()
+			if err := nfRows.Err(); err != nil {
+				return res, err
+			}
 		}
-		nfRows.Close()
-		if err := nfRows.Err(); err != nil {
-			return res, err
+		if len(dirtyFactIDs) > maxWireDirtyFactBatch {
+			slices.SortFunc(newFacts, func(a, b newFact) int {
+				return cmp.Compare(a.id, b.id)
+			})
 		}
 
 		const maxHeuristicWindowMS = int64(130_000)
@@ -1181,12 +1206,22 @@ WHERE event_id = ? AND matched_fact_id IS NULL
 		}
 	}
 
-	// Advance watermark without bumping generation (no user-visible rollup change).
-	if curMaxFactID > lastFactID {
+	// Advance watermark and clear processed dirty fact IDs without bumping generation
+	// (no user-visible rollup change).
+	if curMaxFactID > lastFactID || len(dirtyFactIDs) > 0 {
 		if err := s.write(ctx, func(tx *sql.Tx) (bool, error) {
-			_, err := tx.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES (?, ?)
-ON CONFLICT (key) DO UPDATE SET value = excluded.value`, wireReconcileMaxFactMeta, fmt.Sprint(curMaxFactID))
-			return true, err
+			if curMaxFactID > lastFactID {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES (?, ?)
+ON CONFLICT (key) DO UPDATE SET value = excluded.value`, wireReconcileMaxFactMeta, fmt.Sprint(curMaxFactID)); err != nil {
+					return false, err
+				}
+			}
+			if len(dirtyFactIDs) > 0 {
+				if err := clearWireReconcileDirtyFactsTx(ctx, tx, dirtySet); err != nil {
+					return false, err
+				}
+			}
+			return true, nil
 		}); err != nil {
 			return res, err
 		}
@@ -1764,11 +1799,12 @@ FROM wire_events`+where, args...)
 
 	type groupKey struct{ provider, model string }
 	type accum struct {
-		row       WirePerfRow
-		ttfts     []float64
-		durs      []float64
-		streamTok int64
-		streamMS  int64
+		row              WirePerfRow
+		ttfts            []float64
+		durs             []float64
+		streamTok        int64
+		streamMS         int64
+		totalPromptInput int64
 	}
 	groups := map[groupKey]*accum{}
 
@@ -1793,6 +1829,7 @@ FROM wire_events`+where, args...)
 		a.row.InputTokens += inTok
 		a.row.OutputTokens += outTok
 		a.row.CacheReadTokens += cr
+		a.totalPromptInput += wireRowPromptInput(prov, inTok, cr)
 
 		isErr := status >= 400
 		if isErr {
@@ -1860,14 +1897,173 @@ FROM wire_events`+where, args...)
 			v := float64(a.streamTok) / (float64(a.streamMS) / 1000.0)
 			a.row.MeanOutputTokPerSec = &v
 		}
-		totalIn := a.row.InputTokens + a.row.CacheReadTokens
-		if totalIn > 0 {
-			v := 100.0 * float64(a.row.CacheReadTokens) / float64(totalIn)
+		if a.totalPromptInput > 0 {
+			v := 100.0 * float64(a.row.CacheReadTokens) / float64(a.totalPromptInput)
 			a.row.CacheHitPct = &v
 		}
 		out.Rows = append(out.Rows, a.row)
 	}
 	return out, nil
+}
+
+// wireRowPromptInput returns total prompt input tokens for a wire_events row.
+// OpenAI/Copilot/Gemini/Antigravity report input_tokens inclusive of cache_read_tokens,
+// whereas Anthropic/Bedrock report non-cached input tokens separately.
+func wireRowPromptInput(provider string, inTok, cacheRead int64) int64 {
+	switch strings.ToLower(provider) {
+	case "openai", "github-copilot", "gemini", "antigravity":
+		return max(inTok, cacheRead)
+	default:
+		return inTok + cacheRead
+	}
+}
+
+func parseWireReconcileDirtyFacts(raw string) ([]int64, map[int64]struct{}) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	ids := make([]int64, 0, len(parts))
+	seen := make(map[int64]struct{}, len(parts))
+	for _, p := range parts {
+		id, err := strconv.ParseInt(strings.TrimSpace(p), 10, 64)
+		if err != nil || id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return ids, seen
+}
+
+func formatWireReconcileDirtyFacts(ids map[int64]struct{}) string {
+	if len(ids) == 0 {
+		return ""
+	}
+	sorted := make([]int64, 0, len(ids))
+	for id := range ids {
+		if id > 0 {
+			sorted = append(sorted, id)
+		}
+	}
+	slices.Sort(sorted)
+	parts := make([]string, len(sorted))
+	for i, id := range sorted {
+		parts[i] = strconv.FormatInt(id, 10)
+	}
+	return strings.Join(parts, ",")
+}
+
+func loadWireReconcileDirtyFacts(ctx context.Context, db *sql.DB) ([]int64, map[int64]struct{}, error) {
+	var raw string
+	err := db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, wireReconcileDirtyFactsMeta).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	ids, set := parseWireReconcileDirtyFacts(raw)
+	return ids, set, nil
+}
+
+func recordWireReconcileDirtyFactsTx(ctx context.Context, tx *sql.Tx, ids map[int64]struct{}) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	var raw string
+	err := tx.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, wireReconcileDirtyFactsMeta).Scan(&raw)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	_, merged := parseWireReconcileDirtyFacts(raw)
+	if merged == nil {
+		merged = make(map[int64]struct{}, len(ids))
+	}
+	for id := range ids {
+		if id > 0 {
+			merged[id] = struct{}{}
+		}
+	}
+	val := formatWireReconcileDirtyFacts(merged)
+	if val == "" {
+		return nil
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES (?, ?)
+ON CONFLICT (key) DO UPDATE SET value = excluded.value`, wireReconcileDirtyFactsMeta, val)
+	return err
+}
+
+func clearWireReconcileDirtyFactsTx(ctx context.Context, tx *sql.Tx, processed map[int64]struct{}) error {
+	var raw string
+	err := tx.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, wireReconcileDirtyFactsMeta).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, current := parseWireReconcileDirtyFacts(raw)
+	for id := range processed {
+		delete(current, id)
+	}
+	if len(current) == 0 {
+		_, err = tx.ExecContext(ctx, `DELETE FROM meta WHERE key = ?`, wireReconcileDirtyFactsMeta)
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES (?, ?)
+ON CONFLICT (key) DO UPDATE SET value = excluded.value`, wireReconcileDirtyFactsMeta, formatWireReconcileDirtyFacts(current))
+	return err
+}
+
+const maxWireDirtyFactBatch = 500
+
+type wireDeltaFilter struct {
+	where string
+	args  []any
+}
+
+func wireFactDeltaFilters(col string, lastFactID int64, dirtyFactIDs []int64) []wireDeltaFilter {
+	if len(dirtyFactIDs) == 0 {
+		return []wireDeltaFilter{{where: col + " > ?", args: []any{lastFactID}}}
+	}
+	if len(dirtyFactIDs) <= maxWireDirtyFactBatch {
+		args := make([]any, 0, 1+len(dirtyFactIDs))
+		args = append(args, lastFactID)
+		placeholders := make([]string, len(dirtyFactIDs))
+		for i, id := range dirtyFactIDs {
+			placeholders[i] = "?"
+			args = append(args, id)
+		}
+		return []wireDeltaFilter{{
+			where: fmt.Sprintf("(%s > ? OR %s IN (%s))", col, col, strings.Join(placeholders, ",")),
+			args:  args,
+		}}
+	}
+	// Chunk dirty fact IDs into batches of <= maxWireDirtyFactBatch to stay well
+	// below SQLite's bind parameter limit while reconciling every dirty fact.
+	filters := make([]wireDeltaFilter, 0, 1+(len(dirtyFactIDs)+maxWireDirtyFactBatch-1)/maxWireDirtyFactBatch)
+	filters = append(filters, wireDeltaFilter{where: col + " > ?", args: []any{lastFactID}})
+	for start := 0; start < len(dirtyFactIDs); start += maxWireDirtyFactBatch {
+		end := min(start+maxWireDirtyFactBatch, len(dirtyFactIDs))
+		batch := dirtyFactIDs[start:end]
+		args := make([]any, 0, 1+len(batch))
+		args = append(args, lastFactID)
+		placeholders := make([]string, len(batch))
+		for i, id := range batch {
+			placeholders[i] = "?"
+			args = append(args, id)
+		}
+		filters = append(filters, wireDeltaFilter{
+			where: fmt.Sprintf("(%s <= ? AND %s IN (%s))", col, col, strings.Join(placeholders, ",")),
+			args:  args,
+		})
+	}
+	return filters
 }
 
 func wirePercentile(vals []float64, p float64) *float64 {

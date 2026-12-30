@@ -117,3 +117,71 @@ func TestStoreCacheRetention_ExcludesAuxiliaryAndResetsOnCompaction(t *testing.T
 		t.Fatalf("opus buckets = %+v, want 1 <1m bucket with Zero=1", opus.Buckets)
 	}
 }
+
+func TestStoreCacheRetention_UnsplitGuardAndNullAtMS(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "ledger.sqlite"), coldCacheTestCatalog(t))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	res, err := st.db.ExecContext(ctx,
+		`INSERT INTO runs (harness, session_id, agent_id, role, workspace) VALUES ('claude', 's-unsplit', '', 'main', '/repo')`)
+	if err != nil {
+		t.Fatalf("insert run: %v", err)
+	}
+	runID, _ := res.LastInsertId()
+
+	const baseMS int64 = 1_797_100_000_000
+	// Undated terminal fact (at_ms IS NULL) must not cause a SQL NULL scan error
+	// when SinceMS == 0 && UntilMS == 0.
+	if _, err := st.db.ExecContext(ctx, `
+		INSERT INTO facts (
+			harness, response_id, run_id, workspace, role, at_ms, model,
+			terminal, input, output, cache_read, cw5m, cw1h, cw_unsplit,
+			priced, cost_pico, catalog_revision, bedrock, other_provider, channel, response_kind
+		) VALUES ('claude', 'undated', ?, '/repo', 'main', NULL, 'claude-sonnet-4-5', 1, 100, 10, 0, 0, 0, 0, 1, 0, 'test-r1', 0, '', 'subscription', '')`,
+		runID); err != nil {
+		t.Fatalf("insert undated fact: %v", err)
+	}
+
+	// Facts carrying both cw5m=20_000 and cw_unsplit=20_000: effective cache write is 20_000,
+	// so prevCtx = 10 + 50_000 + 20_000 = 70_010 (not 90_010). Next turn has cr=70_010, cw5m=1000,
+	// so curCtx = 71_020 >= prevCtx and evicted = 0.
+	for i := 0; i < 3; i++ {
+		t0 := baseMS + int64(i)*10_000
+		cr := int64(50_000)
+		cw5m := int64(20_000)
+		cwUnsplit := int64(20_000)
+		if i > 0 {
+			cr = 70_010 + int64(i-1)*1010
+			cw5m = 1000
+			cwUnsplit = 1000
+		}
+		if _, err := st.db.ExecContext(ctx, `
+			INSERT INTO facts (
+				harness, response_id, run_id, workspace, role, at_ms, model,
+				terminal, input, output, cache_read, cw5m, cw1h, cw_unsplit,
+				priced, cost_pico, catalog_revision, bedrock, other_provider, channel, response_kind
+			) VALUES ('claude', ?, ?, '/repo', 'main', ?, 'claude-sonnet-4-5', 1, 10, 50, ?, ?, 0, ?, 1, 0, 'test-r1', 0, '', 'subscription', '')`,
+			"turn-"+string(rune('a'+i)), runID, t0, cr, cw5m, cwUnsplit); err != nil {
+			t.Fatalf("insert fact %d: %v", i, err)
+		}
+	}
+
+	rep, err := st.CacheRetention(ctx, CacheRetentionOptions{
+		MinCtxTokens: 10_000,
+		MinSamples:   1,
+	})
+	if err != nil {
+		t.Fatalf("CacheRetention: %v", err)
+	}
+	if len(rep.Models) != 1 || len(rep.Models[0].Providers) != 1 {
+		t.Fatalf("unexpected models: %+v", rep.Models)
+	}
+	p := rep.Models[0].Providers[0]
+	if p.TotalN != 2 || p.TotalEvicted != 0 {
+		t.Fatalf("got TotalN=%d TotalEvicted=%d, want TotalN=2 TotalEvicted=0", p.TotalN, p.TotalEvicted)
+	}
+}

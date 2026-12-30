@@ -222,7 +222,7 @@ func TestEfficiencyAbsorbRetriesSyntheticAndResources(t *testing.T) {
 
 	insertTestWireEvent(t, s, "w1", base+10000, "anthropic", "claude-test-1", i64p(200), i64p(1000), 200, "claude", "/ws/proj", "claude", 10, &f1)
 	insertTestWireEvent(t, s, "w2", base+21000, "anthropic", "claude-test-1", i64p(200), i64p(1000), 200, "claude", "/ws/proj", "claude", 10, &f2)
-	insertTestWireEvent(t, s, "w_retry", base+25500, "anthropic", "claude-test-1", nil, i64p(500), 429, "claude", "/ws/proj", "claude", 10, nil)
+	insertTestWireEvent(t, s, "w_retry", base+25000, "anthropic", "claude-test-1", nil, i64p(500), 429, "claude", "/ws/proj", "claude", 10, nil)
 	insertTestWireEvent(t, s, "w3", base+27500, "anthropic", "claude-test-1", i64p(200), i64p(1000), 200, "claude", "/ws/proj", "claude", 10, &f3)
 
 	// Remaining unmatched wire events: one with agent+cwd, one fallback with comm+pid.
@@ -460,5 +460,30 @@ func TestSessionTimeBreakdown_MultiRequestFactDenominatorAndStageTimings(t *test
 	// Intervals: [10,20], [25,25], [45,60] -> gaps 5s + 20s = 25s, LLM wait 10s + 15s = 25s, wall 50s.
 	if missRep.TranscriptFacts != 1 || missRep.Events != 3 || missRep.TTFTMS != 4000 || missRep.StreamingMS != 21000 || missRep.LocalExecMS != 25000 || missRep.WallClockMS != 50000 {
 		t.Fatalf("missing-duration breakdown = %+v, want TranscriptFacts=1 Events=3 TTFT=4000 Stream=21000 LocalExec=25000 Wall=50000", missRep)
+	}
+}
+
+func TestEfficiency_SyntheticWireSessionStartTimestamps(t *testing.T) {
+	ctx := context.Background()
+	s := openAt(t, stateDir(t), testCatalog(t, "r1", "1"))
+	defer s.Close()
+
+	base := int64(1_700_000_000_000)
+	// w1: [1000, 3000) (start=1000, dur=2000, ttft=300)
+	// w2: [4000, 5000) (start=4000, dur=1000, ttft=200)
+	// Gap between w1 end (3000) and w2 start (4000) is 1000ms <= IdleThresholdMS (1500ms).
+	insertTestWireEvent(t, s, "ws1", base+1000, "openai", "gpt-5", i64p(300), i64p(2000), 200, "codex", "/ws/syn", "codex", 42, nil)
+	insertTestWireEvent(t, s, "ws2", base+4000, "openai", "gpt-5", i64p(200), i64p(1000), 200, "codex", "/ws/syn", "codex", 42, nil)
+
+	rep, err := s.SessionTimeBreakdown(ctx, SessionTimeBreakdownOptions{IdleThresholdMS: 1500})
+	if err != nil {
+		t.Fatalf("SessionTimeBreakdown: %v", err)
+	}
+	if rep.Sessions != 1 || !rep.BySession[0].Synthetic {
+		t.Fatalf("expected 1 synthetic session, got %+v", rep.BySession)
+	}
+	got := rep.BySession[0]
+	if got.TTFTMS != 500 || got.StreamingMS != 2500 || got.LocalExecMS != 1000 || got.ActiveMS != 4000 {
+		t.Fatalf("unexpected synthetic timings: %+v", got)
 	}
 }

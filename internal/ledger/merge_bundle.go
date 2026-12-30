@@ -469,6 +469,7 @@ func (s *Store) MergeBundle(ctx context.Context, r io.Reader, opts MergeOptions)
 	}
 
 	// Merge requests.
+	dirtyFacts := map[int64]struct{}{}
 	for _, bq := range requests {
 		var resolvedFactID sql.NullInt64
 		if bq.FactKey != nil {
@@ -515,6 +516,9 @@ func (s *Store) MergeBundle(ctx context.Context, r io.Reader, opts MergeOptions)
 				return stats, writeErr(err)
 			}
 			stats.RequestsMerged++
+			if resolvedFactID.Valid && resolvedFactID.Int64 > 0 {
+				dirtyFacts[resolvedFactID.Int64] = struct{}{}
+			}
 			continue
 		}
 		if err != nil {
@@ -594,6 +598,9 @@ func (s *Store) MergeBundle(ctx context.Context, r io.Reader, opts MergeOptions)
 				return stats, writeErr(err)
 			}
 			stats.RequestsMerged++
+			if newFactID.Valid && newFactID.Int64 > 0 && newFactID != oldFactID {
+				dirtyFacts[newFactID.Int64] = struct{}{}
+			}
 		}
 
 		// Absorb background fact after updating requests.fact_id so the FK constraint is satisfied.
@@ -610,6 +617,11 @@ func (s *Store) MergeBundle(ctx context.Context, r io.Reader, opts MergeOptions)
 		}
 	}
 
+	if len(dirtyFacts) > 0 {
+		if err := recordWireReconcileDirtyFactsTx(ctx, tx, dirtyFacts); err != nil {
+			return stats, writeErr(err)
+		}
+	}
 	if err := a.flush(); err != nil {
 		return stats, writeErr(err)
 	}

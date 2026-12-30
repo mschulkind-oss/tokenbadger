@@ -193,7 +193,7 @@ func cacheRetention(ctx context.Context, db *sql.DB, opts CacheRetentionOptions)
 		Models:       []CacheRetentionModel{},
 	}
 
-	conds := []string{"terminal = 1"}
+	conds := []string{"terminal = 1", "at_ms IS NOT NULL"}
 	args := make([]any, 0, 2)
 	if opts.SinceMS > 0 {
 		conds = append(conds, "at_ms >= ?")
@@ -213,7 +213,7 @@ func cacheRetention(ctx context.Context, db *sql.DB, opts CacheRetentionOptions)
 		       END AS src,
 		       COALESCE(input, 0),
 		       COALESCE(cache_read, 0),
-		       (COALESCE(cw5m, 0) + COALESCE(cw1h, 0) + COALESCE(cw_unsplit, 0))
+		       (COALESCE(cw5m, 0) + COALESCE(cw1h, 0) + CASE WHEN cw5m IS NULL AND cw1h IS NULL THEN COALESCE(cw_unsplit, 0) ELSE 0 END)
 		FROM facts
 		WHERE ` + strings.Join(conds, " AND ") + `
 		ORDER BY run_id, at_ms, id`

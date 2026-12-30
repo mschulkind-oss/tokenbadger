@@ -64,3 +64,52 @@ func TestAntigravityLine(t *testing.T) {
 		t.Fatalf("malformed skip = %v, want SkipMalformed", bad.Skip)
 	}
 }
+
+func TestAntigravityLine_RejectsProseModelSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{"prose_mention", "Please explain Model Selection from A to B in detail. No need to rush."},
+		{"unanchored_newline", "User prompt:\nModel Selection from None to Gemini 4 Argon (Medium). No need to comment."},
+		{"missing_no_need", "Model Selection from None to Gemini 4 Argon (Medium)"},
+		{"punctuation_in_label", "Model Selection from None to foo, bar; baz! (High). No need to comment."},
+		{"too_long", "Model Selection from None to " + string(make([]byte, 130)) + ". No need to comment."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var carry event.Carried
+			ctx := event.FileContext{Harness: event.Antigravity, Session: "s-prose", Carry: &carry}
+			line := `{"step_index":0,"type":"USER_INPUT","created_at":"2026-12-16T18:05:45Z","content":` + mustJSONString(t, tc.content) + `}`
+			_ = AntigravityLine(ctx, []byte(line))
+			if carry.Model != "" {
+				t.Fatalf("carry.Model = %q, want empty for %s", carry.Model, tc.name)
+			}
+		})
+	}
+}
+
+func mustJSONString(t *testing.T, s string) string {
+	t.Helper()
+	b := make([]byte, 0, len(s)+2)
+	b = append(b, '"')
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '"':
+			b = append(b, '\\', '"')
+		case '\\':
+			b = append(b, '\\', '\\')
+		case '\n':
+			b = append(b, '\\', 'n')
+		case '\r':
+			b = append(b, '\\', 'r')
+		default:
+			if s[i] < 0x20 {
+				b = append(b, 'a')
+			} else {
+				b = append(b, s[i])
+			}
+		}
+	}
+	b = append(b, '"')
+	return string(b)
+}

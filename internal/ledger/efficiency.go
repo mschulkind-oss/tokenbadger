@@ -548,11 +548,11 @@ func buildSyntheticWireSessions(unmatched []effWireRow, opts SessionTimeBreakdow
 		for i := 1; i < len(rows); i++ {
 			prev := rows[i-1]
 			curr := rows[i]
-			currStart := curr.atMS
-			if curr.durationMS.Valid && curr.durationMS.Int64 > 0 {
-				currStart = max64(0, curr.atMS-curr.durationMS.Int64)
+			prevEnd := prev.atMS
+			if prev.durationMS.Valid && prev.durationMS.Int64 > 0 {
+				prevEnd += prev.durationMS.Int64
 			}
-			gap := currStart - prev.atMS
+			gap := curr.atMS - prevEnd
 			if gap > opts.IdleThresholdMS {
 				chunks = append(chunks, []effWireRow{curr})
 			} else {
@@ -598,15 +598,20 @@ func buildSyntheticWireSessions(unmatched []effWireRow, opts SessionTimeBreakdow
 }
 
 func wireRowToTimelineEvent(w effWireRow) timelineEvent {
+	// wire_events.at_ms records request START; timelineEvent.AtMS is completion time.
+	atMS := w.atMS
+	var durMS int64
+	if w.durationMS.Valid && w.durationMS.Int64 > 0 {
+		durMS = w.durationMS.Int64
+		atMS += durMS
+	}
 	ev := timelineEvent{
-		AtMS:       w.atMS,
+		AtMS:       atMS,
+		DurationMS: durMS,
 		HTTPStatus: w.httpStatus,
 		Provider:   w.provider,
 		Model:      w.model,
 		HasWire:    true,
-	}
-	if w.durationMS.Valid {
-		ev.DurationMS = w.durationMS.Int64
 	}
 	if w.ttftMS.Valid {
 		ev.TTFTMS = w.ttftMS.Int64

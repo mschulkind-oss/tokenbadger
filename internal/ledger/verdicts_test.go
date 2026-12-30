@@ -652,3 +652,38 @@ func TestVerdictBatchJSONL(t *testing.T) {
 		t.Fatalf("expected 3 verdicts after failed batch, got %d", len(all))
 	}
 }
+
+func TestVerdicts_SameSecondWholeAndSubsecondOrdering(t *testing.T) {
+	ctx := context.Background()
+	s := openAt(t, stateDir(t), testCatalog(t, "r1", "1"))
+	defer s.Close()
+
+	c := fileCursor(t, s, event.Claude, "/p/v.jsonl", "/ws/v", "s-ord", "", false)
+	apply(t, s, c, rl(rsp{run: claudeKey("s-ord", ""), id: "m1", model: "claude-test-1", at: t0, in: ip(100), out: ip(10), terminal: true}.ev()))
+
+	wholeSec := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	subSec := time.Date(2026, 12, 7, 8, 0, 0, 500_000_000, time.UTC)
+
+	if _, err := s.RecordVerdict(ctx, Verdict{SessionID: "s-ord", Value: VerdictDiscard, RecordedAt: wholeSec}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RecordVerdict(ctx, Verdict{SessionID: "s-ord", Value: VerdictKeep, RecordedAt: subSec}); err != nil {
+		t.Fatal(err)
+	}
+
+	listed, err := s.ListVerdicts(ctx, VerdictFilter{SessionID: "s-ord"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 2 || listed[0].Value != VerdictKeep {
+		t.Fatalf("ListVerdicts order = %+v, want newest VerdictKeep first", listed)
+	}
+
+	kept, err := s.CostPerKeptOutcome(ctx, KeptOutcomeFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept.KeptCount != 1 || kept.VerdictCoverage.DiscardCount != 0 {
+		t.Fatalf("CostPerKeptOutcome = %+v, want KeptCount=1 DiscardCount=0", kept)
+	}
+}

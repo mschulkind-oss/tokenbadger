@@ -289,3 +289,37 @@ func TestReconciliationFindingsPersistenceAndDeduplication(t *testing.T) {
 		t.Errorf("reader findings mismatch:\ngot:  %+v\nwant: %+v", rGot, got)
 	}
 }
+
+func TestObservedBucketsDB_UnsplitNotDoubleCounted(t *testing.T) {
+	ctx := context.Background()
+	dir := stateDir(t)
+	cat := testCatalog(t, "r1", "1")
+	s := openAt(t, dir, cat)
+	defer s.Close()
+
+	res, err := s.db.ExecContext(ctx,
+		`INSERT INTO runs (harness, session_id, agent_id, role, workspace) VALUES ('claude', 's-obs', '', 'main', '/repo')`)
+	if err != nil {
+		t.Fatalf("insert run: %v", err)
+	}
+	runID, _ := res.LastInsertId()
+
+	const atMS int64 = 1_797_100_000_000
+	if _, err := s.db.ExecContext(ctx, `
+		INSERT INTO facts (
+			harness, response_id, run_id, workspace, role, at_ms, model,
+			terminal, input, output, cache_read, cw5m, cw1h, cw_unsplit,
+			priced, cost_pico, catalog_revision, bedrock, other_provider, channel, response_kind
+		) VALUES ('claude', 'm-obs', ?, '/repo', 'main', ?, 'claude-test-1', 1, 100, 50, 200, 300, 100, 400, 1, 1000, 'r1', 1, '', 'metered', '')`,
+		runID, atMS); err != nil {
+		t.Fatalf("insert fact: %v", err)
+	}
+
+	buckets, err := s.ObservedBuckets(ctx)
+	if err != nil {
+		t.Fatalf("ObservedBuckets: %v", err)
+	}
+	if len(buckets) != 1 || buckets[0].Tokens == nil || *buckets[0].Tokens != 750 {
+		t.Fatalf("ObservedBuckets = %+v, want single bucket with Tokens=750 (not 1150)", buckets)
+	}
+}

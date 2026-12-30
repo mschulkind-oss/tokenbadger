@@ -223,7 +223,7 @@ func observedBucketsDB(ctx context.Context, db *sql.DB) ([]reconcile.ObservedBuc
 		END AS provider,
 		strftime('%Y-%m-%d', at_ms / 1000, 'unixepoch') AS day,
 		model,
-		sum(coalesce(input, 0) + coalesce(output, 0) + coalesce(cache_read, 0) + coalesce(cw5m, 0) + coalesce(cw1h, 0) + coalesce(cw_unsplit, 0)) AS tokens,
+		sum(coalesce(input, 0) + coalesce(output, 0) + coalesce(cache_read, 0) + coalesce(cw5m, 0) + coalesce(cw1h, 0) + CASE WHEN cw5m IS NULL AND cw1h IS NULL THEN coalesce(cw_unsplit, 0) ELSE 0 END) AS tokens,
 		count(CASE WHEN input IS NOT NULL OR output IS NOT NULL OR cache_read IS NOT NULL OR cw5m IS NOT NULL OR cw1h IS NOT NULL OR cw_unsplit IS NOT NULL THEN 1 END) AS token_rows,
 		sum(CASE WHEN priced = 1 THEN cost_pico ELSE 0 END) AS cost_pico,
 		sum(CASE WHEN priced = 1 THEN 1 ELSE 0 END) AS priced_rows,

@@ -91,28 +91,41 @@ func AntigravityLine(ctx event.FileContext, line []byte) event.Line {
 }
 
 func antigravityModelSelection(content string) string {
-	i := strings.Index(content, "Model Selection")
-	if i < 0 {
+	trimmed := strings.TrimLeft(content, " \t")
+	const prefix = "Model Selection from "
+	if !strings.HasPrefix(trimmed, prefix) {
 		return ""
 	}
-	rest := content[i+len("Model Selection"):]
+	rest := trimmed[len(prefix):]
+	if nl := strings.IndexAny(rest, "\r\n"); nl >= 0 {
+		rest = rest[:nl]
+	}
+	end := strings.Index(rest, ". No need")
+	if end < 0 {
+		return ""
+	}
+	rest = rest[:end]
 	k := strings.Index(rest, " to ")
-	if k < 0 {
+	if k <= 0 {
 		return ""
 	}
-	label := rest[k+len(" to "):]
-	if j := strings.Index(label, ". No need"); j >= 0 {
-		label = label[:j]
-	} else if j := strings.IndexAny(label, "\r\n"); j >= 0 {
-		label = label[:j]
-	}
-	label = strings.TrimSpace(label)
+	label := strings.TrimSpace(rest[k+len(" to "):])
 	label = strings.TrimSuffix(label, ".")
 	label = strings.Trim(label, "`\"'")
 	for _, suffix := range []string{" (High)", " (Medium)", " (Low)"} {
 		if strings.HasSuffix(label, suffix) {
 			label = strings.TrimSpace(strings.TrimSuffix(label, suffix))
 			break
+		}
+	}
+	if len(label) == 0 || len(label) > 128 {
+		return ""
+	}
+	for i := 0; i < len(label); i++ {
+		c := label[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !isAlphaNum && c != ' ' && c != '-' && c != '_' && c != '.' && c != '/' && c != ':' {
+			return ""
 		}
 	}
 	return label

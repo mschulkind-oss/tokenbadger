@@ -510,8 +510,45 @@ func TestUnloggedWireSummaryAndPerformance(t *testing.T) {
 	if cop.Provider != "github-copilot" || cop.P50TTFTMS == nil || *cop.P50TTFTMS != 400 || cop.P95TTFTMS == nil || *cop.P95TTFTMS != 800 {
 		t.Fatalf("unexpected copilot row: %+v", cop)
 	}
-	if cop.CacheHitPct == nil || *cop.CacheHitPct < 58.0 || *cop.CacheHitPct > 59.0 {
-		t.Fatalf("expected ~58.6%% cache hit (17000/29000), got %v", cop.CacheHitPct)
+	if cop.CacheHitPct == nil || *cop.CacheHitPct < 94.4 || *cop.CacheHitPct > 94.5 {
+		t.Fatalf("expected ~94.44%% cache hit (17000/18000), got %v", cop.CacheHitPct)
+	}
+}
+
+func TestWirePerformanceSummary_InclusiveVsAdditiveCacheHitPct(t *testing.T) {
+	ctx := context.Background()
+	s := openAt(t, stateDir(t), testCatalog(t, "r1", "1"))
+	defer s.Close()
+
+	base := time.Date(2026, 4, 15, 12, 0, 0, 0, time.UTC).UnixMilli()
+	lines := strings.Join([]string{
+		// Inclusive provider (github-copilot): input_tokens=8000 includes cache_read_tokens=8000 -> 100% cache hit.
+		fmt.Sprintf(`{"at_ms":%d,"provider":"github-copilot","model":"gpt-5","request_id":"r-cop","http_status":200,"input_tokens":8000,"output_tokens":100,"cache_read_tokens":8000,"ttft_ms":100,"duration_ms":500}`, base),
+		// Additive provider (anthropic): input_tokens=2000 + cache_read_tokens=8000 = 10000 -> 80% cache hit.
+		fmt.Sprintf(`{"at_ms":%d,"provider":"anthropic","model":"claude-test-1","request_id":"r-ant","http_status":200,"input_tokens":2000,"output_tokens":100,"cache_read_tokens":8000,"ttft_ms":100,"duration_ms":500}`, base+1000),
+	}, "\n") + "\n"
+	wirePath := filepath.Join(t.TempDir(), "wire-usage.jsonl")
+	if err := os.WriteFile(wirePath, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestWireJSONL(ctx, wirePath); err != nil {
+		t.Fatal(err)
+	}
+	perf, err := s.WirePerformanceSummary(ctx, base, base+10000, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]float64{}
+	for _, r := range perf.Rows {
+		if r.CacheHitPct != nil {
+			got[r.Provider] = *r.CacheHitPct
+		}
+	}
+	if got["github-copilot"] != 100.0 {
+		t.Fatalf("github-copilot CacheHitPct = %v, want 100.0", got["github-copilot"])
+	}
+	if got["anthropic"] != 80.0 {
+		t.Fatalf("anthropic CacheHitPct = %v, want 80.0", got["anthropic"])
 	}
 }
 

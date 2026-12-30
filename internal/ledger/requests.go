@@ -99,6 +99,9 @@ func (a *applier) saveRequest(q *request) error {
 		b2i(q.ambiguous), b2i(q.idConflict))
 	_, err := a.exec(`INSERT OR REPLACE INTO requests (`+requestCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
 	  ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, args...)
+	if err == nil && q.factID != 0 && q.id != "" {
+		a.markDirtyFact(q.factID)
+	}
 	return err
 }
 
@@ -154,7 +157,7 @@ func (a *applier) writeFact(old *fact, exists bool, nf *fact) error {
 	nf.unknown = nf.unknownCounter()
 	repriced := !exists || nf.sel.model != old.sel.model || nf.sel.wire != old.sel.wire || nf.sel.tier != old.sel.tier ||
 		nf.tok != old.tok || nf.at != old.at || channelOf(nf.harness, nf.bedrock, nf.otherProvider) != old.channel ||
-		nf.responseKind != old.responseKind
+		nf.otherProvider != old.otherProvider || nf.responseKind != old.responseKind
 	if repriced {
 		nf.reprice(a.cat)
 	}
@@ -163,6 +166,7 @@ func (a *applier) writeFact(old *fact, exists bool, nf *fact) error {
 	}
 	a.facts++
 	if exists {
+		a.markDirtyFact(old.id)
 		if _, err := a.exec(updateFactQ, append(nf.args(), old.id)...); err != nil {
 			return err
 		}

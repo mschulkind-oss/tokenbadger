@@ -537,3 +537,30 @@ func TestVerifyFindsDoubleCountedRequest(t *testing.T) {
 		t.Errorf("verify %+v %v", v, err)
 	}
 }
+
+func TestWriteFact_RepricesWhenOtherProviderChanges(t *testing.T) {
+	dir := stateDir(t)
+	s := openAt(t, dir, coldCacheTestCatalog(t))
+	defer s.Close()
+
+	c := fileCursor(t, s, event.Pi, "/p/op.jsonl", "ws", "s-op", "", false)
+	k := event.RunKey{Harness: event.Pi, Session: "s-op"}
+
+	ev1 := rsp{run: k, id: "m1", model: "gpt-9", at: t0, in: ip(1000000), cr: ip(0), out: ip(0), terminal: true, firstParty: true}.ev()
+	ev1.ModelInferred = true
+	ev1.OtherProvider = "antigravity"
+	apply(t, s, c, rl(ev1))
+
+	if got := q1(t, s, `SELECT priced || ':' || cost_pico FROM facts WHERE response_id = 'm1'`); got != "0:0" {
+		t.Fatalf("before otherProvider change = %s, want 0:0", got)
+	}
+
+	// Same model, tokens, and channel ("subscription"), only OtherProvider changes to github-copilot.
+	ev2 := rsp{run: k, id: "m1", model: "gpt-9", at: t0, in: ip(1000000), cr: ip(0), out: ip(0), terminal: true, firstParty: true}.ev()
+	ev2.OtherProvider = "github-copilot"
+	apply(t, s, c, rl(ev2))
+
+	if got := q1(t, s, `SELECT other_provider || ':' || channel || ':' || priced || ':' || cost_pico || ':' || COALESCE(reason, '') FROM facts WHERE response_id = 'm1'`); got != "github-copilot:subscription:1:2000000000000:" {
+		t.Fatalf("after otherProvider change = %s, want github-copilot:subscription:1:2000000000000:", got)
+	}
+}
