@@ -3,6 +3,7 @@ package activitycli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"io"
@@ -11,9 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/lipgloss"
 	config "github.com/mschulkind-oss/tokenbadger/internal/config"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/wire"
 	quota "github.com/mschulkind-oss/tokenbadger/internal/quota/activity"
+	"github.com/mschulkind-oss/tokenbadger/internal/server"
+	"github.com/muesli/termenv"
 )
 
 // groupedLedger answers a series query with the series for its groupBy. generations, when set, gives the
@@ -382,5 +386,46 @@ func TestSpendTodayDemo(t *testing.T) {
 		if strings.Contains(lower, forbidden) {
 			t.Fatalf("demo output contains forbidden personal string %q", forbidden)
 		}
+	}
+}
+
+func TestSpendTodayJSON(t *testing.T) {
+	var out bytes.Buffer
+	env := ledgerEnv{
+		now: func() time.Time { return time.Date(2026, 12, 7, 11, 0, 0, 0, time.UTC) },
+	}
+	if err := runSpend(context.Background(), env, []string{"today", "--demo", "--json"}, &out, io.Discard); err != nil {
+		t.Fatalf("spend today --demo --json failed: %v", err)
+	}
+	var payload server.TodayPayload
+	if err := json.Unmarshal(out.Bytes(), &payload); err != nil {
+		t.Fatalf("invalid JSON from spend today --demo --json: %v\n%s", err, out.String())
+	}
+	if len(payload.Projects.Rows) == 0 || len(payload.BilledModels) == 0 {
+		t.Fatalf("expected populated demo JSON payload, got %+v", payload)
+	}
+}
+
+func TestSpendTodayTableEarlierBucketLargerHour(t *testing.T) {
+	// Earlier bucket at 23:45 UTC and final bucket at 00:00 UTC must not panic in todayTable.
+	s := wire.Series{
+		Buckets: []wire.BucketBound{
+			{Start: wire.Instant(time.Date(2026, 12, 6, 23, 45, 0, 0, time.UTC))},
+			{Start: wire.Instant(time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC))},
+		},
+		Groups: []wire.SeriesGroup{
+			{
+				Keys: []string{"/workspace/alpha", "metered"},
+				Columns: &wire.SeriesColumns{
+					BilledCostUSD: []string{"1.00", "0.50"},
+					Responses:     []int64{1, 1},
+				},
+			},
+		},
+	}
+	rend := lipgloss.NewRenderer(io.Discard, termenv.WithProfile(termenv.Ascii))
+	lines := todayTable(rend, newSpendStyles(rend), todayProjects, s, time.UTC, 12)
+	if len(lines) == 0 {
+		t.Fatal("expected non-empty table output")
 	}
 }

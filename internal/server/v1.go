@@ -316,13 +316,24 @@ func (h *handler) v1Analytics(w http.ResponseWriter, r *http.Request) {
 
 	tw := &timeoutWriter{header: make(http.Header)}
 	done := make(chan struct{})
+	panicChan := make(chan any, 1)
 	go func() {
-		defer close(done)
+		defer func() {
+			if p := recover(); p != nil {
+				panicChan <- p
+			}
+			close(done)
+		}()
 		h.config.AnalyticsHandler.ServeHTTP(tw, r.WithContext(ctx))
 	}()
 
 	select {
 	case <-done:
+		select {
+		case p := <-panicChan:
+			panic(p)
+		default:
+		}
 		tw.mu.Lock()
 		timedOut := tw.timedOut
 		wrote := tw.wroteHeader || tw.buf.Len() > 0
@@ -387,10 +398,9 @@ func (tw *timeoutWriter) Write(p []byte) (int, error) {
 func (tw *timeoutWriter) writeTo(w http.ResponseWriter) {
 	tw.mu.Lock()
 	defer tw.mu.Unlock()
+	dst := w.Header()
 	for k, vals := range tw.header {
-		for _, v := range vals {
-			w.Header().Add(k, v)
-		}
+		dst[k] = append([]string(nil), vals...)
 	}
 	status := tw.status
 	if status == 0 {

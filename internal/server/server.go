@@ -2,6 +2,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -24,7 +25,10 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/uistate"
 )
 
-const maxClients = 64
+const (
+	maxClients          = 64
+	maxTypedQueueEvents = 16
+)
 
 // Typed SSE event names emitted on GET /api/v1/events.
 const (
@@ -40,15 +44,66 @@ type Frame struct {
 	JSON  []byte
 }
 
+type typedClient struct {
+	mu     sync.Mutex
+	order  []string
+	byType map[string]Frame
+	notify chan struct{}
+}
+
+func newTypedClient() *typedClient {
+	return &typedClient{
+		byType: make(map[string]Frame),
+		notify: make(chan struct{}, 1),
+	}
+}
+
+func (c *typedClient) enqueue(f Frame) {
+	c.mu.Lock()
+	if _, exists := c.byType[f.Event]; exists {
+		c.byType[f.Event] = f
+	} else {
+		if len(c.order) >= maxTypedQueueEvents {
+			evict := c.order[0]
+			c.order = c.order[1:]
+			delete(c.byType, evict)
+		}
+		c.order = append(c.order, f.Event)
+		c.byType[f.Event] = f
+	}
+	c.mu.Unlock()
+	select {
+	case c.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (c *typedClient) pop() (Frame, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.order) == 0 {
+		return Frame{}, false
+	}
+	ev := c.order[0]
+	c.order = c.order[1:]
+	f := c.byType[ev]
+	delete(c.byType, ev)
+	return f, true
+}
+
 type Hub struct {
-	mu      sync.Mutex
-	lastID  uint64
-	current Frame
-	clients map[chan Frame]bool
+	mu           sync.Mutex
+	lastID       uint64
+	current      Frame
+	clients      map[chan Frame]bool
+	typedClients map[*typedClient]struct{}
 }
 
 func NewHub(snapshot activity.Snapshot) *Hub {
-	h := &Hub{clients: map[chan Frame]bool{}}
+	h := &Hub{
+		clients:      map[chan Frame]bool{},
+		typedClients: map[*typedClient]struct{}{},
+	}
 	h.Publish(snapshot)
 	return h
 }
@@ -69,9 +124,9 @@ func (h *Hub) PublishEvent(eventType string, payload any) {
 	var data []byte
 	switch v := payload.(type) {
 	case []byte:
-		data = append([]byte(nil), v...)
+		data = compactSSEJSON(v)
 	case json.RawMessage:
-		data = append([]byte(nil), v...)
+		data = compactSSEJSON(v)
 	default:
 		var err error
 		data, err = json.Marshal(payload)
@@ -80,6 +135,15 @@ func (h *Hub) PublishEvent(eventType string, payload any) {
 		}
 	}
 	h.publishRaw(eventType, data, eventType == EventActivitySnapshot)
+}
+
+func compactSSEJSON(raw []byte) []byte {
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, raw); err == nil {
+		return buf.Bytes()
+	}
+	cleaned := bytes.ReplaceAll(raw, []byte("\r"), nil)
+	return bytes.ReplaceAll(cleaned, []byte("\n"), nil)
 }
 
 func (h *Hub) publishRaw(eventType string, data []byte, isSnapshot bool) {
@@ -104,6 +168,9 @@ func (h *Hub) publishRaw(eventType string, data []byte, isSnapshot bool) {
 			ch <- f
 		}
 	}
+	for tc := range h.typedClients {
+		tc.enqueue(f)
+	}
 }
 func (h *Hub) Current() Frame { h.mu.Lock(); defer h.mu.Unlock(); return h.current }
 func (h *Hub) subscribe() (chan Frame, Frame, bool) {
@@ -112,20 +179,35 @@ func (h *Hub) subscribe() (chan Frame, Frame, bool) {
 func (h *Hub) subscribeMode(typed bool) (chan Frame, Frame, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if len(h.clients) >= maxClients {
+	if len(h.clients)+len(h.typedClients) >= maxClients {
 		return nil, Frame{}, false
 	}
 	ch := make(chan Frame, 1)
 	h.clients[ch] = typed
 	return ch, h.current, true
 }
+func (h *Hub) subscribeTyped() (*typedClient, Frame, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.clients)+len(h.typedClients) >= maxClients {
+		return nil, Frame{}, false
+	}
+	tc := newTypedClient()
+	h.typedClients[tc] = struct{}{}
+	return tc, h.current, true
+}
 func (h *Hub) unsubscribe(ch chan Frame) { h.mu.Lock(); defer h.mu.Unlock(); delete(h.clients, ch) }
+func (h *Hub) unsubscribeTyped(tc *typedClient) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.typedClients, tc)
+}
 
 // HasClients reports whether at least one SSE client is currently subscribed.
 func (h *Hub) HasClients() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return len(h.clients) > 0
+	return len(h.clients)+len(h.typedClients) > 0
 }
 
 type Config struct {
@@ -282,12 +364,26 @@ func (h *handler) eventsStream(w http.ResponseWriter, r *http.Request, typed boo
 		safeError(w, 503, "stream-unavailable")
 		return
 	}
-	ch, initial, ok := h.hub.subscribeMode(typed)
-	if !ok {
-		safeError(w, 503, "stream-limit")
-		return
+	var (
+		ch      chan Frame
+		tc      *typedClient
+		initial Frame
+	)
+	if typed {
+		tc, initial, ok = h.hub.subscribeTyped()
+		if !ok {
+			safeError(w, 503, "stream-limit")
+			return
+		}
+		defer h.hub.unsubscribeTyped(tc)
+	} else {
+		ch, initial, ok = h.hub.subscribeMode(false)
+		if !ok {
+			safeError(w, 503, "stream-limit")
+			return
+		}
+		defer h.hub.unsubscribe(ch)
 	}
-	defer h.hub.unsubscribe(ch)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("X-Accel-Buffering", "no")
 	controller := http.NewResponseController(w)
@@ -317,6 +413,10 @@ func (h *handler) eventsStream(w http.ResponseWriter, r *http.Request, typed boo
 	}
 	ticker := time.NewTicker(h.config.PingInterval)
 	defer ticker.Stop()
+	var notify <-chan struct{}
+	if tc != nil {
+		notify = tc.notify
+	}
 	for {
 		select {
 		case <-r.Context().Done():
@@ -324,6 +424,16 @@ func (h *handler) eventsStream(w http.ResponseWriter, r *http.Request, typed boo
 		case f := <-ch:
 			if !frame(f) {
 				return
+			}
+		case <-notify:
+			for {
+				f, has := tc.pop()
+				if !has {
+					break
+				}
+				if !frame(f) {
+					return
+				}
 			}
 		case <-ticker.C:
 			if !write(": keepalive\n\n") {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -77,6 +78,7 @@ Flags:
   --timezone ZONE        IANA zone where today starts (default the profile's)
   --color auto|always|never
                          auto colors a terminal unless NO_COLOR is set (default auto)
+  --json                 emit JSON instead of the terminal table
   --profile PATH         durable profile (default the standard profile)
   --timeout DURATION     give up after this long; 0 means never (default 10s)
 `
@@ -92,6 +94,7 @@ func runSpendToday(ctx context.Context, env ledgerEnv, args []string, stdout io.
 		top                          int
 		timeout, interval            time.Duration
 		watch, demo, includeWire     bool
+		jsonOut                      bool
 	)
 	f := flag.NewFlagSet("tokenbadger spend today", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
@@ -99,6 +102,7 @@ func runSpendToday(ctx context.Context, env ledgerEnv, args []string, stdout io.
 	f.BoolVar(&watch, "watch", false, "")
 	f.BoolVar(&demo, "demo", false, "")
 	f.BoolVar(&includeWire, "include-wire", false, "")
+	f.BoolVar(&jsonOut, "json", false, "")
 	f.DurationVar(&interval, "interval", spendTodayDefaultInterval, "")
 	f.StringVar(&timezone, "timezone", "", "")
 	f.StringVar(&color, "color", "auto", "")
@@ -116,6 +120,9 @@ func runSpendToday(ctx context.Context, env ledgerEnv, args []string, stdout io.
 	}
 	if top < 1 {
 		return usage("top must be at least 1")
+	}
+	if watch && jsonOut {
+		return usage("json and watch cannot be combined")
 	}
 	if watch && interval < time.Second {
 		return usage("interval must be at least 1s")
@@ -148,9 +155,13 @@ func runSpendToday(ctx context.Context, env ledgerEnv, args []string, stdout io.
 	profile := spendColorProfile(color, stdout, os.Getenv)
 	render := func(dst io.Writer) error {
 		if demo {
-			return renderSpendToday(dst, spendTodayDemoAnswer(env.now(), zone, loc), loc, top, profile)
+			ans := spendTodayDemoAnswer(env.now(), zone, loc)
+			if jsonOut {
+				return renderSpendTodayJSON(dst, ans, loc, top, "demo")
+			}
+			return renderSpendToday(dst, ans, loc, top, profile)
 		}
-		return readAndRenderSpendToday(ctx, env, p, zone, loc, top, timeout, includeWire, profile, dst)
+		return readAndRenderSpendToday(ctx, env, p, zone, loc, top, timeout, includeWire, jsonOut, profile, dst)
 	}
 	if !watch {
 		return render(stdout)
@@ -162,7 +173,7 @@ type unloggedWireSummaryReader interface {
 	UnloggedWireSummary(ctx context.Context, sinceMS, untilMS int64) (ledger.UnloggedWireReport, error)
 }
 
-func readAndRenderSpendToday(ctx context.Context, env ledgerEnv, p config.Profile, zone string, loc *time.Location, top int, timeout time.Duration, includeWire bool, profile termenv.Profile, dst io.Writer) error {
+func readAndRenderSpendToday(ctx context.Context, env ledgerEnv, p config.Profile, zone string, loc *time.Location, top int, timeout time.Duration, includeWire, jsonOut bool, profile termenv.Profile, dst io.Writer) error {
 	now := env.now()
 	if timeout > 0 {
 		var cancel context.CancelFunc
@@ -192,7 +203,23 @@ func readAndRenderSpendToday(ctx context.Context, env ledgerEnv, p config.Profil
 			}
 		}
 	}
-	return renderSpendToday(dst, todayAnswer{pair.Projects, pair.Models, readings, pair.Settled, unloggedWire}, loc, top, profile)
+	ans := todayAnswer{pair.Projects, pair.Models, readings, pair.Settled, unloggedWire}
+	if jsonOut {
+		return renderSpendTodayJSON(dst, ans, loc, top, "live")
+	}
+	return renderSpendToday(dst, ans, loc, top, profile)
+}
+
+func renderSpendTodayJSON(dst io.Writer, ans todayAnswer, loc *time.Location, top int, mode string) error {
+	payload := server.BuildTodayPayload(server.TodaySeriesPair{
+		Projects:   ans.projects,
+		Models:     ans.models,
+		Generation: ans.projects.Generation,
+		Settled:    ans.settled,
+	}, loc, top, mode, 0, nil, &ans.readings)
+	enc := json.NewEncoder(dst)
+	enc.SetIndent("", "  ")
+	return enc.Encode(payload)
 }
 
 func watchSpendTodayFunc(ctx context.Context, interval time.Duration, render func(io.Writer) error, stdout io.Writer) error {
@@ -377,8 +404,8 @@ func todayTable(rend *lipgloss.Renderer, st spendStyles, kind todayKind, s wire.
 	}
 	labelHeads := map[todayKind][]string{todayProjects: {"PROJECT"}, todayBilled: {"MODEL", "CHANNEL"}, todayPlan: {"MODEL"}}[kind]
 	hours := 0
-	if len(s.Buckets) > 0 {
-		hours = time.Time(s.Buckets[len(s.Buckets)-1].Start).In(loc).Hour() + 1
+	for _, b := range s.Buckets {
+		hours = max(hours, time.Time(b.Start).In(loc).Hour()+1)
 	}
 	blank := func(first string) []string {
 		l := make([]string, len(labelHeads))

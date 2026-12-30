@@ -556,3 +556,184 @@ func TestV1RoutesSecurityEnvelopeAndTimeout(t *testing.T) {
 		t.Fatalf("legacy /api/ledger/capabilities failed: %d", w.Code)
 	}
 }
+
+func TestV1AnalyticsRecoversPanicAndDoesNotDuplicateHeaders(t *testing.T) {
+	hosts, origins := LocalAuthorities("8310", nil)
+
+	// 1. Panic inside AnalyticsHandler is recovered and re-panics on the caller goroutine.
+	hPanic := Handler(NewHub(activity.Empty(time.Now())), Config{
+		Hosts:   hosts,
+		Origins: origins,
+		AnalyticsHandler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			panic("boom-analytics")
+		}),
+	})
+	var recovered any
+	func() {
+		defer func() { recovered = recover() }()
+		_ = get(hPanic, "/api/v1/projects/summary")
+	}()
+	if recovered != "boom-analytics" {
+		t.Fatalf("expected re-panic %q on caller goroutine, got %v", "boom-analytics", recovered)
+	}
+
+	// 2. Headers set by AnalyticsHandler are not duplicated when outer handler already set them.
+	hHeaders := Handler(NewHub(activity.Empty(time.Now())), Config{
+		Hosts:   hosts,
+		Origins: origins,
+		AnalyticsHandler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}),
+	})
+	w := get(hHeaders, "/api/v1/projects/summary")
+	if w.Code != 200 {
+		t.Fatalf("expected 200, got %d", w.Code)
+	}
+	if vals := w.Header().Values("Cache-Control"); len(vals) != 1 || vals[0] != "no-store" {
+		t.Fatalf("expected single Cache-Control=no-store, got %v", vals)
+	}
+	if vals := w.Header().Values("Content-Type"); len(vals) != 1 || vals[0] != "application/json" {
+		t.Fatalf("expected single Content-Type=application/json, got %v", vals)
+	}
+}
+
+type captureQueryLedger struct {
+	*todayTestLedger
+	queries []wire.SeriesQuery
+}
+
+func (c *captureQueryLedger) Series(ctx context.Context, q wire.SeriesQuery) (wire.Series, error) {
+	c.queries = append(c.queries, q)
+	return c.todayTestLedger.Series(ctx, q)
+}
+
+func TestV1TodayScopeRangeFiltersAndAgentLink(t *testing.T) {
+	origNow := ledgerNow
+	ledgerNow = func() time.Time { return time.Date(2026, 12, 7, 10, 30, 0, 0, time.UTC) }
+	defer func() { ledgerNow = origNow }()
+
+	tl := &captureQueryLedger{
+		todayTestLedger: &todayTestLedger{
+			fakeLedger: &fakeLedger{},
+			byGroup: map[string]wire.Series{
+				"workspace,channel": makeTodaySeries("workspace,channel"),
+				"model,channel":     makeTodaySeries("model,channel"),
+			},
+			generations: []int64{1, 1},
+		},
+	}
+
+	var seenScope uistate.Scope
+	hosts, origins := LocalAuthorities("8310", nil)
+	h := Handler(NewHub(activity.Empty(ledgerNow())), Config{
+		Hosts:   hosts,
+		Origins: origins,
+		Ledger:  tl,
+		TodayBrief: func(ctx context.Context, scope uistate.Scope) (*TodayBriefData, error) {
+			seenScope = scope
+			return &TodayBriefData{Events: []derive.BriefEvent{}, EventsOmitted: []derive.BriefOmission{}}, nil
+		},
+	})
+
+	// 1. Absent range defaults to "today" (not "24h"), and single model/harness + as_of are applied.
+	w := get(h, "/api/v1/today?model=claude-sonnet-4&harness=pi&as_of=2026-12-07T09:00:00Z&profile=my%20profile")
+	if w.Code != 200 {
+		t.Fatalf("today status %d: %s", w.Code, w.Body.String())
+	}
+	if seenScope.Range != uistate.RangeToday {
+		t.Fatalf("expected TodayBrief scope.Range=%q, got %q", uistate.RangeToday, seenScope.Range)
+	}
+	var payload TodayPayload
+	env := decodeV1Envelope(t, w.Body.Bytes(), &payload)
+	if env.Scope.Range != uistate.RangeToday {
+		t.Fatalf("expected envelope scope.range=%q, got %q", uistate.RangeToday, env.Scope.Range)
+	}
+	if len(tl.queries) != 2 || tl.queries[0].Model != "claude-sonnet-4" || tl.queries[0].Harness != "pi" {
+		t.Fatalf("expected model/harness filters in SeriesQuery, got %+v", tl.queries)
+	}
+	if env.AgentLink == nil || env.AgentLink.CLI != "tokenbadger spend today --profile 'my profile' --json" {
+		t.Fatalf("expected shell-quoted AgentLink.CLI, got %+v", env.AgentLink)
+	}
+
+	// 2. Unsupported dimensions are cleared from echoed scope, TodayBrief scope, and disclosed via warning.
+	wUnsup := get(h, "/api/v1/today?project=alpha&provider=aws&tag=prod&range=7d")
+	if wUnsup.Code != 200 {
+		t.Fatalf("today unsupported status %d: %s", wUnsup.Code, wUnsup.Body.String())
+	}
+	if seenScope.Range != uistate.RangeToday || len(seenScope.Projects) != 0 || len(seenScope.Providers) != 0 || len(seenScope.Tags) != 0 {
+		t.Fatalf("expected TodayBrief to receive appliedScope without unsupported dimensions, got %+v", seenScope)
+	}
+	envUnsup := decodeV1Envelope(t, wUnsup.Body.Bytes(), &payload)
+	if len(envUnsup.Scope.Projects) != 0 || len(envUnsup.Scope.Providers) != 0 || len(envUnsup.Scope.Tags) != 0 || envUnsup.Scope.Range != uistate.RangeToday {
+		t.Fatalf("expected unsupported scope fields cleared from echoed scope, got %+v", envUnsup.Scope)
+	}
+	foundWarn := false
+	for _, warn := range envUnsup.Warnings {
+		if warn.Code == "scope-partially-applied" {
+			foundWarn = true
+		}
+	}
+	if !foundWarn {
+		t.Fatalf("expected scope-partially-applied warning, got %+v", envUnsup.Warnings)
+	}
+}
+
+func TestV1TypedSSECoalescesByEventTypeAndCompactsJSON(t *testing.T) {
+	ts, hub := startHTTP(t)
+
+	// 1. Hub-level: publishing distinct typed events followed by a snapshot does not evict earlier event types.
+	tc, _, ok := hub.subscribeTyped()
+	if !ok {
+		t.Fatal("subscribeTyped failed")
+	}
+	defer hub.unsubscribeTyped(tc)
+
+	hub.PublishEvent(EventLedgerGeneration, []byte("{\n  \"generation\": 1\n}"))
+	hub.PublishEvent(EventLedgerGeneration, []byte("{\n  \"generation\": 2\n}"))
+	hub.PublishEvent(EventQuotaUpdated, map[string]any{"provider": "claude"})
+	hub.PublishEvent(EventExploreUpdated, map[string]any{"scope": "all"})
+	hub.Publish(activity.Empty(time.Now()))
+
+	var gotEvents []string
+	var genData string
+	for {
+		f, has := tc.pop()
+		if !has {
+			break
+		}
+		gotEvents = append(gotEvents, f.Event)
+		if f.Event == EventLedgerGeneration {
+			genData = string(f.JSON)
+		}
+	}
+	if len(gotEvents) != 4 {
+		t.Fatalf("expected 4 distinct event types preserved, got %v", gotEvents)
+	}
+	if genData != `{"generation":2}` {
+		t.Fatalf("expected compacted latest ledger_generation JSON, got %q", genData)
+	}
+
+	// 2. End-to-end SSE stream with multi-line raw JSON stays single-line per frame.
+	r, err := http.NewRequest("GET", ts.URL+"/api/v1/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Host = "localhost:8310"
+	resp, err := (&http.Client{Timeout: 3 * time.Second}).Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	reader := bufio.NewReader(resp.Body)
+	_, _, _ = readTypedSSEFrame(t, reader)
+
+	hub.PublishEvent(EventLedgerGeneration, json.RawMessage("{\n  \"generation\": 77\n}"))
+	_, ev, data := readTypedSSEFrame(t, reader)
+	if ev != EventLedgerGeneration || data != `{"generation":77}` {
+		t.Fatalf("expected compacted SSE frame, got event=%q data=%q", ev, data)
+	}
+}

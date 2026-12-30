@@ -149,27 +149,62 @@ func QueryTodaySeries(
 	zone string,
 	loc *time.Location,
 ) (TodaySeriesPair, error) {
+	return queryTodaySeries(ctx, reader, parseSeries, now, zone, loc, uistate.Scope{Range: uistate.RangeToday})
+}
+
+func queryTodaySeries(
+	ctx context.Context,
+	reader wire.Reader,
+	parseSeries func(url.Values, time.Time) (wire.SeriesQuery, error),
+	now time.Time,
+	zone string,
+	loc *time.Location,
+	scope uistate.Scope,
+) (TodaySeriesPair, error) {
 	if parseSeries == nil {
 		parseSeries = wire.ParseSeries
 	}
 	if loc == nil {
 		loc = time.UTC
 	}
-	local := now.In(loc)
-	midnight := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
+	anchor := now
+	if !scope.AsOf.IsZero() {
+		anchor = scope.AsOf
+	}
+	local := anchor.In(loc)
+	from := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
+	switch scope.Range {
+	case uistate.Range8h:
+		from = anchor.Add(-8 * time.Hour)
+	case uistate.Range24h:
+		from = anchor.Add(-24 * time.Hour)
+	case uistate.RangeCustom:
+		if !scope.Since.IsZero() {
+			from = scope.Since
+		}
+	}
 	groupings := []string{"workspace,channel", "model,channel"}
 	queries := make([]wire.SeriesQuery, len(groupings))
 	for i, groupBy := range groupings {
 		values := url.Values{
-			"from":     {midnight.Format(time.RFC3339)},
+			"from":     {from.Format(time.RFC3339)},
 			"bucket":   {"15min"},
 			"timezone": {zone},
 			"groupBy":  {groupBy},
 			"layout":   {"columns"},
 			"columns":  {TodaySeriesColumns},
 		}
+		if !scope.AsOf.IsZero() {
+			values.Set("to", anchor.UTC().Format(time.RFC3339))
+		}
+		if len(scope.Models) == 1 {
+			values.Set("model", scope.Models[0])
+		}
+		if len(scope.Harnesses) == 1 {
+			values.Set("harness", scope.Harnesses[0])
+		}
 		var err error
-		if queries[i], err = parseSeries(values, now); err != nil {
+		if queries[i], err = parseSeries(values, anchor); err != nil {
 			return TodaySeriesPair{}, err
 		}
 	}
@@ -197,13 +232,13 @@ func (h *handler) v1Today(w http.ResponseWriter, r *http.Request) {
 	if len(q["repo"]) == 0 && len(q["project"]) > 0 {
 		q["repo"] = q["project"]
 	}
+	if strings.TrimSpace(q.Get("range")) == "" {
+		q.Set("range", uistate.RangeToday)
+	}
 	scope, err := uistate.ParseQuery(q)
 	if err != nil {
 		safeError(w, http.StatusBadRequest, err.Error())
 		return
-	}
-	if scope.Range == "" {
-		scope.Range = uistate.RangeToday
 	}
 	if h.config.Ledger == nil {
 		safeError(w, http.StatusServiceUnavailable, "ledger-unavailable")
@@ -226,8 +261,10 @@ func (h *handler) v1Today(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.queryTimeout())
 	defer cancel()
 
+	appliedScope, unsupportedCount := todayAppliedScope(scope)
+
 	now := ledgerNow()
-	pair, err := QueryTodaySeries(ctx, h.config.Ledger, nil, now, zone, loc)
+	pair, err := queryTodaySeries(ctx, h.config.Ledger, nil, now, zone, loc, appliedScope)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			safeError(w, http.StatusGatewayTimeout, "query-timeout")
@@ -239,7 +276,7 @@ func (h *handler) v1Today(w http.ResponseWriter, r *http.Request) {
 
 	var brief *TodayBriefData
 	if h.config.TodayBrief != nil {
-		brief, err = h.config.TodayBrief(ctx, scope)
+		brief, err = h.config.TodayBrief(ctx, appliedScope)
 		if err != nil {
 			if errors.Is(err, context.DeadlineExceeded) {
 				safeError(w, http.StatusGatewayTimeout, "query-timeout")
@@ -279,6 +316,13 @@ func (h *handler) v1Today(w http.ResponseWriter, r *http.Request) {
 			Count:  1,
 		})
 	}
+	if unsupportedCount > 0 {
+		warnings = append(warnings, serve.Warning{
+			Code:   "scope-partially-applied",
+			Source: "ledger",
+			Count:  unsupportedCount,
+		})
+	}
 	if brief != nil {
 		warnings = append(warnings, brief.Warnings...)
 		if brief.Partial {
@@ -292,25 +336,73 @@ func (h *handler) v1Today(w http.ResponseWriter, r *http.Request) {
 	}
 	cli := "tokenbadger spend today --json"
 	if profile != "" && profile != "default" {
-		cli = fmt.Sprintf("tokenbadger spend today --profile %s --json", profile)
+		cli = fmt.Sprintf("tokenbadger spend today --profile %s --json", shellQuote(profile))
+	}
+
+	asOf := now.UTC()
+	if !scope.AsOf.IsZero() {
+		asOf = scope.AsOf.UTC()
 	}
 
 	writeEnvelope(w, serve.Build(payload, serve.Params{
 		Warnings: warnings,
 		Matched:  int(payload.Summary.Responses),
 		Partial:  partial,
-		AsOf:     now.UTC(),
+		AsOf:     asOf,
 		Profile:  profile,
-		Scope:    scope,
+		Scope:    appliedScope,
 		Grain:    "15min",
 		N:        int(payload.Summary.Responses),
 		NUnit:    "responses",
-		TagScope: scope.Tags,
+		TagScope: appliedScope.Tags,
 		AgentLink: &serve.AgentLink{
 			CLI:      cli,
 			Endpoint: "/api/v1/today",
 		},
 	}))
+}
+
+func todayAppliedScope(scope uistate.Scope) (uistate.Scope, int) {
+	applied := scope
+	unsupported := 0
+	if len(scope.Projects) > 0 {
+		applied.Projects = nil
+		unsupported++
+	}
+	if len(scope.Providers) > 0 {
+		applied.Providers = nil
+		unsupported++
+	}
+	if len(scope.Tags) > 0 {
+		applied.Tags = nil
+		unsupported++
+	}
+	if len(scope.Models) > 1 {
+		applied.Models = nil
+		unsupported++
+	}
+	if len(scope.Harnesses) > 1 {
+		applied.Harnesses = nil
+		unsupported++
+	}
+	if scope.Range == uistate.Range7d || scope.Range == uistate.Range30d {
+		applied.Range = uistate.RangeToday
+		unsupported++
+	}
+	return applied, unsupported
+}
+
+func shellQuote(s string) string {
+	if s == "" {
+		return "''"
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '/' || c == ':') {
+			return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+		}
+	}
+	return s
 }
 
 // BuildTodayPayload projects dual-query series, Brief events, and observed
