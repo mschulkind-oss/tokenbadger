@@ -362,7 +362,26 @@ func RenderReport(w io.Writer, r Report, format string) error {
 		if s.Total.Value != nil {
 			val = fmt.Sprint(*s.Total.Value)
 		}
-		if _, err := fmt.Fprintf(w, "%s %s %s %s: %d accounting units, %d excluded conflict views, tokens %s (%d unavailable), actual USD unavailable\n", s.Day, s.Repo, s.Agent, s.Model, s.Units, s.ConflictedViews, val, s.Total.Unavailable); err != nil {
+		actual := "actual USD unavailable"
+		if s.ActualUSD != nil {
+			actual = "actual USD $" + *s.ActualUSD
+		}
+		if _, err := fmt.Fprintf(w, "%s %s %s %s: %d accounting units, %d excluded conflict views, tokens %s (%d unavailable), %s\n", s.Day, s.Repo, s.Agent, s.Model, s.Units, s.ConflictedViews, val, s.Total.Unavailable, actual); err != nil {
+			return err
+		}
+	}
+	if r.Local.Cost != nil {
+		actualStr := "unavailable"
+		if r.Local.Cost.Actual != nil {
+			actualStr = fmt.Sprintf("$%.4f", *r.Local.Cost.Actual)
+		} else if r.Local.Cost.ActualNull != "" {
+			actualStr = "unavailable (" + r.Local.Cost.ActualNull + ")"
+		}
+		blendedStr := "unavailable"
+		if r.Local.Cost.Blended != nil {
+			blendedStr = fmt.Sprintf("$%.4f", *r.Local.Cost.Blended)
+		}
+		if _, err := fmt.Fprintf(w, "Local cost: actual=%s blended=%s\n", actualStr, blendedStr); err != nil {
 			return err
 		}
 	}
@@ -418,7 +437,13 @@ func RenderReport(w io.Writer, r Report, format string) error {
 // Summarize groups request and model-segment accounting without combining workflow totals.
 func Summarize(observations []local.Observation) []Summary {
 	summaries := []Summary{}
+	type actualAgg struct {
+		sum     float64
+		count   int
+		missing int
+	}
 	grouped := map[string]*Summary{}
+	actuals := map[string]*actualAgg{}
 	for _, o := range observations {
 		day := o.Time.UTC().Format("2006-01-02")
 		grain := "request"
@@ -433,6 +458,7 @@ func Summarize(observations []local.Observation) []Summary {
 		if s == nil {
 			s = &Summary{Provider: o.Provider, Grain: grain, Agent: o.Agent, Repo: o.Repo, Day: day, Model: o.Model, Kind: o.Kind}
 			grouped[key] = s
+			actuals[key] = &actualAgg{}
 		}
 		if o.Disposition == "ambiguous_identity" {
 			s.ConflictedViews++
@@ -450,6 +476,12 @@ func Summarize(observations []local.Observation) []Summary {
 		accumulate(&s.Reasoning, o.Tokens.Reasoning.Value)
 		accumulate(&s.Total, o.Tokens.Total.Value)
 		accumulateFloat(&s.Premium, o.Premium)
+		if usd := reportedUSD(o.ActualUSD); usd != nil {
+			actuals[key].sum += *usd
+			actuals[key].count++
+		} else {
+			actuals[key].missing++
+		}
 	}
 	keys := make([]string, 0, len(grouped))
 	for k := range grouped {
@@ -457,7 +489,12 @@ func Summarize(observations []local.Observation) []Summary {
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		summaries = append(summaries, *grouped[k])
+		s := *grouped[k]
+		if a := actuals[k]; a.count > 0 && a.missing == 0 {
+			formatted := strconv.FormatFloat(a.sum, 'f', -1, 64)
+			s.ActualUSD = &formatted
+		}
+		summaries = append(summaries, s)
 	}
 
 	return summaries

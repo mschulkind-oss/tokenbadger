@@ -73,6 +73,8 @@ type ContextCohort struct {
 // ContextEffect is analysis B: binned medians plus OLS with robust SEs.
 type ContextEffect struct {
 	SchemaVersion int                  `json:"schema_version"`
+	Status        string               `json:"status"` // ok | not_available_for_grain
+	Reason        string               `json:"reason,omitempty"`
 	Bins          []string             `json:"bins"`
 	Coverage      []SpeedGrainCoverage `json:"coverage"`
 	Cohorts       []ContextCohort      `json:"cohorts"`
@@ -85,8 +87,14 @@ func BuildContextEffect(res local.Result, f Filter) (ContextEffect, error) {
 	if err := f.ValidateSpeed(); err != nil {
 		return ContextEffect{}, err
 	}
-	e := ContextEffect{SchemaVersion: PerformanceSchemaVersion, Bins: SpeedContextBins,
+	e := ContextEffect{SchemaVersion: PerformanceSchemaVersion, Status: "ok", Bins: SpeedContextBins,
 		Coverage: []SpeedGrainCoverage{}, Cohorts: []ContextCohort{}, Caveats: []string{}}
+	if f.SpeedGrain() == SpeedGrainUpstream {
+		e.Status = "not_available_for_grain"
+		e.Reason = "or-upstream timing needs the OpenRouter analytics fetch; no local rows exist at this boundary (see matrix section)"
+		e.Caveats = append(e.Caveats, "or-upstream context effect is unavailable; no local rows exist at this boundary")
+		return e, nil
+	}
 	seen := map[string]bool{}
 	for _, grain := range selectedGrains(f.SpeedGrain()) {
 		rows := collectGrain(res, grain)

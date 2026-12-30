@@ -449,3 +449,15 @@ func TestBuildRunSummary_AgentScopeDoesNotLeakTTFT(t *testing.T) {
 		t.Fatalf("claude TTFTMSP50 = %v, want 900 (pi sample leaked)", got.Activity.TTFTMSP50)
 	}
 }
+
+func TestCountColdDropsUnder5m_SkipsNilCacheRead(t *testing.T) {
+	t0 := time.Date(2026, 12, 17, 16, 0, 0, 0, time.UTC)
+	rows := []local.Observation{
+		{Session: "s1", Time: t0, Tokens: local.Tokens{Input: local.Token{Value: i64p(1000)}, CacheRead: local.Token{Value: i64p(500)}}},
+		{Session: "s1", Time: t0.Add(60 * time.Second), Tokens: local.Tokens{Input: local.Token{Value: i64p(1000)}}},
+	}
+	drops, eligible := countColdDropsUnder5m(rows)
+	if drops != 0 || eligible != 0 {
+		t.Fatalf("countColdDropsUnder5m with nil CacheRead = (%d, %d), want (0, 0)", drops, eligible)
+	}
+}

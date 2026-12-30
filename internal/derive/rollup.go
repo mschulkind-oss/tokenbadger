@@ -22,9 +22,12 @@ type Filter struct {
 	// leak into an untagged median.
 	TagSince, TagUntil time.Time
 	// Breakdown / insights / speed / performance dimensions:
-	Agent         string
-	Role          string
-	ModelType     string
+	Agent     string
+	Role      string
+	ModelType string
+	// Tags is echoed in FiltersEcho only; Filter.matches does not evaluate tag
+	// slugs directly and relies on callers resolving them into TagSince/TagUntil
+	// (or Since/AsOf) before invoking derive.
 	Tags          []string
 	CardVersion   string
 	Subscriptions []pricing.Subscription

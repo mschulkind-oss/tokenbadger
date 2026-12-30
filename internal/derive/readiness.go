@@ -112,8 +112,16 @@ func coreSamples(e local.CoreEvidence) []sample {
 		}
 		tm, u, settings := record(x["timing"]), record(x["usage"]), record(x["effective_settings"])
 		var t time.Time
-		b, _ := json.Marshal(x["time"])
-		json.Unmarshal(b, &t)
+		switch raw := x["time"].(type) {
+		case time.Time:
+			t = raw
+		case string:
+			if parsed, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+				t = parsed
+			} else if parsed, err := time.Parse(time.RFC3339, raw); err == nil {
+				t = parsed
+			}
+		}
 		s := sample{provider: label(x, "requested_provider"), repo: label(x, "repo"), model: label(x, "selected_model"), returned: label(x, "returned_model"), source: label(x, "source_format"), grain: "transport_generation_attempt", boundary: label(x, "transport") + ":" + label(tm, "observation_point") + "->" + label(tm, "completion_boundary"), outcome: label(x, "outcome"), time: t, output: numeric(u, "output"), completed: numeric(tm, "completed_offset_ms"), content: numeric(tm, "first_content_offset_ms"), reasoning: numeric(tm, "first_reasoning_offset_ms"), visible: numeric(tm, "first_visible_text_offset_ms")}
 		if label(x, "disposition") == "excluded_conflict" {
 			s.reason = "identity_conflict"
@@ -143,8 +151,12 @@ func coreSamples(e local.CoreEvidence) []sample {
 			}
 		}
 		// Serialized fields remain distinct from requested-level cohorts, including unknowns and API semantics.
-		b, _ = json.Marshal(settings)
-		s.settings = "serialized:" + label(x, "api") + ":" + string(b)
+		b, err := json.Marshal(settings)
+		if err != nil {
+			s.settings = "serialized:" + label(x, "api") + ":invalid"
+		} else {
+			s.settings = "serialized:" + label(x, "api") + ":" + string(b)
+		}
 		s.fields = baseFields(s)
 		s.fields["transport_activation"] = "known"
 		for _, k := range readinessFields {
@@ -295,7 +307,37 @@ func readiness(ss []sample, routes []string, grain string, min int, partial, has
 			if v.Denominator < min {
 				v.Gaps = append(v.Gaps, CaptureReadinessGap{"route_samples", "hard_settings_match", v.Denominator, v.Denominator, "deployment", fmt.Sprintf("Capture at least %d eligible samples per route in the same settings/workload cohort; available %d.", min, v.Denominator), "new capture required", "insufficient_route_samples"})
 			}
+			hardSettingsGap := false
+			for _, g := range v.Gaps {
+				if g.Severity == "hard_settings_match" {
+					hardSettingsGap = true
+					break
+				}
+			}
+			if v.Denominator >= min && !hardSettingsGap {
+				v.Settings = "ready"
+			}
+			if v.Denominator > 0 {
+				if c := v.Fields["exact_sdk_core_join"]; c.Unknown == 0 && c.Conflict == 0 {
+					v.Attribution = "available"
+				}
+				if c := v.Fields["upstream_attribution"]; c.Unknown == 0 && c.Conflict == 0 {
+					v.Upstream = "available"
+				}
+			}
 			r.Routes = append(r.Routes, v)
+		}
+	}
+	if len(r.Routes) > 0 {
+		allReady := true
+		for _, v := range r.Routes {
+			if v.Settings != "ready" {
+				allReady = false
+				break
+			}
+		}
+		if allReady {
+			r.Status = "settings-ready"
 		}
 	}
 	return r

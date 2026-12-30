@@ -295,11 +295,12 @@ func TestProjectsSessionsAndTokenSplit(t *testing.T) {
 	}
 
 	missing := local.Result{Observations: []local.Observation{
-		obsAt("2026-10-10T01:00:00Z", "alpha", "m1", "openrouter", nil, ptrI(5), ptrI(4)),
+		obsAt("2026-10-10T01:00:00Z", "alpha", "m1", "openrouter", ptrI(100), ptrI(5), ptrI(4)),
+		obsAt("2026-10-10T02:00:00Z", "alpha", "m1", "openrouter", nil, ptrI(5), ptrI(4)),
 	}}
 	row := projectRow(t, Projects(missing, Filter{}, &card, nil), "alpha")
 	if row.TokensIn != nil || row.TokensUncached != nil {
-		t.Fatalf("tokens = %v/%v, want null when a contributor is unavailable", row.TokensIn, row.TokensUncached)
+		t.Fatalf("tokens = %v/%v, want null when a contributor is unavailable across multiple rows", row.TokensIn, row.TokensUncached)
 	}
 }
 

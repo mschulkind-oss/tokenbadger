@@ -140,3 +140,46 @@ func TestReadinessLegacyMetadataAndPartialRecording(t *testing.T) {
 		}
 	}
 }
+
+func TestReadinessReadyWhenAllFieldsKnownAndRecordErrors(t *testing.T) {
+	if got := record(func() {}); got != nil {
+		t.Fatalf("expected nil for unmarshalable value, got %+v", got)
+	}
+	fields := map[string]string{}
+	for _, k := range readinessFields {
+		fields[k] = "known"
+	}
+	completed := 500.0
+	var ss []sample
+	for i := 0; i < 5; i++ {
+		ss = append(ss, sample{
+			provider:  "deepseek",
+			grain:     "transport_generation_attempt",
+			completed: &completed,
+			fields:    fields,
+		})
+	}
+	r := readiness(ss, []string{"deepseek"}, "transport_generation_attempt", 5, false, true)
+	if r.Status != "settings-ready" {
+		t.Fatalf("readiness Status = %q, want settings-ready", r.Status)
+	}
+	if len(r.Routes) != 1 || r.Routes[0].Settings != "ready" || r.Routes[0].Attribution != "available" || r.Routes[0].Upstream != "available" {
+		t.Fatalf("unexpected route readiness: %+v", r.Routes)
+	}
+	// coreSamples handles RFC3339 string time without JSON round-trip error swallowing.
+	cs := coreSamples(local.CoreEvidence{Attempts: []local.CoreRecord{
+		{
+			"grain":              "transport_generation_attempt",
+			"requested_provider": "deepseek",
+			"time":               "2026-10-10T12:00:00Z",
+			"purpose":            "assistant",
+			"outcome":            "success",
+			"timing":             local.CoreRecord{"completion_boundary": "adapter_terminal", "completed_offset_ms": 100.0},
+			"usage":              local.CoreRecord{"input": 10.0, "cache_read": 0.0, "cache_write": 0.0, "input_count_convention": "excludes_cache"},
+			"effective_settings": local.CoreRecord{"streaming": local.CoreRecord{"availability": "known_serialized"}},
+		},
+	}})
+	if len(cs) != 1 || cs[0].time.IsZero() {
+		t.Fatalf("coreSamples failed to parse RFC3339 string time: %+v", cs)
+	}
+}

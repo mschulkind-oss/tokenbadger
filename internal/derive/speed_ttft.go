@@ -1,6 +1,7 @@
 package derive
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 
@@ -265,6 +266,11 @@ func BuildMatrixSection(timing []provider.UpstreamTimingRow, gens []*provider.Up
 // BuildPerformance dispatches one section (or all) over local.Result.
 // Pure: no network, no disk.
 func BuildPerformance(res local.Result, section string, f Filter, filters map[string]string, up UpstreamInputs) (PerformanceReport, error) {
+	switch section {
+	case "all", "speed", "context", "ttft", "providers", "matrix":
+	default:
+		return PerformanceReport{}, fmt.Errorf("invalid section %q: want speed|context|ttft|providers|matrix|all", section)
+	}
 	if err := f.ValidateSpeed(); err != nil {
 		return PerformanceReport{}, err
 	}

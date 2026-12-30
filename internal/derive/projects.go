@@ -213,11 +213,8 @@ func projectRows(res local.Result, f Filter, card *pricing.Card, subs []pricing.
 // addToken accumulates one token field, remembering whether any contributor
 // was unavailable so the sum can be null instead of silently partial.
 func addToken(sum *int64, v *int64, missing bool) (*int64, bool) {
-	if v == nil {
-		return sum, true
-	}
-	if missing {
-		return sum, true
+	if v == nil || missing {
+		return nil, true
 	}
 	if sum == nil {
 		n := *v

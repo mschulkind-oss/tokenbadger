@@ -483,3 +483,14 @@ func TestCostTotalSeparatesGrainsAndPricesSubscriptions(t *testing.T) {
 		t.Fatalf("expected subscription shadow_usd on session grain: %+v", cost.ByGrain["session"])
 	}
 }
+
+func TestFilterTagsRequiresResolvedWindow(t *testing.T) {
+	f := Filter{Granularity: "day", GroupBy: "repo", Tags: []string{"sprint-1"}}
+	if err := f.Validate(); err == nil {
+		t.Fatal("expected Validate to reject Filter.Tags without resolved window")
+	}
+	f.TagSince = time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC)
+	if err := f.Validate(); err != nil {
+		t.Fatalf("Validate with TagSince err = %v", err)
+	}
+}

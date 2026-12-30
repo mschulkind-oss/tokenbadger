@@ -120,6 +120,12 @@ func TestAnalyzeCacheLifetimesFromObservations(t *testing.T) {
 	if summary.TotalHits != 1 || summary.TotalMisses != 1 {
 		t.Errorf("expected 1 hit / 1 miss, got %d / %d", summary.TotalHits, summary.TotalMisses)
 	}
+	if summary.EstimatedHalfLifeMins != 0 || summary.EstimatedCutoffTTL10PctMins != 0 {
+		t.Errorf("expected 0 half-life/cutoff with only 2 single-point bins, got halfLife=%v cutoff=%v", summary.EstimatedHalfLifeMins, summary.EstimatedCutoffTTL10PctMins)
+	}
+	if summary.ComparisonVerdict == "" {
+		t.Errorf("expected non-empty ComparisonVerdict, got %q", summary.ComparisonVerdict)
+	}
 }
 
 func TestAnalyzeCacheLifetimes_DecayRegression(t *testing.T) {

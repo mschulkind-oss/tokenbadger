@@ -150,8 +150,23 @@ func TestModelsMixBucketingRule(t *testing.T) {
 		t.Fatalf("clipped buckets = %+v, want last end at as_of", cm.Buckets)
 	}
 	// The sparkline uses the same buckets: one value per bucket.
-	if got := len(CostPerOutput(res, clipped, &card, subs, "deepseek-v4.1-flash")); got != 2 {
-		t.Fatalf("sparkline points = %d, want 2 (one per bucket)", got)
+	// deepseek-v4.1-flash is metered/marketplace (Shadow == nil), so every CostPerOutput value is nil.
+	cpo := CostPerOutput(res, clipped, &card, subs, "deepseek-v4.1-flash")
+	if len(cpo) != 2 {
+		t.Fatalf("sparkline points = %d, want 2 (one per bucket)", len(cpo))
+	}
+	for i, v := range cpo {
+		if v != nil {
+			t.Fatalf("cpo[%d] = %v, want nil for metered/marketplace model without shadow cost", i, *v)
+		}
+	}
+	// A subscription model has non-nil Shadow cost, so CostPerOutput returns positive values.
+	subRes := local.Result{Observations: []local.Observation{
+		modelRow(t, "2026-10-10T00:10:00Z", "alpha", "gpt-5.1-codex", "codex", "s1", 100, 50, 0),
+	}}
+	subCPO := CostPerOutput(subRes, clipped, &card, subs, "gpt-5.1-codex")
+	if len(subCPO) != 1 || subCPO[0] == nil || *subCPO[0] <= 0 {
+		t.Fatalf("subscription CostPerOutput = %+v, want positive value", subCPO)
 	}
 }
 

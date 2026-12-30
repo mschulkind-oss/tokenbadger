@@ -63,9 +63,23 @@ func numPtr(n *int64) *float64 {
 
 // record normalizes nested core-evidence maps arriving either directly or via JSON.
 func record(v any) map[string]any {
-	b, _ := json.Marshal(v)
+	if v == nil {
+		return nil
+	}
+	switch m := v.(type) {
+	case map[string]any:
+		return m
+	case local.CoreRecord:
+		return map[string]any(m)
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil
+	}
 	var m map[string]any
-	json.Unmarshal(b, &m)
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil
+	}
 	return m
 }
 

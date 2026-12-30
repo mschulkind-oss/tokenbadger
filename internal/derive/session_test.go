@@ -458,3 +458,23 @@ func TestSessionDetailCompactionPrefixBreakFlagsTimeline(t *testing.T) {
 		}
 	}
 }
+
+func TestRequestCompletedMS_LegacyTokrateDoesNotFallThroughToPerformance(t *testing.T) {
+	turnMS := 4321.0
+	durMS := int64(1234)
+	obsPerfOnly := local.Observation{
+		Grain:       "legacy_tokrate",
+		Performance: &local.Performance{TurnMS: &turnMS},
+	}
+	if got := requestCompletedMS(obsPerfOnly); got != nil {
+		t.Fatalf("legacy_tokrate with Performance only = %v, want nil", *got)
+	}
+	obsTokStats := local.Observation{
+		Grain:       "legacy_tokrate",
+		Performance: &local.Performance{TurnMS: &turnMS},
+		TokStats:    &local.TokStats{DurationMS: &durMS},
+	}
+	if got := requestCompletedMS(obsTokStats); got == nil || *got != 1234.0 {
+		t.Fatalf("legacy_tokrate with TokStats = %v, want 1234", got)
+	}
+}

@@ -209,6 +209,12 @@ func TestSpeedInvalidFilter(t *testing.T) {
 	if _, err := BuildTTFTDecomposition(local.Result{}, Filter{Grain: "bogus"}); err == nil {
 		t.Fatal("bad grain accepted")
 	}
+	if err := (Filter{Tags: []string{"sprint-1"}}).ValidateSpeed(); err == nil {
+		t.Fatal("Filter.Tags without resolved window accepted by ValidateSpeed")
+	}
+	if _, err := BuildPerformance(local.Result{}, "unknown-section", Filter{}, nil, UpstreamInputs{}); err == nil {
+		t.Fatal("unknown section accepted by BuildPerformance")
+	}
 }
 
 func TestEraWindowForLocal(t *testing.T) {
@@ -255,6 +261,13 @@ func TestSpeedOrUpstreamNotAvailable(t *testing.T) {
 	}
 	if len(p.Rows) != 0 {
 		t.Fatalf("not_available view must carry no rows: %+v", p.Rows)
+	}
+	ce, err := BuildContextEffect(local.Result{}, Filter{Grain: SpeedGrainUpstream})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ce.Status != "not_available_for_grain" || ce.Reason == "" {
+		t.Fatalf("or-upstream context effect must be not_available_for_grain: %+v", ce)
 	}
 }
 

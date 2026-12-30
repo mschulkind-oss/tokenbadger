@@ -56,6 +56,9 @@ func (f Filter) ValidateSpeed() error {
 	if !f.AsOf.IsZero() && f.Since.After(f.AsOf) {
 		return fmt.Errorf("inverted window: since is after as-of")
 	}
+	if len(f.Tags) > 0 && f.TagSince.IsZero() && f.TagUntil.IsZero() && f.Since.IsZero() && f.AsOf.IsZero() {
+		return fmt.Errorf("filter tags %v require resolved TagSince/TagUntil or Since/AsOf window", f.Tags)
+	}
 	return nil
 }
 

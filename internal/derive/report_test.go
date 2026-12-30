@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
+	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
 	"github.com/mschulkind-oss/tokenbadger/internal/provider"
 	"github.com/mschulkind-oss/tokenbadger/internal/reconcile"
 )
@@ -236,5 +237,44 @@ func TestReportReconciliationDriftAndCleanMatch(t *testing.T) {
 		if f.ReasonClass != "" {
 			t.Fatalf("expected zero discrepancy findings on clean match, got %+v", r2.Reconciliation)
 		}
+	}
+}
+
+func TestSummarizeAndRenderReportActualUSDAndLocalCost(t *testing.T) {
+	day := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
+	c1, c2 := "0.10", "0.25"
+	tot := int64(100)
+	full := Summarize([]local.Observation{
+		{Provider: "openrouter", Agent: "pi", Repo: "r1", Model: "m1", Time: day, ActualUSD: &c1, Tokens: local.Tokens{Total: local.Token{Value: &tot}}},
+		{Provider: "openrouter", Agent: "pi", Repo: "r1", Model: "m1", Time: day, ActualUSD: &c2, Tokens: local.Tokens{Total: local.Token{Value: &tot}}},
+	})
+	if len(full) != 1 || full[0].ActualUSD == nil || *full[0].ActualUSD != "0.35" {
+		t.Fatalf("Summarize full ActualUSD = %+v, want 0.35", full)
+	}
+	partial := Summarize([]local.Observation{
+		{Provider: "openrouter", Agent: "pi", Repo: "r1", Model: "m1", Time: day, ActualUSD: &c1, Tokens: local.Tokens{Total: local.Token{Value: &tot}}},
+		{Provider: "openrouter", Agent: "pi", Repo: "r1", Model: "m1", Time: day, ActualUSD: nil, Tokens: local.Tokens{Total: local.Token{Value: &tot}}},
+	})
+	if len(partial) != 1 || partial[0].ActualUSD != nil {
+		t.Fatalf("Summarize partial ActualUSD = %+v, want nil", partial)
+	}
+	actualCost, blendedCost := 0.35, 0.35
+	r := Report{
+		GeneratedAt: "2026-09-22T12:00:00Z",
+		Local: Local{
+			Summaries: full,
+			Cost:      &pricing.Cost{Actual: &actualCost, Blended: &blendedCost},
+		},
+	}
+	var b strings.Builder
+	if err := RenderReport(&b, r, "text"); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	if !strings.Contains(out, "actual USD $0.35") {
+		t.Fatalf("expected rendered actual USD $0.35, got:\n%s", out)
+	}
+	if !strings.Contains(out, "Local cost: actual=$0.3500 blended=$0.3500") {
+		t.Fatalf("expected rendered Local cost, got:\n%s", out)
 	}
 }
