@@ -80,3 +80,14 @@ func TestSourceHomesCLIOverridesCollectorRoots(t *testing.T) {
 		t.Fatalf("--no-default-homes should skip configured roots: %+v", got)
 	}
 }
+
+func TestSourceHomesCSVRepoFilter(t *testing.T) {
+	explicit := t.TempDir()
+	hs := sourceHomes(homes{explicit}, true, "LOCAL, other-repo")
+	if len(hs) != 1 || hs[0].Path != explicit {
+		t.Fatalf("sourceHomes CSV returned %+v, want 1 explicit home matching LOCAL", hs)
+	}
+	if empty := sourceHomes(homes{explicit}, true, "other-a, other-b"); len(empty) != 0 {
+		t.Fatalf("sourceHomes CSV with non-matching repos returned %+v, want empty", empty)
+	}
+}

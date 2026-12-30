@@ -403,3 +403,48 @@ func TestQuotaWaybarExpiredWindowPastResetsAt(t *testing.T) {
 		}
 	})
 }
+
+func TestSelectWaybarPlanSkipsExpiredWindow(t *testing.T) {
+	now := time.Date(2026, 12, 7, 20, 30, 0, 0, time.UTC)
+	fetchedAt := now.Add(-10 * time.Minute)
+	expired := now.Add(-5 * time.Minute)
+	active := now.Add(2 * time.Hour)
+
+	reg := planRegistryWithEnabled(t, "anthropic-claude", "openai-codex")
+	cachedSnaps := map[string]*quota.QuotaSnapshot{
+		"anthropic-claude": {
+			Plan:      "anthropic-claude",
+			Timestamp: fetchedAt,
+			Windows: []quota.QuotaWindow{
+				{Label: "Session", UsedPercent: 100, WindowMinutes: 300, ResetsAt: &expired},
+			},
+		},
+		"openai-codex": {
+			Plan:      "openai-codex",
+			Timestamp: fetchedAt,
+			Windows: []quota.QuotaWindow{
+				{Label: "Session", UsedPercent: 85, WindowMinutes: 300, ResetsAt: &active},
+			},
+		},
+	}
+
+	plan, _ := selectWaybarPlanAndSnapshot(reg, cachedSnaps, "", now)
+	if plan == nil || canonicalExportPlanID(plan) != "openai-codex" {
+		t.Fatalf("selected plan = %v, want openai-codex (85%% active over expired 100%%)", plan)
+	}
+}
+
+func TestWaybarTooltipKeepsDifferentGroupSameLabel(t *testing.T) {
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	reset := now.Add(24 * time.Hour)
+	windows := []quota.QuotaWindow{
+		{Group: "Claude", Label: "Weekly", UsedPercent: 80, WindowMinutes: 10080, ResetsAt: &reset},
+		{Group: "Gemini", Label: "Weekly", UsedPercent: 40, WindowMinutes: 10080, ResetsAt: &reset},
+	}
+	snap := &quota.QuotaSnapshot{Plan: "antigravity", Timestamp: now, Windows: windows}
+	bw := &windows[0]
+	tip := buildWaybarTooltip(&quota.Plan{Vendor: "antigravity", Name: "Antigravity"}, "antigravity", snap, windows, bw, true, "USD", false, now, "")
+	if !strings.Contains(tip, "40%") {
+		t.Errorf("tooltip dropped same-label window from different group:\n%s", tip)
+	}
+}

@@ -22,16 +22,27 @@ func sourceHomes(roots homes, noDefaults bool, repo string) []local.Home {
 	for i, p := range roots {
 		hs = append(hs, local.Home{Path: p, Repo: "LOCAL", Label: fmt.Sprintf("explicit/%d", i+1), Explicit: true})
 	}
+	repos := splitCSV(repo)
 	selected := []local.Home{}
 	for _, h := range hs {
 		// Issue-only entries carry no repo and exist to report a missing
 		// configured root; keep them through repo filtering so a bad root
 		// stays visible.
-		if h.Issue != "" || repo == "" || h.Repo == repo || filepath.Base(h.Repo) == repo {
+		if h.Issue != "" || len(repos) == 0 || matchRepo(h.Repo, repos) {
 			selected = append(selected, h)
 		}
 	}
 	return selected
+}
+
+func matchRepo(homeRepo string, repos []string) bool {
+	base := filepath.Base(homeRepo)
+	for _, r := range repos {
+		if homeRepo == r || base == r {
+			return true
+		}
+	}
+	return false
 }
 
 func opaqueKey(parts ...string) string {

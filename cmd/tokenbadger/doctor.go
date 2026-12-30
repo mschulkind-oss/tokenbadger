@@ -511,7 +511,16 @@ func checkDurableStorage(durableDir, durableSource string, fix bool) DoctorCheck
 	fi, err := os.Stat(durableDir)
 	if err != nil {
 		if fix {
-			_ = os.MkdirAll(durableDir, 0700)
+			if mkErr := os.MkdirAll(durableDir, 0700); mkErr != nil {
+				return DoctorCheckResult{
+					Category: "Storage & Logs",
+					Name:     "Database & Storage",
+					Status:   StatusFail.String(),
+					Details:  fmt.Sprintf("failed to create database directory %s: %v (source: %s)", durableDir, mkErr, durableSource),
+					Remedy:   "Check filesystem permissions or configure db_dir in ~/.config/tokenbadger/config.json",
+					RawCode:  StatusFail,
+				}
+			}
 			return DoctorCheckResult{
 				Category: "Storage & Logs",
 				Name:     "Database & Storage",

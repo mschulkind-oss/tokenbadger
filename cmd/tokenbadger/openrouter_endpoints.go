@@ -129,9 +129,14 @@ func runOpenRouterEndpoints(args []string, out, diag io.Writer, reader provider.
 	}
 
 	// Mode 3: Continuous Watch Loop
+	if *intervalFlag <= 0 {
+		fmt.Fprintf(diag, "invalid --interval %v: must be > 0\n", *intervalFlag)
+		return 1
+	}
 	fmt.Fprintf(out, "Starting OpenRouter Endpoint Watcher for %s (interval: %v, durable: %s)...\n", *modelFlag, *intervalFlag, durableDir)
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
 
 	ticker := time.NewTicker(*intervalFlag)
 	defer ticker.Stop()

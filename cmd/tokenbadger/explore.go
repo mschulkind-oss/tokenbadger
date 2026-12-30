@@ -134,11 +134,12 @@ func (c *exploreSnapshotCache) startBackgroundRefresh(ctx context.Context, inter
 	if c == nil {
 		return
 	}
+	c.mu.Lock()
 	if c.wake == nil {
 		c.wake = make(chan struct{}, 1)
 	}
-	c.mu.Lock()
 	c.started = true
+	wake := c.wake
 	c.mu.Unlock()
 	initialDelay := c.initialDelay
 	// Capture the scanner as well: a nil scan means the package-level
@@ -176,13 +177,15 @@ func (c *exploreSnapshotCache) startBackgroundRefresh(ctx context.Context, inter
 			select {
 			case <-ctx.Done():
 				return
-			case <-c.wake:
+			case <-wake:
 				refresh()
 				if interval > 0 {
 					timer.Reset(interval)
 				}
 			case <-timer.C:
-				timer.Reset(interval)
+				if interval > 0 {
+					timer.Reset(interval)
+				}
 				if active != nil && !active() {
 					c.mu.Lock()
 					if c.ok && interval > 0 && time.Since(c.at) >= 2*interval {
@@ -204,8 +207,14 @@ func (c *exploreSnapshotCache) RefreshNow() {
 	if c == nil {
 		return
 	}
+	c.mu.Lock()
+	wake := c.wake
+	c.mu.Unlock()
+	if wake == nil {
+		return
+	}
 	select {
-	case c.wake <- struct{}{}:
+	case wake <- struct{}{}:
 	default:
 	}
 }
@@ -268,5 +277,6 @@ func newExploreSnapshotCache(cacheRoot string) *exploreSnapshotCache {
 		dir:          cacheDir,
 		initialDelay: backgroundRefreshInitialDelay,
 		ttl:          exploreSnapshotTTL,
+		wake:         make(chan struct{}, 1),
 	}
 }

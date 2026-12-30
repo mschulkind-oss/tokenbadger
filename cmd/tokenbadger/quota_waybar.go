@@ -65,7 +65,7 @@ func runQuotaWaybarWithNow(args []string, out, diag io.Writer, reg *quota.Regist
 	}
 	cachedSnaps := quota.CanonicalSnapshotMap(state.LastSnapshots)
 
-	plan, snap := selectWaybarPlanAndSnapshot(reg, cachedSnaps, strings.TrimSpace(*planFlag))
+	plan, snap := selectWaybarPlanAndSnapshot(reg, cachedSnaps, strings.TrimSpace(*planFlag), now)
 	if plan == nil || snap == nil {
 		return emitEmptyWaybar(out, *execIfFlag)
 	}
@@ -170,7 +170,7 @@ func emitEmptyWaybar(out io.Writer, execIf bool) int {
 	return 0
 }
 
-func selectWaybarPlanAndSnapshot(reg *quota.Registry, cachedSnaps map[string]*quota.QuotaSnapshot, target string) (*quota.Plan, *quota.QuotaSnapshot) {
+func selectWaybarPlanAndSnapshot(reg *quota.Registry, cachedSnaps map[string]*quota.QuotaSnapshot, target string, now time.Time) (*quota.Plan, *quota.QuotaSnapshot) {
 	if target != "" {
 		p, ok := reg.Get(target)
 		if !ok {
@@ -202,7 +202,7 @@ func selectWaybarPlanAndSnapshot(reg *quota.Registry, cachedSnaps map[string]*qu
 		if !isUsableWaybarSnapshot(snap) {
 			continue
 		}
-		windows := exportWindowsForSnapshot(snap)
+		windows, _ := normalizeExpiredWindows(exportWindowsForSnapshot(snap), snap.Timestamp, now)
 		bw, hasBinding := quota.SelectBindingWindow(windows)
 		if bestPlan == nil {
 			bestPlan = p
@@ -318,7 +318,7 @@ func buildWaybarTooltip(
 			continue
 		}
 		label := formatExportWindowLabel(w)
-		if hasBinding && bw != nil && label == formatExportWindowLabel(*bw) {
+		if hasBinding && bw != nil && label == formatExportWindowLabel(*bw) && w.Group == bw.Group && w.WindowMinutes == bw.WindowMinutes {
 			continue
 		}
 		resetStr := formatWaybarReset(w.ResetsAt, now)

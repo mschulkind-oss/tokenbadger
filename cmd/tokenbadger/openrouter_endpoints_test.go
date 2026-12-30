@@ -160,3 +160,16 @@ func TestRunOpenRouterEndpointsOnceWithMock(t *testing.T) {
 		t.Errorf("expected JSON output with streamlake/nitro, got:\n%s", out.String())
 	}
 }
+
+func TestRunOpenRouterEndpointsRejectsNonPositiveInterval(t *testing.T) {
+	for _, iv := range []string{"0s", "-5s"} {
+		var out, diag bytes.Buffer
+		rc := runOpenRouterEndpoints([]string{"--interval", iv, "--durable-dir", t.TempDir()}, &out, &diag, provider.Reader{})
+		if rc != 1 {
+			t.Fatalf("--interval=%s exit = %d, want 1", iv, rc)
+		}
+		if !strings.Contains(diag.String(), "invalid --interval") {
+			t.Fatalf("--interval=%s diag = %q, want invalid --interval", iv, diag.String())
+		}
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -589,5 +590,40 @@ func TestBackgroundRefreshEvictsIdleSnapshot(t *testing.T) {
 	}
 	if scans != 0 {
 		t.Fatalf("idle eviction triggered %d scans, want 0", scans)
+	}
+}
+
+func TestExploreSnapshotCacheNonPositiveIntervalAndConcurrentRefresh(t *testing.T) {
+	var scans atomic.Int32
+	cache := newExploreSnapshotCache(t.TempDir())
+	cache.initialDelay = time.Millisecond
+	cache.ttl = time.Hour
+	cache.scan = func(string) local.Result {
+		scans.Add(1)
+		return exploreFixtureResult()
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Must not panic or tight-loop when interval <= 0, and must not race with RefreshNow.
+	cache.startBackgroundRefresh(ctx, 0, nil, nil)
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			cache.RefreshNow()
+			_, _ = cache.getWithTime()
+		}()
+	}
+	wg.Wait()
+	time.Sleep(10 * time.Millisecond)
+	before := scans.Load()
+	time.Sleep(30 * time.Millisecond)
+	cancel()
+
+	if delta := scans.Load() - before; delta > 1 {
+		t.Fatalf("interval=0 triggered %d scans in 30ms after settle (tight loop)", delta)
 	}
 }

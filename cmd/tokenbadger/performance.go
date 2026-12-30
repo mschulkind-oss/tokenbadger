@@ -33,7 +33,7 @@ func selectedPerformanceDirs(explicit homes) []string {
 }
 
 func printPerformanceHelp(w io.Writer) {
-	fmt.Fprintln(w, "usage: tokenbadger performance [--section speed|context|ttft|providers|matrix|wire|breakdown|cold-cache|all] [--grain sdk|tokstats|legacy_tokrate|core|or-upstream|ebpf_wire|all] [--model FAMILY] [--provider NAME] [--repo X] [--since RFC3339] [--as-of RFC3339] [--tag SLUG] [--format json|text] [--home PATH]... [--no-default-homes] [--cache-dir DIR] [--durable-dir DIR] [--revalidate]")
+	fmt.Fprintln(w, "usage: tokenbadger performance [--section speed|context|ttft|providers|matrix|wire|breakdown|cold-cache|all] [--grain sdk|tokstats|legacy_tokrate|core|or-upstream|ebpf_wire|all] [--model FAMILY] [--provider NAME] [--repo X] [--since RFC3339] [--as-of RFC3339] [--tag SLUG] [--format json|text] [--home PATH]... [--no-default-homes] [--performance-dir DIR]... [--cache-dir DIR] [--durable-dir DIR] [--revalidate]")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Speed analyses computed by the shared aggregation core over local")
 	fmt.Fprintln(w, "evidence. Grains are never pooled: each section names its grain and")
@@ -55,6 +55,7 @@ func printPerformanceHelp(w io.Writer) {
 	fmt.Fprintln(w, "  --format json|text             output format (default json)")
 	fmt.Fprintln(w, "  --home PATH                    agent home (repeatable; overrides defaults)")
 	fmt.Fprintln(w, "  --no-default-homes             skip default homes")
+	fmt.Fprintln(w, "  --performance-dir DIR          existing absolute private core performance directory (repeatable; overrides PI_API_PERFORMANCE_DIR)")
 	fmt.Fprintln(w, "  --cache-dir DIR                private accounting cache")
 	fmt.Fprintln(w, "  --durable-dir DIR              durable directory holding upstream logs (default quota durable dir)")
 	fmt.Fprintln(w, "  --revalidate                   reparse every file")
@@ -67,6 +68,8 @@ func runPerformance(args []string, out, diag io.Writer) int {
 	var roots homes
 	fs.Var(&roots, "home", "agent home (repeatable; overrides defaults)")
 	noDefaults := fs.Bool("no-default-homes", false, "skip default homes")
+	var performanceDirs homes
+	fs.Var(&performanceDirs, "performance-dir", "existing absolute private core performance directory (repeatable; overrides PI_API_PERFORMANCE_DIR)")
 	cache := fs.String("cache-dir", "", "private accounting cache")
 	durableFlag := fs.String("durable-dir", "", "durable directory holding upstream logs")
 	full := fs.Bool("revalidate", false, "reparse every file")
@@ -122,13 +125,9 @@ func runPerformance(args []string, out, diag io.Writer) int {
 	if asOf.IsZero() {
 		asOf = time.Now().UTC()
 	}
+	durableDir, _ := resolveCLIDurableDir(*durableFlag)
 	if slugs := splitCSV(*tagScope); len(slugs) > 0 {
-		_, cfg, err := config.EnsureUserConfig()
-		if err != nil {
-			fmt.Fprintf(diag, "config unavailable\n")
-			return 1
-		}
-		records, _, err := tags.Load(tagsReadPath("", configuredDurableDir(cfg)))
+		records, _, err := tags.Load(tagsReadPath("", durableDir))
 		if err != nil {
 			fmt.Fprintf(diag, "tag store unreadable\n")
 			return 1
@@ -157,11 +156,14 @@ func runPerformance(args []string, out, diag io.Writer) int {
 	var res local.Result
 	if needLocal {
 		res = local.Scan(local.Options{
-			Homes: hsForBreakdown(roots, *noDefaults), NoDefaults: true,
-			Since: start, CacheDir: *cache, Revalidate: *full,
+			Homes:           hsForBreakdown(roots, *noDefaults),
+			NoDefaults:      true,
+			PerformanceDirs: selectedPerformanceDirs(performanceDirs),
+			Since:           start,
+			CacheDir:        *cache,
+			Revalidate:      *full,
 		})
 	}
-	durableDir, _ := resolveCLIDurableDir(*durableFlag)
 	up := derive.UpstreamInputs{Era: providerEra}
 	if needProvider {
 		up.Generations = provider.ReadGenerationsLog(durableDir)

@@ -718,9 +718,12 @@ func runQuotaCorrelate(args []string, out, diag io.Writer, tracker *quota.Tracke
 
 	_, userCfg, _ := config.EnsureUserConfig()
 	if *sinceStr != "" {
-		if t, err := time.Parse(time.RFC3339, *sinceStr); err == nil {
-			edges = quota.FilterEdgesByWindow(edges, t, time.Time{})
+		t, err := time.Parse(time.RFC3339, *sinceStr)
+		if err != nil {
+			fmt.Fprintf(diag, "invalid --since %q: expected RFC3339 timestamp (%v)\n", *sinceStr, err)
+			return 1
 		}
+		edges = quota.FilterEdgesByWindow(edges, t, time.Time{})
 	} else if *plan != "" {
 		eras, err := quota.ReadPlanEras(tracker.DurableDir())
 		if err != nil {
@@ -820,7 +823,9 @@ func runQuotaBackfill(args []string, out, diag io.Writer, tracker *quota.Tracker
 	_, userCfg, _ := config.EnsureUserConfig()
 	roots := config.ResolveSessionRoots(userCfg)
 	existing := config.ExistingSessionRoots(roots)
-	fmt.Fprintf(out, "Scanning %d of %d configured session root(s)...\n", len(existing), len(roots))
+	if !*jsonFlag {
+		fmt.Fprintf(out, "Scanning %d of %d configured session root(s)...\n", len(existing), len(roots))
+	}
 	t0 := time.Now()
 	var scanHomes []local.Home
 	for _, root := range existing {
@@ -831,7 +836,9 @@ func runQuotaBackfill(args []string, out, diag io.Writer, tracker *quota.Tracker
 		scanOpts = local.Options{}
 	}
 	scanRes := local.Scan(scanOpts)
-	fmt.Fprintf(out, "Local scan ready in %v (%d observations).\n", time.Since(t0), len(scanRes.Observations))
+	if !*jsonFlag {
+		fmt.Fprintf(out, "Local scan ready in %v (%d observations).\n", time.Since(t0), len(scanRes.Observations))
+	}
 
 	edges, err := tracker.ReadEdges(0, *plan)
 	if err != nil {
@@ -839,6 +846,20 @@ func runQuotaBackfill(args []string, out, diag io.Writer, tracker *quota.Tracker
 		return 1
 	}
 	if len(edges) == 0 {
+		if *jsonFlag {
+			empty := backfillArtifact{
+				GeneratedAt: time.Now().UTC(),
+				Rule:        "edge-to-edge",
+				Edges:       map[string]backfillArtifactEntry{},
+			}
+			b, err := json.MarshalIndent(empty, "", "  ")
+			if err != nil {
+				fmt.Fprintf(diag, "failed marshaling edge attribution artifact: %v\n", err)
+				return 1
+			}
+			fmt.Fprintln(out, string(b))
+			return 0
+		}
 		fmt.Fprintln(out, "No recorded edges to backfill.")
 		return 0
 	}
@@ -877,41 +898,43 @@ func runQuotaBackfill(args []string, out, diag io.Writer, tracker *quota.Tracker
 		}
 	}
 
-	fmt.Fprintln(out, "Backfill summary (rule: edge-to-edge window; the edge log is not modified):")
-	fmt.Fprintf(out, "%-18s | %5s | %5s | %6s | %13s | %5s\n", "PLAN", "EDGES", "RESET", "GAINED", "NOW-MEASURED", "EMPTY")
-	fmt.Fprintln(out, "-------------------+-------+-------+--------+--------------+------")
-	var totalEdges, totalGained int
-	for _, p := range order {
-		st := stats[p]
-		fmt.Fprintf(out, "%-18s | %5d | %5d | %6d | %13d | %5d\n", p, st.total, st.resets, st.gained, st.measured, st.empty)
-		totalEdges += st.total
-		totalGained += st.gained
-	}
-	fmt.Fprintf(out, "TOTAL: %d edges, %d gained token totals\n", totalEdges, totalGained)
+	if !*jsonFlag {
+		fmt.Fprintln(out, "Backfill summary (rule: edge-to-edge window; the edge log is not modified):")
+		fmt.Fprintf(out, "%-18s | %5s | %5s | %6s | %13s | %5s\n", "PLAN", "EDGES", "RESET", "GAINED", "NOW-MEASURED", "EMPTY")
+		fmt.Fprintln(out, "-------------------+-------+-------+--------+--------------+------")
+		var totalEdges, totalGained int
+		for _, p := range order {
+			st := stats[p]
+			fmt.Fprintf(out, "%-18s | %5d | %5d | %6d | %13d | %5d\n", p, st.total, st.resets, st.gained, st.measured, st.empty)
+			totalEdges += st.total
+			totalGained += st.gained
+		}
+		fmt.Fprintf(out, "TOTAL: %d edges, %d gained token totals\n", totalEdges, totalGained)
 
-	if *examples > 0 {
-		shown := 0
-		for _, r := range results {
-			if r.Tokens == nil || r.Tokens.Total == 0 {
-				continue
-			}
-			orig := origByKey[r.EdgeID]
-			from, to := 0.0, 0.0
-			if orig != nil {
-				from, to = orig.FromPercent, orig.ToPercent
-			}
-			modelList := make([]string, 0, len(r.Models))
-			for m, s := range r.Models {
-				modelList = append(modelList, fmt.Sprintf("%s=%d", m, s.TotalTokens))
-			}
-			sort.Strings(modelList)
-			fmt.Fprintf(out, "  [%s] %s: %.1f%% -> %.1f%% | in:%d cached:%d out:%d total:%d ($%.4f) | models: %s\n",
-				r.WindowEnd.Format("2006-01-02 15:04:05 UTC"), r.Plan, from, to,
-				r.Tokens.UncachedInput, r.Tokens.CachedInput, r.Tokens.Output, r.Tokens.Total, r.Tokens.ListCost,
-				strings.Join(modelList, ", "))
-			shown++
-			if shown >= *examples {
-				break
+		if *examples > 0 {
+			shown := 0
+			for _, r := range results {
+				if r.Tokens == nil || r.Tokens.Total == 0 {
+					continue
+				}
+				orig := origByKey[r.EdgeID]
+				from, to := 0.0, 0.0
+				if orig != nil {
+					from, to = orig.FromPercent, orig.ToPercent
+				}
+				modelList := make([]string, 0, len(r.Models))
+				for m, s := range r.Models {
+					modelList = append(modelList, fmt.Sprintf("%s=%d", m, s.TotalTokens))
+				}
+				sort.Strings(modelList)
+				fmt.Fprintf(out, "  [%s] %s: %.1f%% -> %.1f%% | in:%d cached:%d out:%d total:%d ($%.4f) | models: %s\n",
+					r.WindowEnd.Format("2006-01-02 15:04:05 UTC"), r.Plan, from, to,
+					r.Tokens.UncachedInput, r.Tokens.CachedInput, r.Tokens.Output, r.Tokens.Total, r.Tokens.ListCost,
+					strings.Join(modelList, ", "))
+				shown++
+				if shown >= *examples {
+					break
+				}
 			}
 		}
 	}
@@ -945,19 +968,48 @@ func runQuotaBackfill(args []string, out, diag io.Writer, tracker *quota.Tracker
 		fmt.Fprintf(diag, "refusing to write the derived artifact over the append-only edge log %s; pass --out PATH or set quota.edge_attribution_path\n", writePath)
 		return 1
 	}
-	b, _ := json.MarshalIndent(artifact, "", "  ")
-	if err := os.WriteFile(writePath, append(b, '\n'), 0644); err != nil {
+	b, err := json.MarshalIndent(artifact, "", "  ")
+	if err != nil {
+		fmt.Fprintf(diag, "failed marshaling edge attribution artifact: %v\n", err)
+		return 1
+	}
+	if err := writeAtomicFile(writePath, append(append([]byte(nil), b...), '\n'), 0600); err != nil {
 		fmt.Fprintf(diag, "failed writing edge attribution artifact to %s: %v\n", writePath, err)
 		fmt.Fprintf(diag, "the edges API reads this path by default; pass --out PATH to a writable location, or set quota.edge_attribution_path\n")
 		return 1
 	}
-	fmt.Fprintf(out, "Wrote derived artifact (non-destructive) to %s\n", writePath)
 	if *jsonFlag {
-		b, _ := json.MarshalIndent(artifact, "", "  ")
 		fmt.Fprintln(out, string(b))
+	} else {
+		fmt.Fprintf(out, "Wrote derived artifact (non-destructive) to %s\n", writePath)
 	}
 
 	return 0
+}
+
+func writeAtomicFile(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if err := f.Chmod(perm); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
 }
 
 func runQuotaAnalyze(args []string, out, diag io.Writer, tracker *quota.Tracker) int {
@@ -980,9 +1032,12 @@ func runQuotaAnalyze(args []string, out, diag io.Writer, tracker *quota.Tracker)
 
 	_, userCfg, _ := config.EnsureUserConfig()
 	if *sinceStr != "" {
-		if t, err := time.Parse(time.RFC3339, *sinceStr); err == nil {
-			edges = quota.FilterEdgesByWindow(edges, t, time.Time{})
+		t, err := time.Parse(time.RFC3339, *sinceStr)
+		if err != nil {
+			fmt.Fprintf(diag, "invalid --since %q: expected RFC3339 timestamp (%v)\n", *sinceStr, err)
+			return 1
 		}
+		edges = quota.FilterEdgesByWindow(edges, t, time.Time{})
 	} else {
 		eras, err := quota.ReadPlanEras(tracker.DurableDir())
 		if err != nil {

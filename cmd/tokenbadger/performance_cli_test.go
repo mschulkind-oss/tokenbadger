@@ -481,3 +481,37 @@ func TestPerformanceSectionColdCache(t *testing.T) {
 		t.Fatalf("unexpected cold-cache text:\n%s", out)
 	}
 }
+
+func TestRunPerformancePassesPerformanceDirAndDurableDirForTags(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "config"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+
+	durableDir := filepath.Join(tmp, "durable")
+	if err := os.MkdirAll(durableDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if tagCode, _, tagDiag := runTagsCLI(t, "add",
+		"--path", filepath.Join(durableDir, "tag_annotations.jsonl"),
+		"--slug", "sprint1", "--label", "Sprint 1",
+		"--since", "2026-10-01T00:00:00Z", "--until", "2026-10-31T00:00:00Z"); tagCode != 0 {
+		t.Fatalf("tags add failed (%d): %s", tagCode, tagDiag)
+	}
+
+	perfDir := filepath.Join(tmp, "perf")
+	if err := os.MkdirAll(perfDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out, diag := runPerf(t, "--no-default-homes", "--home", t.TempDir(),
+		"--durable-dir", durableDir, "--performance-dir", perfDir,
+		"--tag", "sprint1", "--section", "speed", "--grain", "core", "--format", "json")
+	if code != 0 {
+		t.Fatalf("runPerf with --durable-dir and --performance-dir failed (%d): %s", code, diag)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(out), &parsed); err != nil {
+		t.Fatalf("invalid json: %v\n%s", err, out)
+	}
+}

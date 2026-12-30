@@ -668,3 +668,15 @@ func TestDoctorSummarySurfacesFailedCheckNames(t *testing.T) {
 		t.Fatalf("full doctor Result line = %q, want Plan Registry surfaced", fullResultLine)
 	}
 }
+
+func TestCheckDurableStorageFixFailureReturnsFail(t *testing.T) {
+	tmp := t.TempDir()
+	blocker := filepath.Join(tmp, "notadir")
+	if err := os.WriteFile(blocker, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	res := checkDurableStorage(filepath.Join(blocker, "durable"), "test", true)
+	if res.RawCode != StatusFail || res.Status != StatusFail.String() {
+		t.Fatalf("checkDurableStorage with unwritable parent = %+v, want StatusFail", res)
+	}
+}

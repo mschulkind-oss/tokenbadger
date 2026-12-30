@@ -564,3 +564,56 @@ func TestQuotaAutoSyncOptionsDisablesReconcile(t *testing.T) {
 		t.Fatalf("expected ScanOptions=nil when Reconcile is disabled, got %+v", opts.ScanOptions)
 	}
 }
+
+func TestRunQuotaCorrelateAndAnalyzeRejectMalformedSince(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("YOLO_DURABLE_DIR", dir)
+
+	reg, err := quota.NewRegistry(filepath.Join(dir, "quota_config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker, err := quota.NewTracker(reg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tracker.SetDurableDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	edge := &quota.EdgeRecord{
+		Plan:         "openai-codex",
+		EdgeID:       "e-bad-since",
+		FromPercent:  10,
+		ToPercent:    20,
+		DeltaPercent: 10,
+		StartTime:    t0,
+		EndTime:      t0.Add(5 * time.Minute),
+		DurationSecs: 300,
+		Source:       "test",
+	}
+	b, _ := json.Marshal(edge)
+	if err := os.WriteFile(filepath.Join(dir, "quota_edges.jsonl"), append(b, '\n'), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		fn   func([]string, *bytes.Buffer, *bytes.Buffer, *quota.Tracker) int
+	}{
+		{"correlate", func(a []string, o, d *bytes.Buffer, tr *quota.Tracker) int { return runQuotaCorrelate(a, o, d, tr) }},
+		{"analyze", func(a []string, o, d *bytes.Buffer, tr *quota.Tracker) int { return runQuotaAnalyze(a, o, d, tr) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, diag bytes.Buffer
+			code := tc.fn([]string{"--plan", "openai-codex", "--since", "not-a-timestamp"}, &out, &diag, tracker)
+			if code != 1 {
+				t.Fatalf("%s exit = %d, want 1", tc.name, code)
+			}
+			if !strings.Contains(diag.String(), "invalid --since") {
+				t.Fatalf("%s diag = %q, want invalid --since", tc.name, diag.String())
+			}
+		})
+	}
+}

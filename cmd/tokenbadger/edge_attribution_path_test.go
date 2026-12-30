@@ -457,3 +457,61 @@ func TestAttachReconstructedAttributionAndQuotaAnalyze(t *testing.T) {
 		t.Errorf("wonder burn rate source = %q, want measured", rep.BurnRates["muse-wonder-1.0-contributor"].Source)
 	}
 }
+
+func TestRunQuotaBackfillJSONSuppressesProseAndWrites0600(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "cfg"))
+	t.Setenv("YOLO_DURABLE_DIR", dir)
+	writeCollectorRootsConfig(t, []string{t.TempDir()})
+
+	reg, err := quota.NewRegistry(filepath.Join(dir, "quota_config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker, err := quota.NewTracker(reg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tracker.SetDurableDir(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	t0 := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	edge := &quota.EdgeRecord{
+		Plan:         "openai-codex",
+		EdgeID:       "e-json-1",
+		FromPercent:  10,
+		ToPercent:    20,
+		DeltaPercent: 10,
+		StartTime:    t0,
+		EndTime:      t0.Add(5 * time.Minute),
+		DurationSecs: 300,
+		Source:       "test",
+	}
+	b, _ := json.Marshal(edge)
+	if err := os.WriteFile(filepath.Join(dir, "quota_edges.jsonl"), append(b, '\n'), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	outFile := filepath.Join(dir, "edge_attribution.json")
+	var out, diag bytes.Buffer
+	code := runQuotaBackfill([]string{"--plan", "openai-codex", "--out", outFile, "--json"}, &out, &diag, tracker)
+	if code != 0 {
+		t.Fatalf("runQuotaBackfill --json failed (%d): %s", code, diag.String())
+	}
+	var art backfillArtifact
+	if err := json.Unmarshal(out.Bytes(), &art); err != nil {
+		t.Fatalf("stdout is not valid JSON: %v\nstdout:\n%s", err, out.String())
+	}
+	if art.Rule != "edge-to-edge" {
+		t.Fatalf("art.Rule = %q, want edge-to-edge", art.Rule)
+	}
+	fi, err := os.Stat(outFile)
+	if err != nil {
+		t.Fatalf("stat %s: %v", outFile, err)
+	}
+	if perm := fi.Mode().Perm(); perm != 0600 {
+		t.Fatalf("artifact permissions = %o, want 0600", perm)
+	}
+}
