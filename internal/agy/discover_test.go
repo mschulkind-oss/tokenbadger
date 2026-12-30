@@ -209,3 +209,43 @@ func TestDiscoverStatuslineLogsIncludesRotatedOldestFirst(t *testing.T) {
 		}
 	}
 }
+
+func TestDiscoverStatuslineLogsRotatedSiblingsOutsideCaptureDir(t *testing.T) {
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	dataDir := filepath.Join(tmp, "xdg-data", "tokenbadger")
+	homeShareDir := filepath.Join(home, ".local", "share", "tokenbadger")
+	for _, d := range []string{dataDir, homeShareDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{
+			"agy-statusline.jsonl",
+			"agy-statusline.jsonl.1",
+			"agy-statusline.jsonl.2",
+			"other.jsonl",
+		} {
+			if err := os.WriteFile(filepath.Join(d, name), []byte("{}\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	got := discoverStatuslineLogs([]string{home}, []string{dataDir})
+	want := []string{
+		filepath.Join(dataDir, "agy-statusline.jsonl.2"),
+		filepath.Join(dataDir, "agy-statusline.jsonl.1"),
+		filepath.Join(dataDir, "agy-statusline.jsonl"),
+		filepath.Join(homeShareDir, "agy-statusline.jsonl.2"),
+		filepath.Join(homeShareDir, "agy-statusline.jsonl.1"),
+		filepath.Join(homeShareDir, "agy-statusline.jsonl"),
+	}
+	if len(got) != len(want) {
+		t.Fatalf("discoverStatuslineLogs = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("discoverStatuslineLogs[%d] = %q, want %q (all=%v)", i, got[i], want[i], got)
+		}
+	}
+}

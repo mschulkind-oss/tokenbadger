@@ -270,3 +270,24 @@ func TestReconcileThreeStreams_BedrockModelCanonicalization(t *testing.T) {
 		}
 	}
 }
+
+func TestReconcileThreeStreams_RFC3339DayNormalization(t *testing.T) {
+	sessions := []ObservedBucket{
+		{Provider: "bedrock", Day: "2026-09-20T23:30:00-02:00", Model: "claude-opus-5-5", Tokens: i64(100), ShadowCostUSD: f64(1.00)},
+	}
+	wire := []ObservedBucket{
+		{Provider: "bedrock", Day: "2026-09-21T00:15:00Z", Model: "claude-opus-5-5", Tokens: i64(100), ShadowCostUSD: f64(1.00)},
+	}
+	billed := []BilledBucket{
+		{Provider: "bedrock", Day: "2026-09-21T12:00:00Z", Model: "*", Tokens: i64(100), CostUSD: f64(1.00)},
+	}
+
+	res := ReconcileThreeStreams(sessions, wire, billed, Options{})
+	if res.Summary.TotalBuckets != 1 || len(res.Buckets) != 1 {
+		t.Fatalf("expected 1 normalized bucket, got %+v", res.Buckets)
+	}
+	b := res.Buckets[0]
+	if b.Day != "2026-09-21" || b.Model != "*" || b.Class != ClassAligned {
+		t.Fatalf("unexpected bucket: %+v", b)
+	}
+}

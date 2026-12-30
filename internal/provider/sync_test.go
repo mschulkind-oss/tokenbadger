@@ -952,7 +952,7 @@ func TestProviderAdherenceDetection(t *testing.T) {
 	}
 }
 
-func TestParseDotEnvAndKeyResolution(t *testing.T) {
+func TestKeyResolutionIgnoresDotEnv(t *testing.T) {
 	tmpDir := t.TempDir()
 	envPath := filepath.Join(tmpDir, ".env")
 	envContent := `
@@ -963,17 +963,6 @@ OTHER_KEY=something
 `
 	if err := os.WriteFile(envPath, []byte(envContent), 0600); err != nil {
 		t.Fatalf("failed to write .env: %v", err)
-	}
-
-	parsed, err := ParseDotEnv(envPath)
-	if err != nil {
-		t.Fatalf("ParseDotEnv failed: %v", err)
-	}
-	if parsed["OPENROUTER_MANAGEMENT_KEY"] != "mgmt-test-key-123" {
-		t.Errorf("unexpected mgmt key: %q", parsed["OPENROUTER_MANAGEMENT_KEY"])
-	}
-	if parsed["OPENROUTER_API_KEY"] != "api-test-key-456" {
-		t.Errorf("unexpected api key: %q", parsed["OPENROUTER_API_KEY"])
 	}
 
 	// Test ResolveOpenRouterKeys is env-only and ignores .env files
@@ -1097,7 +1086,7 @@ func TestClassifySyncErrorCategories(t *testing.T) {
 		{"http status", &HTTPStatusError{StatusCode: 500}, SyncErrorHTTPStatus},
 		{"timeout", context.DeadlineExceeded, SyncErrorTimeout},
 		{"truncated", ErrAnalyticsTruncated, SyncErrorTruncated},
-		{"missing key", errors.New("no OpenRouter API key found; please set OPENROUTER_MANAGEMENT_KEY or OPENROUTER_API_KEY in environment or .env"), SyncErrorMissingKey},
+		{"missing key", errors.New("no OpenRouter API key found; please set OPENROUTER_MANAGEMENT_KEY or OPENROUTER_API_KEY in environment"), SyncErrorMissingKey},
 		{"invalid response", errors.New("invalid key response format"), SyncErrorInvalidResponse},
 		{"write error", errors.New("failed writing sync summary: disk full"), SyncErrorWrite},
 		{"unknown", errors.New("something else"), SyncErrorUnknown},

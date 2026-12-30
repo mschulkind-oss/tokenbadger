@@ -38,6 +38,41 @@ func (d *fileDedup) addFile(path string, paths *[]string) {
 	}
 }
 
+// addRotatedFile discovers path alongside any rotated siblings (<base>.<N>)
+// in oldest-first order (.2, .1, then active .jsonl).
+func (d *fileDedup) addRotatedFile(path string, paths *[]string) {
+	dir := filepath.Dir(path)
+	targetBase := filepath.Base(path)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	type rotEntry struct {
+		path   string
+		rotNum int
+	}
+	var found []rotEntry
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		base, rotNum, ok := isStatuslineLogFile(entry.Name())
+		if !ok || base != targetBase {
+			continue
+		}
+		found = append(found, rotEntry{
+			path:   filepath.Join(dir, entry.Name()),
+			rotNum: rotNum,
+		})
+	}
+	sort.Slice(found, func(i, j int) bool {
+		return found[i].rotNum > found[j].rotNum
+	})
+	for _, entry := range found {
+		d.addFile(entry.path, paths)
+	}
+}
+
 func isStatuslineLogFile(name string) (base string, rotNum int, ok bool) {
 	if strings.HasSuffix(name, ".jsonl") {
 		return name, 0, true
@@ -157,7 +192,7 @@ func discoverStatuslineLogs(roots []string, dataDirs []string, stateDirs ...stri
 		dedup.addJSONLDir(filepath.Join(home, "agy-capture"), &paths)
 		for _, share := range []string{".local", "local"} {
 			base := filepath.Join(home, share, "share", "tokenbadger")
-			dedup.addFile(filepath.Join(base, "agy-statusline.jsonl"), &paths)
+			dedup.addRotatedFile(filepath.Join(base, "agy-statusline.jsonl"), &paths)
 			dedup.addJSONLDir(filepath.Join(base, "agy-capture"), &paths)
 		}
 	}
@@ -170,7 +205,7 @@ func discoverStatuslineLogs(roots []string, dataDirs []string, stateDirs ...stri
 
 	for _, dataDir := range dataDirs {
 		if dataDir != "" {
-			dedup.addFile(filepath.Join(dataDir, "agy-statusline.jsonl"), &paths)
+			dedup.addRotatedFile(filepath.Join(dataDir, "agy-statusline.jsonl"), &paths)
 			dedup.addJSONLDir(filepath.Join(dataDir, "agy-capture"), &paths)
 		}
 	}

@@ -221,11 +221,11 @@ func TestSyncOpenRouterSkipsUnchangedRewriteAndScan(t *testing.T) {
 					"data": []map[string]any{{
 						"generation_id":     "gen-steady-1",
 						"model":             "openai/gpt-4o",
-						"provider_name":     "OpenAI",
+						"provider":          "OpenAI",
 						"tokens_prompt":     100,
 						"tokens_completion": 20,
 						"cached_tokens":     0,
-						"total_cost":        0.01,
+						"total_usage":       0.01,
 						"created_at":        now.Format(time.RFC3339),
 					}},
 				},
@@ -273,7 +273,7 @@ func TestSyncOpenRouterSkipsUnchangedRewriteAndScan(t *testing.T) {
 	if err := os.MkdirAll(claudeDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(claudeDir, "sess.jsonl"), []byte(`{"type":"assistant","timestamp":"`+now.Format(time.RFC3339)+`","requestId":"gen-steady-1","message":{"model":"openai/gpt-4o","usage":{"input_tokens":100,"output_tokens":20}}}`+"\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(claudeDir, "sess.jsonl"), []byte(`{"type":"assistant","timestamp":"`+now.Format(time.RFC3339)+`","message":{"id":"gen-steady-1","model":"openai/gpt-4o","usage":{"input_tokens":100,"output_tokens":20}}}`+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -291,6 +291,18 @@ func TestSyncOpenRouterSkipsUnchangedRewriteAndScan(t *testing.T) {
 	}
 	if second.Reconciliation == nil || second.Reconciliation.MatchedTurns != 0 {
 		t.Fatalf("expected cached prior reconciliation without local.Scan, got %+v", second.Reconciliation)
+	}
+
+	// Prove the fixture actually matches when scanned (prevents a false-green
+	// MatchedTurns == 0 assertion if local.Scan would have rejected sess.jsonl).
+	coldOpts := opts
+	coldOpts.DurableDir = t.TempDir()
+	cold, err := SyncOpenRouter(context.Background(), coldOpts)
+	if err != nil {
+		t.Fatalf("cold SyncOpenRouter: %v", err)
+	}
+	if cold.Reconciliation == nil || cold.Reconciliation.MatchedTurns != 1 {
+		t.Fatalf("expected cold scan to match 1 turn, got %+v", cold.Reconciliation)
 	}
 }
 

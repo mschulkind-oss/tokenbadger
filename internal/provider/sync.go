@@ -356,38 +356,6 @@ type SyncOptions struct {
 	Timeout time.Duration
 }
 
-// ParseDotEnv reads environment variables from a .env file.
-func ParseDotEnv(path string) (map[string]string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
-	res := make(map[string]string)
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if strings.HasPrefix(line, "export ") {
-			line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
-		}
-		parts := strings.SplitN(line, "=", 2)
-		if len(parts) != 2 {
-			continue
-		}
-		k := strings.TrimSpace(parts[0])
-		v := strings.TrimSpace(parts[1])
-		if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
-			v = v[1 : len(v)-1]
-		}
-		res[k] = v
-	}
-	return res, scanner.Err()
-}
-
 // ResolveOpenRouterKeys resolves OpenRouter credentials from the process environment lookup only.
 // apiKey falls back to a management key (management keys are accepted where an
 // ordinary key is), but mgmtKey never falls back to OPENROUTER_API_KEY: the
@@ -1783,7 +1751,7 @@ func SyncOpenRouter(ctx context.Context, opts SyncOptions) (*SyncSummary, error)
 		mgmtKey = opts.ManagementKey
 	}
 	if apiKey == "" && mgmtKey == "" {
-		err := errors.New("no OpenRouter API key found; please set OPENROUTER_MANAGEMENT_KEY or OPENROUTER_API_KEY in environment or .env")
+		err := errors.New("no OpenRouter API key found; please set OPENROUTER_MANAGEMENT_KEY or OPENROUTER_API_KEY in environment")
 		complete := false
 		summary := &SyncSummary{
 			SyncedAt:        now,
