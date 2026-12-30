@@ -429,3 +429,47 @@ func TestSpendTodayTableEarlierBucketLargerHour(t *testing.T) {
 		t.Fatal("expected non-empty table output")
 	}
 }
+
+func TestSpendTodayTableDSTRolloverBucketHours(t *testing.T) {
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Skipf("America/New_York tzdata unavailable: %v", err)
+	}
+	// Spring-forward day (2026-03-08): 01:45 EST jumps to 03:00 EDT (23-hour day).
+	// Fall-back day (2026-11-01): 01:00 EDT repeats as 01:00 EST (25-hour day).
+	for _, tc := range []struct {
+		name  string
+		start time.Time
+		hours int
+	}{
+		{"spring-forward-23h", time.Date(2026, 3, 8, 5, 0, 0, 0, time.UTC), 23},
+		{"fall-back-25h", time.Date(2026, 11, 1, 4, 0, 0, 0, time.UTC), 25},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := tc.hours * 4
+			buckets := make([]wire.BucketBound, n)
+			costs := make([]string, n)
+			resps := make([]int64, n)
+			for i := 0; i < n; i++ {
+				buckets[i] = wire.BucketBound{Start: wire.Instant(tc.start.Add(time.Duration(i) * 15 * time.Minute))}
+				costs[i] = "0.10"
+				resps[i] = 1
+			}
+			s := wire.Series{
+				Buckets: buckets,
+				Groups: []wire.SeriesGroup{{
+					Keys: []string{"/workspace/alpha", "metered"},
+					Columns: &wire.SeriesColumns{
+						BilledCostUSD: costs,
+						Responses:     resps,
+					},
+				}},
+			}
+			rend := lipgloss.NewRenderer(io.Discard, termenv.WithProfile(termenv.Ascii))
+			lines := todayTable(rend, newSpendStyles(rend), todayProjects, s, ny, 12)
+			if len(lines) == 0 {
+				t.Fatalf("expected non-empty table output for %s", tc.name)
+			}
+		})
+	}
+}

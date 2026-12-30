@@ -1098,3 +1098,142 @@ func TestMatrixSourceLoaderEscapesSQLiteURIAndSurfacesScannerErrors(t *testing.T
 		}
 	})
 }
+
+func TestLedgerReconcileMatrixWorkProviders(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	stateDir := t.TempDir()
+
+	dbPath := filepath.Join(stateDir, "ledger.sqlite")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	_, err = db.Exec(`
+		CREATE TABLE runs (
+			id INTEGER PRIMARY KEY,
+			harness TEXT NOT NULL,
+			session_id TEXT NOT NULL,
+			agent_id TEXT NOT NULL DEFAULT ''
+		);
+		CREATE TABLE facts (
+			id INTEGER PRIMARY KEY,
+			harness TEXT NOT NULL,
+			response_id TEXT NOT NULL,
+			run_id INTEGER NOT NULL,
+			at_ms INTEGER,
+			model TEXT NOT NULL DEFAULT '',
+			bedrock INTEGER NOT NULL DEFAULT 0,
+			route TEXT NOT NULL DEFAULT '',
+			other_provider TEXT NOT NULL DEFAULT ''
+		);
+		CREATE TABLE wire_events (
+			event_id TEXT PRIMARY KEY,
+			at_ms INTEGER NOT NULL,
+			provider TEXT NOT NULL,
+			model TEXT NOT NULL,
+			request_id TEXT NOT NULL DEFAULT ''
+		);
+		INSERT INTO runs (id, harness, session_id) VALUES
+			(1, 'claude', 'claude-sess-1'),
+			(2, 'claude', 'claude-bedrock-sess-1'),
+			(3, 'pi', 'pi-sess-1');
+		INSERT INTO facts (id, harness, response_id, run_id, at_ms, model, bedrock, route, other_provider)
+		VALUES
+			(1, 'claude', 'resp-claude-1', 1, 1797444900000, 'claude-sonnet-4-5', 0, 'anthropic', 'anthropic'),
+			(2, 'claude', 'req-bedrock-1', 2, 1797445500000, 'claude-sonnet-4-5-20250929', 1, 'global', ''),
+			(3, 'pi', 'resp-copilot-1', 3, 1797446100000, 'gpt-4o', 0, 'github-copilot', 'github-copilot');
+	`)
+	if err != nil {
+		t.Fatalf("seed sqlite: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close sqlite: %v", err)
+	}
+
+	wirePath := filepath.Join(stateDir, "wire-usage.jsonl")
+	wireData := strings.Join([]string{
+		`{"ts":"2026-12-16T18:15:00Z","provider":"anthropic","session_id":"claude-sess-1","request_id":"req-c1"}`,
+		`{"ts":"2026-12-16T18:25:00Z","provider":"bedrock","request_id":"req-bedrock-1"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(wirePath, []byte(wireData), 0o600); err != nil {
+		t.Fatalf("write wire-usage: %v", err)
+	}
+
+	edgesPath := filepath.Join(stateDir, "quota_edges.jsonl")
+	edgesData := strings.Join([]string{
+		`{"provider":"claude","plan":"claude-pro","end_time":"2026-12-16T18:15:00Z"}`,
+		`{"provider":"github-copilot","plan":"copilot","end_time":"2026-12-16T18:35:00Z"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(edgesPath, []byte(edgesData), 0o600); err != nil {
+		t.Fatalf("write quota_edges: %v", err)
+	}
+
+	env := defaultLedgerEnv()
+	env.skipHostAutoModeRoots = true
+	env.scanLocal = func(config.Profile, string) local.Result {
+		tsClaude := time.Date(2026, 12, 16, 18, 15, 0, 0, time.UTC)
+		tsBedrock := time.Date(2026, 12, 16, 18, 25, 0, 0, time.UTC)
+		tsCopilot := time.Date(2026, 12, 16, 18, 35, 0, 0, time.UTC)
+		return local.Result{
+			Observations: []local.Observation{
+				{Agent: "claude", Provider: "anthropic", Session: "claude-sess-1", ID: "resp-claude-1", Time: tsClaude},
+				{Agent: "claude", Provider: "bedrock", Session: "claude-bedrock-sess-1", ID: "req-bedrock-1", Time: tsBedrock},
+				{Agent: "pi", Provider: "github-copilot", Session: "pi-sess-1", ID: "resp-copilot-1", Time: tsCopilot},
+			},
+		}
+	}
+	env.loadProfile = func(string) (config.Profile, error) {
+		return config.Profile{Version: 1, StateDir: stateDir, Timezone: "UTC"}, nil
+	}
+
+	var stdout, stderr bytes.Buffer
+	err = runLedger(context.Background(), env, []string{
+		"reconcile", "--matrix", "--provider", "work", "--format", "json",
+	}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("runLedger(--matrix --provider work) failed: %v (stderr=%s)", err, stderr.String())
+	}
+
+	var got []reconcile.ProviderMatrix
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatalf("unmarshal stdout JSON: %v\nraw=%s", err, stdout.String())
+	}
+	if len(got) != 3 {
+		t.Fatalf("len(matrices) = %d, want 3 (claude, bedrock, github-copilot)", len(got))
+	}
+	byProv := make(map[string]reconcile.ProviderMatrix, len(got))
+	for _, m := range got {
+		byProv[m.Provider] = m
+	}
+
+	// claude: S, T, W, Q all available and matched on claude-sess-1 / day.
+	// Bedrock-routed Claude Code row must not be attributed to claude.
+	claudeM := byProv["claude"]
+	if st := claudeM.Overlap.Cell(reconcile.SourceSession, reconcile.SourceTracker); st.RowTotal != 1 || st.Matched != 1 {
+		t.Fatalf("claude S->T = %+v, want RowTotal=1 Matched=1", st)
+	}
+	if ts := claudeM.Overlap.Cell(reconcile.SourceTracker, reconcile.SourceSession); ts.RowTotal != 1 || ts.Matched != 1 {
+		t.Fatalf("claude T->S = %+v, want RowTotal=1 Matched=1", ts)
+	}
+	if sw := claudeM.Overlap.Cell(reconcile.SourceSession, reconcile.SourceWire); sw.RowTotal != 1 || sw.Matched != 1 {
+		t.Fatalf("claude S->W = %+v, want RowTotal=1 Matched=1", sw)
+	}
+
+	// bedrock: S, T, W all available and matched on req-bedrock-1.
+	bedrockM := byProv["bedrock"]
+	if st := bedrockM.Overlap.Cell(reconcile.SourceSession, reconcile.SourceTracker); st.RowTotal != 1 || st.Matched != 1 {
+		t.Fatalf("bedrock S->T = %+v, want RowTotal=1 Matched=1", st)
+	}
+	if tw := bedrockM.Overlap.Cell(reconcile.SourceTracker, reconcile.SourceWire); tw.RowTotal != 1 || tw.Matched != 1 {
+		t.Fatalf("bedrock T->W = %+v, want RowTotal=1 Matched=1", tw)
+	}
+
+	// github-copilot: S, T, Q all available and matched on session_day.
+	copilotM := byProv["github-copilot"]
+	if st := copilotM.Overlap.Cell(reconcile.SourceSession, reconcile.SourceTracker); st.RowTotal != 1 || st.Matched != 1 {
+		t.Fatalf("copilot S->T = %+v, want RowTotal=1 Matched=1", st)
+	}
+	if tq := copilotM.Overlap.Cell(reconcile.SourceTracker, reconcile.SourceQuota); tq.RowTotal != 1 || tq.Matched != 1 {
+		t.Fatalf("copilot T->Q = %+v, want RowTotal=1 Matched=1", tq)
+	}
+}

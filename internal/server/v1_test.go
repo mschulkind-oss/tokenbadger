@@ -128,11 +128,13 @@ type todayTestLedger struct {
 	byGroup     map[string]wire.Series
 	generations []int64
 	reads       int
+	lastQueries []wire.SeriesQuery
 	sleep       time.Duration
 }
 
 func (l *todayTestLedger) Series(ctx context.Context, q wire.SeriesQuery) (wire.Series, error) {
 	l.reads++
+	l.lastQueries = append(l.lastQueries, q)
 	if l.sleep > 0 {
 		select {
 		case <-time.After(l.sleep):
@@ -268,8 +270,42 @@ func TestV1TodayGenerationMatchRetryBriefAndQuota(t *testing.T) {
 	if env.Profile != "personal" || env.Grain != "15min" || env.Partial {
 		t.Fatalf("unexpected envelope: %+v", env)
 	}
-	if env.AgentLink == nil || !strings.Contains(env.AgentLink.CLI, "spend today") {
-		t.Fatalf("missing agent link: %+v", env.AgentLink)
+	if env.AgentLink == nil || env.AgentLink.CLI != "tokenbadger spend today --profile personal --json" {
+		t.Fatalf("unexpected agent link: %+v", env.AgentLink)
+	}
+	sawPartialScope := false
+	for _, w := range env.Warnings {
+		if w.Code == "scope-partially-applied" && w.Count == 1 {
+			sawPartialScope = true
+		}
+	}
+	if !sawPartialScope {
+		t.Fatalf("expected scope-partially-applied warning for unsupported project filter, got %+v", env.Warnings)
+	}
+	if len(env.Scope.Projects) != 0 {
+		t.Fatalf("expected unsupported project filter to be stripped from applied scope, got %+v", env.Scope)
+	}
+
+	// Verify supported scope filters (model, harness) are forwarded to SeriesQuery without partial-scope warning.
+	tl.lastQueries = nil
+	wScoped := get(h, "/api/v1/today?profile=personal&model=claude-sonnet-4&harness=pi")
+	if wScoped.Code != 200 {
+		t.Fatalf("scoped today status %d: %s", wScoped.Code, wScoped.Body.String())
+	}
+	var scopedPayload TodayPayload
+	scopedEnv := decodeV1Envelope(t, wScoped.Body.Bytes(), &scopedPayload)
+	for _, w := range scopedEnv.Warnings {
+		if w.Code == "scope-partially-applied" {
+			t.Fatalf("unexpected scope-partially-applied warning for supported filters: %+v", scopedEnv.Warnings)
+		}
+	}
+	if len(tl.lastQueries) == 0 {
+		t.Fatal("expected Series queries to be recorded")
+	}
+	for _, q := range tl.lastQueries {
+		if q.Model != "claude-sonnet-4" || q.Harness != "pi" {
+			t.Fatalf("expected Model=claude-sonnet-4 Harness=pi on SeriesQuery, got %+v", q)
+		}
 	}
 	if !payload.Summary.GenerationSettled || payload.Summary.LedgerGeneration != 2 {
 		t.Fatalf("expected settled gen 2: %+v", payload.Summary)

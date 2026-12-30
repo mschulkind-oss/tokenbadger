@@ -391,3 +391,85 @@ func TestLedgerReconcileUntilInclusiveDate(t *testing.T) {
 		t.Fatalf("expected only 2026-04-10 bucket, got %+v", res.Buckets)
 	}
 }
+
+func TestLedgerReconcileTwoStreamAppliesProviderAndDateFilters(t *testing.T) {
+	p, profilePath := setupProfileWithState(t)
+	seedReconcileFacts(t, p.StateDir, []struct {
+		session, respID, provider, model string
+		at                               time.Time
+		inTok, outTok                    int64
+		bedrock                          bool
+	}{
+		{"s1", "r1", "openrouter", "openai/gpt-4o", time.Date(2026, 4, 9, 12, 0, 0, 0, time.UTC), 100, 100, false},
+		{"s2", "r2", "openrouter", "openai/gpt-4o", time.Date(2026, 4, 10, 12, 0, 0, 0, time.UTC), 100, 100, false},
+		{"s3", "r3", "bedrock", "claude-sonnet-4-5-20250929", time.Date(2026, 4, 10, 12, 0, 0, 0, time.UTC), 100, 100, true},
+	})
+	tok := int64(200)
+	cost := 0.01
+	billedPath := filepath.Join(t.TempDir(), "billed.json")
+	billedData, _ := json.Marshal([]reconcile.BilledBucket{
+		{Provider: "openrouter", Day: "2026-04-09", Model: "openai/gpt-4o", Tokens: &tok, CostUSD: &cost},
+		{Provider: "openrouter", Day: "2026-04-10", Model: "openai/gpt-4o", Tokens: &tok, CostUSD: &cost},
+		{Provider: "bedrock", Day: "2026-04-10", Model: "claude-sonnet-4-5-20250929", Tokens: &tok, CostUSD: &cost},
+	})
+	if err := os.WriteFile(billedPath, billedData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	env := defaultLedgerEnv()
+	env.fetchProviders = func(context.Context, time.Time) provider.Result {
+		return provider.Result{OpenRouter: provider.Account{Status: "unavailable"}}
+	}
+	var out bytes.Buffer
+	if err := runLedger(context.Background(), env, []string{
+		"reconcile", "--profile", profilePath, "--billed-file", billedPath,
+		"--provider", "bedrock", "--since", "2026-04-10", "--until", "2026-04-10", "--format", "json",
+	}, &out, &bytes.Buffer{}); err != nil {
+		t.Fatalf("two-stream reconcile with filters failed: %v", err)
+	}
+	var res reconcile.Result
+	if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(res.Findings) == 0 {
+		t.Fatalf("expected at least 1 finding for filtered bedrock 2026-04-10, got %+v", res)
+	}
+	for _, f := range res.Findings {
+		if f.Provider != "bedrock" || f.Day != "2026-04-10" {
+			t.Fatalf("unexpected unfiltered finding: %+v", f)
+		}
+	}
+}
+
+func TestLedgerReconcileThreeStreamSinceUntil(t *testing.T) {
+	p, profilePath := setupProfileWithState(t)
+	seedReconcileFacts(t, p.StateDir, []struct {
+		session, respID, provider, model string
+		at                               time.Time
+		inTok, outTok                    int64
+		bedrock                          bool
+	}{
+		{"s-before", "r-before", "bedrock", "claude-sonnet-4-5-20250929", time.Date(2026, 4, 9, 12, 0, 0, 0, time.UTC), 100, 100, true},
+		{"s-in", "r-in", "bedrock", "claude-sonnet-4-5-20250929", time.Date(2026, 4, 10, 12, 0, 0, 0, time.UTC), 100, 100, true},
+		{"s-after", "r-after", "bedrock", "claude-sonnet-4-5-20250929", time.Date(2026, 4, 11, 12, 0, 0, 0, time.UTC), 100, 100, true},
+	})
+
+	env := defaultLedgerEnv()
+	env.fetchProviders = func(context.Context, time.Time) provider.Result {
+		return provider.Result{OpenRouter: provider.Account{Status: "unavailable"}}
+	}
+	var out bytes.Buffer
+	if err := runLedger(context.Background(), env, []string{
+		"reconcile", "--profile", profilePath, "--three-stream",
+		"--since", "2026-04-10", "--until", "2026-04-10", "--format", "json",
+	}, &out, &bytes.Buffer{}); err != nil {
+		t.Fatalf("reconcile --three-stream --since --until failed: %v", err)
+	}
+	var res reconcile.ThreeStreamResult
+	if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(res.Buckets) != 1 || res.Buckets[0].Day != "2026-04-10" {
+		t.Fatalf("expected only 2026-04-10 bucket, got %+v", res.Buckets)
+	}
+}

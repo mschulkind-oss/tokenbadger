@@ -1269,6 +1269,14 @@ func ledgerReconcile(ctx context.Context, env ledgerEnv, p config.Profile, bille
 		billed = append(billed, cwBuckets...)
 	}
 
+	provFilter := strings.ToLower(strings.TrimSpace(providerFilter))
+	if provFilter == "all" {
+		provFilter = ""
+	}
+	observed = filterObservedBuckets(observed, provFilter, sinceDay, untilDay)
+	billed = filterBilledBuckets(billed, provFilter, sinceDay, untilDay)
+	statuses = filterProviderStatuses(statuses, provFilter)
+
 	if threeStream {
 		var wireBuckets []reconcile.ObservedBucket
 		if wireRec != nil {
@@ -1277,13 +1285,7 @@ func ledgerReconcile(ctx context.Context, env ledgerEnv, p config.Profile, bille
 				return runtimeError("reconcile", err)
 			}
 		}
-		provFilter := strings.ToLower(strings.TrimSpace(providerFilter))
-		if provFilter == "all" {
-			provFilter = ""
-		}
-		observed = filterObservedBuckets(observed, provFilter, sinceDay, untilDay)
 		wireBuckets = filterObservedBuckets(wireBuckets, provFilter, sinceDay, untilDay)
-		billed = filterBilledBuckets(billed, provFilter, sinceDay, untilDay)
 		tsRes := reconcile.ReconcileThreeStreams(observed, wireBuckets, billed, reconcile.Options{Threshold: threshold})
 		if format == "json" {
 			if err := json.NewEncoder(stdout).Encode(tsRes); err != nil {
@@ -1356,6 +1358,20 @@ func filterBilledBuckets(in []reconcile.BilledBucket, provider, sinceDay, untilD
 			continue
 		}
 		out = append(out, b)
+	}
+	return out
+}
+
+func filterProviderStatuses(in []reconcile.ProviderStatus, provider string) []reconcile.ProviderStatus {
+	if provider == "" {
+		return in
+	}
+	out := make([]reconcile.ProviderStatus, 0, len(in))
+	for _, st := range in {
+		if strings.ToLower(strings.TrimSpace(st.Provider)) != provider {
+			continue
+		}
+		out = append(out, st)
 	}
 	return out
 }

@@ -313,6 +313,12 @@ func (l *matrixSourceLoader) datasetsForProfile(prof reconcile.ProviderProfile) 
 			l.codexWire(),
 			l.codexQuota(),
 		}
+	case "claude":
+		return l.claudeDatasets()
+	case "bedrock":
+		return l.bedrockDatasets()
+	case "github-copilot":
+		return l.copilotDatasets()
 	default:
 		return l.genericWorkDatasets(prof)
 	}
@@ -1118,6 +1124,265 @@ func (l *matrixSourceLoader) codexQuota() reconcile.SourceDataset {
 	return reconcile.SourceDataset{Code: reconcile.SourceQuota, Available: true, JoinKey: "session_day", Records: recs}
 }
 
+func (l *matrixSourceLoader) claudeDatasets() []reconcile.SourceDataset {
+	const joinKey = "session_id"
+	session := l.localSessionDataset(joinKey, func(obs local.Observation) (string, bool) {
+		agent := strings.ToLower(strings.TrimSpace(obs.Agent))
+		prov := strings.ToLower(strings.TrimSpace(obs.Provider))
+		if prov == "bedrock" {
+			return "", false
+		}
+		if agent != "claude" && prov != "anthropic" && prov != "claude" {
+			return "", false
+		}
+		if obs.Time.IsZero() {
+			return "", false
+		}
+		id := firstNonEmpty(obs.Session, obs.ID, obs.Time.UTC().Format("2006-01-02"))
+		return id, true
+	})
+	tracker := l.trackerQueryDataset(joinKey, `
+		SELECT COALESCE(r.session_id, ''), COALESCE(f.at_ms, 0)
+		FROM facts f
+		LEFT JOIN runs r ON r.id = f.run_id
+		WHERE f.bedrock = 0
+		  AND (f.harness = 'claude' OR LOWER(f.other_provider) IN ('anthropic', 'claude'))
+	`, func(id string, ts time.Time) string {
+		if id != "" {
+			return id
+		}
+		return ts.Format("2006-01-02")
+	})
+	wire := l.wireDataset(joinKey, []string{"anthropic", "claude"}, func(raw matrixJSONLLine, ts time.Time) string {
+		return firstNonEmpty(raw.SessionID, raw.RequestID, raw.EventID, ts.UTC().Format("2006-01-02"))
+	})
+	quota := l.quotaDataset(joinKey, "claude", func(plan, prov string) bool {
+		return prov == "claude" || prov == "anthropic" || strings.Contains(plan, "claude")
+	})
+	return []reconcile.SourceDataset{session, tracker, wire, quota}
+}
+
+func (l *matrixSourceLoader) bedrockDatasets() []reconcile.SourceDataset {
+	const joinKey = "request_id"
+	providerDS := reconcile.SourceDataset{
+		Code:        reconcile.SourceProvider,
+		Available:   false,
+		Unavailable: "bedrock billing export not configured (use --bedrock-ce or --bedrock-cw)",
+		JoinKey:     joinKey,
+	}
+	session := l.localSessionDataset(joinKey, func(obs local.Observation) (string, bool) {
+		prov := strings.ToLower(strings.TrimSpace(obs.Provider))
+		kind := strings.ToLower(strings.TrimSpace(obs.SourceKind))
+		if prov != "bedrock" && !strings.Contains(kind, "bedrock") {
+			return "", false
+		}
+		id := firstNonEmpty(obs.ID, obs.Session)
+		if id == "" {
+			return "", false
+		}
+		return id, true
+	})
+	tracker := l.trackerQueryDataset(joinKey, `
+		SELECT COALESCE(f.response_id, ''), COALESCE(f.at_ms, 0)
+		FROM facts f
+		WHERE f.bedrock = 1
+		   OR LOWER(f.route) = 'bedrock'
+		   OR LOWER(f.other_provider) = 'bedrock'
+		   OR LOWER(f.model) LIKE '%bedrock%'
+	`, func(id string, _ time.Time) string {
+		return id
+	})
+	wire := l.wireDataset(joinKey, []string{"bedrock", "aws-bedrock"}, func(raw matrixJSONLLine, _ time.Time) string {
+		return firstNonEmpty(raw.RequestID, raw.ID, raw.EventID)
+	})
+	return []reconcile.SourceDataset{providerDS, session, tracker, wire}
+}
+
+func (l *matrixSourceLoader) copilotDatasets() []reconcile.SourceDataset {
+	const joinKey = "session_day"
+	providerDS := reconcile.SourceDataset{
+		Code:        reconcile.SourceProvider,
+		Available:   false,
+		Unavailable: "github-copilot billing export not present",
+		JoinKey:     joinKey,
+	}
+	session := l.localSessionDataset(joinKey, func(obs local.Observation) (string, bool) {
+		prov := strings.ToLower(strings.TrimSpace(obs.Provider))
+		agent := strings.ToLower(strings.TrimSpace(obs.Agent))
+		kind := strings.ToLower(strings.TrimSpace(obs.SourceKind))
+		if !strings.Contains(prov, "copilot") && !strings.Contains(agent, "copilot") && !strings.Contains(kind, "copilot") {
+			return "", false
+		}
+		if obs.Time.IsZero() {
+			return "", false
+		}
+		return obs.Time.UTC().Format("2006-01-02"), true
+	})
+	tracker := l.trackerQueryDataset(joinKey, `
+		SELECT '', COALESCE(f.at_ms, 0)
+		FROM facts f
+		WHERE LOWER(f.other_provider) IN ('github-copilot', 'copilot')
+		   OR LOWER(f.route) IN ('github-copilot', 'copilot')
+	`, func(_ string, ts time.Time) string {
+		return ts.Format("2006-01-02")
+	})
+	quota := l.quotaDataset(joinKey, "copilot", func(plan, prov string) bool {
+		return strings.Contains(prov, "copilot") || strings.Contains(plan, "copilot")
+	})
+	return []reconcile.SourceDataset{providerDS, session, tracker, quota}
+}
+
+func (l *matrixSourceLoader) localSessionDataset(joinKey string, extract func(local.Observation) (string, bool)) reconcile.SourceDataset {
+	res := l.scanLocal()
+	var recs []reconcile.MatrixRecord
+	for _, obs := range res.Observations {
+		id, ok := extract(obs)
+		if !ok || id == "" {
+			continue
+		}
+		var ts time.Time
+		if !obs.Time.IsZero() {
+			ts = obs.Time.UTC()
+		}
+		recs = append(recs, reconcile.MatrixRecord{ID: id, Timestamp: ts})
+	}
+	return reconcile.SourceDataset{Code: reconcile.SourceSession, Available: true, JoinKey: joinKey, Records: recs}
+}
+
+func (l *matrixSourceLoader) trackerQueryDataset(joinKey, query string, formatID func(string, time.Time) string) reconcile.SourceDataset {
+	if l.db == nil {
+		return reconcile.SourceDataset{Code: reconcile.SourceTracker, Available: false, Unavailable: l.dbErr, JoinKey: joinKey}
+	}
+	rows, err := l.db.QueryContext(l.ctx, query)
+	if err != nil {
+		return reconcile.SourceDataset{Code: reconcile.SourceTracker, Available: false, Unavailable: err.Error(), JoinKey: joinKey}
+	}
+	defer rows.Close()
+
+	var recs []reconcile.MatrixRecord
+	for rows.Next() {
+		var rawID string
+		var atMs int64
+		if rows.Scan(&rawID, &atMs) == nil && atMs > 0 {
+			ts := time.UnixMilli(atMs).UTC()
+			id := formatID(strings.TrimSpace(rawID), ts)
+			if id != "" {
+				recs = append(recs, reconcile.MatrixRecord{ID: id, Timestamp: ts})
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return reconcile.SourceDataset{Code: reconcile.SourceTracker, Available: false, Unavailable: err.Error(), JoinKey: joinKey}
+	}
+	return reconcile.SourceDataset{Code: reconcile.SourceTracker, Available: true, JoinKey: joinKey, Records: recs}
+}
+
+func (l *matrixSourceLoader) wireDataset(joinKey string, providers []string, extractID func(matrixJSONLLine, time.Time) string) reconcile.SourceDataset {
+	provSet := make(map[string]bool, len(providers))
+	quoted := make([]string, 0, len(providers))
+	for _, p := range providers {
+		provSet[p] = true
+		quoted = append(quoted, "'"+p+"'")
+	}
+	path := l.findFile("wire-usage.jsonl")
+	var recs []reconcile.MatrixRecord
+	var fileErr error
+	if path != "" {
+		var fileRecs []reconcile.MatrixRecord
+		fileRecs, fileErr = readJSONLRecords(path, nil, func(raw matrixJSONLLine) (reconcile.MatrixRecord, bool) {
+			prov := strings.ToLower(strings.TrimSpace(raw.Provider))
+			if !provSet[prov] {
+				return reconcile.MatrixRecord{}, false
+			}
+			ts := firstNonZeroTimestamp(raw.AtMs, raw.TS, raw.Timestamp, raw.ObservedAt)
+			if ts.IsZero() {
+				return reconcile.MatrixRecord{}, false
+			}
+			id := extractID(raw, ts)
+			if id == "" {
+				return reconcile.MatrixRecord{}, false
+			}
+			return reconcile.MatrixRecord{ID: id, Timestamp: ts.UTC()}, true
+		})
+		if fileErr == nil {
+			recs = append(recs, fileRecs...)
+		}
+	}
+	if len(recs) == 0 && l.db != nil {
+		rows, err := l.db.QueryContext(l.ctx, fmt.Sprintf(`
+			SELECT COALESCE(NULLIF(request_id, ''), event_id), COALESCE(at_ms, 0)
+			FROM wire_events
+			WHERE LOWER(provider) IN (%s)
+		`, strings.Join(quoted, ", ")))
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id string
+				var atMs int64
+				if rows.Scan(&id, &atMs) == nil && atMs > 0 {
+					ts := time.UnixMilli(atMs).UTC()
+					id = strings.TrimSpace(id)
+					if id == "" {
+						id = ts.Format("2006-01-02")
+					}
+					recs = append(recs, reconcile.MatrixRecord{ID: id, Timestamp: ts})
+				}
+			}
+		}
+	}
+	if len(recs) == 0 {
+		if fileErr != nil {
+			return reconcile.SourceDataset{Code: reconcile.SourceWire, Available: false, Unavailable: fileErr.Error(), JoinKey: joinKey}
+		}
+		if path == "" {
+			return reconcile.SourceDataset{Code: reconcile.SourceWire, Available: false, Unavailable: "wire-usage.jsonl not present", JoinKey: joinKey}
+		}
+	}
+	return reconcile.SourceDataset{Code: reconcile.SourceWire, Available: true, JoinKey: joinKey, Records: recs}
+}
+
+func (l *matrixSourceLoader) quotaDataset(joinKey, needle string, match func(plan, prov string) bool) reconcile.SourceDataset {
+	if edgesPath := l.findFile("quota_edges.jsonl"); edgesPath != "" {
+		recs, err := readJSONLRecords(edgesPath, []byte(needle), func(raw matrixJSONLLine) (reconcile.MatrixRecord, bool) {
+			plan := strings.ToLower(strings.TrimSpace(raw.Plan))
+			prov := strings.ToLower(strings.TrimSpace(raw.Provider))
+			if !match(plan, prov) {
+				return reconcile.MatrixRecord{}, false
+			}
+			ts := firstNonZeroTimestamp(raw.EndTime, raw.StartTime, raw.Timestamp, raw.TS, raw.ObservedAt)
+			if ts.IsZero() {
+				return reconcile.MatrixRecord{}, false
+			}
+			return reconcile.MatrixRecord{ID: ts.UTC().Format("2006-01-02"), Timestamp: ts.UTC()}, true
+		})
+		if err != nil {
+			return reconcile.SourceDataset{Code: reconcile.SourceQuota, Available: false, Unavailable: err.Error(), JoinKey: joinKey}
+		}
+		return reconcile.SourceDataset{Code: reconcile.SourceQuota, Available: true, JoinKey: joinKey, Records: recs}
+	}
+
+	path := l.findFile("quota_telemetry.jsonl")
+	if path == "" {
+		return reconcile.SourceDataset{Code: reconcile.SourceQuota, Available: false, Unavailable: "quota_edges.jsonl / quota_telemetry.jsonl not present", JoinKey: joinKey}
+	}
+	recs, err := readJSONLRecords(path, []byte(needle), func(raw matrixJSONLLine) (reconcile.MatrixRecord, bool) {
+		prov := strings.ToLower(strings.TrimSpace(raw.Provider))
+		plan := strings.ToLower(strings.TrimSpace(raw.Plan))
+		if !match(plan, prov) {
+			return reconcile.MatrixRecord{}, false
+		}
+		ts := firstNonZeroTimestamp(raw.Timestamp, raw.TS, raw.ObservedAt)
+		if ts.IsZero() {
+			return reconcile.MatrixRecord{}, false
+		}
+		return reconcile.MatrixRecord{ID: ts.UTC().Format("2006-01-02"), Timestamp: ts.UTC()}, true
+	})
+	if err != nil {
+		return reconcile.SourceDataset{Code: reconcile.SourceQuota, Available: false, Unavailable: err.Error(), JoinKey: joinKey}
+	}
+	return reconcile.SourceDataset{Code: reconcile.SourceQuota, Available: true, JoinKey: joinKey, Records: recs}
+}
+
 func (l *matrixSourceLoader) genericWorkDatasets(prof reconcile.ProviderProfile) []reconcile.SourceDataset {
 	out := make([]reconcile.SourceDataset, 0, len(prof.Sources))
 	for _, code := range prof.Sources {
@@ -1150,6 +1415,7 @@ func (l *matrixSourceLoader) findFile(name string) string {
 type matrixJSONLLine struct {
 	ID           string `json:"id"`
 	EventID      string `json:"event_id"`
+	SessionID    string `json:"session_id"`
 	GenerationID string `json:"generation_id"`
 	RequestID    string `json:"request_id"`
 	Provider     string `json:"provider"`
