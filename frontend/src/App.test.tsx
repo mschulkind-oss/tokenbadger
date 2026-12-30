@@ -1,3 +1,4 @@
+import { StrictMode } from "react";
 import {
   act,
   cleanup,
@@ -606,6 +607,9 @@ describe("converged global shell and capability-driven chrome", () => {
         String(input).startsWith("/api/v1/projects/summary"),
       ).length;
 
+    await waitFor(() => {
+      expect(FakeEventSource.instances.length).toBeGreaterThan(0);
+    });
     const es = FakeEventSource.instances[0]!;
     act(() => es.emit("explore_updated", JSON.stringify({ seq: 2 })));
 
@@ -716,5 +720,133 @@ describe("converged global shell and capability-driven chrome", () => {
       );
     });
     expect(freshness).toHaveTextContent("activity:");
+  });
+
+  it("records legacy hits once in StrictMode, canonicalizes on hashchange, and clears redirectNotice", async () => {
+    window.location.hash = "#/brief";
+    const replaceSpy = vi.spyOn(window.history, "replaceState");
+
+    render(
+      <StrictMode>
+        <App />
+      </StrictMode>,
+    );
+
+    expect(await screen.findByText("Brief moved to Today.")).toBeInTheDocument();
+    const hits = JSON.parse(localStorage.getItem("tb.legacyHits") ?? "{}") as Record<
+      string,
+      number
+    >;
+    expect(hits.brief).toBe(1);
+
+    // Navigating via hashchange to another legacy route canonicalizes URL bar
+    act(() => {
+      window.location.hash = "#/explore";
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    expect(replaceSpy).toHaveBeenCalledWith(null, "", "#/projects");
+    expect(screen.getByText("Explore moved to Projects.")).toBeInTheDocument();
+
+    // Navigating via hashchange to a converged route clears redirectNotice
+    act(() => {
+      window.location.hash = "#/models";
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    expect(
+      screen.queryByText("Explore moved to Projects."),
+    ).not.toBeInTheDocument();
+  });
+
+  it("clears urlError when recovering from an invalid hash to #/today", async () => {
+    window.location.hash = "#/today?range=bogus";
+    render(<App />);
+
+    expect(
+      await screen.findByText(/Could not parse URL scope/),
+    ).toBeInTheDocument();
+
+    act(() => {
+      window.location.hash = "#/today";
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+
+    expect(
+      screen.queryByText(/Could not parse URL scope/),
+    ).not.toBeInTheDocument();
+  });
+
+  it("validates custom range inputs before navigating and shows inline error", async () => {
+    window.location.hash = "#/today";
+    render(<App />);
+    await screen.findByLabelText("Profile");
+
+    fireEvent.click(screen.getByRole("button", { name: "Custom" }));
+    fireEvent.change(screen.getByLabelText("Since (ISO)"), {
+      target: { value: "not-a-date" },
+    });
+    fireEvent.change(screen.getByLabelText("As of (ISO)"), {
+      target: { value: "2026-12-08T00:00:00Z" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Invalid ISO-8601 timestamp.",
+    );
+    expect(window.location.hash).toBe("#/today");
+  });
+
+  it("shows loading state on Activity while capabilities are in flight", () => {
+    window.location.hash = "#/activity";
+    vi.mocked(fetch).mockImplementation(
+      () => new Promise<Response>(() => {}),
+    );
+
+    render(<App />);
+    expect(
+      screen.getByText("Checking local capabilities…"),
+    ).toBeInTheDocument();
+  });
+
+  it("falls back to #/sessions when SessionDetailView onBack is clicked after direct open", async () => {
+    const sessionKey = "0123456789abcdef01234567";
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith("/api/v1/capabilities")) {
+        return jsonResponse(envelope(liveCapabilities));
+      }
+      if (url.startsWith(`/api/v1/sessions/${sessionKey}`)) {
+        return jsonResponse(
+          envelope({
+            header: {
+              session_key: sessionKey,
+              project: "alpha",
+              models: ["claude-sonnet-4-5"],
+              started: "2026-12-08T10:00:00Z",
+              ended: "2026-12-08T10:15:00Z",
+              tokens: {
+                input: 10,
+                output: 5,
+                cache_read: 0,
+                cache_write: 0,
+                reasoning: 0,
+                total: 15,
+              },
+              cache: { pct: 0 },
+              cost: { blended_usd: 0.01, actual_usd: 0.01, shadow_usd: 0 },
+              grain: "sdk",
+              rows: 1,
+            },
+            requests: [],
+          }),
+        );
+      }
+      return jsonResponse(envelope({}));
+    });
+    window.history.replaceState(null, "", `#/sessions/${sessionKey}`);
+    render(<App />);
+
+    const backBtn = await screen.findByRole("button", { name: /Back/i });
+    fireEvent.click(backBtn);
+    expect(window.location.hash).toBe("#/sessions");
   });
 });

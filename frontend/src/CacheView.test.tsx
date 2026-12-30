@@ -1,5 +1,19 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+const { setOptionMock } = vi.hoisted(() => ({
+  setOptionMock: vi.fn(),
+}));
+
+vi.mock("echarts/core", () => ({
+  use: vi.fn(),
+  init: vi.fn(() => ({
+    setOption: setOptionMock,
+    resize: vi.fn(),
+    dispose: vi.fn(),
+  })),
+}));
+
 import { CacheView } from "./CacheView";
 import { emptyScope } from "./urlState";
 
@@ -35,6 +49,7 @@ function mockEnvelope(data: unknown) {
 describe("CacheView", () => {
   afterEach(() => {
     cleanup();
+    setOptionMock.mockReset();
     vi.restoreAllMocks();
   });
 
@@ -347,5 +362,84 @@ describe("CacheView", () => {
     expect(
       await screen.findByText("Provider flapping data unavailable."),
     ).toBeInTheDocument();
+  });
+
+  it("compares tag-band timestamps numerically across mixed timezone offsets", async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
+      {} as RenderingContext,
+    );
+    const mixedTzPayload = {
+      window: {
+        pct: 80,
+        denominator: "cached/(input+cached)",
+        units: 2,
+        units_unavailable: 0,
+      },
+      per_tag: [],
+      buckets: [
+        {
+          start: "2026-12-08T14:00:00Z",
+          end: "2026-12-08T15:00:00Z",
+          width: "1h",
+          hit_rate_pct: 80,
+          total_input: 1000,
+          uncached_input: 200,
+        },
+      ],
+      bands: [
+        {
+          slug: "tz-band",
+          label: "TZ Band",
+          since: "2026-12-08T10:00:00-04:00",
+          until: "2026-12-08T11:00:00-04:00",
+        },
+      ],
+      savings: {
+        savings_actual_usd: 1,
+        savings_shadow_usd: 0,
+        rate_card_version: "2026-12-01",
+        cached_tokens: 800,
+        excluded_models: [],
+        caption: "savings",
+      },
+      flapping: {
+        sessions_total: 1,
+        sessions_multi_provider: 0,
+        multi_ratio_pct: 0,
+        switches_lower_bound: 0,
+        switches_per_session: 0,
+        switches_label: "lower bound",
+        first_seen: [],
+        cold_heavy: { rows: [], floor_tokens: 1000 },
+        failover_traps: [],
+        candidates_note: "note",
+      },
+      compaction_prefix_breaks: [],
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify(mockEnvelope(mixedTzPayload)), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    );
+
+    render(<CacheView scope={emptyScope()} />);
+    expect(
+      await screen.findByLabelText("Cache hit-rate trend with tag bands"),
+    ).toBeInTheDocument();
+
+    const trendOption = setOptionMock.mock.calls
+      .map((call) => call[0] as { series?: Array<{ markArea?: { data?: unknown[] } }> })
+      .find((opt) => Array.isArray(opt.series) && opt.series[0]?.markArea);
+    expect(trendOption?.series?.[0]?.markArea?.data).toEqual([
+      [
+        { name: "TZ Band", xAxis: "2026-12-08T14:00" },
+        { xAxis: "2026-12-08T14:00" },
+      ],
+    ]);
   });
 });

@@ -335,8 +335,9 @@ export function CoordinationView({
               {
                 label: "Agents / run",
                 value:
-                  rollups.agents_median !== null
-                    ? `${rollups.agents_median.toFixed(1)} med · ${rollups.agents_p90 !== null ? rollups.agents_p90.toFixed(1) : PD.UNKNOWN_LABEL} p90`
+                  typeof rollups.agents_median === "number" &&
+                  Number.isFinite(rollups.agents_median)
+                    ? `${rollups.agents_median.toFixed(1)} med · ${typeof rollups.agents_p90 === "number" && Number.isFinite(rollups.agents_p90) ? rollups.agents_p90.toFixed(1) : PD.UNKNOWN_LABEL} p90`
                     : PD.UNKNOWN_LABEL,
                 subtext: `n=${formatCount(rollups.agents_n)} runs`,
               },
@@ -441,8 +442,22 @@ export function CoordinationView({
                     <Fragment key={run.run_key}>
                       <tr
                         data-clickable="true"
+                        tabIndex={0}
                         aria-expanded={isOpen}
                         onClick={() => toggleRun(run)}
+                        onKeyDown={(e) => {
+                          if (
+                            e.target !== e.currentTarget &&
+                            e.target instanceof Element &&
+                            e.target.closest("a,button,input,select,textarea")
+                          ) {
+                            return;
+                          }
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            toggleRun(run);
+                          }
+                        }}
                       >
                         <td className="tb-mono">
                           <span

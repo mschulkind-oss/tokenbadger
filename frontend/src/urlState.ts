@@ -436,7 +436,11 @@ export function legacyRedirect(
 
   scope.profile = (getVal("profile") ?? "").trim();
   const rng = (getVal("range") ?? "").trim();
-  if (rng && (RANGE_TOKENS as readonly string[]).includes(rng)) {
+  if (
+    rng &&
+    rng !== "last-seen" &&
+    (RANGE_TOKENS as readonly string[]).includes(rng)
+  ) {
     scope.range = rng;
   }
   for (const k of MULTI_KEYS) {

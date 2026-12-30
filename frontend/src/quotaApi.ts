@@ -244,8 +244,9 @@ function parseObservation(value: unknown): QuotaObservation | null {
     !isNullableNumber(value.httpStatus) ||
     !isNullableNumber(value.retryAfterSeconds) ||
     !isUtcTimestamp(value.nextAttemptAt) ||
-    !isNullableNumber(value.durationSeconds) ||
-    (value.durationSeconds as number) < 0 ||
+    typeof value.durationSeconds !== "number" ||
+    !Number.isFinite(value.durationSeconds) ||
+    value.durationSeconds < 0 ||
     !Array.isArray(value.windows) ||
     value.windows.length > 64 ||
     !Array.isArray(value.edges) ||

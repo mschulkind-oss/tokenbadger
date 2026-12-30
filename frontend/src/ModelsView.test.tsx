@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ModelsView } from "./ModelsView";
 import { emptyScope } from "./urlState";
@@ -34,6 +40,7 @@ function mockEnvelope(data: unknown, grain = "sdk") {
 
 describe("ModelsView", () => {
   afterEach(() => {
+    cleanup();
     vi.restoreAllMocks();
   });
 
@@ -362,5 +369,69 @@ describe("ModelsView", () => {
         "No provider generations in window (generations_log_unreadable).",
       ),
     ).toBeInTheDocument();
+  });
+
+  it("clears counterfactual reprice result on scope change and keeps submitted card label", async () => {
+    const repriceFetch = vi.fn().mockImplementation((url: string) => {
+      if (url.includes("/api/v1/costs/price")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              ...mockEnvelope({
+                totals: {
+                  cost: { blended_usd: 2.5, actual_usd: 2.0, shadow_usd: 0.5 },
+                },
+              }),
+              rate_card_version: "",
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify(
+            mockEnvelope({
+              mix: {
+                dimension: "family",
+                families: [],
+                buckets: [],
+                series: [],
+                empty: false,
+              },
+              ledger: [],
+              endpoint_health: { grain: "sdk", rows: [] },
+              waste: { sense: "shadow", floor_tokens: 1000, rows: [] },
+              providers: {
+                rows: [],
+                generations: 0,
+                adherence_text: "n/a",
+                upstream: false,
+              },
+              window_cost: { blended_usd: 1, actual_usd: 1, shadow_usd: 0 },
+              known_cost: 1,
+              cost_unknown_models: [],
+              empty: false,
+            }),
+          ),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    });
+    vi.stubGlobal("fetch", repriceFetch);
+
+    const { rerender } = render(<ModelsView scope={emptyScope()} />);
+    const input = await screen.findByLabelText(
+      "Counterfactual rate card version",
+    );
+    fireEvent.change(input, { target: { value: "card-v1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Reprice" }));
+
+    expect(await screen.findByText(/Card card-v1:/)).toBeInTheDocument();
+    fireEvent.change(input, { target: { value: "card-draft" } });
+    expect(screen.getByText(/Card card-v1:/)).toBeInTheDocument();
+
+    rerender(<ModelsView scope={{ ...emptyScope(), range: "7d" }} />);
+    expect(screen.queryByText(/Card card-v1:/)).not.toBeInTheDocument();
   });
 });

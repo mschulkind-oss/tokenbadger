@@ -134,6 +134,13 @@ export function DataTable<T>({
               onKeyDown={
                 onRowClick
                   ? (e) => {
+                      if (
+                        e.target !== e.currentTarget &&
+                        e.target instanceof Element &&
+                        e.target.closest("a,button,input,select,textarea")
+                      ) {
+                        return;
+                      }
                       if (e.key === "Enter" || e.key === " ") {
                         e.preventDefault();
                         onRowClick(row);

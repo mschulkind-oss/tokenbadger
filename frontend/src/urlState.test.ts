@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import vitestConfig from "../vitest.config";
+import viteConfig from "../vite.config";
 import vectors from "../../internal/uistate/uistate_vectors.json";
 import {
   encodeScope,
@@ -71,6 +73,20 @@ describe("legacyRedirect", () => {
       hash: "#/today",
       notice: "",
     });
+  });
+
+  it("drops client-only range=last-seen so the target hash parses cleanly", () => {
+    const redir = legacyRedirect("#/brief?range=last-seen&project=alpha");
+    expect(redir?.hash).toBe("#/today?project=alpha");
+    const parsed = parseScope(redir!.hash);
+    expect(parsed.ok).toBe(true);
+  });
+});
+
+describe("vitest config", () => {
+  it("pins maxWorkers in vitest.config.ts without a shadowed test block in vite.config.ts", () => {
+    expect(vitestConfig.test?.maxWorkers).toBe(4);
+    expect("test" in viteConfig).toBe(false);
   });
 });
 

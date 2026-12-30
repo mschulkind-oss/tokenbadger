@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { AlertCircle, Clock3, ShieldAlert } from "lucide-react";
 import {
   KpiStrip,
@@ -370,11 +370,12 @@ export function QuotaView({
   profile,
   refreshKey = 0,
 }: QuotaViewProps) {
+  const [retryTick, setRetryTick] = useState(0);
   const feed = useQuota(active, {
     mode,
     profile,
     useV1: true,
-    refreshKey,
+    refreshKey: refreshKey + retryTick,
   });
   const hasData = feed.snapshot !== null;
   const disconnected =
@@ -441,8 +442,8 @@ export function QuotaView({
       )}
       {disconnected && (
         <SurfaceState
-          kind="partial"
-          staleData
+          kind={hasData ? "partial" : "error"}
+          staleData={hasData}
           message={
             feed.snapshotError ??
             feed.historyError ??
@@ -455,12 +456,14 @@ export function QuotaView({
         <p className="quota-secondary-error">{feed.historyError}</p>
       )}
       {!hasData ? (
-        <SurfaceState
-          kind="loading"
-          message={
-            active ? "Loading quota coverage…" : "Quota panel is inactive."
-          }
-        />
+        !disconnected && (
+          <SurfaceState
+            kind="loading"
+            message={
+              active ? "Loading quota coverage…" : "Quota panel is inactive."
+            }
+          />
+        )
       ) : (
         <>
           <KpiStrip items={kpiItems} ariaLabel="Quota coverage summary" />
@@ -485,6 +488,17 @@ export function QuotaView({
                 />
               ))}
             </section>
+          ) : feed.snapshot?.status === "disabled" ? (
+            <SurfaceState
+              kind="empty"
+              message="Quota collection is disabled."
+            />
+          ) : feed.snapshot?.status === "unavailable" ? (
+            <SurfaceState
+              kind="error"
+              message="Quota data is currently unavailable."
+              onRetry={() => setRetryTick((t) => t + 1)}
+            />
           ) : (
             <SurfaceState
               kind="empty"

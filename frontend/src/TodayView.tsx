@@ -154,7 +154,7 @@ interface CombinedModelRow {
   channel: string;
   isPlan: boolean;
   todayLabel: string;
-  todaySort: number;
+  todaySort: number | null;
   lastHourLabel: string;
   sharePct: number;
   responses: number;
@@ -229,6 +229,7 @@ export function TodayView({
       onEnvelopeRef.current?.(envelopeMeta(res));
       setError(null);
       setStale(false);
+      setLoading(false);
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
       if (err instanceof ApiV1Error && err.isTimeout) {
@@ -236,12 +237,12 @@ export function TodayView({
         setError(
           "Today query timed out (504). Showing last received snapshot.",
         );
+        setLoading(false);
         return;
       }
       setError(
         err instanceof Error ? err.message : "Could not load Today overview.",
       );
-    } finally {
       setLoading(false);
     }
   }, [ledgerDisabled, scope]);
@@ -268,7 +269,7 @@ export function TodayView({
           channel: m.channel || "metered",
           isPlan: false,
           todayLabel: isUnknown ? PD.UNKNOWN_LABEL : formatCost(m.today_usd),
-          todaySort: isUnknown ? -1 : m.today_usd,
+          todaySort: isUnknown ? null : m.today_usd,
           lastHourLabel: isUnknown
             ? PD.UNKNOWN_LABEL
             : formatCost(m.last_hour_usd),
@@ -289,7 +290,7 @@ export function TodayView({
           todayLabel: isUnknown
             ? PD.UNKNOWN_LABEL
             : `${formatPercent(m.weekly_pct)} (${formatCost(m.plan_list_usd)})`,
-          todaySort: m.plan_list_usd,
+          todaySort: isUnknown ? null : m.plan_list_usd,
           lastHourLabel: formatPercent(m.last_hour_weekly_pct),
           sharePct: m.share_pct,
           responses: m.responses,

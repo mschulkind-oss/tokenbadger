@@ -38,10 +38,8 @@ export function ShareBar(props: ShareBarProps) {
 
   if ("pct" in props && props.pct !== undefined) {
     const raw = props.pct;
-    const clamped =
-      typeof raw === "number" && Number.isFinite(raw)
-        ? Math.max(0, Math.min(100, raw))
-        : 0;
+    const isKnown = typeof raw === "number" && Number.isFinite(raw);
+    const clamped = isKnown ? Math.max(0, Math.min(100, raw)) : 0;
     const fillVar =
       props.tone === "metered"
         ? "var(--tb-metered)"
@@ -57,7 +55,10 @@ export function ShareBar(props: ShareBarProps) {
         viewBox={`0 0 100 ${height}`}
         preserveAspectRatio="none"
         role="img"
-        aria-label={props.ariaLabel ?? `${clamped.toFixed(1)}% share`}
+        aria-label={
+          props.ariaLabel ??
+          (isKnown ? `${clamped.toFixed(1)}% share` : "unknown share")
+        }
         style={{ display: "block", borderRadius: "2px", overflow: "hidden" }}
       >
         <rect

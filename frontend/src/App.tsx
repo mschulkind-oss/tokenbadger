@@ -423,6 +423,8 @@ function resolveRouteAndScope(rawHash: string): {
   scope: Scope;
   redirectNotice: string | null;
   parseError: string | null;
+  legacyFrom: string | null;
+  canonicalHash: string | null;
 } {
   const h = rawHash || "";
   if (!h || h === "#" || h === "#/") {
@@ -431,11 +433,12 @@ function resolveRouteAndScope(rawHash: string): {
       scope: emptyScope(),
       redirectNotice: null,
       parseError: null,
+      legacyFrom: null,
+      canonicalHash: null,
     };
   }
   const redir = legacyRedirect(h);
   if (redir) {
-    recordLegacyHit(redir.from);
     const parsed = parseScope(redir.hash);
     if (parsed.ok) {
       return {
@@ -443,6 +446,8 @@ function resolveRouteAndScope(rawHash: string): {
         scope: parsed.scope,
         redirectNotice: redir.notice || null,
         parseError: null,
+        legacyFrom: redir.from,
+        canonicalHash: redir.hash,
       };
     }
   }
@@ -453,6 +458,8 @@ function resolveRouteAndScope(rawHash: string): {
       scope: parsed.scope,
       redirectNotice: null,
       parseError: null,
+      legacyFrom: null,
+      canonicalHash: null,
     };
   }
   return {
@@ -460,6 +467,8 @@ function resolveRouteAndScope(rawHash: string): {
     scope: emptyScope(),
     redirectNotice: null,
     parseError: parsed.ok ? "route_invalid" : parsed.error,
+    legacyFrom: null,
+    canonicalHash: null,
   };
 }
 
@@ -494,12 +503,18 @@ export function App() {
   );
   const [customSince, setCustomSince] = useState(initial.scope.since);
   const [customAsOf, setCustomAsOf] = useState(initial.scope.as_of);
+  const [customError, setCustomError] = useState<string | null>(null);
   const [copiedCli, setCopiedCli] = useState(false);
   const [activeEnvelope, setActiveEnvelope] =
     useState<ActiveEnvelopeMeta | null>(null);
   const [activityEnvelope, setActivityEnvelope] =
     useState<ActiveEnvelopeMeta | null>(null);
   const previousLastSeenRef = useRef<string | undefined>(readLastSeenAt());
+  const navDepthRef = useRef(0);
+  const recordedInitialLegacyRef = useRef(false);
+  const currentCanonicalHashRef = useRef<string>(
+    initial.parseError ? "" : encodeScope(initial.route, initial.scope),
+  );
 
   useEffect(() => {
     const recordVisit = () => {
@@ -536,11 +551,15 @@ export function App() {
   const eventsMode: "live" | "offline" =
     capabilitiesEnv?.data.mode === "live" ? "live" : "offline";
 
-  // Sync canonical hash on initial legacy redirect
+  // Sync canonical hash and record legacy hit on initial legacy redirect
   useEffect(() => {
-    const redir = legacyRedirect(window.location.hash);
-    if (redir) {
-      window.history.replaceState(null, "", redir.hash);
+    if (initial.legacyFrom && !recordedInitialLegacyRef.current) {
+      recordedInitialLegacyRef.current = true;
+      recordLegacyHit(initial.legacyFrom);
+    }
+    if (initial.canonicalHash) {
+      currentCanonicalHashRef.current = initial.canonicalHash;
+      window.history.replaceState(null, "", initial.canonicalHash);
     } else if (!window.location.hash || window.location.hash === "#") {
       window.history.replaceState(
         null,
@@ -548,7 +567,7 @@ export function App() {
         encodeScope(initial.route, initial.scope),
       );
     }
-  }, [initial.route, initial.scope]);
+  }, [initial.canonicalHash, initial.legacyFrom, initial.route, initial.scope]);
 
   // Wire scroll restoration for in-page links and pushState/replaceState
   useEffect(() => {
@@ -565,16 +584,32 @@ export function App() {
   useEffect(() => {
     const onHashChange = () => {
       const resolved = resolveRouteAndScope(window.location.hash);
+      const nextCanonical = encodeScope(resolved.route, resolved.scope);
+      if (
+        !resolved.legacyFrom &&
+        !resolved.parseError &&
+        nextCanonical === currentCanonicalHashRef.current
+      ) {
+        return;
+      }
+      currentCanonicalHashRef.current = resolved.parseError
+        ? ""
+        : nextCanonical;
+      if (resolved.legacyFrom) {
+        recordLegacyHit(resolved.legacyFrom);
+      }
+      if (resolved.canonicalHash) {
+        window.history.replaceState(null, "", resolved.canonicalHash);
+      }
       setRoute(resolved.route);
       setScope(resolved.scope);
       setUrlError(resolved.parseError);
       setActivePreset(resolved.scope.range);
+      setRedirectNotice(resolved.redirectNotice);
       setCustomMode(resolved.scope.range === "custom");
       setCustomSince(resolved.scope.since);
       setCustomAsOf(resolved.scope.as_of);
-      if (resolved.redirectNotice) {
-        setRedirectNotice(resolved.redirectNotice);
-      }
+      setCustomError(null);
       const savedY = takeScroll(window.location.hash);
       if (savedY !== null && typeof window.scrollTo === "function") {
         window.scrollTo(0, savedY);
@@ -587,7 +622,9 @@ export function App() {
   const navigate = useCallback(
     (nextRoute: Route, nextScope: Scope, presetOverride?: string) => {
       const nextHash = encodeScope(nextRoute, nextScope);
+      currentCanonicalHashRef.current = nextHash;
       if (nextHash !== window.location.hash) {
+        navDepthRef.current += 1;
         window.history.pushState(null, "", nextHash);
       }
       const nextPreset = presetOverride ?? nextScope.range;
@@ -599,6 +636,7 @@ export function App() {
       setCustomMode(nextPreset === "custom");
       setCustomSince(nextScope.since);
       setCustomAsOf(nextScope.as_of);
+      setCustomError(null);
     },
     [],
   );
@@ -782,13 +820,29 @@ export function App() {
   };
 
   const handleApplyCustomRange = () => {
-    if (!customSince.trim() || !customAsOf.trim()) return;
-    navigate(route, {
+    const since = customSince.trim();
+    const asOf = customAsOf.trim();
+    if (!since || !asOf) {
+      setCustomError("Both Since and As of timestamps are required.");
+      return;
+    }
+    const nextScope: Scope = {
       ...scope,
       range: "custom",
-      since: customSince.trim(),
-      as_of: customAsOf.trim(),
-    });
+      since,
+      as_of: asOf,
+    };
+    const parsed = parseScope(encodeScope(route, nextScope));
+    if (!parsed.ok) {
+      setCustomError(
+        parsed.error === "since_not_before_as_of"
+          ? "Since must be before As of."
+          : "Invalid ISO-8601 timestamp.",
+      );
+      return;
+    }
+    setCustomError(null);
+    navigate(route, nextScope);
   };
 
   const removeScopeValue = (
@@ -849,9 +903,13 @@ export function App() {
       allSources
         .flatMap((source) => source.items.map((item) => ({ source, item })))
         .filter(({ item }) => Boolean(item.updatedAt))
-        .sort((a, b) =>
-          (b.item.updatedAt ?? "").localeCompare(a.item.updatedAt ?? ""),
-        )
+        .sort((a, b) => {
+          const bMs = Date.parse(b.item.updatedAt ?? "");
+          const aMs = Date.parse(a.item.updatedAt ?? "");
+          return (
+            (Number.isFinite(bMs) ? bMs : 0) - (Number.isFinite(aMs) ? aMs : 0)
+          );
+        })
         .slice(0, 6),
     [allSources],
   );
@@ -960,7 +1018,10 @@ export function App() {
                     aria-label="Since (ISO)"
                     placeholder="2026-12-01T00:00:00Z"
                     value={customSince}
-                    onChange={(e) => setCustomSince(e.target.value)}
+                    onChange={(e) => {
+                      setCustomSince(e.target.value);
+                      setCustomError(null);
+                    }}
                   />
                   <input
                     type="text"
@@ -968,7 +1029,10 @@ export function App() {
                     aria-label="As of (ISO)"
                     placeholder="2026-12-08T00:00:00Z"
                     value={customAsOf}
-                    onChange={(e) => setCustomAsOf(e.target.value)}
+                    onChange={(e) => {
+                      setCustomAsOf(e.target.value);
+                      setCustomError(null);
+                    }}
                   />
                   <button
                     type="button"
@@ -977,6 +1041,14 @@ export function App() {
                   >
                     Apply
                   </button>
+                  {customError && (
+                    <span
+                      role="alert"
+                      style={{ fontSize: 11, color: "var(--tb-error)" }}
+                    >
+                      {customError}
+                    </span>
+                  )}
                 </div>
               )}
             </div>
@@ -1108,7 +1180,12 @@ export function App() {
           {route.page === "activity" && (
             <section aria-label="Activity">
               <h1>Activity map</h1>
-              {mode === "offline" ? (
+              {!capabilitiesEnv && !capsError ? (
+                <SurfaceState
+                  kind="loading"
+                  message="Checking local capabilities…"
+                />
+              ) : mode === "offline" ? (
                 <SurfaceState
                   kind="offline"
                   title="Offline mode"
@@ -1411,7 +1488,14 @@ export function App() {
             <SessionDetailView
               sessionKey={route.key || undefined}
               scope={scope}
-              onBack={() => window.history.back()}
+              onBack={() => {
+                if (navDepthRef.current > 0) {
+                  navDepthRef.current -= 1;
+                  window.history.back();
+                } else {
+                  navigate({ page: "sessions", key: "" }, scope);
+                }
+              }}
               refreshTick={ledgerGeneration + exploreGeneration}
               onEnvelope={setActiveEnvelope}
             />

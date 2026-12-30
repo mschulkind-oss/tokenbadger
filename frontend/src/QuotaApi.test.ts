@@ -266,4 +266,25 @@ describe("quota wire parsers", () => {
     });
     expect(offlineHistory?.mode).toBe("offline");
   });
+
+  it("rejects null or non-finite durationSeconds in observations", () => {
+    expect(
+      parseQuotaSnapshot(
+        snapshot({
+          accounts: [
+            account({ current: observation({ durationSeconds: null }) }),
+          ],
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      parseQuotaSnapshot(
+        snapshot({
+          accounts: [
+            account({ current: observation({ durationSeconds: -0.1 }) }),
+          ],
+        }),
+      ),
+    ).toBeNull();
+  });
 });

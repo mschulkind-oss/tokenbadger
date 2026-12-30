@@ -171,6 +171,64 @@ describe("CoordinationView", () => {
 
     fireEvent.click(screen.getByText("run-alpha-1"));
     expect(screen.queryByText("agent-worker-1")).not.toBeInTheDocument();
+
+    // Keyboard accessibility on expandable run row
+    const runRow = screen.getByText("run-alpha-1").closest("tr")!;
+    expect(runRow).toHaveAttribute("tabIndex", "0");
+    fireEvent.keyDown(runRow, { key: "Enter" });
+    expect(screen.getByText("agent-worker-1")).toBeInTheDocument();
+  });
+
+  it("handles undefined agents_median and agents_p90 without crashing", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes("/api/v1/coordination/runs")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify(mockEnvelope({ runs: [], empty: true })),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            ),
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify(
+              mockEnvelope({
+                rollups: {
+                  runs: 1,
+                  agents_median: undefined,
+                  agents_p90: undefined,
+                  agents_n: 0,
+                  peak: 1,
+                  peak_at: "2026-12-08T10:00:00Z",
+                  peak_source: "session_intervals",
+                  coordinator_pct: 100,
+                  worker_pct: 0,
+                  role_unknown_runs: 0,
+                  role_source: "metadata",
+                  retries: 0,
+                  eligible_calls: 1,
+                  retry_rate_pct: 0,
+                  excluded_conflicts: 0,
+                  outcome_ok: 1,
+                  outcome_error: 0,
+                  outcome_abandoned: 0,
+                  outcome_basis: "session_end",
+                  denominator_runs: "runs_with_intervals",
+                },
+                projects: [],
+                empty: false,
+              }),
+            ),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }),
+    );
+
+    render(<CoordinationView scope={emptyScope()} />);
+    expect(await screen.findByText("Agents / run")).toBeInTheDocument();
   });
 
   it("fetches lanes with AbortSignal, shows loading and error+retry, and clears on scope change", async () => {

@@ -152,13 +152,13 @@ describe("EChart", () => {
     expect(resizeMock).toHaveBeenCalledTimes(1);
 
     rerender(<EChart option={option2} ariaLabel="Trend chart" />);
-    expect(disposeMock).toHaveBeenCalledTimes(1);
-    expect(disconnectMock).toHaveBeenCalledTimes(1);
-    expect(initMock).toHaveBeenCalledTimes(2);
+    expect(disposeMock).not.toHaveBeenCalled();
+    expect(disconnectMock).not.toHaveBeenCalled();
+    expect(initMock).toHaveBeenCalledTimes(1);
     expect(setOptionMock).toHaveBeenLastCalledWith(option2, { notMerge: true });
 
     unmount();
-    expect(disposeMock).toHaveBeenCalledTimes(2);
-    expect(disconnectMock).toHaveBeenCalledTimes(2);
+    expect(disposeMock).toHaveBeenCalledTimes(1);
+    expect(disconnectMock).toHaveBeenCalledTimes(1);
   });
 });

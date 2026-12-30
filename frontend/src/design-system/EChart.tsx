@@ -49,7 +49,6 @@ export function EChart({
     try {
       chart = echarts.init(el, undefined, { renderer: "canvas" });
       instanceRef.current = chart;
-      chart.setOption(option, { notMerge: true });
     } catch {
       instanceRef.current = null;
     }
@@ -73,6 +72,16 @@ export function EChart({
       }
       instanceRef.current = null;
     };
+  }, []);
+
+  useEffect(() => {
+    const chart = instanceRef.current;
+    if (!chart) return;
+    try {
+      chart.setOption(option, { notMerge: true });
+    } catch {
+      // ignore option errors in headless environments
+    }
   }, [option]);
 
   return (

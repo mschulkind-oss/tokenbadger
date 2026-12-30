@@ -196,14 +196,16 @@ export function CacheView({
     const labels = data.buckets.map((b) => b.start.slice(0, 16));
     const markAreaData = (data.bands ?? [])
       .map((band) => {
-        const startIdx = band.since
-          ? data.buckets.findIndex((b) => b.end >= band.since!)
+        const sinceMs = band.since ? Date.parse(band.since) : NaN;
+        const untilMs = band.until ? Date.parse(band.until) : NaN;
+        const startIdx = Number.isFinite(sinceMs)
+          ? data.buckets.findIndex((b) => Date.parse(b.end) >= sinceMs)
           : 0;
         let endIdx = data.buckets.length - 1;
-        if (band.until) {
+        if (Number.isFinite(untilMs)) {
           endIdx = -1;
           for (let i = data.buckets.length - 1; i >= 0; i--) {
-            if (data.buckets[i].start <= band.until) {
+            if (Date.parse(data.buckets[i].start) <= untilMs) {
               endIdx = i;
               break;
             }

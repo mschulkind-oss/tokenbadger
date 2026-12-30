@@ -266,9 +266,15 @@ export function ModelsView({
   const [sense, setSense] = useState<"shadow" | "actual">("shadow");
   const [trendMode, setTrendMode] = useState<"pct" | "abs">("pct");
   const [cardInput, setCardInput] = useState<string>("");
-  const [repriceResult, setRepriceResult] =
-    useState<ServeEnvelope<RepricePayload> | null>(null);
-  const [repriceError, setRepriceError] = useState<string | null>(null);
+  const [repriceResult, setRepriceResult] = useState<{
+    scope: Scope;
+    cardVersion: string;
+    envelope: ServeEnvelope<RepricePayload>;
+  } | null>(null);
+  const [repriceError, setRepriceError] = useState<{
+    scope: Scope;
+    message: string;
+  } | null>(null);
 
   const [envelope, setEnvelope] = useState<ServeEnvelope<ModelsPayload> | null>(
     null,
@@ -332,15 +338,23 @@ export function ModelsView({
           }),
         )
         .then((res) => {
-          setRepriceResult(res);
+          setRepriceResult({ scope, cardVersion: trimmed, envelope: res });
         })
         .catch((err: unknown) => {
           if (err instanceof DOMException && err.name === "AbortError") return;
-          setRepriceError(err instanceof Error ? err.message : String(err));
+          setRepriceError({
+            scope,
+            message: err instanceof Error ? err.message : String(err),
+          });
         });
     },
     [scope],
   );
+
+  const activeRepriceResult =
+    repriceResult && repriceResult.scope === scope ? repriceResult : null;
+  const activeRepriceError =
+    repriceError && repriceError.scope === scope ? repriceError.message : null;
 
   const data = envelope?.data;
 
@@ -694,28 +708,40 @@ export function ModelsView({
                 </button>
               </form>
             </div>
-            {repriceError && (
+            {activeRepriceError && (
               <div style={{ fontSize: "12px", color: "var(--tb-error)" }}>
-                {repriceError}
+                {activeRepriceError}
               </div>
             )}
-            {repriceResult && (
+            {activeRepriceResult && (
               <div className="tb-mono" style={{ fontSize: "12px" }}>
                 Card{" "}
-                {repriceResult.rate_card_version ||
-                  repriceResult.data.explain?.rate_card_version ||
-                  cardInput}
+                {activeRepriceResult.envelope.rate_card_version ||
+                  activeRepriceResult.envelope.data.explain
+                    ?.rate_card_version ||
+                  activeRepriceResult.cardVersion}
                 : blended{" "}
-                {formatCost(repriceResult.data.totals?.cost?.blended_usd)} ·
-                actual {formatCost(repriceResult.data.totals?.cost?.actual_usd)}{" "}
+                {formatCost(
+                  activeRepriceResult.envelope.data.totals?.cost?.blended_usd,
+                )}{" "}
+                · actual{" "}
+                {formatCost(
+                  activeRepriceResult.envelope.data.totals?.cost?.actual_usd,
+                )}{" "}
                 · shadow{" "}
-                {formatCost(repriceResult.data.totals?.cost?.shadow_usd)}
-                {repriceResult.data.totals?.cost_unknown_models &&
-                  repriceResult.data.totals.cost_unknown_models.length > 0 && (
+                {formatCost(
+                  activeRepriceResult.envelope.data.totals?.cost?.shadow_usd,
+                )}
+                {activeRepriceResult.envelope.data.totals
+                  ?.cost_unknown_models &&
+                  activeRepriceResult.envelope.data.totals.cost_unknown_models
+                    .length > 0 && (
                     <span>
                       {" "}
                       (missing rates:{" "}
-                      {repriceResult.data.totals.cost_unknown_models.join(", ")}
+                      {activeRepriceResult.envelope.data.totals.cost_unknown_models.join(
+                        ", ",
+                      )}
                       )
                     </span>
                   )}

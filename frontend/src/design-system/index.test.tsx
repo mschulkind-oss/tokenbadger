@@ -179,6 +179,13 @@ describe("ShareBar and Sparkline", () => {
     ).toBeInTheDocument();
     expect(container.querySelectorAll("svg")).toHaveLength(2);
   });
+
+  it("renders unknown share label and empty bar when pct is null", () => {
+    const { container } = render(<ShareBar pct={null} />);
+    const img = screen.getByRole("img", { name: "unknown share" });
+    expect(img).toBeInTheDocument();
+    expect(container.querySelectorAll("rect")).toHaveLength(1);
+  });
 });
 
 describe("DataTable and SurfaceState", () => {
@@ -230,6 +237,38 @@ describe("DataTable and SurfaceState", () => {
     fireEvent.click(screen.getByRole("button", { name: /Cost/ }));
     const ascRows = screen.getAllByRole("row");
     expect(ascRows[1]).toHaveTextContent("alpha");
+  });
+
+  it("ignores Enter and Space on interactive children inside clickable rows", () => {
+    const onRowClick = vi.fn();
+    const onChildClick = vi.fn();
+    render(
+      <DataTable<{ id: string }>
+        rows={[{ id: "row-1" }]}
+        rowKey={(r) => r.id}
+        onRowClick={onRowClick}
+        columns={[
+          {
+            key: "action",
+            label: "Action",
+            render: (r) => (
+              <button type="button" onClick={onChildClick}>
+                Inspect {r.id}
+              </button>
+            ),
+          },
+        ]}
+      />,
+    );
+
+    const childBtn = screen.getByRole("button", { name: "Inspect row-1" });
+    fireEvent.keyDown(childBtn, { key: "Enter" });
+    fireEvent.keyDown(childBtn, { key: " " });
+    expect(onRowClick).not.toHaveBeenCalled();
+
+    const row = screen.getAllByRole("row")[1]!;
+    fireEvent.keyDown(row, { key: "Enter" });
+    expect(onRowClick).toHaveBeenCalledTimes(1);
   });
 
   it("renders SurfaceState error with retry button", () => {

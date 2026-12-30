@@ -1,5 +1,5 @@
-import { render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QuotaView } from "./QuotaView";
 import { useQuota } from "./useQuota";
 import type { QuotaFeed } from "./useQuota";
@@ -132,6 +132,10 @@ beforeEach(() => {
   vi.mocked(useQuota).mockReturnValue(makeFeed());
 });
 
+afterEach(() => {
+  cleanup();
+});
+
 describe("QuotaView", () => {
   it("renders known values, unknown allowance fields, reset edges, unverified amounts, and coverage gaps", () => {
     render(<QuotaView active />);
@@ -173,5 +177,55 @@ describe("QuotaView", () => {
       screen.getByText(/Offline snapshot — showing retained quota observations/i),
     ).toBeInTheDocument();
     expect(screen.queryByText(/burn rate|time to exhaustion|projected/i)).not.toBeInTheDocument();
+  });
+
+  it("renders error with retry and no loading state when initial fetch fails", () => {
+    const retryMock = vi.fn();
+    vi.mocked(useQuota).mockReturnValue({
+      snapshot: null,
+      history: null,
+      snapshotConnection: "disconnected",
+      historyConnection: "disconnected",
+      snapshotError: "Quota data is unavailable.",
+      historyError: null,
+      retry: retryMock,
+    });
+
+    render(<QuotaView active />);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Quota data is unavailable.",
+    );
+    expect(
+      screen.queryByText("Loading quota coverage…"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(retryMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders explicit status messages for disabled and unavailable snapshots", () => {
+    const disabledFeed = makeFeed();
+    disabledFeed.snapshot!.accounts = [];
+    disabledFeed.snapshot!.status = "disabled";
+    disabledFeed.snapshotConnection = "connected";
+    disabledFeed.snapshotError = null;
+    vi.mocked(useQuota).mockReturnValue(disabledFeed);
+
+    const { rerender } = render(<QuotaView active />);
+    expect(
+      screen.getByText("Quota collection is disabled."),
+    ).toBeInTheDocument();
+
+    const unavailableFeed = makeFeed();
+    unavailableFeed.snapshot!.accounts = [];
+    unavailableFeed.snapshot!.status = "unavailable";
+    unavailableFeed.snapshotConnection = "connected";
+    unavailableFeed.snapshotError = null;
+    vi.mocked(useQuota).mockReturnValue(unavailableFeed);
+
+    rerender(<QuotaView active />);
+    expect(
+      screen.getByText("Quota data is currently unavailable."),
+    ).toBeInTheDocument();
   });
 });

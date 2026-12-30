@@ -495,4 +495,111 @@ describe("TodayView", () => {
       screen.getAllByText("Nothing unusual in this window."),
     ).toHaveLength(2);
   });
+
+  it("keeps loading state active when a superseded request aborts", async () => {
+    let resolveSecond!: (res: Response) => void;
+    let call = 0;
+    vi.mocked(fetch).mockImplementation((_url, init) => {
+      call += 1;
+      if (call === 1) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        });
+      }
+      return new Promise<Response>((resolve) => {
+        resolveSecond = resolve;
+      });
+    });
+
+    const { rerender } = render(
+      <TodayView
+        scope={{ ...emptyScope(), range: "today" }}
+        mode="live"
+        capabilities={liveCapabilities}
+        ledgerGeneration={0}
+        onSelectProject={vi.fn()}
+        onNavigate={vi.fn()}
+      />,
+    );
+
+    rerender(
+      <TodayView
+        scope={{ ...emptyScope(), range: "7d" }}
+        mode="live"
+        capabilities={liveCapabilities}
+        ledgerGeneration={0}
+        onSelectProject={vi.fn()}
+        onNavigate={vi.fn()}
+      />,
+    );
+
+    await Promise.resolve();
+    expect(screen.getByText("Loading Today overview…")).toBeInTheDocument();
+
+    resolveSecond(jsonResponse(makeEnvelope(makeTodayPayload())));
+    expect(
+      await screen.findByRole("region", { name: "Today KPI summary" }),
+    ).toBeInTheDocument();
+  });
+
+  it("sorts unknown billed and plan models to the bottom on ascending sort", async () => {
+    const payload = makeTodayPayload();
+    payload.billed_models = [
+      {
+        model: "unknown-billed",
+        channel: "metered",
+        today_usd: 0,
+        last_hour_usd: 0,
+        share_pct: 10,
+        responses: 2,
+        unpriced_responses: 2,
+        hourly_usd: [0],
+      },
+      {
+        model: "cheap-billed",
+        channel: "metered",
+        today_usd: 1.5,
+        last_hour_usd: 0.5,
+        share_pct: 30,
+        responses: 4,
+        unpriced_responses: 0,
+        hourly_usd: [1.5],
+      },
+    ];
+    payload.plan_models = [
+      {
+        model: "unknown-plan",
+        weekly_pct: 0,
+        last_five_hours_pct: 0,
+        last_hour_weekly_pct: 0,
+        plan_list_usd: 0,
+        share_pct: 20,
+        responses: 3,
+        plan_unpriced_responses: 3,
+        unweighted_responses: 0,
+        hourly_weekly_pct: [0],
+      },
+    ];
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse(makeEnvelope(payload)));
+
+    render(
+      <TodayView
+        scope={{ ...emptyScope(), range: "today" }}
+        mode="live"
+        capabilities={liveCapabilities}
+        ledgerGeneration={0}
+        onSelectProject={vi.fn()}
+        onNavigate={vi.fn()}
+      />,
+    );
+
+    const byModel = await screen.findByRole("region", {
+      name: "Billed and plan by model",
+    });
+    fireEvent.click(within(byModel).getByRole("button", { name: /Today/ }));
+    const rows = within(byModel).getAllByRole("row");
+    expect(rows[1]).toHaveTextContent("cheap-billed");
+  });
 });
