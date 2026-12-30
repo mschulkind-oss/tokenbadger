@@ -43,6 +43,7 @@ type Store interface {
 // Watcher is the injectable file-system watch.
 type Watcher interface {
 	Add(dir string) error
+	Remove(dir string) error
 	Events() <-chan string // changed paths
 	Close() error
 }

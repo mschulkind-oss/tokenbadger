@@ -501,10 +501,22 @@ func (c *Collector) scanPaths(ctx context.Context, paths []string) ([]string, er
 		}
 	}
 	files := c.knownFirst(dedupe(res.files))
+	seen := make(map[int64]bool, len(files))
 	for i := range files {
-		if _, err := c.reconcile(ctx, &files[i], false); err != nil {
+		id, err := c.reconcile(ctx, &files[i], false)
+		if err != nil {
 			return nil, err
 		}
+		seen[id] = true
+	}
+	if len(gone) > 0 && len(seen) > 0 {
+		filtered := gone[:0]
+		for _, id := range gone {
+			if !seen[id] {
+				filtered = append(filtered, id)
+			}
+		}
+		gone = filtered
 	}
 	return res.dirs, c.markGone(ctx, gone)
 }

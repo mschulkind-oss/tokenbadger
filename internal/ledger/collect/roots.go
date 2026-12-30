@@ -67,7 +67,7 @@ func HistoryRootsWithConfig(workspaces []string, native map[string][]string, cfg
 				out = append(out, subHomeCollectRoots(p, sub, w, w)...)
 			}
 		}
-		out = append(out, sandboxSessionRoots(filepath.Join(w, ".yolo", "durable", "sandbox-sessions"), w)...)
+		out = append(out, sandboxSessionRoots(filepath.Join(w, ".yolo", "durable", "sandbox-sessions"), w, w)...)
 	}
 
 	if len(validSubs) > 0 {
@@ -105,7 +105,7 @@ func HistoryRootsWithConfig(workspaces []string, native map[string][]string, cfg
 	}
 	if hasNative {
 		if hostSandboxDir := yoloSandboxSessionsDir(); hostSandboxDir != "" {
-			out = append(out, sandboxSessionRoots(hostSandboxDir, "")...)
+			out = append(out, sandboxSessionRoots(hostSandboxDir, "", hostSandboxDir)...)
 		}
 	}
 	return out
@@ -125,7 +125,7 @@ func yoloSandboxSessionsDir() string {
 // sandboxSessionRoots discovers durable per-run agent transcript directories
 // written by yolo-sandbox (<dir>/<run-id>/{.claude/projects,.pi/agent/sessions,...}),
 // attributing each run to sandbox-meta.json's outer_cwd/workdir when present.
-func sandboxSessionRoots(dir, fallbackWorkspace string) []Root {
+func sandboxSessionRoots(dir, fallbackWorkspace, base string) []Root {
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) == 0 {
 		return nil
@@ -150,7 +150,7 @@ func sandboxSessionRoots(dir, fallbackWorkspace string) []Root {
 		for _, t := range targets {
 			p := filepath.Join(runDir, t.rel)
 			if info, err := os.Stat(p); err == nil && info.IsDir() {
-				out = append(out, Root{Path: p, Harness: t.h, Workspace: ws, Base: p})
+				out = append(out, Root{Path: p, Harness: t.h, Workspace: ws, Base: base})
 			}
 		}
 	}

@@ -52,6 +52,7 @@ func TestClaudeCacheWriteShapes(t *testing.T) {
 		w5, w1, unsplit *int64
 	}{
 		{"unsplit only", `"cache_creation_input_tokens":7`, nil, nil, i64(7)},
+		{"empty cache_creation object", `"cache_creation_input_tokens":7,"cache_creation":{}`, nil, nil, i64(7)},
 		{"only 5m", `"cache_creation_input_tokens":7,"cache_creation":{"ephemeral_5m_input_tokens":7}`, i64(7), nil, nil},
 		{"only 1h", `"cache_creation":{"ephemeral_1h_input_tokens":6}`, nil, i64(6), nil},
 		{"none", `"input_tokens":1`, nil, nil, nil},

@@ -136,7 +136,7 @@ func ClaudeLine(ctx event.FileContext, line []byte) event.Line {
 					Input: u.Input, Output: u.Output, CacheRead: u.CacheRead,
 				},
 			}
-			if u.CacheCreation != nil {
+			if u.CacheCreation != nil && (u.CacheCreation.Ephemeral5m != nil || u.CacheCreation.Ephemeral1h != nil) {
 				r.Tokens.CacheWrite5m = u.CacheCreation.Ephemeral5m
 				r.Tokens.CacheWrite1h = u.CacheCreation.Ephemeral1h
 			} else {

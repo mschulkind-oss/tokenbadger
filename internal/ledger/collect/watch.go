@@ -51,8 +51,9 @@ func (f *fsWatcher) loop() {
 	}
 }
 
-func (f *fsWatcher) Add(dir string) error  { return f.w.Add(dir) }
-func (f *fsWatcher) Events() <-chan string { return f.out }
+func (f *fsWatcher) Add(dir string) error    { return f.w.Add(dir) }
+func (f *fsWatcher) Remove(dir string) error { return f.w.Remove(dir) }
+func (f *fsWatcher) Events() <-chan string   { return f.out }
 
 func (f *fsWatcher) Close() error {
 	f.once.Do(func() { close(f.done) })
@@ -78,6 +79,11 @@ func (s *watchSet) sync(dirs []string) {
 			keep[d] = true
 		} else {
 			s.failed = true
+		}
+	}
+	for d := range s.watched {
+		if !keep[d] {
+			_ = s.w.Remove(d)
 		}
 	}
 	s.watched = keep

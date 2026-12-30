@@ -1497,6 +1497,7 @@ func populateWireTokenDrift(ctx context.Context, db *sql.DB, sinceMS, untilMS in
   w.match_method,
   w.input_tokens,
   w.output_tokens,
+  w.reasoning_tokens,
   w.cache_read_tokens,
   f.input,
   f.output,
@@ -1512,6 +1513,7 @@ JOIN facts f ON f.id = w.matched_fact_id`+where, args...)
 	var samples []WireTokenDriftSample
 	for rows.Next() {
 		var s WireTokenDriftSample
+		var reasoningTokens int64
 		var input, output, cacheRead sql.NullInt64
 		if err := rows.Scan(
 			&s.EventID,
@@ -1522,6 +1524,7 @@ JOIN facts f ON f.id = w.matched_fact_id`+where, args...)
 			&s.MatchMethod,
 			&s.WireInput,
 			&s.WireOutput,
+			&reasoningTokens,
 			&s.WireCacheRead,
 			&input,
 			&output,
@@ -1531,7 +1534,7 @@ JOIN facts f ON f.id = w.matched_fact_id`+where, args...)
 			return err
 		}
 		s.FactInput, s.FactOutput, s.FactCacheRead = input.Int64, output.Int64, cacheRead.Int64
-		inDelta, outDelta, maxRel := computeWireTokenDrift(s, input, output, cacheRead)
+		inDelta, outDelta, maxRel := computeWireTokenDrift(s, reasoningTokens, input, output, cacheRead)
 		totalDelta := inDelta + outDelta
 		if totalDelta == 0 {
 			continue
@@ -1577,7 +1580,7 @@ JOIN facts f ON f.id = w.matched_fact_id`+where, args...)
 
 // Wire v1 stores omitted counters as zero. Only facts distinguish missing
 // counters from measured zero, so check their presence independently.
-func computeWireTokenDrift(s WireTokenDriftSample, input, output, cacheRead sql.NullInt64) (inputDelta, outputDelta int64, maxRelPct float64) {
+func computeWireTokenDrift(s WireTokenDriftSample, reasoningTokens int64, input, output, cacheRead sql.NullInt64) (inputDelta, outputDelta int64, maxRelPct float64) {
 	relPct := func(delta, a, b int64) float64 {
 		if delta == 0 {
 			return 0
@@ -1589,8 +1592,12 @@ func computeWireTokenDrift(s WireTokenDriftSample, input, output, cacheRead sql.
 		return 100.0 * float64(delta) / float64(denom)
 	}
 	if output.Valid {
-		outputDelta = abs64(s.WireOutput - output.Int64)
-		maxRelPct = relPct(outputDelta, s.WireOutput, output.Int64)
+		wireOut := s.WireOutput
+		if (s.Provider == "antigravity" || s.Provider == "gemini") && reasoningTokens > 0 {
+			wireOut += reasoningTokens
+		}
+		outputDelta = abs64(wireOut - output.Int64)
+		maxRelPct = relPct(outputDelta, wireOut, output.Int64)
 	}
 	if !input.Valid {
 		return
@@ -1607,12 +1614,18 @@ func computeWireTokenDrift(s WireTokenDriftSample, input, output, cacheRead sql.
 	} else {
 		// Other routes retain the legacy closest-convention fallback.
 		inputDelta = abs64(wireRef - factRef)
+		bestWireRef, bestFactRef := wireRef, factRef
 		if cacheRead.Valid {
-			factRef += cacheRead.Int64
-			inputDelta = min(inputDelta, abs64(wireRef-factRef))
-			wireRef += s.WireCacheRead
-			inputDelta = min(inputDelta, abs64(wireRef-factRef))
+			candFact := factRef + cacheRead.Int64
+			if d := abs64(wireRef - candFact); d < inputDelta {
+				inputDelta, bestWireRef, bestFactRef = d, wireRef, candFact
+			}
+			candWire := wireRef + s.WireCacheRead
+			if d := abs64(candWire - candFact); d < inputDelta {
+				inputDelta, bestWireRef, bestFactRef = d, candWire, candFact
+			}
 		}
+		wireRef, factRef = bestWireRef, bestFactRef
 	}
 	maxRelPct = math.Max(maxRelPct, relPct(inputDelta, wireRef, factRef))
 	return

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger/event"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/price"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/wire"
 )
@@ -334,7 +335,7 @@ func (a *answer) pendingLaunches(runs []*runRow, usedTools map[string]bool, used
 func (a *answer) scenario(model string, at time.Time, runs []*runRow, s span) (*wire.Scenario, error) {
 	sc := &wire.Scenario{Label: wire.ScenarioLabel, Model: model, At: wire.Instant(at), UnpricedReasons: map[string]int64{}}
 	var cost int64
-	q := `SELECT channel, harness, input, output, cache_read, cw5m, cw1h, cw_unsplit FROM facts WHERE run_id = ?`
+	q := `SELECT channel, harness, response_kind, input, output, cache_read, cw5m, cw1h, cw_unsplit FROM facts WHERE run_id = ?`
 	for _, run := range runs {
 		args := []any{run.id}
 		if !s.open() {
@@ -345,13 +346,18 @@ func (a *answer) scenario(model string, at time.Time, runs []*runRow, s span) (*
 			rq += ` AND at_ms >= ? AND at_ms < ?`
 		}
 		err := a.each(rq, args, func(rs *sql.Rows) error {
-			var channel, harness string
+			var channel, harness, responseKind string
 			var t [nTok]sql.NullInt64
-			if err := rs.Scan(&channel, &harness, &t[tIn], &t[tOut], &t[tCR], &t[tW5], &t[tW1], &t[tUn]); err != nil {
+			if err := rs.Scan(&channel, &harness, &responseKind, &t[tIn], &t[tOut], &t[tCR], &t[tW5], &t[tW1], &t[tUn]); err != nil {
 				return err
 			}
 			if channel == chanSubscription {
 				sc.Excluded++
+				return nil
+			}
+			if responseKind == event.ResponseKindCompactionFailed {
+				sc.Unpriced++
+				sc.UnpricedReasons["failed-attempt"]++
 				return nil
 			}
 			f := fact{}

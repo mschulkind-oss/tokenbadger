@@ -437,6 +437,31 @@ func TestSessionScenarioIsLabeled(t *testing.T) {
 	}
 }
 
+func TestScenarioSkipsCompactionFailed(t *testing.T) {
+	s, r := ledgerPair(t)
+	k := event.RunKey{Harness: event.Pi, Session: "s"}
+	c := fileCursor(t, s, event.Pi, "/p/s.jsonl", "ws", "s", "", false)
+	okEv := rsp{run: k, id: "m1", model: fable, at: t0, out: ip(10), terminal: true}.ev()
+	failEv := rsp{run: k, id: "m2", model: fable, at: t0.Add(time.Second), in: ip(100), out: ip(50), terminal: true}.ev()
+	failEv.Kind = event.ResponseKindCompactionFailed
+	apply(t, s, c, rl(okEv), rl(failEv))
+
+	got, err := r.Session(context.Background(), wire.SessionQuery{Session: "s", RepriceAs: "claude-opus-5-5"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := got.Scenario
+	if sc == nil {
+		t.Fatal("expected scenario")
+	}
+	if sc.CostUSD != nil || sc.Unpriced != 1 || !reflect.DeepEqual(sc.UnpricedReasons, map[string]int64{"failed-attempt": 1}) {
+		t.Errorf("scenario = %+v", sc)
+	}
+	if sc.KnownCostUSD != "0.00026" {
+		t.Errorf("KnownCostUSD = %s, want 0.00026", sc.KnownCostUSD)
+	}
+}
+
 func TestCostNullWhenAnythingUnpriced(t *testing.T) {
 	s, r := ledgerPair(t)
 	k := claudeKey("s", "")

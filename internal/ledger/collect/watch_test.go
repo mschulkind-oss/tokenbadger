@@ -9,15 +9,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mschulkind-oss/tokenbadger/internal/ledger"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/ledgertest"
 	"github.com/mschulkind-oss/tokenbadger/internal/ledger/wire"
 )
 
 type fakeWatcher struct {
-	mu     sync.Mutex
-	added  map[string]bool
-	ev     chan string
-	failOn string
+	mu      sync.Mutex
+	added   map[string]bool
+	removed []string
+	ev      chan string
+	failOn  string
 }
 
 func newFakeWatcher() *fakeWatcher {
@@ -31,6 +33,13 @@ func (w *fakeWatcher) Add(dir string) error {
 		return errors.New("watch limit")
 	}
 	w.added[dir] = true
+	return nil
+}
+func (w *fakeWatcher) Remove(dir string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	delete(w.added, dir)
+	w.removed = append(w.removed, dir)
 	return nil
 }
 func (w *fakeWatcher) Events() <-chan string { return w.ev }
@@ -305,4 +314,58 @@ func TestWatchFullScanInterval(t *testing.T) {
 			return hasTimer(sl, FullScanEvery)
 		})
 	})
+}
+
+func TestWatchSetSyncRemovesStaleDirs(t *testing.T) {
+	fw := newFakeWatcher()
+	ws := &watchSet{w: fw, watched: map[string]bool{}}
+	ws.sync([]string{"/a", "/b"})
+	if !fw.has("/a") || !fw.has("/b") {
+		t.Fatalf("expected /a and /b watched, got %+v", fw.added)
+	}
+	ws.sync([]string{"/b", "/c"})
+	if fw.has("/a") || !fw.has("/b") || !fw.has("/c") {
+		t.Fatalf("unexpected watched set after sync: %+v", fw.added)
+	}
+	if len(fw.removed) != 1 || fw.removed[0] != "/a" {
+		t.Fatalf("removed = %v, want [/a]", fw.removed)
+	}
+}
+
+func TestScanPathsRenameInSameWindowNotMarkedGone(t *testing.T) {
+	w := newWS(t, t0)
+	s := newFakeStore()
+	c := New(opts(s, rootsOf(w.dir)))
+	ctx := context.Background()
+	if err := c.scanFull(ctx); err != nil {
+		t.Fatal(err)
+	}
+	oldPath := w.claude.Main
+	curBefore, ok := s.cursorAt(oldPath)
+	if !ok {
+		t.Fatalf("expected cursor at %s", oldPath)
+	}
+
+	newPath := filepath.Join(filepath.Dir(oldPath), "22222222-2222-2222-2222-222222222222.jsonl")
+	if err := os.Rename(oldPath, newPath); err != nil {
+		t.Fatal(err)
+	}
+	ledgertest.Append(t, newPath, ledgertest.Noise(w.claude.Session, 32))
+	if _, err := c.scanPaths(ctx, []string{oldPath, newPath}); err != nil {
+		t.Fatal(err)
+	}
+
+	tr := c.files[curBefore.ID]
+	if tr == nil {
+		t.Fatalf("missing tracker for cursor %d", curBefore.ID)
+	}
+	if tr.cur.Path != newPath {
+		t.Fatalf("cursor path = %q, want %q", tr.cur.Path, newPath)
+	}
+	if tr.cur.State == ledger.Gone {
+		t.Fatalf("renamed cursor was marked Gone: %+v", tr.cur)
+	}
+	if !tr.work {
+		t.Fatalf("renamed cursor work was cleared: %+v", tr)
+	}
 }

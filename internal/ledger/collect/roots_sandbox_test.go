@@ -54,3 +54,54 @@ func TestHistoryRoots_DiscoversYoloSandboxSessions(t *testing.T) {
 		t.Fatalf("workspace durable sandbox Pi root missing or wrong attribution: ok=%v root=%+v", ok, r)
 	}
 }
+
+func TestSandboxSessionRootsBasePreventsSymlinkEscape(t *testing.T) {
+	xdgData := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", xdgData)
+	outside := t.TempDir()
+
+	hostSandboxDir := filepath.Join(xdgData, "yolo-jail", "sandbox-sessions")
+	hostAgentDir := filepath.Join(hostSandboxDir, "run-host", ".pi", "agent")
+	if err := os.MkdirAll(hostAgentDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hostEscaped := filepath.Join(hostAgentDir, "sessions")
+	if err := os.Symlink(outside, hostEscaped); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	ws := t.TempDir()
+	wsAgentDir := filepath.Join(ws, ".yolo", "durable", "sandbox-sessions", "run-ws", ".pi", "agent")
+	if err := os.MkdirAll(wsAgentDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	wsEscaped := filepath.Join(wsAgentDir, "sessions")
+	if err := os.Symlink(outside, wsEscaped); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	roots := HistoryRoots([]string{ws}, map[string][]string{
+		"pi": {filepath.Join(t.TempDir(), ".pi", "agent", "sessions")},
+	})
+
+	byPath := map[string]Root{}
+	for _, r := range roots {
+		byPath[r.Path] = r
+	}
+	if r, ok := byPath[wsEscaped]; !ok || r.Base != ws {
+		t.Fatalf("workspace sandbox root Base = %q, want %q (ok=%v)", r.Base, ws, ok)
+	}
+	if r, ok := byPath[hostEscaped]; !ok || r.Base != hostSandboxDir {
+		t.Fatalf("host sandbox root Base = %q, want %q (ok=%v)", r.Base, hostSandboxDir, ok)
+	}
+
+	active, unresolved := resolveRoots(roots)
+	for _, a := range active {
+		if a.Path == wsEscaped || a.Path == hostEscaped {
+			t.Fatalf("symlink-escaped sandbox root %q was accepted as active", a.Path)
+		}
+	}
+	if !unresolved[wsEscaped] || !unresolved[hostEscaped] {
+		t.Fatalf("expected both escaped roots in unresolved, got %v", unresolved)
+	}
+}
