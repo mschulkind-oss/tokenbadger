@@ -26,8 +26,10 @@ import { parseSnapshot } from "./api";
 import {
   ApiV1Error,
   createSupersededFetcher,
+  envelopeMeta,
   fetchActivitySnapshotV1,
   fetchCapabilities,
+  type ActiveEnvelopeMeta,
   type Capabilities,
   type ServeEnvelope,
 } from "./apiV1";
@@ -338,6 +340,11 @@ function SourceCard({
   );
 }
 
+function shellQuote(value: string): string {
+  if (/^[a-zA-Z0-9_./:@-]+$/.test(value)) return value;
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
 function buildCliCommand(route: Route, scope: Scope): string {
   const parts = ["tokenbadger"];
   switch (route.page) {
@@ -351,37 +358,64 @@ function buildCliCommand(route: Route, scope: Scope): string {
       parts.push("quota");
       break;
     case "projects":
-      parts.push("report", "--group-by", "project");
+      parts.push("projects");
       break;
     case "models":
-      parts.push("performance");
+      parts.push("models");
       break;
     case "cache":
-      parts.push("report", "--cache");
+      parts.push("cache");
       break;
     case "coordination":
-      parts.push("ledger", "coordinators");
+      parts.push("coordination");
       break;
     case "sessions":
-      parts.push("requests");
-      if (route.key) parts.push("--session", route.key);
+      parts.push("session");
+      if (route.key) parts.push(shellQuote(route.key));
       break;
     default:
       parts.push("spend", "today");
   }
-  if (scope.profile) parts.push("--profile", scope.profile);
+  if (scope.profile) parts.push("--profile", shellQuote(scope.profile));
   if (scope.range && scope.range !== "24h") {
-    parts.push("--range", scope.range);
+    parts.push("--range", shellQuote(scope.range));
   }
-  if (scope.since) parts.push("--since", scope.since);
-  if (scope.as_of) parts.push("--as-of", scope.as_of);
-  if (scope.project.length) parts.push("--project", scope.project.join(","));
-  if (scope.model.length) parts.push("--model", scope.model.join(","));
-  if (scope.provider.length) parts.push("--provider", scope.provider.join(","));
-  if (scope.harness.length) parts.push("--harness", scope.harness.join(","));
-  if (scope.tag.length) parts.push("--tag", scope.tag.join(","));
+  if (scope.since) parts.push("--since", shellQuote(scope.since));
+  if (scope.as_of) parts.push("--as-of", shellQuote(scope.as_of));
+  if (scope.project.length) {
+    parts.push("--project", shellQuote(scope.project.join(",")));
+  }
+  if (scope.model.length) {
+    parts.push("--model", shellQuote(scope.model.join(",")));
+  }
+  if (scope.provider.length) {
+    parts.push("--provider", shellQuote(scope.provider.join(",")));
+  }
+  if (scope.harness.length) {
+    parts.push("--harness", shellQuote(scope.harness.join(",")));
+  }
+  if (scope.tag.length) parts.push("--tag", shellQuote(scope.tag.join(",")));
   parts.push("--json");
   return parts.join(" ");
+}
+
+const LAST_SEEN_STORAGE_KEY = "tokenbadger.lastSeenAt";
+
+function readLastSeenAt(): string | undefined {
+  try {
+    const val = window.localStorage?.getItem(LAST_SEEN_STORAGE_KEY);
+    return val || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeLastSeenAt(iso: string): void {
+  try {
+    window.localStorage?.setItem(LAST_SEEN_STORAGE_KEY, iso);
+  } catch {
+    // localStorage unavailable in restricted contexts
+  }
 }
 
 function resolveRouteAndScope(rawHash: string): {
@@ -454,12 +488,40 @@ export function App() {
   const [activityError, setActivityError] = useState<string | null>(null);
   const [activityStale, setActivityStale] = useState(false);
 
+  const [activePreset, setActivePreset] = useState<string>(initial.scope.range);
   const [customMode, setCustomMode] = useState(
     initial.scope.range === "custom",
   );
   const [customSince, setCustomSince] = useState(initial.scope.since);
   const [customAsOf, setCustomAsOf] = useState(initial.scope.as_of);
   const [copiedCli, setCopiedCli] = useState(false);
+  const [activeEnvelope, setActiveEnvelope] =
+    useState<ActiveEnvelopeMeta | null>(null);
+  const [activityEnvelope, setActivityEnvelope] =
+    useState<ActiveEnvelopeMeta | null>(null);
+  const previousLastSeenRef = useRef<string | undefined>(readLastSeenAt());
+
+  useEffect(() => {
+    const recordVisit = () => {
+      writeLastSeenAt(new Date().toISOString());
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") recordVisit();
+    };
+    window.addEventListener("blur", recordVisit);
+    window.addEventListener("beforeunload", recordVisit);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      recordVisit();
+      window.removeEventListener("blur", recordVisit);
+      window.removeEventListener("beforeunload", recordVisit);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    setActiveEnvelope(null);
+  }, [route.page, route.key]);
 
   const [search, setSearch] = useState("");
   const [attention, setAttention] = useState<Attention | "all">("all");
@@ -506,6 +568,7 @@ export function App() {
       setRoute(resolved.route);
       setScope(resolved.scope);
       setUrlError(resolved.parseError);
+      setActivePreset(resolved.scope.range);
       setCustomMode(resolved.scope.range === "custom");
       setCustomSince(resolved.scope.since);
       setCustomAsOf(resolved.scope.as_of);
@@ -521,19 +584,24 @@ export function App() {
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
 
-  const navigate = useCallback((nextRoute: Route, nextScope: Scope) => {
-    const nextHash = encodeScope(nextRoute, nextScope);
-    if (nextHash !== window.location.hash) {
-      window.history.pushState(null, "", nextHash);
-    }
-    setRoute(nextRoute);
-    setScope(nextScope);
-    setUrlError(null);
-    setRedirectNotice(null);
-    setCustomMode(nextScope.range === "custom");
-    setCustomSince(nextScope.since);
-    setCustomAsOf(nextScope.as_of);
-  }, []);
+  const navigate = useCallback(
+    (nextRoute: Route, nextScope: Scope, presetOverride?: string) => {
+      const nextHash = encodeScope(nextRoute, nextScope);
+      if (nextHash !== window.location.hash) {
+        window.history.pushState(null, "", nextHash);
+      }
+      const nextPreset = presetOverride ?? nextScope.range;
+      setRoute(nextRoute);
+      setScope(nextScope);
+      setUrlError(null);
+      setRedirectNotice(null);
+      setActivePreset(nextPreset);
+      setCustomMode(nextPreset === "custom");
+      setCustomSince(nextScope.since);
+      setCustomAsOf(nextScope.as_of);
+    },
+    [],
+  );
 
   const handleSelectProject = useCallback(
     (repo: string) => {
@@ -582,6 +650,7 @@ export function App() {
           );
         }
         setSnapshot(parsed);
+        setActivityEnvelope(envelopeMeta(env));
         setActivityError(null);
         setActivityStale(false);
       } catch (err) {
@@ -621,6 +690,7 @@ export function App() {
   }, []);
 
   const [ledgerGeneration, setLedgerGeneration] = useState(0);
+  const [exploreGeneration, setExploreGeneration] = useState(0);
   const [quotaGeneration, setQuotaGeneration] = useState(0);
 
   const { connection, reconnecting } = useEvents({
@@ -636,6 +706,9 @@ export function App() {
     },
     onLedgerGeneration: () => {
       setLedgerGeneration((n) => n + 1);
+    },
+    onExploreUpdated: () => {
+      setExploreGeneration((n) => n + 1);
     },
     onQuotaUpdated: () => {
       setQuotaGeneration((n) => n + 1);
@@ -658,7 +731,17 @@ export function App() {
   const activeProfileLabel =
     scope.profile || capabilitiesEnv?.data.default_profile || "default";
 
-  const cliCommand = useMemo(() => buildCliCommand(route, scope), [route, scope]);
+  const shellEnvelope =
+    route.page === "activity"
+      ? activityEnabled
+        ? activityEnvelope
+        : null
+      : activeEnvelope;
+
+  const cliCommand = useMemo(
+    () => shellEnvelope?.agent_link?.cli || buildCliCommand(route, scope),
+    [shellEnvelope, route, scope],
+  );
 
   const handleCopyCli = async () => {
     try {
@@ -672,17 +755,22 @@ export function App() {
 
   const handleRangePreset = (presetId: string) => {
     if (presetId === "custom") {
+      setActivePreset("custom");
       setCustomMode(true);
       return;
     }
     if (presetId === "last-seen") {
-      const resolved = resolveLastSeen(capabilitiesEnv?.data.freshness.as_of);
-      navigate(route, {
-        ...scope,
-        range: "custom",
-        since: resolved.since,
-        as_of: resolved.as_of,
-      });
+      const resolved = resolveLastSeen(previousLastSeenRef.current);
+      navigate(
+        route,
+        {
+          ...scope,
+          range: "custom",
+          since: resolved.since,
+          as_of: resolved.as_of,
+        },
+        "last-seen",
+      );
       return;
     }
     navigate(route, {
@@ -849,10 +937,7 @@ export function App() {
                 aria-label="Time range"
               >
                 {RANGE_PRESETS.map((preset) => {
-                  const pressed =
-                    preset.id === "custom"
-                      ? customMode
-                      : !customMode && scope.range === preset.id;
+                  const pressed = preset.id === activePreset;
                   return (
                     <button
                       key={preset.id}
@@ -944,9 +1029,15 @@ export function App() {
 
             <FreshnessStrip
               mode={mode}
-              asOf={freshnessAsOf}
-              partial={Boolean(capabilitiesEnv?.partial || capsStale || activityStale)}
+              asOf={shellEnvelope?.as_of ?? freshnessAsOf}
+              partial={Boolean(
+                shellEnvelope?.partial ||
+                  capabilitiesEnv?.partial ||
+                  capsStale ||
+                  activityStale,
+              )}
               reconnecting={reconnecting}
+              stale={shellEnvelope?.stale ?? capabilitiesEnv?.stale}
               onRetry={
                 capsStale || activityStale
                   ? () => {
@@ -1001,6 +1092,7 @@ export function App() {
               mode={mode}
               capabilities={capabilitiesEnv?.data ?? null}
               ledgerGeneration={ledgerGeneration}
+              onEnvelope={setActiveEnvelope}
               onSelectProject={(project) =>
                 navigate(route, {
                   ...scope,
@@ -1283,25 +1375,45 @@ export function App() {
           )}
 
           {route.page === "coordination" && (
-            <CoordinationView scope={scope} />
+            <CoordinationView
+              scope={scope}
+              refreshTick={ledgerGeneration + exploreGeneration}
+              onEnvelope={setActiveEnvelope}
+            />
           )}
 
           {route.page === "projects" && (
             <ProjectsView
               scope={scope}
               onSelectProject={handleSelectProject}
+              refreshTick={ledgerGeneration + exploreGeneration}
+              onEnvelope={setActiveEnvelope}
             />
           )}
 
-          {route.page === "models" && <ModelsView scope={scope} />}
+          {route.page === "models" && (
+            <ModelsView
+              scope={scope}
+              refreshTick={ledgerGeneration + exploreGeneration}
+              onEnvelope={setActiveEnvelope}
+            />
+          )}
 
-          {route.page === "cache" && <CacheView scope={scope} />}
+          {route.page === "cache" && (
+            <CacheView
+              scope={scope}
+              refreshTick={ledgerGeneration + exploreGeneration}
+              onEnvelope={setActiveEnvelope}
+            />
+          )}
 
           {route.page === "sessions" && (
             <SessionDetailView
               sessionKey={route.key || undefined}
               scope={scope}
               onBack={() => window.history.back()}
+              refreshTick={ledgerGeneration + exploreGeneration}
+              onEnvelope={setActiveEnvelope}
             />
           )}
         </main>

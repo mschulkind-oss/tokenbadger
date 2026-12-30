@@ -556,4 +556,165 @@ describe("converged global shell and capability-driven chrome", () => {
       expect(todayCallsAfter).toBeGreaterThan(todayCallsBefore);
     });
   });
+
+  it("threads envelope agent_link.cli and stale sources, uses real CLI subcommand fallback, and refreshes analytics views on explore_updated SSE", async () => {
+    window.location.hash = "#/projects?profile=personal&project=my%20repo";
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith("/api/v1/capabilities")) {
+        return jsonResponse(envelope(liveCapabilities));
+      }
+      if (url.startsWith("/api/v1/projects/summary")) {
+        return jsonResponse({
+          ...envelope({ window: {}, rows: [], empty: true }),
+          stale: [
+            {
+              source: "generations",
+              newest: "2026-12-08T01:00:00Z",
+              bound_hours: 2,
+            },
+          ],
+          agent_link: {
+            cli: "tokenbadger projects --profile personal --repo 'my repo' --json",
+            endpoint: "/api/v1/projects/summary",
+          },
+        });
+      }
+      return jsonResponse(envelope({}));
+    });
+
+    render(<App />);
+
+    const cliBtn = screen.getByRole("button", {
+      name: "Copy CLI JSON command",
+    });
+    expect(cliBtn).toHaveTextContent("tokenbadger projects");
+    expect(cliBtn).toHaveTextContent("--project 'my repo'");
+
+    await waitFor(() => {
+      expect(cliBtn).toHaveTextContent(
+        "tokenbadger projects --profile personal --repo 'my repo' --json",
+      );
+    });
+    expect(screen.getByRole("status", { name: "Freshness" })).toHaveTextContent(
+      "generations:",
+    );
+
+    const projectCallsBefore = vi
+      .mocked(fetch)
+      .mock.calls.filter(([input]) =>
+        String(input).startsWith("/api/v1/projects/summary"),
+      ).length;
+
+    const es = FakeEventSource.instances[0]!;
+    act(() => es.emit("explore_updated", JSON.stringify({ seq: 2 })));
+
+    await waitFor(() => {
+      const projectCallsAfter = vi
+        .mocked(fetch)
+        .mock.calls.filter(([input]) =>
+          String(input).startsWith("/api/v1/projects/summary"),
+        ).length;
+      expect(projectCallsAfter).toBeGreaterThan(projectCallsBefore);
+    });
+  });
+
+  it("uses persisted localStorage lastSeenAt for Since last seen and highlights Since last seen instead of Custom", async () => {
+    const prevVisit = new Date(Date.now() - 36 * 60 * 60 * 1000).toISOString();
+    window.localStorage.setItem("tokenbadger.lastSeenAt", prevVisit);
+    window.location.hash = "#/today";
+
+    render(<App />);
+    await screen.findByLabelText("Profile");
+
+    const lastSeenBtn = screen.getByRole("button", {
+      name: "Since last seen",
+    });
+    const customBtn = screen.getByRole("button", { name: "Custom" });
+    fireEvent.click(lastSeenBtn);
+
+    expect(lastSeenBtn).toHaveAttribute("aria-pressed", "true");
+    expect(customBtn).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByLabelText("Since (ISO)")).not.toBeInTheDocument();
+    expect(window.location.hash).toContain(
+      `since=${prevVisit.slice(0, 19)}Z`,
+    );
+
+    window.localStorage.removeItem("tokenbadger.lastSeenAt");
+  });
+
+  it("does not let background loadActivity overwrite non-Activity route envelope and retains #/activity envelope on route return", async () => {
+    window.location.hash = "#/projects?profile=personal";
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith("/api/v1/capabilities")) {
+        return jsonResponse(envelope(liveCapabilities));
+      }
+      if (url.startsWith("/api/v1/projects/summary")) {
+        return jsonResponse({
+          ...envelope({ window: {}, rows: [], empty: true }),
+          stale: [
+            {
+              source: "generations",
+              newest: "2026-12-08T01:00:00Z",
+              bound_hours: 2,
+            },
+          ],
+          agent_link: {
+            cli: "tokenbadger projects --profile personal --json",
+            endpoint: "/api/v1/projects/summary",
+          },
+        });
+      }
+      if (url.startsWith("/api/v1/activity")) {
+        return jsonResponse({
+          ...envelope(snapshotFixture),
+          stale: [
+            {
+              source: "activity",
+              newest: "2026-12-08T00:00:00Z",
+              bound_hours: 1,
+            },
+          ],
+          agent_link: {
+            cli: "tokenbadger activity --profile personal --json",
+            endpoint: "/api/v1/activity",
+          },
+        });
+      }
+      return jsonResponse(envelope({}));
+    });
+
+    render(<App />);
+
+    const cliBtn = screen.getByRole("button", {
+      name: "Copy CLI JSON command",
+    });
+
+    await waitFor(() => {
+      expect(
+        vi
+          .mocked(fetch)
+          .mock.calls.some(([input]) =>
+            String(input).startsWith("/api/v1/activity"),
+          ),
+      ).toBe(true);
+      expect(cliBtn).toHaveTextContent(
+        "tokenbadger projects --profile personal --json",
+      );
+    });
+
+    const freshness = screen.getByRole("status", { name: "Freshness" });
+    expect(freshness).toHaveTextContent("generations:");
+    expect(freshness).not.toHaveTextContent("activity:");
+
+    fireEvent.click(screen.getByRole("link", { name: "Activity" }));
+
+    await waitFor(() => {
+      expect(cliBtn).toHaveTextContent(
+        "tokenbadger activity --profile personal --json",
+      );
+    });
+    expect(freshness).toHaveTextContent("activity:");
+  });
 });
