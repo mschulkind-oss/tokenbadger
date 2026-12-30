@@ -53,6 +53,7 @@ def find_db(explicit: str | None) -> Path:
         candidates.append(Path(env))
     candidates.extend([
         Path("/ctx/tokenbadger-state/ledger.sqlite"),
+        Path.home() / ".local/state/tokenbadger/ledger.sqlite",
         Path.home() / ".local/share/tokenbadger/ledger.sqlite",
     ])
     for p in candidates:
@@ -124,7 +125,9 @@ def main() -> None:
     start_ms = int(start_dt.timestamp() * 1000)
 
     buckets = [start_dt + datetime.timedelta(minutes=bmin * i) for i in range(n_buckets)]
-    b_labels = [b.strftime("%H:%M") for b in buckets]
+    multi_day = n_buckets * bmin > 24 * 60
+    lbl_fmt = "%m-%d %H:%M" if multi_day else "%H:%M"
+    b_labels = [b.strftime(lbl_fmt) for b in buckets]
 
     rows = conn.execute(
         """
@@ -133,6 +136,8 @@ def main() -> None:
                cost_pico
         FROM facts
         WHERE at_ms >= ? AND at_ms <= ?
+          AND priced = 1
+          AND COALESCE(response_kind, '') != 'compaction_failed'
         """,
         (start_ms, now_ms),
     ).fetchall()
@@ -156,7 +161,6 @@ def main() -> None:
         idx = int((dt - start_dt).total_seconds() // (bmin * 60))
         if idx < 0 or idx >= n_buckets:
             continue
-        bl = b_labels[idx]
         inp = inp or 0
         out = out or 0
         cr = cr or 0
@@ -168,7 +172,7 @@ def main() -> None:
         tot_tok += tok
         tot_cost += cost
 
-        st = b_stats[bl]
+        st = b_stats[idx]
         st["turns"] += 1
         st["tok"] += tok
         st["cost"] += cost
@@ -185,7 +189,7 @@ def main() -> None:
         ms["cr"] += cr
 
         pn = proj_name(ws)
-        p_b[pn][bl] += cost
+        p_b[pn][idx] += cost
         p_tot[pn] += cost
 
     elapsed_hrs = (now_dt - start_dt).total_seconds() / 3600.0
@@ -203,7 +207,7 @@ def main() -> None:
     # Identify best-efficiency complete bucket for subtle bold highlight
     complete_cpms = []
     for i in range(n_buckets - 1):
-        st = b_stats[b_labels[i]]
+        st = b_stats[i]
         if st["tok"] > 0:
             complete_cpms.append((st["cost"] / (st["tok"] / 1e6), i))
     best_idx = min(complete_cpms)[1] if complete_cpms else -1
@@ -212,7 +216,7 @@ def main() -> None:
     print(f"| Window ({tz_abbr}) | Turns | Tokens | Spend | $/1M | Cache Hit | Frontier | Mid | Workhorse | Floor |")
     print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     for i, bl in enumerate(b_labels):
-        st = b_stats[bl]
+        st = b_stats[i]
         is_last = i == n_buckets - 1
         end_dt = now_dt if is_last else (buckets[i] + datetime.timedelta(minutes=bmin))
         win = f"`{bl}-{end_dt.strftime('%H:%M')}{'*' if is_last else ''}`"
@@ -247,10 +251,10 @@ def main() -> None:
     rest = top_projs[args.top_projects :]
 
     for pn, pt in shown:
-        row_max = max((p_b[pn][bl] for bl in b_labels), default=0.0)
+        row_max = max((p_b[pn][i] for i in range(n_buckets)), default=0.0)
         cells = []
-        for bl in b_labels:
-            v = p_b[pn][bl]
+        for i in range(n_buckets):
+            v = p_b[pn][i]
             s = f"${v:.1f}"
             if v >= 3.5 and v >= row_max * 0.99 and pt >= 5.0:
                 s = f"**{s}**"
@@ -259,10 +263,10 @@ def main() -> None:
 
     if rest:
         other_t = sum(pt for _, pt in rest)
-        cells = [f"${sum(p_b[pn][bl] for pn, _ in rest):.1f}" for bl in b_labels]
+        cells = [f"${sum(p_b[pn][i] for pn, _ in rest):.1f}" for i in range(n_buckets)]
         print(f"| `(other)` | " + " | ".join(cells) + f" | **${other_t:.1f}** |")
 
-    tot_cells = [f"**${b_stats[bl]['cost']:.1f}**" for bl in b_labels]
+    tot_cells = [f"**${b_stats[i]['cost']:.1f}**" for i in range(n_buckets)]
     print("| **Total** | " + " | ".join(tot_cells) + f" | **${tot_cost:.1f}** |")
 
     print(f"\n### Model Mix (`{start_dt.strftime('%H:%M')} → {now_dt.strftime('%H:%M')} {tz_abbr}`)\n")

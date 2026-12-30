@@ -171,6 +171,35 @@ def main() -> int:
         if not any(n["model"] == m for n in normalised):
             missing.append(m)
 
+    if args.check:
+        changed = []
+        ref_path = None
+        if os.path.isdir(args.out):
+            latest_path = os.path.join(args.out, "latest.json")
+            if os.path.exists(latest_path):
+                ref_path = latest_path
+            else:
+                snaps = sorted(f for f in os.listdir(args.out) if f.endswith("-rate-cards.json"))
+                if snaps:
+                    ref_path = os.path.join(args.out, snaps[-1])
+        if ref_path:
+            with open(ref_path) as f:
+                old = {(r["model"], r["catalog"], r.get("endpoint")): r for r in json.load(f)["rows"]}
+            for n in normalised:
+                o = old.get((n["model"], n["catalog"], n.get("endpoint")))
+                if o and any(o.get(k) != n.get(k) for k in ("input", "output", "cache_read")):
+                    ep = f" ({n['endpoint']})" if n.get("endpoint") else ""
+                    changed.append(f"{n['catalog']}/{n['model']}{ep}: "
+                                   f"in {o['input']}->{n['input']}, out {o['output']}->{n['output']}, "
+                                   f"cacheRead {o['cache_read']}->{n['cache_read']}")
+        for c in changed:
+            print(f"  PRICE CHANGED: {c}")
+        if missing:
+            print(f"\nNOTE: tracked but absent from both catalogs: {', '.join(missing)}")
+        if changed or missing:
+            return 1
+        return 0
+
     os.makedirs(args.out, exist_ok=True)
     snap = os.path.join(args.out, f"{today}-rate-cards.json")
     with open(snap, "w") as f:
@@ -185,27 +214,6 @@ def main() -> int:
     print(f"wrote {latest}  ({len(normalised)} rows)")
     if missing:
         print(f"\nNOTE: tracked but absent from both catalogs: {', '.join(missing)}")
-
-    if args.check:
-        prev = os.path.join(args.out, "latest.json")
-        changed = []
-        if os.path.exists(snap):
-            # compare against the newest snapshot that is not this one
-            others = sorted(f for f in os.listdir(args.out)
-                            if f.endswith("-rate-cards.json") and f != os.path.basename(snap))
-            if others:
-                with open(os.path.join(args.out, others[-1])) as f:
-                    old = {(r["model"], r["catalog"]): r for r in json.load(f)["rows"]}
-                for n in normalised:
-                    o = old.get((n["model"], n["catalog"]))
-                    if o and any(o.get(k) != n.get(k) for k in ("input", "output", "cache_read")):
-                        changed.append(f"{n['catalog']}/{n['model']}: "
-                                       f"in {o['input']}->{n['input']}, out {o['output']}->{n['output']}, "
-                                       f"cacheRead {o['cache_read']}->{n['cache_read']}")
-        for c in changed:
-            print(f"  PRICE CHANGED: {c}")
-        if changed or missing:
-            return 1
     return 0
 
 

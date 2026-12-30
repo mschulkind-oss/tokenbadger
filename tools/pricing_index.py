@@ -88,9 +88,10 @@ def load_models(path=DEFAULT_MODELS, catalog_path=DEFAULT_CATALOG):
 
 def parse_time(text):
     """Seconds since the epoch for an ISO time; fractional seconds are dropped."""
-    text = text.strip()
-    stamp = datetime.datetime.fromisoformat(text[:19])
-    return stamp.replace(tzinfo=UTC).timestamp()
+    stamp = datetime.datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=UTC)
+    return stamp.astimezone(UTC).replace(microsecond=0).timestamp()
 
 
 def shape_cost(shape, rates):

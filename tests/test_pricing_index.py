@@ -65,6 +65,12 @@ class IndexTest(unittest.TestCase):
         # 0.1 points per dollar: a full week is $1,000. $100 a month is 1200/52 a week.
         self.assertAlmostEqual(pi.subscription_factor(0.1, 100), (1200 / 52) / 1000)
 
+    def test_parse_time_respects_timezone_offsets(self):
+        utc_ts = pi.parse_time("2026-11-01T12:00:00Z")
+        self.assertEqual(pi.parse_time("2026-11-01T08:00:00-04:00"), utc_ts)
+        self.assertEqual(pi.parse_time("2026-11-01T17:30:00+05:30"), utc_ts)
+        self.assertEqual(pi.parse_time("2026-11-01T12:00:00"), utc_ts)
+
 
 class ModelFileTest(unittest.TestCase):
     def setUp(self):

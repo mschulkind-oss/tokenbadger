@@ -19,7 +19,7 @@ Options:
 - `--hours N` — rolling window length in hours (default `4`, aligned to `--bucket-min` boundaries ending at the current partial bucket).
 - `--bucket-min M` — bucket width in minutes (default `30`; use `240` for 4h full-day chunks).
 - `--tz ZONE` — IANA timezone for display buckets (default `America/New_York`).
-- `--db PATH` — explicit path to `ledger.sqlite` (defaults to `$TOKENBADGER_LEDGER`, then `/ctx/tokenbadger-state/ledger.sqlite`, then `~/.local/share/tokenbadger/ledger.sqlite`).
+- `--db PATH` — explicit path to `ledger.sqlite` (defaults to `$TOKENBADGER_LEDGER`, then `/ctx/tokenbadger-state/ledger.sqlite`, then `~/.local/state/tokenbadger/ledger.sqlite`).
 
 ## Output Format
 
