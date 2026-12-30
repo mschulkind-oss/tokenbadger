@@ -5,7 +5,8 @@
     "staticcheck",
     "./cmd/...",
     "./internal/...",
-    "./web/..."
+    "./web/...",
+    "./tools/release-gate/..."
   ],
   "scope": "tree",
   "tier": "heavy",
@@ -14,6 +15,7 @@
     "cmd/",
     "internal/",
     "web/",
+    "tools/release-gate/",
     "go.mod",
     "go.sum"
   ]

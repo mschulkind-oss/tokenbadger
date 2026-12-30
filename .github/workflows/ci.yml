@@ -47,6 +47,7 @@ jobs:
           git merge-base --is-ancestor "$SHA" FETCH_HEAD
       - uses: jdx/mise-action@v5
       - run: just check-ci
+      - run: just test-pack test-yeet-tap test-python check-doc-anchors-selftest test-frontend
 
   macos:
     name: macOS (build & test)

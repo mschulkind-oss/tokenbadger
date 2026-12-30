@@ -1136,6 +1136,49 @@ test("discover-boringssl-targets.py enforces *.old exclusion, active-PID prefere
   }
 });
 
+test("discover-boringssl-targets.py discovers discovery.json, ~/projects/*, unified-home, and .yolo/home layouts", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const baseDir = process.env.YOLO_DURABLE_DIR || path.dirname(fileURLToPath(import.meta.url));
+  const tmp = fs.mkdtempSync(path.join(baseDir, "bssl-ws-"));
+  try {
+    const fakeHome = path.join(tmp, "home");
+    const fakeProc = path.join(tmp, "proc");
+    const regWs = path.join(tmp, "registered-ws");
+    const script = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../scripts/discover-boringssl-targets.py");
+
+    const discDir = path.join(fakeHome, ".local/state/tokenbadger");
+    fs.mkdirSync(discDir, { recursive: true });
+    fs.mkdirSync(fakeProc, { recursive: true });
+
+    // 1. Registered workspace via discovery.json using unified-home layout
+    const vdirUnified = path.join(regWs, ".yolo/unified-home/.local/share/claude/versions");
+    fs.mkdirSync(vdirUnified, { recursive: true });
+    const binUnified = path.join(vdirUnified, "2.1.10");
+    fs.writeFileSync(binUnified, Buffer.alloc(1_050_000, 0x51));
+    fs.writeFileSync(path.join(discDir, "discovery.json"), JSON.stringify({
+      Roots: [{ Workspace: regWs }],
+      Collections: [],
+    }));
+
+    // 2. ~/projects/* using .yolo/home layout
+    const vdirProj = path.join(fakeHome, "projects", "demo", ".yolo/home/local/share/claude/versions");
+    fs.mkdirSync(vdirProj, { recursive: true });
+    const binProj = path.join(vdirProj, "2.1.11");
+    fs.writeFileSync(binProj, Buffer.alloc(1_050_000, 0x52));
+
+    const res = spawnSync("python3", [script, "--list-candidates"], {
+      env: { ...process.env, DISCOVER_HOME: fakeHome, PROC_ROOT: fakeProc },
+      encoding: "utf8",
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const lines = res.stdout.trim().split("\n").filter(Boolean);
+    assert.ok(lines.includes(binUnified), `expected unified-home binary in ${lines}`);
+    assert.ok(lines.includes(binProj), `expected ~/projects/* .yolo/home binary in ${lines}`);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test("run-yeet-tap.py polls --active-only and enforces --max-targets cap without hot-attaching stale targets", async () => {
   const { spawn } = await import("node:child_process");
   const baseDir = process.env.YOLO_DURABLE_DIR || path.dirname(fileURLToPath(import.meta.url));

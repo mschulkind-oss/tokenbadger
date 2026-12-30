@@ -53,6 +53,19 @@ class GateChecksTest(unittest.TestCase):
         res = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, check=False)
         self.assertEqual(res.returncode, 0, msg=res.stderr)
 
+    def test_go_checks_include_release_gate(self):
+        for name in ("go-test.json", "go-vet.json", "gofmt.json", "staticcheck.json", "go-affected.json"):
+            data = json.loads((CHECKS_DIR / name).read_text(encoding="utf-8"))
+            self.assertIn("tools/release-gate/", data["reads"], msg=name)
+            if name != "go-affected.json":
+                joined = " ".join(data["command"])
+                self.assertIn("tools/release-gate", joined, msg=name)
+
+    def test_python_check_includes_scripts(self):
+        data = json.loads((CHECKS_DIR / "python-test.json").read_text(encoding="utf-8"))
+        self.assertIn("scripts/", data["reads"])
+        self.assertIn("scripts", " ".join(data["command"]))
+
 
 if __name__ == "__main__":
     unittest.main()

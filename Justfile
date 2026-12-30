@@ -276,16 +276,17 @@ test-pack:
     npm --prefix pack run lint
     npm --prefix pack test
 
-# Run yeet-tap pure-JS parser unit tests
+# Run yeet-tap pure-JS parser and C BPF-helper unit tests
 test-yeet-tap:
-    node --test pack/yeet-tap/tests/*.test.js
+    make -C pack/yeet-tap test
 
-# Run Python bedrock/pricing-index/backtest test suite
+# Run Python bedrock/pricing-index/backtest/scripts test suite
 test-python:
     PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
+    PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p "test_*.py" -v
 
-# Run all suites (Go + frontend + pack + Python)
-test-all: test test-frontend test-pack test-python
+# Run all suites (Go + frontend + pack + yeet-tap + Python + doc-anchors-selftest)
+test-all: test test-frontend test-pack test-yeet-tap test-python check-doc-anchors-selftest
 
 # Watch live quota on the host or in-jail across enabled plans (Codex, Metamuse)
 watch-quota interval="30":

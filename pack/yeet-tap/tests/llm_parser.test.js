@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   ALLOWLIST_KEYS,
+  DEFAULT_AGENTS,
   LlmTapParser,
   detectProvider,
   parseAgentsList,
@@ -58,6 +59,11 @@ test("llm_parser.js is a pure ES module with zero yeet:* imports", () => {
   const src = fs.readFileSync(PARSER_PATH, "utf8");
   assert.doesNotMatch(src, /from\s+["']yeet:/);
   assert.doesNotMatch(src, /import\s+["']yeet:/);
+});
+
+test("DEFAULT_AGENTS matches src/agents.txt", () => {
+  const fromFile = parseAgentsList(fs.readFileSync(AGENTS_PATH, "utf8"));
+  assert.deepEqual([...fromFile], [...DEFAULT_AGENTS]);
 });
 
 test("anthropic SSE streaming extracts usage, cache tokens, request_id, and TTFT", () => {

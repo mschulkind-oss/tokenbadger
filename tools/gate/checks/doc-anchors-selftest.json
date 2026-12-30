@@ -1,0 +1,16 @@
+{
+  "id": "doc-anchors-selftest",
+  "label": "Doc anchors self-test",
+  "command": [
+    "python3",
+    "-B",
+    "scripts/test_check_doc_anchors.py"
+  ],
+  "scope": "tree",
+  "tier": "fast",
+  "budget_ms": 10000,
+  "reads": [
+    "scripts/check-doc-anchors.py",
+    "scripts/test_check_doc_anchors.py"
+  ]
+}

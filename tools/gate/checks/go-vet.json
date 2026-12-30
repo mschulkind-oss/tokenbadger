@@ -4,7 +4,7 @@
   "command": [
     "sh",
     "-c",
-    "set -eu; if [ -z \"${1:-}\" ] || [ -z \"${2:-}\" ] || [ -n \"$(git diff --name-only \"$1\" \"$2\" -- go.mod go.sum)\" ]; then exec go vet ./cmd/... ./internal/... ./web/...; fi; dirs=$(git diff --name-only \"$1\" \"$2\" -- cmd internal web | sed -n 's|/[^/]*\\.go$||p' | sort -u); set --; for d in $dirs; do [ -d \"$d\" ] || continue; has_go=0; for f in \"$d\"/*.go; do if [ -e \"$f\" ]; then has_go=1; break; fi; done; if [ \"$has_go\" -eq 1 ]; then set -- \"$@\" \"./$d\"; fi; done; if [ \"$#\" -eq 0 ]; then exit 0; fi; exec go vet \"$@\"",
+    "set -eu; if [ -z \"${1:-}\" ] || [ -z \"${2:-}\" ] || [ -n \"$(git diff --name-only \"$1\" \"$2\" -- go.mod go.sum)\" ]; then exec go vet ./cmd/... ./internal/... ./web/... ./tools/release-gate/...; fi; dirs=$(git diff --name-only \"$1\" \"$2\" -- cmd internal web tools/release-gate | sed -n 's|/[^/]*\\.go$||p' | sort -u); set --; for d in $dirs; do [ -d \"$d\" ] || continue; has_go=0; for f in \"$d\"/*.go; do if [ -e \"$f\" ]; then has_go=1; break; fi; done; if [ \"$has_go\" -eq 1 ]; then set -- \"$@\" \"./$d\"; fi; done; if [ \"$#\" -eq 0 ]; then exit 0; fi; exec go vet \"$@\"",
     "_"
   ],
   "scope": "change",
@@ -14,6 +14,7 @@
     "cmd/",
     "internal/",
     "web/",
+    "tools/release-gate/",
     "go.mod",
     "go.sum"
   ]

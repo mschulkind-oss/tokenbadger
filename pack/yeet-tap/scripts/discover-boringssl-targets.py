@@ -350,10 +350,15 @@ def _default_candidate_paths(*, active_only: bool = False) -> tuple[list[str], l
 
     # 2. Cold boot-time scan (only when no active /proc/<pid>/exe targets exist):
     #    keep only the newest non-.old version per `claude/versions/` directory.
-    dir_patterns = [
-        f"{home}/.local/share/claude/versions",
-        f"{home}/code/*/.yolo/setups/*/home/local/share/claude/versions",
-    ]
+    from workspace_discovery import workspace_dirs
+
+    dir_patterns = [f"{home}/.local/share/claude/versions"]
+    for ws in workspace_dirs(Path(home)):
+        dir_patterns.extend([
+            str(ws / ".yolo" / "setups" / "*" / "home" / "local" / "share" / "claude" / "versions"),
+            str(ws / ".yolo" / "unified-home" / ".local" / "share" / "claude" / "versions"),
+            str(ws / ".yolo" / "home" / "local" / "share" / "claude" / "versions"),
+        ])
     for dpat in dir_patterns:
         for vdir in sorted(glob.glob(dpat)):
             if not os.path.isdir(vdir):

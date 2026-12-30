@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Unit tests for scrape-livebench.py."""
 
+import functools
+import http.server
 import importlib.util
 import json
 import os
@@ -8,6 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 import urllib.error
@@ -21,13 +24,67 @@ class ScrapeLiveBenchTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
 
+    def _write_livebench_fixtures(self, fixture_dir: Path) -> None:
+        rows = [
+            ("claude-fable-5.1", 88.0, 90.0, 86.0),
+            ("muse-wonder-1.0", 85.0, 84.0, 86.0),
+            ("deepseek-v4.1-flash", 80.0, 82.0, 78.0),
+            ("deepseek-v4.1-flash-1017", 81.0, 83.0, 79.0),
+            ("muse-spark-open", 79.0, 78.0, 80.0),
+            ("beam-1.0", 75.0, 74.0, 76.0),
+        ]
+        for i in range(35):
+            score = 70.0 - i * 0.2
+            rows.append((f"fixture-model-{i:02d}", score, score, score))
+
+        table_lines = ["model,long_horizon,reasoning,coding"]
+        for name, lh, reas, cod in rows:
+            table_lines.append(f"{name},{lh},{reas},{cod}")
+        (fixture_dir / "table_2026_09_02.csv").write_text("\n".join(table_lines) + "\n", encoding="utf-8")
+
+        cost_lines = [
+            "model,input_price_per_million,output_price_per_million,coding,nq_coding",
+            "claude-fable-5.1,5.0,25.0,12.5,50",
+            "muse-wonder-1.0,2.0,10.0,5.0,50",
+            "deepseek-v4.1-flash,0.15,0.6,0.5,50",
+            "deepseek-v4.1-flash-1017,0.15,0.6,0.5,50",
+            "muse-spark-open,0.5,1.5,1.0,50",
+            # beam-1.0 intentionally omitted from cost CSV
+        ]
+        (fixture_dir / "cost_2026_09_02.csv").write_text("\n".join(cost_lines) + "\n", encoding="utf-8")
+        (fixture_dir / "categories_2026_09_02.json").write_text(
+            json.dumps({"long_horizon": ["lh"], "reasoning": ["r"], "coding": ["c"]}),
+            encoding="utf-8",
+        )
+        (fixture_dir / "breakdown_2026_09_02.json").write_text("{}", encoding="utf-8")
+        (fixture_dir / "notes_2026_09_02.json").write_text("{}", encoding="utf-8")
+
     def test_local_scraping_and_summary(self):
-        # Run scrape on live/cached source with summary
+        # Serve local fixture CSV/JSON assets over an ephemeral localhost HTTP server
+        fixture_dir = self.root / "fixtures"
+        fixture_dir.mkdir()
+        self._write_livebench_fixtures(fixture_dir)
+
+        class QuietHandler(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, format, *args):
+                pass
+
+        handler = functools.partial(QuietHandler, directory=str(fixture_dir))
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.server_close)
+
+        env = os.environ.copy()
+        env["LIVEBENCH_BASE_URL"] = f"http://127.0.0.1:{server.server_port}"
+
         out_dir = self.root / "livebench"
         r = subprocess.run(
             [sys.executable, str(SCRIPT), "--out-dir", str(out_dir), "--release-label", "2026-10-18", "--summary"],
             capture_output=True,
-            text=True
+            text=True,
+            env=env,
         )
         self.assertEqual(r.returncode, 0, f"Scraper failed: {r.stderr}")
         self.assertIn("LiveBench 2.0 Leaderboard Summary", r.stdout)

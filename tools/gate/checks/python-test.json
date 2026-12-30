@@ -2,13 +2,9 @@
   "id": "python-test",
   "label": "Python verification suite",
   "command": [
-    "python3",
-    "-B",
-    "-m",
-    "unittest",
-    "discover",
-    "-s",
-    "tests"
+    "sh",
+    "-c",
+    "python3 -B -m unittest discover -s tests && python3 -B -m unittest discover -s scripts -p 'test_*.py'"
   ],
   "scope": "tree",
   "tier": "heavy",
@@ -16,6 +12,7 @@
   "reads": [
     "tools/",
     "tests/",
+    "scripts/",
     "engines/"
   ]
 }

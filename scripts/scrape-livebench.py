@@ -25,7 +25,7 @@ import sys
 import urllib.error
 import urllib.request
 
-BASE_URL = "https://livebench.ai"
+BASE_URL = os.environ.get("LIVEBENCH_BASE_URL", "https://livebench.ai").rstrip("/")
 
 # Known historical and current release dates
 RELEASES_V1 = [

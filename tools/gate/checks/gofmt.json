@@ -4,7 +4,7 @@
   "command": [
     "sh",
     "-c",
-    "out=$(gofmt -l cmd internal web); test -z \"$out\" || (printf '%s\\n' \"$out\"; exit 1)"
+    "out=$(gofmt -l cmd internal web tools/release-gate); test -z \"$out\" || (printf '%s\\n' \"$out\"; exit 1)"
   ],
   "scope": "tree",
   "tier": "fast",
@@ -12,6 +12,7 @@
   "reads": [
     "cmd/",
     "internal/",
-    "web/"
+    "web/",
+    "tools/release-gate/"
   ]
 }

@@ -1,3 +1,4 @@
+CC ?= cc
 CLANG ?= clang
 BPFTOOL ?= bpftool
 NODE ?= node
@@ -63,6 +64,9 @@ bpf: $(BPF_OBJS)
 
 test:
 	$(NODE) --test tests/*.test.js
+	@mkdir -p bin
+	$(CC) -Wall -Wextra -Werror -Itests/bpf_stubs -Ibpf tests/tls_common_bucket_test.c -o bin/tls_common_bucket_test
+	./bin/tls_common_bucket_test
 
 # Verify compiled BPF objects pass the kernel verifier and attach via yeetd (Linux host only).
 check-load: bpf
@@ -78,6 +82,7 @@ install-user: bpf
 	install -m 0755 scripts/discover-ssl-targets.sh "$(INSTALL_DIR)/scripts/discover-ssl-targets.sh"
 	install -m 0755 scripts/discover-gotls-targets.py "$(INSTALL_DIR)/scripts/discover-gotls-targets.py"
 	install -m 0755 scripts/discover-boringssl-targets.py "$(INSTALL_DIR)/scripts/discover-boringssl-targets.py"
+	install -m 0644 scripts/workspace_discovery.py "$(INSTALL_DIR)/scripts/workspace_discovery.py"
 	install -m 0755 scripts/run-yeet-tap.py "$(INSTALL_DIR)/scripts/run-yeet-tap.py"
 	sed -e 's|@YEET_BIN@|$(YEET_BIN)|g' -e 's|@INSTALL_DIR@|$(INSTALL_DIR)|g' \
 		tokenbadger-yeet-tap.service.in > "$(SYSTEMD_USER_DIR)/$(UNIT_NAME)"

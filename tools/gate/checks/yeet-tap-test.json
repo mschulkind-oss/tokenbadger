@@ -1,0 +1,16 @@
+{
+  "id": "yeet-tap-test",
+  "label": "yeet-tap JS and C unit tests",
+  "command": [
+    "make",
+    "-C",
+    "pack/yeet-tap",
+    "test"
+  ],
+  "scope": "tree",
+  "tier": "heavy",
+  "timeout_ms": 120000,
+  "reads": [
+    "pack/yeet-tap/"
+  ]
+}
