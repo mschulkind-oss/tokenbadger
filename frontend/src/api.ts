@@ -186,7 +186,7 @@ export function parseSnapshot(value: unknown): ActivitySnapshot | null {
   )
     return null;
   if (
-    !member(["live", "demo"], value.mode) ||
+    !member(["live", "demo", "offline"], value.mode) ||
     !Array.isArray(value.workspaces) ||
     value.workspaces.length > 500 ||
     !Array.isArray(value.diagnostics) ||

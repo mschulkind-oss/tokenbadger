@@ -355,11 +355,13 @@ function parseObservationList(value: unknown): QuotaObservation[] | null {
     : (parsed as QuotaObservation[]);
 }
 
+const QUOTA_MODES: readonly QuotaMode[] = ["live", "demo", "offline"];
+
 export function parseQuotaSnapshot(value: unknown): QuotaSnapshot | null {
   if (
     !isRecord(value) ||
     value.schemaVersion !== 1 ||
-    !["live", "demo"].includes(value.mode as string) ||
+    !QUOTA_MODES.includes(value.mode as QuotaMode) ||
     !SNAPSHOT_STATUSES.includes(value.status as QuotaStatus) ||
     !isUtcTimestamp(value.generatedAt) ||
     !Array.isArray(value.accounts) ||
@@ -400,7 +402,7 @@ export function parseQuotaHistory(value: unknown): QuotaHistory | null {
   if (
     !isRecord(value) ||
     value.schemaVersion !== 1 ||
-    !["live", "demo"].includes(value.mode as string) ||
+    !QUOTA_MODES.includes(value.mode as QuotaMode) ||
     !isUtcTimestamp(value.generatedAt) ||
     typeof value.truncated !== "boolean"
   ) {

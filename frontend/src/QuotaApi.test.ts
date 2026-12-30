@@ -251,4 +251,19 @@ describe("quota wire parsers", () => {
       }),
     ).not.toBeNull();
   });
+
+  it("accepts offline mode in quota snapshot and history payloads", () => {
+    const offlineSnapshot = parseQuotaSnapshot(snapshot({ mode: "offline" }));
+    expect(offlineSnapshot?.mode).toBe("offline");
+
+    const offlineHistory = parseQuotaHistory({
+      schemaVersion: 1,
+      mode: "offline",
+      generatedAt: timestamp,
+      observations: [observation()],
+      truncated: false,
+      diagnostics: [],
+    });
+    expect(offlineHistory?.mode).toBe("offline");
+  });
 });

@@ -1,4 +1,4 @@
-export type QuotaMode = "live" | "demo";
+export type QuotaMode = "live" | "demo" | "offline";
 export type QuotaStatus = "loading" | "ready" | "disabled" | "unavailable";
 export type QuotaCoverage = "supported" | "missing_credentials" | "unsupported";
 export type QuotaFreshness = "fresh" | "stale" | "unavailable" | "unknown";

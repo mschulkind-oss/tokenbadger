@@ -54,7 +54,7 @@ export interface Diagnostic {
 export interface ActivitySnapshot {
   version: 1;
   generatedAt: string;
-  mode: "live" | "demo";
+  mode: "live" | "demo" | "offline";
   workspaces: WorkspaceSnapshot[];
   diagnostics: Diagnostic[];
 }

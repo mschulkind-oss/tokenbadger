@@ -23,4 +23,11 @@ describe("automatic discovery Go wire", () => {
     });
     expect(snapshot?.diagnostics[0]?.code).toBe("discovery-incomplete");
   });
+  it("accepts offline mode in activity snapshots", () => {
+    const snapshot = parseSnapshot({
+      ...fixture,
+      mode: "offline",
+    });
+    expect(snapshot?.mode).toBe("offline");
+  });
 });
