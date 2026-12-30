@@ -23,6 +23,7 @@ from pathlib import Path
 
 PT_LOAD = 1
 PF_X = 1
+DEFAULT_MAX_TARGETS = 8
 
 # BoringSSL ERR_put_error reason codes in ssl/ssl_lib.cc:
 #   SSL_write: ERR_R_SHOULD_NOT_HAVE_BEEN_CALLED (0x42),
@@ -292,10 +293,39 @@ def discover_binary_offsets(path: str) -> tuple[int, int] | None:
     return None
 
 
-def _default_candidate_paths() -> list[str]:
+def _default_max_targets() -> int:
+    for env_key in ("YEET_TAP_MAX_BORINGSSL_TARGETS", "YEET_TAP_MAX_TARGETS"):
+        raw = os.environ.get(env_key, "").strip()
+        if raw:
+            try:
+                val = int(raw)
+                if val >= 0:
+                    return val
+            except ValueError:
+                pass
+    return DEFAULT_MAX_TARGETS
+
+
+def _is_old_binary(path: str) -> bool:
+    base = os.path.basename(path).split(" ")[0]
+    return base.endswith(".old")
+
+
+def _content_hash(path: str) -> tuple[int, str] | None:
+    try:
+        st = os.stat(path)
+        with open(path, "rb") as fp:
+            digest = hashlib.file_digest(fp, "sha256").hexdigest()
+        return (st.st_size, digest)
+    except OSError:
+        return None
+
+
+def _default_candidate_paths(*, active_only: bool = False) -> tuple[list[str], list[str]]:
     home = os.environ.get("DISCOVER_HOME") or str(Path.home())
     proc_root = os.environ.get("PROC_ROOT") or "/proc"
-    out: list[str] = []
+    active_out: list[str] = []
+    cold_out: list[str] = []
 
     # 1. Running /proc/<pid>/exe first so live Claude Code processes attach immediately.
     try:
@@ -309,14 +339,17 @@ def _default_candidate_paths() -> list[str]:
                 continue
             if target.endswith(" (deleted)"):
                 continue
-            if "/claude/versions/" in target or os.path.basename(target) == "claude":
-                out.append(target)
+            base = os.path.basename(target)
+            if "/claude/versions/" in target or base == "claude" or base.startswith("claude."):
+                active_out.append(target)
     except OSError:
         pass
 
-    # 2. Cold boot-time scan: keep only the newest version per `claude/versions/` directory
-    #    so stale historical versions don't bloat startup attach time (hot-attach covers any
-    #    other version if it ever launches later).
+    if active_only or active_out:
+        return active_out, cold_out
+
+    # 2. Cold boot-time scan (only when no active /proc/<pid>/exe targets exist):
+    #    keep only the newest non-.old version per `claude/versions/` directory.
     dir_patterns = [
         f"{home}/.local/share/claude/versions",
         f"{home}/code/*/.yolo/setups/*/home/local/share/claude/versions",
@@ -330,7 +363,7 @@ def _default_candidate_paths() -> list[str]:
             try:
                 with os.scandir(vdir) as it:
                     for e in it:
-                        if not e.is_file():
+                        if not e.is_file() or e.name.endswith(".old"):
                             continue
                         try:
                             st = e.stat()
@@ -342,35 +375,95 @@ def _default_candidate_paths() -> list[str]:
             except OSError:
                 continue
             if best_path:
-                out.append(best_path)
-    return out
+                cold_out.append(best_path)
+    return active_out, cold_out
 
 
-def candidate_inode_paths(explicit: list[str] | None = None) -> dict[str, str]:
-    paths = explicit if explicit else _default_candidate_paths()
+def candidate_inode_paths(
+    explicit: list[str] | None = None,
+    *,
+    active_only: bool = False,
+    max_targets: int | None = None,
+) -> dict[str, str]:
     seen: dict[str, str] = {}
-    for p in paths:
+    seen_sizes: set[int] = set()
+    seen_hashes: set[tuple[int, str]] = set()
+
+    def _add(p: str, *, is_active: bool, dedup_content: bool) -> None:
         try:
             real = os.path.realpath(p)
             st = os.stat(real)
         except OSError:
-            continue
+            return
         if not os.path.isfile(real) or st.st_size < 1_000_000:
-            continue
+            return
+        if not is_active and _is_old_binary(real):
+            return
         key = f"{st.st_dev}:{st.st_ino}"
-        if key not in seen:
-            seen[key] = real
+        if key in seen:
+            return
+        if dedup_content and not is_active:
+            if st.st_size in seen_sizes:
+                for existing in seen.values():
+                    try:
+                        if os.stat(existing).st_size == st.st_size:
+                            ch = _content_hash(existing)
+                            if ch is not None:
+                                seen_hashes.add(ch)
+                    except OSError:
+                        continue
+                ch = _content_hash(real)
+                if ch is not None and ch in seen_hashes:
+                    return
+                if ch is not None:
+                    seen_hashes.add(ch)
+            seen_sizes.add(st.st_size)
+        seen[key] = real
+
+    if explicit:
+        for p in explicit:
+            _add(p, is_active=True, dedup_content=False)
+    else:
+        active_paths, cold_paths = _default_candidate_paths(active_only=active_only)
+        for p in active_paths:
+            _add(p, is_active=True, dedup_content=False)
+        for p in cold_paths:
+            _add(p, is_active=False, dedup_content=True)
+
+    cap = _default_max_targets() if max_targets is None else max_targets
+    if cap > 0 and len(seen) > cap:
+        print(
+            f"[discover-boringssl-targets] warning: truncating {len(seen)} candidate targets to max_targets={cap}",
+            file=sys.stderr,
+        )
+        seen = dict(list(seen.items())[:cap])
     return seen
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--csv", action="store_true", help="Emit comma-separated specs on one line")
+    ap.add_argument("--active-only", action="store_true", help="Only discover active /proc/<pid>/exe targets")
+    ap.add_argument("--max-targets", type=int, default=None, help="Maximum candidate targets to return (0 = unlimited)")
     ap.add_argument("--list-inode-paths", action="store_true", help="List dev:ino<TAB>path for candidates")
+    ap.add_argument("--list-candidates", action="store_true", help="List candidate binary paths without ELF inspection")
     ap.add_argument("paths", nargs="*", help="Explicit binary paths to inspect")
     args = ap.parse_args(argv)
 
-    ino_map = candidate_inode_paths(args.paths or None)
+    ino_map = candidate_inode_paths(
+        args.paths or None,
+        active_only=args.active_only,
+        max_targets=args.max_targets,
+    )
+    if args.list_candidates:
+        paths = list(ino_map.values())
+        if args.csv:
+            if paths:
+                print(",".join(paths))
+        else:
+            for p in paths:
+                print(p)
+        return 0
     if args.list_inode_paths:
         for ino, p in sorted(ino_map.items()):
             print(f"{ino}\t{p}")

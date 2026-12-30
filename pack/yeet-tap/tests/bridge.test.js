@@ -594,6 +594,8 @@ test("discover-gotls-targets.py discovers fresh workspace agy binaries and dedup
   const tmp = fs.mkdtempSync(path.join(baseDir, "gotls-discover-"));
   try {
     const fakeHome = path.join(tmp, "home");
+    const fakeProc = path.join(tmp, "proc");
+    fs.mkdirSync(fakeProc, { recursive: true });
     const wsFresh = path.join(tmp, "ws-fresh");
     const wsOld = path.join(tmp, "ws-old");
     const wsDup = path.join(fakeHome, "code", "ws-dup");
@@ -605,7 +607,7 @@ test("discover-gotls-targets.py discovers fresh workspace agy binaries and dedup
 
     for (const p of [freshAgy, unifiedAgy, oldAgy]) {
       fs.mkdirSync(path.dirname(p), { recursive: true });
-      fs.writeFileSync(p, `fake-agy-${path.basename(path.dirname(p))}`);
+      fs.writeFileSync(p, `fake-agy-${p}`);
       fs.chmodSync(p, 0o755);
     }
     fs.mkdirSync(path.dirname(dupAgy), { recursive: true });
@@ -627,7 +629,7 @@ test("discover-gotls-targets.py discovers fresh workspace agy binaries and dedup
 
     const script = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../scripts/discover-gotls-targets.py");
     const out = execFileSync("python3", [script, "--list-candidates"], {
-      env: { ...process.env, DISCOVER_HOME: fakeHome, PATH: "/usr/bin:/bin" },
+      env: { ...process.env, DISCOVER_HOME: fakeHome, PROC_ROOT: fakeProc, PATH: "/usr/bin:/bin" },
       encoding: "utf8",
     }).trim();
     const lines = out.split("\n").filter(Boolean);
@@ -637,7 +639,7 @@ test("discover-gotls-targets.py discovers fresh workspace agy binaries and dedup
     assert.ok(!lines.includes(dupAgy), `expected hardlink duplicate ${dupAgy} deduplicated in ${out}`);
 
     const inodeOut = execFileSync("python3", [script, "--list-inodes"], {
-      env: { ...process.env, DISCOVER_HOME: fakeHome, PATH: "/usr/bin:/bin" },
+      env: { ...process.env, DISCOVER_HOME: fakeHome, PROC_ROOT: fakeProc, PATH: "/usr/bin:/bin" },
       encoding: "utf8",
     }).trim();
     const inodes = inodeOut.split("\n").filter(Boolean);
@@ -946,6 +948,250 @@ test("tls_common.h C layout and bucketed reserves (256/1024/4096) pass host-comp
     });
     const out = execFileSync(outBin, [], { encoding: "utf8" }).trim();
     assert.match(out, /all assertions passed/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("discover-gotls-targets.py enforces *.old exclusion, active-PID preference, content-hash dedup, and max-targets cap", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const baseDir = process.env.YOLO_DURABLE_DIR || path.dirname(fileURLToPath(import.meta.url));
+  const tmp = fs.mkdtempSync(path.join(baseDir, "gotls-bounds-"));
+  try {
+    const fakeHome = path.join(tmp, "home");
+    const fakeProc = path.join(tmp, "proc");
+    const script = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../scripts/discover-gotls-targets.py");
+
+    const ws1 = path.join(fakeHome, "code", "ws-1");
+    const ws2 = path.join(fakeHome, "code", "ws-2");
+    const ws3 = path.join(fakeHome, "code", "ws-3");
+
+    const agy1 = path.join(ws1, ".yolo/setups/podman-self/home/local/bin/agy");
+    const agy2 = path.join(ws2, ".yolo/setups/podman-self/home/local/bin/agy");
+    const agy3 = path.join(ws3, ".yolo/setups/podman-self/home/local/bin/agy");
+    const unrefOld = path.join(ws1, ".yolo/setups/podman-self/home/local/bin/agy.12345.old");
+    const activeOld = path.join(ws2, ".yolo/setups/podman-self/home/local/bin/agy.99999.old");
+
+    for (const p of [agy1, agy2, unrefOld, activeOld]) {
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, "identical-agy-binary-content");
+      fs.chmodSync(p, 0o755);
+    }
+    fs.mkdirSync(path.dirname(agy3), { recursive: true });
+    fs.writeFileSync(agy3, "distinct-agy-binary-content");
+    fs.chmodSync(agy3, 0o755);
+    fs.mkdirSync(fakeProc, { recursive: true });
+
+    // 1. Cold start (no active PIDs): unreferenced *.old excluded, identical ws copies deduped to 1, distinct ws copy kept.
+    const coldRes = spawnSync("python3", [script, "--list-candidates"], {
+      env: { ...process.env, DISCOVER_HOME: fakeHome, PROC_ROOT: fakeProc, PATH: "/usr/bin:/bin" },
+      encoding: "utf8",
+    });
+    assert.equal(coldRes.status, 0, coldRes.stderr);
+    const coldLines = coldRes.stdout.trim().split("\n").filter(Boolean);
+    assert.ok(!coldLines.includes(unrefOld), `unreferenced *.old must be excluded: ${coldLines}`);
+    assert.ok(!coldLines.includes(activeOld), `unreferenced *.old must be excluded: ${coldLines}`);
+    assert.equal(coldLines.length, 2, `expected 1 deduped identical + 1 distinct workspace binary, got: ${coldLines}`);
+    assert.ok(coldLines.includes(agy3));
+
+    // 2. Active PIDs: active /proc/<pid>/exe preferred (including active *.old); unreferenced workspace copies skipped;
+    //    distinct active inodes with identical content are both preserved.
+    const pid1 = path.join(fakeProc, "101");
+    const pid2 = path.join(fakeProc, "102");
+    fs.mkdirSync(pid1, { recursive: true });
+    fs.mkdirSync(pid2, { recursive: true });
+    fs.symlinkSync(agy1, path.join(pid1, "exe"));
+    fs.symlinkSync(activeOld, path.join(pid2, "exe"));
+
+    const activeRes = spawnSync("python3", [script, "--list-candidates"], {
+      env: { ...process.env, DISCOVER_HOME: fakeHome, PROC_ROOT: fakeProc, PATH: "/usr/bin:/bin" },
+      encoding: "utf8",
+    });
+    assert.equal(activeRes.status, 0, activeRes.stderr);
+    const activeLines = activeRes.stdout.trim().split("\n").filter(Boolean);
+    assert.deepEqual(new Set(activeLines), new Set([agy1, activeOld]));
+    assert.ok(!activeLines.includes(agy2), "unreferenced ws copy should be skipped when active PIDs exist");
+    assert.ok(!activeLines.includes(agy3), "unreferenced ws copy should be skipped when active PIDs exist");
+    assert.ok(!activeLines.includes(unrefOld), "unreferenced *.old must stay excluded");
+
+    // 3. Target count bounding with --max-targets and stderr warning.
+    const pid3 = path.join(fakeProc, "103");
+    fs.mkdirSync(pid3, { recursive: true });
+    fs.symlinkSync(agy3, path.join(pid3, "exe"));
+
+    const capRes = spawnSync("python3", [script, "--list-candidates", "--max-targets", "2"], {
+      env: { ...process.env, DISCOVER_HOME: fakeHome, PROC_ROOT: fakeProc, PATH: "/usr/bin:/bin" },
+      encoding: "utf8",
+    });
+    assert.equal(capRes.status, 0, capRes.stderr);
+    const capLines = capRes.stdout.trim().split("\n").filter(Boolean);
+    assert.equal(capLines.length, 2, `expected truncation to 2, got ${capLines.length}`);
+    assert.match(capRes.stderr, /truncating 3 candidate targets to max_targets=2/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("discover-boringssl-targets.py enforces *.old exclusion, active-PID preference, content-hash dedup, and max-targets cap", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const baseDir = process.env.YOLO_DURABLE_DIR || path.dirname(fileURLToPath(import.meta.url));
+  const tmp = fs.mkdtempSync(path.join(baseDir, "bssl-bounds-"));
+  try {
+    const fakeHome = path.join(tmp, "home");
+    const fakeProc = path.join(tmp, "proc");
+    const script = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../scripts/discover-boringssl-targets.py");
+
+    const vdir1 = path.join(fakeHome, "code", "ws-1", ".yolo/setups/podman-self/home/local/share/claude/versions");
+    const vdir2 = path.join(fakeHome, "code", "ws-2", ".yolo/setups/podman-self/home/local/share/claude/versions");
+    const vdir3 = path.join(fakeHome, "code", "ws-3", ".yolo/setups/podman-self/home/local/share/claude/versions");
+    for (const d of [vdir1, vdir2, vdir3]) fs.mkdirSync(d, { recursive: true });
+    fs.mkdirSync(fakeProc, { recursive: true });
+
+    const pad = Buffer.alloc(1_050_000, 0x41);
+    const c1 = path.join(vdir1, "2.1.1");
+    const c2 = path.join(vdir2, "2.1.1");
+    const c3 = path.join(vdir3, "2.1.2");
+    const unrefOld = path.join(vdir1, "2.1.0.old");
+    const activeOld = path.join(vdir2, "claude.999.old");
+
+    fs.writeFileSync(c1, pad);
+    fs.writeFileSync(c2, pad);
+    fs.writeFileSync(unrefOld, pad);
+    fs.writeFileSync(activeOld, pad);
+    const padDistinct = Buffer.alloc(1_050_000, 0x42);
+    fs.writeFileSync(c3, padDistinct);
+
+    // 1. Cold start: *.old excluded, identical c1/c2 deduped to 1, distinct c3 kept.
+    const coldRes = spawnSync("python3", [script, "--list-candidates"], {
+      env: { ...process.env, DISCOVER_HOME: fakeHome, PROC_ROOT: fakeProc },
+      encoding: "utf8",
+    });
+    assert.equal(coldRes.status, 0, coldRes.stderr);
+    const coldLines = coldRes.stdout.trim().split("\n").filter(Boolean);
+    assert.ok(!coldLines.includes(unrefOld), "unreferenced *.old must be excluded");
+    assert.ok(!coldLines.includes(activeOld), "unreferenced *.old must be excluded");
+    assert.equal(coldLines.length, 2, `expected 2 deduped cold targets, got: ${coldLines}`);
+    assert.ok(coldLines.includes(c3));
+
+    // 2. Active PIDs: active /proc/<pid>/exe preferred (including active *.old); unreferenced ws copies skipped.
+    const pid1 = path.join(fakeProc, "201");
+    const pid2 = path.join(fakeProc, "202");
+    fs.mkdirSync(pid1, { recursive: true });
+    fs.mkdirSync(pid2, { recursive: true });
+    fs.symlinkSync(c1, path.join(pid1, "exe"));
+    fs.symlinkSync(activeOld, path.join(pid2, "exe"));
+
+    const activeRes = spawnSync("python3", [script, "--list-candidates"], {
+      env: { ...process.env, DISCOVER_HOME: fakeHome, PROC_ROOT: fakeProc },
+      encoding: "utf8",
+    });
+    assert.equal(activeRes.status, 0, activeRes.stderr);
+    const activeLines = activeRes.stdout.trim().split("\n").filter(Boolean);
+    assert.deepEqual(new Set(activeLines), new Set([c1, activeOld]));
+    assert.ok(!activeLines.includes(c3), "unreferenced ws copy should be skipped when active PIDs exist");
+
+    // 3. Target count bounding with --max-targets and stderr warning.
+    const pid3 = path.join(fakeProc, "203");
+    fs.mkdirSync(pid3, { recursive: true });
+    fs.symlinkSync(c3, path.join(pid3, "exe"));
+
+    const capRes = spawnSync("python3", [script, "--list-candidates", "--max-targets", "2"], {
+      env: { ...process.env, DISCOVER_HOME: fakeHome, PROC_ROOT: fakeProc },
+      encoding: "utf8",
+    });
+    assert.equal(capRes.status, 0, capRes.stderr);
+    const capLines = capRes.stdout.trim().split("\n").filter(Boolean);
+    assert.equal(capLines.length, 2);
+    assert.match(capRes.stderr, /truncating 3 candidate targets to max_targets=2/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("run-yeet-tap.py polls --active-only and enforces --max-targets cap without hot-attaching stale targets", async () => {
+  const { spawn } = await import("node:child_process");
+  const baseDir = process.env.YOLO_DURABLE_DIR || path.dirname(fileURLToPath(import.meta.url));
+  const tmp = fs.mkdtempSync(path.join(baseDir, "yeet-cap-"));
+  try {
+    const mockYeet = path.join(tmp, "mock-yeet.sh");
+    const mockSsl = path.join(tmp, "mock-ssl.sh");
+    const mockGotls = path.join(tmp, "mock-gotls.py");
+    const spawnsLog = path.join(tmp, "spawns.log");
+    const pollFlagsLog = path.join(tmp, "poll-flags.log");
+
+    fs.writeFileSync(
+      mockYeet,
+      `#!/bin/sh
+echo "$*" >> ${JSON.stringify(spawnsLog)}
+trap 'exit 0' TERM INT
+while true; do sleep 0.1; done
+`,
+    );
+    fs.writeFileSync(mockSsl, "#!/bin/sh\necho libssl.so.3\n");
+    fs.writeFileSync(
+      mockGotls,
+      `#!/usr/bin/env python3
+import sys
+if "--list-inode-paths" in sys.argv:
+    with open(${JSON.stringify(pollFlagsLog)}, "a") as fp:
+        fp.write(" ".join(sys.argv[1:]) + "\\n")
+    if "--active-only" in sys.argv:
+        # Simulate 2 new active targets when cap is 2 (already 1 at startup -> only 1 allowed)
+        print("1:100\\t/bin/agy1")
+        print("1:200\\t/bin/agy2")
+        print("1:300\\t/bin/agy3")
+    else:
+        print("1:100\\t/bin/agy1")
+elif "--csv" in sys.argv:
+    paths = [a for a in sys.argv[1:] if not a.startswith("-")]
+    if paths:
+        print(",".join(f"{p}@0x1@0x2@0x3" for p in paths))
+    else:
+        print("/bin/agy1@0x1@0x2@0x3")
+`,
+    );
+    for (const p of [mockYeet, mockSsl, mockGotls]) {
+      fs.chmodSync(p, 0o755);
+    }
+
+    const supervisor = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../scripts/run-yeet-tap.py");
+    const proc = spawn("python3", [
+      supervisor,
+      "--yeet-bin", mockYeet,
+      "--install-dir", tmp,
+      "--poll-seconds", "0.2",
+      "--max-targets", "2",
+      "--ssl-discover", mockSsl,
+      "--gotls-discover", mockGotls,
+      "--main-js", path.join(tmp, "main.js"),
+    ]);
+
+    let stderr = "";
+    proc.stderr.on("data", (chunk) => {
+      stderr += chunk.toString("utf8");
+    });
+
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      if (fs.existsSync(spawnsLog)) {
+        const lines = fs.readFileSync(spawnsLog, "utf8").trim().split("\n").filter(Boolean);
+        if (lines.length >= 2) break;
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+
+    proc.kill("SIGTERM");
+    await new Promise((resolve) => proc.on("exit", resolve));
+
+    const spawns = fs.readFileSync(spawnsLog, "utf8").trim().split("\n").filter(Boolean);
+    assert.equal(spawns.length, 2, `expected main + 1 capped companion, got ${spawns.length}: ${spawns}`);
+    assert.ok(spawns[1].includes("/bin/agy2@0x1@0x2@0x3") && !spawns[1].includes("agy3"), `expected agy3 truncated by cap: ${spawns[1]}`);
+
+    const pollFlags = fs.readFileSync(pollFlagsLog, "utf8").trim().split("\n").filter(Boolean);
+    assert.ok(pollFlags.length >= 2);
+    assert.ok(!pollFlags[0].includes("--active-only"), "initial startup scan should not force --active-only");
+    assert.ok(pollFlags.slice(1).every((line) => line.includes("--active-only")), `polling must pass --active-only: ${pollFlags}`);
+    assert.match(stderr, /truncating 2 new gotls target\(s\) to remaining cap 1 \(max_targets=2\)/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

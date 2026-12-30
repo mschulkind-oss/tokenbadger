@@ -28,6 +28,7 @@ PCLNTAB_MAGIC_GO120 = b"\xf1\xff\xff\xff\x00\x00"
 R_X86_64_RELATIVE = 8
 R_AARCH64_RELATIVE = 1027
 PT_LOAD = 1
+DEFAULT_MAX_TARGETS = 8
 
 TARGET_READ = b"crypto/tls.(*Conn).Read"
 TARGET_WRITE = b"crypto/tls.(*Conn).Write"
@@ -338,12 +339,77 @@ def _workspace_dirs(home: Path) -> list[Path]:
     return dirs
 
 
-def default_candidate_paths(max_age_days: float = 1.0) -> list[str]:
+def _default_max_targets() -> int:
+    for env_key in ("YEET_TAP_MAX_GOTLS_TARGETS", "YEET_TAP_MAX_TARGETS"):
+        raw = os.environ.get(env_key, "").strip()
+        if raw:
+            try:
+                val = int(raw)
+                if val >= 0:
+                    return val
+            except ValueError:
+                pass
+    return DEFAULT_MAX_TARGETS
+
+
+def _is_old_binary(path: str) -> bool:
+    base = os.path.basename(path).split(" ")[0]
+    return base.endswith(".old")
+
+
+def _content_hash(path: str) -> tuple[int, str] | None:
+    try:
+        st = os.stat(path)
+        with open(path, "rb") as fp:
+            digest = hashlib.file_digest(fp, "sha256").hexdigest()
+        return (st.st_size, digest)
+    except OSError:
+        return None
+
+
+def default_candidate_paths(
+    max_age_days: float = 1.0,
+    *,
+    active_only: bool = False,
+    max_targets: int | None = None,
+) -> list[str]:
     home = Path(os.environ.get("DISCOVER_HOME") or str(Path.home()))
     seen_inodes: set[tuple[int, int]] = set()
+    active_proc_inodes: set[tuple[int, int]] = set()
     candidates: list[str] = []
+    seen_sizes: set[int] | None = None
+    seen_hashes: set[tuple[int, str]] | None = None
 
-    def add_path(raw: str, *, resolve_realpath: bool = True) -> None:
+    def _ensure_hash_index() -> None:
+        nonlocal seen_sizes, seen_hashes
+        if seen_sizes is not None and seen_hashes is not None:
+            return
+        seen_sizes = set()
+        seen_hashes = set()
+        for existing in candidates:
+            try:
+                seen_sizes.add(os.stat(existing).st_size)
+            except OSError:
+                continue
+
+    def _populate_hashes_for_size(size: int) -> None:
+        assert seen_hashes is not None
+        for existing in candidates:
+            try:
+                if os.stat(existing).st_size == size:
+                    ch = _content_hash(existing)
+                    if ch is not None:
+                        seen_hashes.add(ch)
+            except OSError:
+                continue
+
+    def add_path(
+        raw: str,
+        *,
+        resolve_realpath: bool = True,
+        is_active: bool = False,
+        dedup_content: bool = False,
+    ) -> None:
         if not raw:
             return
         try:
@@ -354,8 +420,23 @@ def default_candidate_paths(max_age_days: float = 1.0) -> list[str]:
         if not os.path.isfile(target):
             return
         ino_key = (st.st_dev, st.st_ino)
+        if is_active:
+            active_proc_inodes.add(ino_key)
+        elif _is_old_binary(target) and ino_key not in active_proc_inodes:
+            return
         if ino_key in seen_inodes:
             return
+        if dedup_content and not is_active:
+            _ensure_hash_index()
+            assert seen_sizes is not None and seen_hashes is not None
+            if st.st_size in seen_sizes:
+                _populate_hashes_for_size(st.st_size)
+                ch = _content_hash(target)
+                if ch is not None and ch in seen_hashes:
+                    return
+                if ch is not None:
+                    seen_hashes.add(ch)
+            seen_sizes.add(st.st_size)
         seen_inodes.add(ino_key)
         candidates.append(target)
 
@@ -382,7 +463,7 @@ def default_candidate_paths(max_age_days: float = 1.0) -> list[str]:
                 except OSError:
                     continue
                 ws_by_inode.setdefault((st.st_dev, st.st_ino), real)
-                if max_age_secs <= 0 or (now - st.st_mtime) <= max_age_secs:
+                if not active_only and (max_age_secs <= 0 or (now - st.st_mtime) <= max_age_secs):
                     fresh_ws_bins.append((st.st_mtime, real))
         for pattern in old_patterns:
             for match in glob.glob(pattern):
@@ -411,38 +492,55 @@ def default_candidate_paths(max_age_days: float = 1.0) -> list[str]:
             if os.path.isfile(target):
                 try:
                     st = os.stat(os.path.realpath(target))
-                    add_path(ws_by_inode.get((st.st_dev, st.st_ino), target))
+                    add_path(ws_by_inode.get((st.st_dev, st.st_ino), target), is_active=True)
                 except OSError:
-                    add_path(target)
+                    add_path(target, is_active=True)
             elif os.path.isfile(str(exe)):
                 try:
                     st = os.stat(str(exe))
                     mapped = ws_by_inode.get((st.st_dev, st.st_ino))
                     if mapped:
-                        add_path(mapped)
+                        add_path(mapped, is_active=True)
                     else:
-                        add_path(str(exe), resolve_realpath=False)
+                        add_path(str(exe), resolve_realpath=False, is_active=True)
                 except OSError:
-                    add_path(str(exe), resolve_realpath=False)
+                    add_path(str(exe), resolve_realpath=False, is_active=True)
 
-    for name in ("agy",):
-        found = shutil.which(name)
-        if found:
-            add_path(found)
-        local_bin = home / ".local" / "bin" / name
-        if local_bin.exists():
-            add_path(str(local_bin))
+    if not active_only:
+        for name in ("agy",):
+            found = shutil.which(name)
+            if found:
+                add_path(found, dedup_content=True)
+            local_bin = home / ".local" / "bin" / name
+            if local_bin.exists():
+                add_path(str(local_bin), dedup_content=True)
 
-    fresh_ws_bins.sort(key=lambda item: item[0], reverse=True)
-    for _, match in fresh_ws_bins:
-        add_path(match)
+        # Prefer active /proc/<pid>/exe targets; only scan per-workspace .yolo/
+        # copies at cold start when no active agy processes were found.
+        if not active_proc_inodes:
+            fresh_ws_bins.sort(key=lambda item: item[0], reverse=True)
+            for _, match in fresh_ws_bins:
+                add_path(match, dedup_content=True)
+
+    cap = _default_max_targets() if max_targets is None else max_targets
+    if cap > 0 and len(candidates) > cap:
+        print(
+            f"[discover-gotls-targets] warning: truncating {len(candidates)} candidate targets to max_targets={cap}",
+            file=sys.stderr,
+        )
+        candidates = candidates[:cap]
 
     return candidates
 
 
-def candidate_inode_paths(max_age_days: float = 1.0) -> dict[str, str]:
+def candidate_inode_paths(
+    max_age_days: float = 1.0,
+    *,
+    active_only: bool = False,
+    max_targets: int | None = None,
+) -> dict[str, str]:
     inode_paths: dict[str, str] = {}
-    for path in default_candidate_paths(max_age_days):
+    for path in default_candidate_paths(max_age_days, active_only=active_only, max_targets=max_targets):
         try:
             st = os.stat(path)
             inode_paths[f"{st.st_dev}:{st.st_ino}"] = path
@@ -451,9 +549,14 @@ def candidate_inode_paths(max_age_days: float = 1.0) -> dict[str, str]:
     return inode_paths
 
 
-def candidate_inodes(max_age_days: float = 1.0) -> set[tuple[int, int]]:
+def candidate_inodes(
+    max_age_days: float = 1.0,
+    *,
+    active_only: bool = False,
+    max_targets: int | None = None,
+) -> set[tuple[int, int]]:
     inodes: set[tuple[int, int]] = set()
-    for path in default_candidate_paths(max_age_days):
+    for path in default_candidate_paths(max_age_days, active_only=active_only, max_targets=max_targets):
         try:
             st = os.stat(path)
             inodes.add((st.st_dev, st.st_ino))
@@ -467,12 +570,28 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("binaries", nargs="*", help="ELF binaries to inspect (defaults to agy on PATH / /proc / workspaces)")
     ap.add_argument("--csv", action="store_true", help="Join discovered specs with commas")
     ap.add_argument("--max-age-days", type=float, default=1.0, help="Only include workspace binaries modified within N days (0 = unlimited)")
+    ap.add_argument("--active-only", action="store_true", help="Only discover active /proc/<pid>/exe targets")
+    ap.add_argument("--max-targets", type=int, default=None, help="Maximum candidate targets to return (0 = unlimited)")
     ap.add_argument("--list-candidates", action="store_true", help="Print candidate binary paths without ELF inspection")
     ap.add_argument("--list-inodes", action="store_true", help="Print candidate (dev:ino) pairs without ELF inspection")
     ap.add_argument("--list-inode-paths", action="store_true", help="Print candidate (dev:ino<TAB>path) pairs without ELF inspection")
     args = ap.parse_args(argv)
 
-    paths = [os.path.realpath(p) for p in args.binaries] if args.binaries else default_candidate_paths(args.max_age_days)
+    if args.binaries:
+        paths = [os.path.realpath(p) for p in args.binaries]
+        cap = args.max_targets
+        if cap is not None and cap > 0 and len(paths) > cap:
+            print(
+                f"[discover-gotls-targets] warning: truncating {len(paths)} candidate targets to max_targets={cap}",
+                file=sys.stderr,
+            )
+            paths = paths[:cap]
+    else:
+        paths = default_candidate_paths(
+            args.max_age_days,
+            active_only=args.active_only,
+            max_targets=args.max_targets,
+        )
     if args.list_candidates:
         if not paths:
             return 1
