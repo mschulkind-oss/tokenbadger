@@ -128,15 +128,20 @@ func PriceEvent(e Event, c Catalog, q ReportQuery) Price {
 					guards = append(guards, v)
 				}
 			}
+			var audit *BillingMetadata
 			for _, guard := range guards {
 				if guard == "route-evidence-conflict" || guard == "usage-snapshot-conflict" {
-					audit := *e.BillingMetadata
-					audit.Status = "conflict"
-					audit.Enriched = false
-					audit.Provider = nil
-					audit.ProviderEvidence = "unknown"
-					audit.Reasons = unique(append(append([]string{}, audit.Reasons...), guard))
-					p.BillingMetadata = &audit
+					if audit == nil {
+						copied := *e.BillingMetadata
+						copied.Status = "conflict"
+						copied.Enriched = false
+						copied.Provider = nil
+						copied.ProviderEvidence = "unknown"
+						copied.Reasons = append([]string{}, copied.Reasons...)
+						audit = &copied
+					}
+					audit.Reasons = unique(append(audit.Reasons, guard))
+					p.BillingMetadata = audit
 				}
 			}
 			p.Reasons = unique(guards)

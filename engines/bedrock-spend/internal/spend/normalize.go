@@ -186,7 +186,11 @@ func normalize(raw map[string]any, schema string) (Tokens, []string) {
 		}
 		t.CacheWrite = count(v)
 		if t.CacheRead == nil {
-			reasons = append(reasons, "missing-token-count")
+			if _, ok := d["cached_tokens"]; ok {
+				reasons = append(reasons, "invalid-token-count")
+			} else {
+				reasons = append(reasons, "missing-token-count")
+			}
 		}
 		if t.CacheWrite == nil {
 			reasons = append(reasons, "invalid-token-count")

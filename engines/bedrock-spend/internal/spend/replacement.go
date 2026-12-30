@@ -883,19 +883,28 @@ func replacementProgress(ctx context.Context, tx sqlRunner, j replacementJob, d 
 	if published {
 		state.FilesPending += pending
 	}
-	state.Complete = published && state.FilesPending == 0 && !incompleteDiscovery(d)
-	state.Phase = "initializing"
-	if state.LastSuccessAt != nil {
-		state.Phase = "updating"
-	}
-	if state.Complete {
-		state.Phase = "ready"
-		state.LastSuccessAt = &now
-	}
 	readErrors := make([]Diagnostic, 0, len(readErrorPaths))
 	for _, diagnostic := range readErrorPaths {
 		readErrors = append(readErrors, diagnostic)
 	}
 	state.Diagnostics = replacementProgressDiagnostics(state.Diagnostics, d, readErrors)
+	failed := incompleteDiscovery(d)
+	for _, diagnostic := range readErrors {
+		if failureCode(diagnostic.Code) {
+			failed = true
+			break
+		}
+	}
+	state.Complete = published && state.FilesPending == 0 && !failed
+	state.Phase = "initializing"
+	if state.LastSuccessAt != nil {
+		state.Phase = "updating"
+	}
+	if failed {
+		state.Phase = "failed"
+	} else if state.Complete {
+		state.Phase = "ready"
+		state.LastSuccessAt = &now
+	}
 	return setting(ctx, tx, "update_state", state)
 }

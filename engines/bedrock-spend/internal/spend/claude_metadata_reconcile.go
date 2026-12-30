@@ -184,7 +184,18 @@ func reconcileClaudeRequest(ctx context.Context, tx sqlRunner, id string, stats 
 	if err = decode(memberEvidence, &members); err != nil {
 		return err
 	}
-	c, err := loadCatalog(nil)
+	var catalogBytes []byte
+	var raw string
+	if err = tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='pricing_query'").Scan(&raw); err == nil {
+		var q ReportQuery
+		if err = decode(raw, &q); err != nil {
+			return err
+		}
+		catalogBytes = q.Catalog
+	} else if err != sql.ErrNoRows {
+		return err
+	}
+	c, err := loadCatalog(catalogBytes)
 	if err != nil {
 		return err
 	}

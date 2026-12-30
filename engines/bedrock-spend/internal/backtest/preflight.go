@@ -112,7 +112,10 @@ func preflightUsage(r *inputs, db *sql.DB, s scope) error {
 // Mirrors spend.usageScopeMatches's purely lexical saved-source authorization.
 func preflightScopeMatches(ev spend.Event, s scope) bool {
 	expand := func(p string) string {
-		if p == "~" || strings.HasPrefix(p, "~/") {
+		if p == "~" {
+			home, _ := os.UserHomeDir()
+			p = home
+		} else if strings.HasPrefix(p, "~/") {
 			home, _ := os.UserHomeDir()
 			p = filepath.Join(home, strings.TrimPrefix(p, "~/"))
 		}

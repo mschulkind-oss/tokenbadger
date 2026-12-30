@@ -62,7 +62,10 @@ type discovery struct {
 }
 
 func expand(s string) string {
-	if s == "~" || strings.HasPrefix(s, "~/") {
+	if s == "~" {
+		h, _ := os.UserHomeDir()
+		s = h
+	} else if strings.HasPrefix(s, "~/") {
 		h, _ := os.UserHomeDir()
 		s = filepath.Join(h, strings.TrimPrefix(s, "~/"))
 	}
@@ -448,7 +451,9 @@ func projectFor(cwd, workspace string, repos []string, maps map[string]string) (
 	})
 	for _, old := range ks {
 		if mapped != "" && within(mapped, []string{old}) {
-			mapped = maps[old] + strings.TrimPrefix(mapped, old)
+			trimmedOld := strings.TrimRight(old, "/")
+			trimmedNew := strings.TrimRight(maps[old], "/")
+			mapped = trimmedNew + strings.TrimPrefix(mapped, trimmedOld)
 			explicit = expand(maps[old])
 			break
 		}

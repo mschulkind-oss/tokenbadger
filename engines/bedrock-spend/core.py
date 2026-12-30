@@ -67,10 +67,12 @@ def normalize_usage(raw, schema):
     inp,out,read,write = values
     writes = {}
     if schema == 'responses':
-        details = raw.get('input_tokens_details',{})
+        details = raw.get('input_tokens_details')
+        if not isinstance(details, dict): details = {}
         read = count(details.get('cached_tokens'))
         write = count(details.get('cache_write_tokens',0))
-        if read is None: reasons.append('missing-token-count')
+        if read is None:
+            reasons.append('invalid-token-count' if 'cached_tokens' in details else 'missing-token-count')
         if write is None: reasons.append('invalid-token-count')
         elif write: reasons.append('responses-write-semantics-unverified')
         if None not in (inp,read,write):

@@ -189,8 +189,11 @@ func admit(r *inputs, name string, s scope) (admittedDelivery, error) {
 		if e != nil {
 			return a, e
 		}
-		info, _ := file.Stat()
+		info, e := file.Stat()
 		file.Close()
+		if e != nil {
+			return a, fail("input-unavailable")
+		}
 		if info.Size() != f.Bytes {
 			return a, fail("incomplete-delivery")
 		}

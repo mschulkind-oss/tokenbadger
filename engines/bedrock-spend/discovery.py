@@ -137,7 +137,8 @@ def project_for(cwd, workspace, repositories, path_maps=None):
     explicit_project = None
     for old, new in sorted((path_maps or {}).items(), key=lambda x:-len(x[0])):
         if mapped and (mapped == old or mapped.startswith(old.rstrip('/')+'/')):
-            mapped = new + mapped[len(old):]
+            trimmed_old = old.rstrip('/')
+            mapped = new.rstrip('/') + mapped[len(trimmed_old):]
             explicit_project = str(Path(new).expanduser().resolve())
             break
     if not mapped: return None, None
