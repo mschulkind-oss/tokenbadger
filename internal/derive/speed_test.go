@@ -218,9 +218,9 @@ func TestEraWindowForLocal(t *testing.T) {
 	if err != nil || !since.Equal(cutoff) || !asOf.IsZero() {
 		t.Fatalf("era2 window: %v %v %v", since, asOf, err)
 	}
-	// era1 with no explicit as-of ends at the cutoff.
+	// era1 with no explicit as-of ends 1ns before the cutoff so the cutoff instant belongs only to era2.
 	since, asOf, err = EraWindowForLocal("era1", time.Time{}, time.Time{})
-	if err != nil || !since.IsZero() || !asOf.Equal(cutoff) {
+	if err != nil || !since.IsZero() || !asOf.Equal(cutoff.Add(-time.Nanosecond)) {
 		t.Fatalf("era1 window: %v %v %v", since, asOf, err)
 	}
 	// Explicit bounds intersect, never widen.

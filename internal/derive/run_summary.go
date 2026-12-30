@@ -123,6 +123,9 @@ type RunSummaryModel struct {
 // BuildRunSummary derives a schema_version: 1 RunSummary from res without
 // performing disk, clock, or network I/O.
 func BuildRunSummary(res local.Result, opts RunSummaryOptions) (RunSummary, error) {
+	if !opts.Since.IsZero() && !opts.AsOf.IsZero() && opts.Since.After(opts.AsOf) {
+		return RunSummary{}, fmt.Errorf("derive: since (%s) must not be after as-of (%s)", opts.Since.UTC().Format(time.RFC3339), opts.AsOf.UTC().Format(time.RFC3339))
+	}
 	shapeMode := opts.PPIShapeMode
 	if shapeMode == "" {
 		shapeMode = "run"
@@ -328,12 +331,14 @@ func populateZeroObservationReasons(s *RunSummary, shapeMode string) {
 
 func sumRunTokens(rows []local.Observation, nullReasons map[string]string) RunSummaryTokens {
 	type acc struct {
-		sum int64
-		has bool
+		sum     int64
+		has     bool
+		missing bool
 	}
 	var in, cr, cw, out, reas, tot acc
 	add := func(t local.Token, a *acc) {
 		if t.Value == nil {
+			a.missing = true
 			return
 		}
 		a.sum += *t.Value
@@ -350,6 +355,10 @@ func sumRunTokens(rows []local.Observation, nullReasons map[string]string) RunSu
 	ptrOrReason := func(a acc, key string) *int64 {
 		if !a.has {
 			nullReasons[key] = "no_units_with_field"
+			return nil
+		}
+		if a.missing {
+			nullReasons[key] = "token_field_unavailable"
 			return nil
 		}
 		v := a.sum
@@ -396,8 +405,11 @@ func countColdDropsUnder5m(rows []local.Observation) (drops int64, eligible int6
 			if deltaSec < 0 || deltaSec >= 300 {
 				continue
 			}
+			if curr.Tokens.CacheRead.Value == nil {
+				continue
+			}
 			currIn := obsTokenVal(curr.Tokens.Input)
-			currCR := obsTokenVal(curr.Tokens.CacheRead)
+			currCR := *curr.Tokens.CacheRead.Value
 			if currIn+currCR < 1024 {
 				continue
 			}
@@ -494,7 +506,7 @@ func selectUnpooledTTFT(res local.Result, f Filter) (*string, *float64, *float64
 		if !f.matchesSpeedSample(s) || s.invalid {
 			continue
 		}
-		if s.completion != nil && *s.completion > 0 && s.firstContent != nil && *s.firstContent >= 0 {
+		if s.completion != nil && *s.completion > 0 && s.firstContent != nil && *s.firstContent >= 0 && *s.firstContent <= *s.completion {
 			ttft = append(ttft, *s.firstContent)
 		}
 	}
@@ -539,7 +551,8 @@ func applyRollupToPricing(actualDst, shadowDst, blendedDst **float64, rollup Rol
 }
 
 func resolveCatalogRate(cat *pricing.UnifiedCatalog, card *pricing.Card, model, provider string, asOf time.Time) (pricing.NormalizedRate, bool) {
-	if card != nil && pricing.RegimeOf(provider, model) == pricing.RegimeMetered {
+	if card != nil && card.Route != "" && pricing.RegimeOf(provider, model) == pricing.RegimeMetered &&
+		(provider == card.Route || model == card.Route || pricing.ModelFamily(model) == card.Route) {
 		return pricing.FromCard(*card), true
 	}
 	if cat == nil {

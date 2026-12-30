@@ -471,16 +471,48 @@ func CorrelateEmpiricalOnWindow(plan, label string, minutes int, steps []quota.W
 
 func deriveRegressionReport(edges []*quota.EdgeRecord, normPlan string) *PlanRegressionReport {
 	normPlan = strings.ToLower(normPlan)
-	if normPlan == "metamuse-coder" {
+	switch normPlan {
+	case "metamuse-coder":
 		return runMuseRegression(edges)
-	}
-	if normPlan == "openai-codex" || normPlan == "codex" {
+	case "openai-codex", "codex":
 		return runCodexRegression(edges)
+	case "":
+		var detected string
+		hasCodex := false
+		for _, e := range edges {
+			if e == nil || e.WindowSeries {
+				continue
+			}
+			p := quota.NormalizePlanID(e.Plan)
+			if p == "openai-codex" {
+				hasCodex = true
+			}
+			if detected == "" {
+				detected = p
+			} else if detected != p {
+				detected = "mixed"
+			}
+		}
+		if detected == "metamuse-coder" {
+			return runMuseRegression(edges)
+		}
+		if hasCodex || detected == "openai-codex" {
+			return runCodexRegression(edges)
+		}
+		return &PlanRegressionReport{
+			Plan:               detected,
+			Status:             "uncalibrated",
+			StatusLabel:        "No regression model for plan",
+			TotalEdgesAnalyzed: len(edges),
+		}
+	default:
+		return &PlanRegressionReport{
+			Plan:               normPlan,
+			Status:             "unsupported",
+			StatusLabel:        fmt.Sprintf("No regression model for plan %q", normPlan),
+			TotalEdgesAnalyzed: len(edges),
+		}
 	}
-	if len(edges) > 0 {
-		return runCodexRegression(edges)
-	}
-	return runMuseRegression(edges)
 }
 
 func runMuseRegression(edges []*quota.EdgeRecord) *PlanRegressionReport {
@@ -1231,9 +1263,7 @@ func fitCodexModels(samples []codexFitSample) codexFit {
 			}
 			pred := fit.params[codexFamilyAstra]*s.astra + fit.params[codexFamilySol]*s.sol
 			res := s.y - pred
-			if res > 0 {
-				ratios = append(ratios, res/s.luna)
-			}
+			ratios = append(ratios, res/s.luna)
 		}
 		if len(ratios) > 0 {
 			mean := 0.0
@@ -1438,7 +1468,8 @@ func runCodexRegression(edges []*quota.EdgeRecord) *PlanRegressionReport {
 			if !ok || rate <= 0 {
 				continue
 			}
-			se := fit.se[fam]
+			se, hasSE := fit.se[fam]
+			hasSE = hasSE && se > 0
 			namesSet := fitAttr.names[fam]
 			if len(namesSet) == 0 {
 				continue
@@ -1455,17 +1486,20 @@ func runCodexRegression(edges []*quota.EdgeRecord) *PlanRegressionReport {
 				if tokens > 0 && cost > 0 {
 					equivCost = math.Round(cost/float64(tokens)*1e6*100) / 100
 				}
-				rep.BurnRates[name] = FeatureBurnRate{
+				entry := FeatureBurnRate{
 					Feature:                      name,
 					BurnRatePctPerMillion:        round4(rate),
-					StdError:                     round4(se),
-					CILower:                      round4(math.Max(0, rate-1.96*se)),
-					CIUpper:                      round4(rate + 1.96*se),
 					TokensPerOnePercent:          int64(1e6 / rate),
-					TokensPerOnePercentErr:       int64((1e6 / (rate * rate)) * se),
 					EquivalentListCostPerMillion: equivCost,
 					Source:                       "measured",
 				}
+				if hasSE {
+					entry.StdError = round4(se)
+					entry.CILower = round4(math.Max(0, rate-1.96*se))
+					entry.CIUpper = round4(rate + 1.96*se)
+					entry.TokensPerOnePercentErr = int64((1e6 / (rate * rate)) * se)
+				}
+				rep.BurnRates[name] = entry
 			}
 		}
 
@@ -1475,18 +1509,24 @@ func runCodexRegression(edges []*quota.EdgeRecord) *PlanRegressionReport {
 			if !nOK || !dOK || nRate <= 0 || dRate <= 0 {
 				return
 			}
-			nSE, dSE := fit.se[num], fit.se[den]
+			nSE, nHasSE := fit.se[num]
+			dSE, dHasSE := fit.se[den]
 			ratio := nRate / dRate
-			seRatio := ratio * math.Sqrt((nSE/nRate)*(nSE/nRate)+(dSE/dRate)*(dSE/dRate))
-			rep.Multipliers = append(rep.Multipliers, SolvedMultiplier{
-				Name:           name,
-				Ratio:          math.Round(ratio*100) / 100,
-				StdError:       math.Round(seRatio*100) / 100,
-				CILower:        math.Round(math.Max(0, ratio-1.96*seRatio)*100) / 100,
-				CIUpper:        math.Round((ratio+1.96*seRatio)*100) / 100,
-				Interpretation: fmt.Sprintf("1 %s token burns the same quota allowance as %.2f %s tokens (95%% CI: %.2f–%.2f).", numLabel, ratio, denLabel, math.Max(0, ratio-1.96*seRatio), ratio+1.96*seRatio),
-				Source:         "measured",
-			})
+			m := SolvedMultiplier{
+				Name:   name,
+				Ratio:  math.Round(ratio*100) / 100,
+				Source: "measured",
+			}
+			if nHasSE && dHasSE && nSE > 0 && dSE > 0 {
+				seRatio := ratio * math.Sqrt((nSE/nRate)*(nSE/nRate)+(dSE/dRate)*(dSE/dRate))
+				m.StdError = math.Round(seRatio*100) / 100
+				m.CILower = math.Round(math.Max(0, ratio-1.96*seRatio)*100) / 100
+				m.CIUpper = math.Round((ratio+1.96*seRatio)*100) / 100
+				m.Interpretation = fmt.Sprintf("1 %s token burns the same quota allowance as %.2f %s tokens (95%% CI: %.2f–%.2f).", numLabel, ratio, denLabel, math.Max(0, ratio-1.96*seRatio), ratio+1.96*seRatio)
+			} else {
+				m.Interpretation = fmt.Sprintf("1 %s token burns the same quota allowance as %.2f %s tokens (95%% CI unavailable).", numLabel, ratio, denLabel)
+			}
+			rep.Multipliers = append(rep.Multipliers, m)
 		}
 		addRatio("Astra : Sol Exchange Ratio", codexFamilyAstra, codexFamilySol, "Astra", "Sol")
 		addRatio("Sol : Luna Exchange Ratio", codexFamilySol, codexFamilyLuna, "Sol", "Luna")

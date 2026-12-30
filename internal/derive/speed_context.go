@@ -149,8 +149,12 @@ func contextCohort(ss []speedSample, grain string) ContextCohort {
 				rate = append(rate, *v)
 			}
 		}
-		cell.CompletionMSP50 = quantile(ms, 0.5)
-		cell.OutputPerSP50 = quantile(rate, 0.5)
+		if len(ms) >= MinMedianN {
+			cell.CompletionMSP50 = quantile(ms, 0.5)
+		}
+		if len(rate) >= MinMedianN {
+			cell.OutputPerSP50 = quantile(rate, 0.5)
+		}
 		c.Bins = append(c.Bins, cell)
 	}
 	c.Regression = olsRegression(ss, grain)
@@ -225,55 +229,99 @@ type olsRow struct {
 	x []float64
 }
 
-// olsHC0 solves (X'X)b = X'y by Gaussian elimination with partial pivoting
-// and returns coefficients, HC0 robust standard errors, and R².
+// olsHC0 solves (X'X)b = X'y by standardizing/centering regressors before
+// Gaussian elimination with partial pivoting and returns coefficients, HC0
+// robust standard errors, and R².
 func olsHC0(rows []olsRow, k int) (beta, se []float64, r2 float64, ok bool) {
+	n := len(rows)
 	p := k + 1
-	xtx := make([][]float64, p)
-	for i := range xtx {
-		xtx[i] = make([]float64, p)
+	if n == 0 {
+		return nil, nil, 0, false
 	}
-	xty := make([]float64, p)
+
+	means := make([]float64, k)
 	for _, r := range rows {
-		x := append([]float64{1}, r.x...)
+		for j := 0; j < k; j++ {
+			means[j] += r.x[j]
+		}
+	}
+	for j := 0; j < k; j++ {
+		means[j] /= float64(n)
+	}
+	scales := make([]float64, k)
+	for _, r := range rows {
+		for j := 0; j < k; j++ {
+			d := r.x[j] - means[j]
+			scales[j] += d * d
+		}
+	}
+	for j := 0; j < k; j++ {
+		scales[j] = math.Sqrt(scales[j])
+		if scales[j] == 0 || math.IsNaN(scales[j]) || math.IsInf(scales[j], 0) {
+			return nil, nil, 0, false
+		}
+	}
+
+	ztz := make([][]float64, p)
+	for i := range ztz {
+		ztz[i] = make([]float64, p)
+	}
+	zty := make([]float64, p)
+	zRows := make([][]float64, n)
+	for ri, r := range rows {
+		z := make([]float64, p)
+		z[0] = 1
+		for j := 0; j < k; j++ {
+			z[j+1] = (r.x[j] - means[j]) / scales[j]
+		}
+		zRows[ri] = z
 		for i := 0; i < p; i++ {
-			xty[i] += x[i] * r.y
+			zty[i] += z[i] * r.y
 			for j := 0; j < p; j++ {
-				xtx[i][j] += x[i] * x[j]
+				ztz[i][j] += z[i] * z[j]
 			}
 		}
 	}
-	inv, ok := invert(xtx)
+	invZ, ok := invert(ztz)
 	if !ok {
 		return nil, nil, 0, false
 	}
-	beta = make([]float64, p)
+	gamma := make([]float64, p)
 	for i := 0; i < p; i++ {
 		for j := 0; j < p; j++ {
-			beta[i] += inv[i][j] * xty[j]
+			gamma[i] += invZ[i][j] * zty[j]
 		}
 	}
-	meat := make([][]float64, p)
-	for i := range meat {
-		meat[i] = make([]float64, p)
+
+	// Transform coefficients back from standardized coordinates: beta = T * gamma.
+	beta = make([]float64, p)
+	beta[0] = gamma[0]
+	for j := 0; j < k; j++ {
+		beta[j+1] = gamma[j+1] / scales[j]
+		beta[0] -= beta[j+1] * means[j]
+	}
+
+	meatZ := make([][]float64, p)
+	for i := range meatZ {
+		meatZ[i] = make([]float64, p)
 	}
 	var sse, sum float64
-	for _, r := range rows {
-		x := append([]float64{1}, r.x...)
+	for ri, r := range rows {
+		z := zRows[ri]
 		var fit float64
 		for i := 0; i < p; i++ {
-			fit += beta[i] * x[i]
+			fit += gamma[i] * z[i]
 		}
 		e := r.y - fit
 		sse += e * e
 		sum += r.y
 		for i := 0; i < p; i++ {
 			for j := 0; j < p; j++ {
-				meat[i][j] += e * e * x[i] * x[j]
+				meatZ[i][j] += e * e * z[i] * z[j]
 			}
 		}
 	}
-	mean := sum / float64(len(rows))
+	mean := sum / float64(n)
 	var sst float64
 	for _, r := range rows {
 		sst += (r.y - mean) * (r.y - mean)
@@ -281,12 +329,49 @@ func olsHC0(rows []olsRow, k int) (beta, se []float64, r2 float64, ok bool) {
 	if sst > 0 {
 		r2 = 1 - sse/sst
 	}
+
+	// Compute cov_gamma = invZ * meatZ * invZ, then cov_beta = T * cov_gamma * T'.
+	tmp := make([][]float64, p)
+	for i := 0; i < p; i++ {
+		tmp[i] = make([]float64, p)
+		for j := 0; j < p; j++ {
+			for a := 0; a < p; a++ {
+				tmp[i][j] += invZ[i][a] * meatZ[a][j]
+			}
+		}
+	}
+	covGamma := make([][]float64, p)
+	for i := 0; i < p; i++ {
+		covGamma[i] = make([]float64, p)
+		for j := 0; j < p; j++ {
+			for b := 0; b < p; b++ {
+				covGamma[i][j] += tmp[i][b] * invZ[b][j]
+			}
+		}
+	}
+
+	tMat := make([][]float64, p)
+	for i := range tMat {
+		tMat[i] = make([]float64, p)
+	}
+	tMat[0][0] = 1
+	for j := 0; j < k; j++ {
+		tMat[0][j+1] = -means[j] / scales[j]
+		tMat[j+1][j+1] = 1 / scales[j]
+	}
+
 	se = make([]float64, p)
 	for i := 0; i < p; i++ {
 		var v float64
 		for a := 0; a < p; a++ {
+			if tMat[i][a] == 0 {
+				continue
+			}
 			for b := 0; b < p; b++ {
-				v += inv[i][a] * meat[a][b] * inv[i][b]
+				if tMat[i][b] == 0 {
+					continue
+				}
+				v += tMat[i][a] * covGamma[a][b] * tMat[i][b]
 			}
 		}
 		if v < 0 {
@@ -294,16 +379,34 @@ func olsHC0(rows []olsRow, k int) (beta, se []float64, r2 float64, ok bool) {
 		}
 		se[i] = math.Sqrt(v)
 	}
+	if math.IsNaN(r2) || math.IsInf(r2, 0) {
+		return nil, nil, 0, false
+	}
+	for i := 0; i < p; i++ {
+		if math.IsNaN(beta[i]) || math.IsInf(beta[i], 0) || math.IsNaN(se[i]) || math.IsInf(se[i], 0) {
+			return nil, nil, 0, false
+		}
+	}
 	return beta, se, r2, true
 }
 
 func invert(a [][]float64) ([][]float64, bool) {
 	n := len(a)
+	var maxNorm float64
 	m := make([][]float64, n)
 	for i := range m {
 		m[i] = append(append([]float64(nil), a[i]...), make([]float64, n)...)
 		m[i][n+i] = 1
+		for j := 0; j < n; j++ {
+			if v := math.Abs(a[i][j]); v > maxNorm {
+				maxNorm = v
+			}
+		}
 	}
+	if maxNorm == 0 || math.IsNaN(maxNorm) || math.IsInf(maxNorm, 0) {
+		return nil, false
+	}
+	tol := 1e-10 * maxNorm
 	for col := 0; col < n; col++ {
 		piv := col
 		for r := col + 1; r < n; r++ {
@@ -311,7 +414,7 @@ func invert(a [][]float64) ([][]float64, bool) {
 				piv = r
 			}
 		}
-		if math.Abs(m[piv][col]) < 1e-12 {
+		if math.Abs(m[piv][col]) < tol {
 			return nil, false
 		}
 		m[col], m[piv] = m[piv], m[col]
@@ -332,6 +435,11 @@ func invert(a [][]float64) ([][]float64, bool) {
 	out := make([][]float64, n)
 	for i := range out {
 		out[i] = append([]float64(nil), m[i][n:]...)
+		for _, v := range out[i] {
+			if math.IsNaN(v) || math.IsInf(v, 0) {
+				return nil, false
+			}
+		}
 	}
 	return out, true
 }

@@ -365,14 +365,12 @@ func (m *mixBuilder) finish() {
 
 	// Bucket totals and their denominators.
 	bucketKnownCost := map[time.Time]float64{}
-	bucketSessions := map[time.Time]int{}
 	for _, start := range m.starts {
 		b := m.buckets[start]
 		var tokens *int64
 		if !b.tokensBad {
 			tokens = b.tokens
 		}
-		bucketSessions[start] = len(b.sessions)
 		for _, fam := range m.order {
 			if c := m.roll(m.famBucket[fam][start]); c != nil {
 				bucketKnownCost[start] += *c
@@ -407,17 +405,31 @@ func (m *mixBuilder) finish() {
 	}
 	rest := ranked[len(named):]
 	for _, fam := range named {
-		m.out.Series = append(m.out.Series, m.series(fam, false, []string{fam}, bucketKnownCost, bucketSessions))
+		m.out.Series = append(m.out.Series, m.series(fam, false, []string{fam}, bucketKnownCost))
 	}
 	if len(rest) > 0 {
-		m.out.Series = append(m.out.Series, m.series("Other", true, rest, bucketKnownCost, bucketSessions))
+		m.out.Series = append(m.out.Series, m.series("Other", true, rest, bucketKnownCost))
+	}
+	bucketSeriesSessions := map[string]int{}
+	for _, s := range m.out.Series {
+		for _, pt := range s.Points {
+			bucketSeriesSessions[pt.Start] += pt.Sessions
+		}
+	}
+	for si := range m.out.Series {
+		for pi := range m.out.Series[si].Points {
+			pt := &m.out.Series[si].Points[pi]
+			if denom := bucketSeriesSessions[pt.Start]; denom != 0 {
+				pt.SessionSharePct = pct(float64(pt.Sessions), float64(denom))
+			}
+		}
 	}
 }
 
 // series is one trend series. The "Other" fold sums its members' known
 // dollars and unions their sessions per bucket; it is a display fold of the
 // trend, never a hidden model (the ledger lists every family).
-func (m *mixBuilder) series(name string, other bool, members []string, bucketKnownCost map[time.Time]float64, bucketSessions map[time.Time]int) MixSeries {
+func (m *mixBuilder) series(name string, other bool, members []string, bucketKnownCost map[time.Time]float64) MixSeries {
 	out := MixSeries{Family: name, Other: other, Points: []MixPoint{}}
 	for _, start := range m.starts {
 		point := MixPoint{Start: start.UTC().Format(time.RFC3339)}
@@ -457,9 +469,6 @@ func (m *mixBuilder) series(name string, other bool, members []string, bucketKno
 		}
 		if cost != nil {
 			point.CostSharePct = pct(*cost, bucketKnownCost[start])
-		}
-		if bucketSessions[start] != 0 {
-			point.SessionSharePct = pct(float64(point.Sessions), float64(bucketSessions[start]))
 		}
 		out.Points = append(out.Points, point)
 	}
@@ -1119,6 +1128,9 @@ func ProviderChoice(res local.Result, f Filter, card *pricing.Card, subs []prici
 	}
 
 	out.Generations = total
+	if in.Upstream && total == 0 {
+		out.Omitted = "no_generations_in_window"
+	}
 	if !tokensBad {
 		out.Tokens = tokensTotal
 	}
@@ -1131,16 +1143,7 @@ func ProviderChoice(res local.Result, f Filter, card *pricing.Card, subs []prici
 		out.AdherenceRate = &v
 		out.AdherenceText = fmt.Sprintf("%.1f%% of %d floor requests", v*100, floorRequests)
 	}
-	for _, tag := range in.Tags {
-		band := TagBand{Slug: tag.Slug, Label: tag.Label}
-		if !tag.Since.IsZero() {
-			band.Since = tag.Since.UTC().Format(time.RFC3339)
-		}
-		if tag.Until != nil {
-			band.Until = tag.Until.UTC().Format(time.RFC3339)
-		}
-		out.Bands = append(out.Bands, band)
-	}
+	out.Bands = CacheBands(in.Tags, f)
 	return out
 }
 
@@ -1163,7 +1166,7 @@ func generationInWindow(g GenerationDay, f Filter) bool {
 	if len(f.Providers) > 0 && !contains(f.Providers, g.Provider) {
 		return false
 	}
-	if len(f.Models) > 0 && !contains(f.Models, pricing.ModelFamily(g.Model)) {
+	if len(f.Models) > 0 && !contains(f.Models, g.Model) {
 		return false
 	}
 	return true
@@ -1251,17 +1254,22 @@ func ComparisonReadiness(in ReadinessInputs) ReadinessPayload {
 			Text: "No head-to-head: fewer than two cost-effective models in this window.",
 			Gaps: []ReadinessGap{}}
 	}
-	cohorts := in.Compared
+	cohorts := append([]ReadinessCohort(nil), in.Compared...)
 	// RequestedMatch comes from the shipped cohort for the same family; a
 	// family the shipped cohorts do not cover has no requested-settings
 	// evidence, so the condition fires rather than being assumed true.
 	for i := range cohorts {
-		cohorts[i].RequestedMatch = false
+		found := false
+		allMatch := true
 		for _, shipped := range in.Shipped.Cohorts {
 			if shipped.Family == cohorts[i].Family {
-				cohorts[i].RequestedMatch = shipped.RequestedMatch
+				found = true
+				if !shipped.RequestedMatch {
+					allMatch = false
+				}
 			}
 		}
+		cohorts[i].RequestedMatch = found && allMatch
 	}
 	n := cohorts[0].N
 	if cohorts[1].N < n {

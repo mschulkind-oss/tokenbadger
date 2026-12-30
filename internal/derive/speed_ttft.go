@@ -79,7 +79,11 @@ func BuildTTFTDecomposition(res local.Result, f Filter) (TTFTDecomposition, erro
 				continue
 			}
 			if s.completion != nil && *s.completion > 0 && s.firstContent != nil && *s.firstContent >= 0 {
-				cov.NTimed++
+				if *s.firstContent > *s.completion {
+					cov.NDiscardedInvalid++
+				} else {
+					cov.NTimed++
+				}
 			}
 			k := pricing.ModelFamily(s.model) + "\x00" + s.provider
 			groups[k] = append(groups[k], s)
@@ -140,8 +144,12 @@ func ttftRow(ss []speedSample, grain string) TTFTRow {
 		return r
 	}
 	r.TTFTMS = speedPair(ttft)
-	r.GenMSPerOutputTok = speedPair(gen)
-	r.FirstContentShare = quantile(share, 0.5)
+	if len(gen) >= MinMedianN {
+		r.GenMSPerOutputTok = speedPair(gen)
+	}
+	if len(share) >= MinMedianN {
+		r.FirstContentShare = quantile(share, 0.5)
+	}
 	return r
 }
 

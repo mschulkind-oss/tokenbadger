@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -526,7 +527,7 @@ func reconcileProviders(observations []local.Observation, p provider.Result, com
 		}
 		tok := g.Prompt + g.Completion
 		var costPtr *float64
-		if v, err := strconv.ParseFloat(g.BilledUSD, 64); err == nil {
+		if v, err := strconv.ParseFloat(g.BilledUSD, 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) {
 			costPtr = &v
 		}
 		billed = append(billed, reconcile.BilledBucket{

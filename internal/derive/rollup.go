@@ -1,6 +1,7 @@
 package derive
 
 import (
+	"math"
 	"sort"
 	"strconv"
 	"time"
@@ -185,7 +186,7 @@ func reportedUSD(raw *string) *float64 {
 		return nil
 	}
 	v, err := strconv.ParseFloat(*raw, 64)
-	if err != nil {
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 		return nil
 	}
 	return &v

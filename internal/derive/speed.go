@@ -76,8 +76,9 @@ func EraWindowForLocal(era string, since, asOf time.Time) (time.Time, time.Time,
 	case "", string(provider.EraAll):
 		return since, asOf, nil
 	case string(provider.Era1):
-		if asOf.IsZero() || asOf.After(provider.EraCutoff) {
-			asOf = provider.EraCutoff
+		cutoff := provider.EraCutoff.Add(-time.Nanosecond)
+		if asOf.IsZero() || asOf.After(cutoff) {
+			asOf = cutoff
 		}
 		return since, asOf, nil
 	case string(provider.Era2):

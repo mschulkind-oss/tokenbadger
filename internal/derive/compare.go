@@ -117,6 +117,9 @@ func compareCost(in local.ComparisonInput, o CompareOptions) (*pricing.Cost, str
 	}
 	var mixes []pricing.Mix
 	for _, req := range in.Requests {
+		if req.Disposition == "ambiguous_identity" {
+			continue
+		}
 		if !o.Since.IsZero() && req.Time.Before(o.Since) || !o.AsOf.IsZero() && req.Time.After(o.AsOf) {
 			continue
 		}
@@ -129,6 +132,9 @@ func compareCost(in local.ComparisonInput, o CompareOptions) (*pricing.Cost, str
 func compareCounterfactualAndSchedule(in local.ComparisonInput, o CompareOptions) (*pricing.CounterfactualSuite, []pricing.PeakScheduleExposure) {
 	obs := make([]local.Observation, 0, len(in.Requests))
 	for _, req := range in.Requests {
+		if req.Disposition == "ambiguous_identity" {
+			continue
+		}
 		if !o.Since.IsZero() && req.Time.Before(o.Since) || !o.AsOf.IsZero() && req.Time.After(o.AsOf) {
 			continue
 		}
@@ -219,14 +225,14 @@ func stats(ss []sample) RouteStats {
 		add(s.prompt, &prompt)
 		add(s.output, &output)
 		add(s.cache, &cache)
-		if s.completed != nil && *s.completed > 0 {
+		if s.completed != nil && !math.IsNaN(*s.completed) && !math.IsInf(*s.completed, 0) && *s.completed > 0 {
 			add(s.completed, &completion)
-			if s.output != nil {
+			if s.output != nil && !math.IsNaN(*s.output) && !math.IsInf(*s.output, 0) && *s.output >= 0 {
 				v := *s.output * 1000 / *s.completed
 				add(&v, &rate)
 				totalTokens += *s.output
 				totalMS += *s.completed
-			} else {
+			} else if s.output == nil {
 				r.Exclusions["unknown_output"]++
 			}
 		} else {
@@ -269,6 +275,9 @@ func Compare(in local.ComparisonInput, o CompareOptions) (Comparison, int, error
 	}
 	if (in.Limited || in.SDKLimited || in.CoreEvidence.Limited || in.GapLimited) && !o.AllowPartial {
 		return Comparison{}, 1, fmt.Errorf("capped evidence; recollect with --limit 0")
+	}
+	if !o.Since.IsZero() && !o.AsOf.IsZero() && o.Since.After(o.AsOf) {
+		return Comparison{}, 1, fmt.Errorf("invalid comparison options: since (%s) after as-of (%s)", o.Since.UTC().Format(time.RFC3339), o.AsOf.UTC().Format(time.RFC3339))
 	}
 	if o.Left == o.Right || o.Min < 1 || o.PromptBin <= 0 || o.OutputBin <= 0 || o.CacheBin <= 0 || o.CacheBin > 1 || !memberGrain(o.Grain) {
 		return Comparison{}, 1, fmt.Errorf("invalid comparison options")

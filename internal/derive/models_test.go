@@ -379,7 +379,7 @@ func TestProviderChoiceTagBandsNeverBlend(t *testing.T) {
 	until := modelsTime(t, "2026-10-11T00:00:00Z")
 	tags := []TagRef{
 		{Slug: "a", Label: "A", Since: modelsTime(t, "2026-10-10T00:00:00Z"), Until: &until},
-		{Slug: "b", Label: "B", Since: modelsTime(t, "2026-10-12T00:00:00Z")},
+		{Slug: "b", Label: "B", Since: modelsTime(t, "2026-10-10T02:00:00Z")},
 	}
 	payload := ProviderChoice(res, f, &card, subs, ProviderChoiceInput{Generations: providerFixture(t), Upstream: true, Tags: tags})
 	if len(payload.Bands) != 2 {

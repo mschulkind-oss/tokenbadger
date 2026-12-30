@@ -25,7 +25,7 @@ var eventRank = map[string]int{
 
 // briefEvents computes the closed taxonomy from the inputs named in the
 // plan and nothing else.
-func briefEvents(b BriefPayload, res local.Result, rows []local.Observation, in BriefInputs, f Filter) []BriefEvent {
+func briefEvents(b BriefPayload, res local.Result, rows []local.Observation, in BriefInputs, f Filter, priorHitRatesKnown int) []BriefEvent {
 	events := []BriefEvent{}
 	windowKey := windowKeyOf(f)
 
@@ -45,7 +45,8 @@ func briefEvents(b BriefPayload, res local.Result, rows []local.Observation, in 
 	}
 
 	// cache_drop: the window rate against the trailing median rate.
-	if h, med := b.Totals.CacheHitRate.Pct, b.Totals.MedianPriorHitRate; h != nil && med != nil {
+	if h, med := b.Totals.CacheHitRate.Pct, b.Totals.MedianPriorHitRate; h != nil && med != nil &&
+		priorHitRatesKnown >= MinPriors {
 		drop := *med - *h
 		if drop > CacheDropPoints {
 			events = append(events, BriefEvent{
@@ -81,12 +82,15 @@ func briefEvents(b BriefPayload, res local.Result, rows []local.Observation, in 
 		if tag.CreatedAt.IsZero() || !within(tag.CreatedAt, f) {
 			continue
 		}
+		tagSlugs := make([]string, len(in.TagSlugs), len(in.TagSlugs)+1)
+		copy(tagSlugs, in.TagSlugs)
+		tagSlugs = append(tagSlugs, tag.Slug)
 		events = append(events, BriefEvent{
 			Type: EventTagCreated, Key: tag.Slug,
 			Time: tag.CreatedAt.UTC().Format("2006-01-02"), DayPrecision: true,
 			Source: SourceTagStore, Tag: tag.Slug,
 			Text: fmt.Sprintf("Tag %s now covers %s.", tagLabel(tag), tagRange(tag)),
-			Link: briefLink("projects", f, f.Since, f.AsOf, append(in.TagSlugs, tag.Slug)),
+			Link: briefLink("projects", f, f.Since, f.AsOf, tagSlugs),
 		})
 	}
 

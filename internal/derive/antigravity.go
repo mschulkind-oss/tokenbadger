@@ -321,6 +321,32 @@ func antigravityAttributionNotes(unattributedSegments int) []string {
 const antigravityQuotaLag = 25 * time.Second
 
 func matchAntigravitySegments(edges, burn []*quota.EdgeRecord, segments []local.AntigravitySegment) [][]*quota.EdgeRecord {
+	// Sort a copy of burn chronologically by EndTime and deduplicate by EdgeID
+	// so the accumulation-window loop and matched-edge pointers are consistent.
+	sortedBurn := make([]*quota.EdgeRecord, 0, len(burn))
+	seenBurnID := make(map[string]bool, len(burn))
+	seenBurnPtr := make(map[*quota.EdgeRecord]bool, len(burn))
+	for _, e := range burn {
+		if e == nil || seenBurnPtr[e] {
+			continue
+		}
+		if e.EdgeID != "" {
+			if seenBurnID[e.EdgeID] {
+				continue
+			}
+			seenBurnID[e.EdgeID] = true
+		}
+		seenBurnPtr[e] = true
+		sortedBurn = append(sortedBurn, e)
+	}
+	sort.SliceStable(sortedBurn, func(i, j int) bool {
+		if !sortedBurn[i].EndTime.Equal(sortedBurn[j].EndTime) {
+			return sortedBurn[i].EndTime.Before(sortedBurn[j].EndTime)
+		}
+		return sortedBurn[i].StartTime.Before(sortedBurn[j].StartTime)
+	})
+	burn = sortedBurn
+
 	// edgesOf maps a segment index to the consumption edge(s) it is attributed to.
 	edgesOf := make([][]*quota.EdgeRecord, len(segments))
 	for i, seg := range segments {
@@ -430,12 +456,22 @@ func aggregateAntigravityWindow(windowEdges []*quota.EdgeRecord, resetsAt *time.
 		Segments: len(contribs),
 	}
 	var burn []*quota.EdgeRecord
+	seenBurnID := map[string]bool{}
+	seenBurnPtr := map[*quota.EdgeRecord]bool{}
 	for _, e := range windowEdges {
-		if quota.EdgeCountsAsConsumption(e) {
-			burn = append(burn, e)
-			rep.ConsumptionEdges++
-			rep.TotalDeltaPercent += e.DeltaPercent
+		if !quota.EdgeCountsAsConsumption(e) || seenBurnPtr[e] {
+			continue
 		}
+		if e.EdgeID != "" {
+			if seenBurnID[e.EdgeID] {
+				continue
+			}
+			seenBurnID[e.EdgeID] = true
+		}
+		seenBurnPtr[e] = true
+		burn = append(burn, e)
+		rep.ConsumptionEdges++
+		rep.TotalDeltaPercent += e.DeltaPercent
 	}
 
 	type modelKey struct{ model, level string }

@@ -97,7 +97,7 @@ func Brief(res local.Result, f Filter, card *pricing.Card, subs []pricing.Subscr
 	out.PeakConcurrency, out.SessionsWithoutInterval = peakConcurrency(rows, f)
 	out.SessionsWithoutProvider = sessionsWithoutProvider(rows)
 
-	out.Events = briefEvents(out, res, rows, in, f)
+	out.Events = briefEvents(out, res, rows, in, f, len(priorRates))
 	out.EventsOmitted = eventOmissions(rows, in)
 	return out
 }
@@ -375,7 +375,7 @@ func shiftedWindow(f Filter, k int) *Filter {
 	}
 	width := f.AsOf.Sub(f.Since)
 	prev := f
-	prev.AsOf = f.Since.Add(-time.Duration(k-1) * width)
+	prev.AsOf = f.Since.Add(-time.Duration(k-1) * width).Add(-time.Nanosecond)
 	prev.Since = f.Since.Add(-time.Duration(k) * width)
 	return &prev
 }
@@ -584,10 +584,17 @@ func peakConcurrency(rows []local.Observation, f Filter) (PeakConcurrency, int) 
 		for i := 0; i < SparklineBins; i++ {
 			from := f.Since.Add(time.Duration(i) * width)
 			to := from.Add(width)
+			if i == SparklineBins-1 {
+				to = f.AsOf
+			}
 			best := 0
 			touched := false
 			for _, iv := range intervals {
-				if iv.end.Before(from) || iv.start.After(to) {
+				if iv.start.Equal(iv.end) {
+					if iv.start.Before(from) || !iv.start.Before(to) {
+						continue
+					}
+				} else if !iv.start.Before(to) || !iv.end.After(from) {
 					continue
 				}
 				touched = true

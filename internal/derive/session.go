@@ -81,8 +81,14 @@ func Sessions(res local.Result, f Filter, at time.Time, card *pricing.Card, subs
 
 	for _, key := range order {
 		g := groups[key]
-		if !at.IsZero() && (at.Before(g.start) || at.After(g.end)) {
-			continue
+		if !at.IsZero() {
+			if g.start.Equal(g.end) {
+				if !at.Equal(g.start) {
+					continue
+				}
+			} else if at.Before(g.start) || !at.Before(g.end) {
+				continue
+			}
 		}
 		roll := pricing.Rollup(g.mixes, card, subs)
 		row := SessionRow{

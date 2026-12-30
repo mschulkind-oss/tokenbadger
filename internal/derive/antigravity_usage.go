@@ -495,7 +495,7 @@ func selectAntigravityTimeWindow(series []*quota.EdgeRecord, window string, sinc
 
 	if boundaryIdx >= 0 {
 		boundaryTime := usageEdgeTime(series[boundaryIdx])
-		s := boundaryTime.UTC()
+		s := boundaryTime.Add(time.Nanosecond).UTC()
 		effSince = &s
 		var out []*quota.EdgeRecord
 		for _, e := range series {
@@ -504,7 +504,7 @@ func selectAntigravityTimeWindow(series []*quota.EdgeRecord, window string, sinc
 			}
 		}
 		if len(out) > 0 {
-			u := usageEdgeTime(out[len(out)-1]).UTC()
+			u := usageEdgeTime(out[len(out)-1]).Add(time.Nanosecond).UTC()
 			effUntil = &u
 		}
 		return out, effSince, effUntil
@@ -517,7 +517,7 @@ func selectAntigravityTimeWindow(series []*quota.EdgeRecord, window string, sinc
 	lastTime := usageEdgeTime(series[len(series)-1])
 	cutoff := lastTime.Add(-span)
 	s := cutoff.UTC()
-	u := lastTime.UTC()
+	u := lastTime.Add(time.Nanosecond).UTC()
 	effSince = &s
 	effUntil = &u
 

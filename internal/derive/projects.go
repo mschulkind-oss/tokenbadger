@@ -272,6 +272,9 @@ func attachDelta(rows []ProjectRow, res local.Result, f Filter, card *pricing.Ca
 		Projects:  f.Projects,
 		Models:    f.Models,
 		Providers: f.Providers,
+		Agent:     f.Agent,
+		Role:      f.Role,
+		ModelType: f.ModelType,
 	}
 	prevRows, _, _ := projectRows(res, prevFilter, card, subs)
 	prev := map[string]*float64{}

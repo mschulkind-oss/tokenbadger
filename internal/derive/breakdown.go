@@ -2,6 +2,7 @@ package derive
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -638,7 +639,7 @@ func BuildInsights(res local.Result, f Filter) (Insights, error) {
 			s.known = true
 		}
 		if o.ActualUSD != nil {
-			if v, err := strconv.ParseFloat(*o.ActualUSD, 64); err == nil {
+			if v, err := strconv.ParseFloat(*o.ActualUSD, 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) {
 				s.cost += v
 				s.costOK = true
 			}
@@ -695,11 +696,10 @@ func BuildInsights(res local.Result, f Filter) (Insights, error) {
 	}
 
 	mix := func(dim string) []InsightsMixPoint {
-		bm, err := BuildBreakdown(res, Filter{
-			Since: f.Since, AsOf: f.AsOf, Projects: f.Projects, Models: f.Models,
-			Providers: f.Providers, Agent: f.Agent,
-			Granularity: f.Granularity, GroupBy: dim,
-		})
+		mf := f
+		mf.GroupBy = dim
+		mf.ThenBy = ""
+		bm, err := BuildBreakdown(res, mf)
 		if err != nil {
 			return []InsightsMixPoint{}
 		}

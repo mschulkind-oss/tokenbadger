@@ -124,8 +124,12 @@ func speedRow(ss []speedSample, grain string) SpeedRow {
 		return r
 	}
 	r.CompletionMS = speedPair(completion)
-	r.FirstContentMS = speedPair(first)
-	r.OutputPerS = speedPair(rate)
+	if len(first) >= MinMedianN {
+		r.FirstContentMS = speedPair(first)
+	}
+	if len(rate) >= MinMedianN {
+		r.OutputPerS = speedPair(rate)
+	}
 	if msSum > 0 {
 		v := tokSum * 1000 / msSum
 		r.TokenWeightedPerS = &v
