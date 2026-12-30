@@ -35,6 +35,7 @@ var reasonKeys = map[string]bool{
 	"model-not-in-catalog": true, "tier-not-in-catalog": true, "timestamp-unknown": true,
 	"effective-rate-unknown": true, "effective-rate-ambiguous": true, "missing-token-count": true,
 	"invalid-token-count": true, "cache-duration-not-in-catalog": true, "cost-out-of-range": true,
+	"failed-attempt": true,
 }
 
 type cacheKey struct {
@@ -297,6 +298,8 @@ func harnessID(h string) identity {
 		return identity{"pi", "Pi"}
 	case "claude":
 		return identity{"claude", "Claude"}
+	case "antigravity":
+		return identity{"antigravity", "Antigravity"}
 	}
 	return identity{unknown, "Unknown harness"}
 }

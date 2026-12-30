@@ -955,12 +955,23 @@ func TestPriceWireEvent_ProviderRouteAndBackfill(t *testing.T) {
 	if _, err := s.db.ExecContext(ctx, `UPDATE wire_events SET priced = 0, cost_pico = 0, rate_id = '' WHERE event_id = 'w-cop-1'`); err != nil {
 		t.Fatal(err)
 	}
+	var genBefore int64
+	if err := s.db.QueryRowContext(ctx, `SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'generation'`).Scan(&genBefore); err != nil {
+		t.Fatal(err)
+	}
 	n, err := s.RepriceUnpricedWireEvents(ctx)
 	if err != nil {
 		t.Fatalf("RepriceUnpricedWireEvents: %v", err)
 	}
 	if n != 1 {
 		t.Fatalf("RepriceUnpricedWireEvents updated %d rows, want 1", n)
+	}
+	var genAfter int64
+	if err := s.db.QueryRowContext(ctx, `SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'generation'`).Scan(&genAfter); err != nil {
+		t.Fatal(err)
+	}
+	if genAfter <= genBefore {
+		t.Fatalf("generation after RepriceUnpricedWireEvents = %d, want > %d", genAfter, genBefore)
 	}
 	cov2, err := s.WireCoverageSummary(ctx, 0, 0)
 	if err != nil {

@@ -75,6 +75,10 @@ func TestParseSession(t *testing.T) {
 	if err != nil || q.Harness != "pi" || q.From == nil || q.To != nil || q.SinceModel != "m" || q.RepriceAs != "n" || q.Session != "0f3c9a52-1d2e" {
 		t.Fatal(q, err)
 	}
+	q, err = ParseSession("agy-session-1", vals("harness=antigravity"))
+	if err != nil || q.Harness != "antigravity" || q.Session != "agy-session-1" {
+		t.Fatalf("antigravity ParseSession = %+v, err = %v", q, err)
+	}
 	if q, err = ParseSession("x", nil); err != nil || q.Harness != "" || q.From != nil || q.To != nil {
 		t.Fatal(q, err)
 	}

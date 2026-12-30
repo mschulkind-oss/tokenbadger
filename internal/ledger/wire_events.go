@@ -692,27 +692,35 @@ WHERE priced = 0 AND model != ''`)
 	updated := 0
 	for start := 0; start < len(updates); start += chunkSize {
 		end := min(start+chunkSize, len(updates))
-		tx, err := s.db.BeginTx(ctx, nil)
-		if err != nil {
-			return updated, err
-		}
-		stmt, err := tx.PrepareContext(ctx, `UPDATE wire_events SET priced = 1, cost_pico = ?, rate_id = ? WHERE event_id = ? AND priced = 0`)
-		if err != nil {
-			_ = tx.Rollback()
-			return updated, err
-		}
-		for _, u := range updates[start:end] {
-			if _, err := stmt.ExecContext(ctx, u.costPico, u.rateID, u.eventID); err != nil {
-				_ = stmt.Close()
-				_ = tx.Rollback()
-				return updated, err
+		chunkUpdated := 0
+		if err := s.write(ctx, func(tx *sql.Tx) (bool, error) {
+			stmt, err := tx.PrepareContext(ctx, `UPDATE wire_events SET priced = 1, cost_pico = ?, rate_id = ? WHERE event_id = ? AND priced = 0`)
+			if err != nil {
+				return false, err
 			}
-			updated++
-		}
-		_ = stmt.Close()
-		if err := tx.Commit(); err != nil {
+			defer stmt.Close()
+			for _, u := range updates[start:end] {
+				res, err := stmt.ExecContext(ctx, u.costPico, u.rateID, u.eventID)
+				if err != nil {
+					return false, err
+				}
+				n, err := res.RowsAffected()
+				if err != nil {
+					return false, err
+				}
+				chunkUpdated += int(n)
+			}
+			if chunkUpdated == 0 {
+				return false, nil
+			}
+			if _, err := bumpGeneration(ctx, tx); err != nil {
+				return false, err
+			}
+			return true, nil
+		}); err != nil {
 			return updated, err
 		}
+		updated += chunkUpdated
 	}
 	return updated, nil
 }

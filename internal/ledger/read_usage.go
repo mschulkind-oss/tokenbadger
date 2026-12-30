@@ -225,15 +225,20 @@ func (a *answer) usageRows(edges []int64) (UsageRows, error) {
 	}
 	var reason string
 	var count int64
-	err = a.each(`SELECT m.minute, m.workspace, m.harness, m.model, coalesce(f.reason, ''), count(*)`+
-		join+`m.unpriced > 0 AND f.priced = 0 AND f.channel = 'metered' GROUP BY 1, 2, 3, 4, 5`, []any{edges[0], edges[n]},
+	err = a.each(`SELECT m.minute, m.workspace, m.harness, m.model, f.channel, coalesce(f.reason, ''), count(*)`+
+		join+`((m.unpriced > 0 AND f.priced = 0 AND f.channel = 'metered') OR (m.sub_unpriced > 0 AND f.priced = 0 AND `+perTokenSQL+`)) GROUP BY 1, 2, 3, 4, 5, 6`,
+		[]any{edges[0], edges[n]},
 		func(rs *sql.Rows) error {
-			if err := rs.Scan(&minute, &k.ws, &k.harness, &k.mod, &reason, &count); err != nil {
+			if err := rs.Scan(&minute, &k.ws, &k.harness, &k.mod, &channel, &reason, &count); err != nil {
 				return err
 			}
 			k.seg = segOf(minute)
 			if c := cells[k]; c != nil {
-				c.Reasons[reason] += count
+				dst := &c.UsageCounts
+				if channel == chanSubscription {
+					dst = &c.Subscription
+				}
+				dst.Reasons[reason] += count
 			}
 			return nil
 		})

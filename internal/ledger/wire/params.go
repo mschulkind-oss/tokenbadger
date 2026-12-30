@@ -119,7 +119,7 @@ func ParseSession(id string, v url.Values) (SessionQuery, error) {
 	q := SessionQuery{Session: id, SinceModel: v.Get("sinceModel"), RepriceAs: v.Get("repriceAs")}
 	if _, ok := v["harness"]; ok {
 		switch h := event.Harness(v.Get("harness")); h {
-		case event.Claude, event.Pi:
+		case event.Claude, event.Pi, event.Antigravity:
 			q.Harness = h
 		default:
 			return SessionQuery{}, refuse("invalid-harness")

@@ -591,3 +591,75 @@ func TestRangeCountsMinutesStartingInside(t *testing.T) {
 		t.Fatalf("sub-minute range err = %v", err)
 	}
 }
+
+func TestAntigravityHarnessAndFailedAttemptReason(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	at := utc("2026-11-16T14:00:00Z")
+	i64 := func(v int64) *int64 { return &v }
+
+	applyOne := func(h event.Harness, session string, r event.Response) {
+		t.Helper()
+		f.ino++
+		c := ledger.Cursor{
+			Dev: 1, Ino: f.ino, Path: "/synthetic/" + strconv.FormatUint(f.ino, 10) + ".jsonl",
+			Root: "/synthetic", Workspace: wsA, Harness: h, Kind: ledger.Transcript,
+			State: ledger.Behind, Session: session,
+		}
+		var err error
+		if c, _, err = f.s.PutCursor(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		c.Size, c.Consumed, c.State = 10, 10, ledger.Current
+		if _, err := f.s.Apply(ctx, ledger.Batch{
+			Cursor: c,
+			Lines:  []event.Line{{Responses: []event.Response{r}}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	applyOne(event.Antigravity, "agy-s1", event.Response{
+		Run:           event.RunKey{Harness: event.Antigravity, Session: "agy-s1"},
+		ID:            "agy-s1:step:1",
+		At:            at,
+		HasTime:       true,
+		Model:         "Gemini 4 Argon",
+		Terminal:      true,
+		OtherProvider: "antigravity",
+		Tokens:        price.Tokens{Input: i64(100), Output: i64(50), CacheRead: i64(0), CacheWrite5m: i64(0), CacheWrite1h: i64(0)},
+	})
+	applyOne(event.Pi, "pi-fail", event.Response{
+		Run:      event.RunKey{Harness: event.Pi, Session: "pi-fail"},
+		ID:       "pi-fail:c1",
+		At:       at.Add(time.Minute),
+		HasTime:  true,
+		Model:    sonnet,
+		Bedrock:  true,
+		Terminal: true,
+		Kind:     event.ResponseKindCompactionFailed,
+		Tokens:   price.Tokens{Input: i64(200), Output: i64(10), CacheRead: i64(0), CacheWrite5m: i64(0), CacheWrite1h: i64(0)},
+	})
+
+	s := snap(t, f, at.Add(time.Hour), time.UTC)
+	w := s.Windows.Today
+
+	var agy *usage.Group
+	for i := range w.ByAgent {
+		if w.ByAgent[i].Key == "antigravity" {
+			agy = &w.ByAgent[i]
+			break
+		}
+	}
+	if agy == nil || agy.Name != "Antigravity" || agy.Subscription == nil || agy.Subscription.Observed.Events != 1 {
+		t.Fatalf("ByAgent = %+v, want antigravity/Antigravity with 1 subscription event", w.ByAgent)
+	}
+	if w.Pricing.Reasons["failed-attempt"] != 1 {
+		t.Fatalf("Pricing.Reasons = %+v, want failed-attempt: 1", w.Pricing.Reasons)
+	}
+	for _, d := range s.Diagnostics {
+		if d.Code == "history-pricing-reason-unknown" {
+			t.Fatalf("unexpected diagnostic %+v", d)
+		}
+	}
+}

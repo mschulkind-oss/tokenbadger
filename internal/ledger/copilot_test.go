@@ -148,8 +148,13 @@ func TestCopilotCostReadBesideSubscriptionTokens(t *testing.T) {
 		priced += c.Subscription.Priced
 		unpriced += c.Subscription.Unpriced
 		meteredUnpriced += c.Unpriced
-		if c.Model == "mystery-9" && len(c.Reasons) != 0 {
-			t.Errorf("an unpriced Copilot response's reason reached the metered reasons: %+v", c)
+		if c.Model == "mystery-9" {
+			if len(c.Reasons) != 0 {
+				t.Errorf("an unpriced Copilot response's reason reached the metered reasons: %+v", c)
+			}
+			if !reflect.DeepEqual(c.Subscription.Reasons, map[string]int64{"model-not-in-catalog": 1}) {
+				t.Errorf("subscription reasons = %+v, want model-not-in-catalog: 1", c.Subscription.Reasons)
+			}
 		}
 	}
 	if cost != 21_310_000_000 || priced != 2 || unpriced != 1 || meteredUnpriced != 0 {
