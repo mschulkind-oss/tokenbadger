@@ -487,3 +487,44 @@ func TestRunResourceSampleLoop(t *testing.T) {
 		t.Fatal("expected initial PruneResourceSamples call after first insert")
 	}
 }
+
+func TestLedgerLazyReaderRetriesTransientError(t *testing.T) {
+	now := time.Unix(1000, 0)
+	opens := 0
+	var result error = context.DeadlineExceeded
+	handle := &fakeHandle{Reader: newFakeLedger()}
+	r := &lazyReader{
+		now:  func() time.Time { return now },
+		live: elsewhere,
+		open: func(context.Context) (ledgerHandle, error) {
+			opens++
+			if result != nil {
+				return nil, result
+			}
+			return handle, nil
+		},
+	}
+	ctx := context.Background()
+	want503 := func(code string) {
+		t.Helper()
+		_, err := r.Status(ctx)
+		var we *wire.Error
+		if !errors.As(err, &we) || we.Status != 503 || we.Code != code {
+			t.Fatalf("err = %v, want 503 %s", err, code)
+		}
+	}
+	want503(codeLedgerUnopened)
+	now = now.Add(4 * time.Second)
+	result = nil
+	want503(codeLedgerUnopened)
+	if opens != 1 {
+		t.Fatalf("opens = %d within 5 s, want 1", opens)
+	}
+	now = now.Add(time.Second)
+	if _, err := r.Status(ctx); err != nil {
+		t.Fatalf("expected recovery after retry interval, got %v", err)
+	}
+	if opens != 2 {
+		t.Fatalf("opens = %d, want 2", opens)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1001,4 +1002,50 @@ func TestLedgerReconcileMatrixOpenRouterAutoModeSession(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestCodexWireReadsAtMsAndFallsBackToDB(t *testing.T) {
+	t.Run("jsonl at_ms", func(t *testing.T) {
+		stateDir := t.TempDir()
+		wirePath := filepath.Join(stateDir, "wire-usage.jsonl")
+		atMs := time.Date(2026, 4, 10, 14, 0, 0, 0, time.UTC).UnixMilli()
+		line := fmt.Sprintf(`{"provider":"openai-codex","at_ms":%d}`+"\n", atMs)
+		if err := os.WriteFile(wirePath, []byte(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		loader := &matrixSourceLoader{
+			ctx:   context.Background(),
+			state: stateDir,
+		}
+		ds := loader.codexWire()
+		if !ds.Available || len(ds.Records) != 1 || ds.Records[0].ID != "2026-04-10" {
+			t.Fatalf("unexpected codexWire dataset: %+v", ds)
+		}
+	})
+
+	t.Run("sqlite wire_events fallback", func(t *testing.T) {
+		stateDir := t.TempDir()
+		dbPath := filepath.Join(stateDir, "ledger.sqlite")
+		db, err := sql.Open("sqlite", dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		atMs := time.Date(2026, 4, 11, 9, 30, 0, 0, time.UTC).UnixMilli()
+		if _, err := db.Exec(`
+			CREATE TABLE wire_events (event_id TEXT PRIMARY KEY, provider TEXT NOT NULL, at_ms INTEGER NOT NULL);
+			INSERT INTO wire_events (event_id, provider, at_ms) VALUES ('w1', 'codex', ?);
+		`, atMs); err != nil {
+			t.Fatal(err)
+		}
+		loader := &matrixSourceLoader{
+			ctx:   context.Background(),
+			state: stateDir,
+			db:    db,
+		}
+		ds := loader.codexWire()
+		if !ds.Available || len(ds.Records) != 1 || ds.Records[0].ID != "2026-04-11" {
+			t.Fatalf("unexpected codexWire fallback dataset: %+v", ds)
+		}
+	})
 }

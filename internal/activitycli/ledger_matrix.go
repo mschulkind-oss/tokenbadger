@@ -999,22 +999,49 @@ func (l *matrixSourceLoader) codexTracker() reconcile.SourceDataset {
 
 func (l *matrixSourceLoader) codexWire() reconcile.SourceDataset {
 	path := l.findFile("wire-usage.jsonl")
-	if path == "" {
-		return reconcile.SourceDataset{Code: reconcile.SourceWire, Available: false, Unavailable: "wire-usage.jsonl not present", JoinKey: "session_day"}
+	var recs []reconcile.MatrixRecord
+	var fileErr error
+	if path != "" {
+		var fileRecs []reconcile.MatrixRecord
+		fileRecs, fileErr = readJSONLRecords(path, nil, func(raw matrixJSONLLine) (reconcile.MatrixRecord, bool) {
+			prov := strings.ToLower(strings.TrimSpace(raw.Provider))
+			if prov != "openai" && prov != "openai-codex" && prov != "codex" && prov != "chatgpt" {
+				return reconcile.MatrixRecord{}, false
+			}
+			ts := firstNonZeroTimestamp(raw.AtMs, raw.TS, raw.Timestamp, raw.ObservedAt)
+			if ts.IsZero() {
+				return reconcile.MatrixRecord{}, false
+			}
+			return reconcile.MatrixRecord{ID: ts.UTC().Format("2006-01-02"), Timestamp: ts.UTC()}, true
+		})
+		if fileErr == nil {
+			recs = append(recs, fileRecs...)
+		}
 	}
-	recs, err := readJSONLRecords(path, nil, func(raw matrixJSONLLine) (reconcile.MatrixRecord, bool) {
-		prov := strings.ToLower(strings.TrimSpace(raw.Provider))
-		if prov != "openai" && prov != "openai-codex" && prov != "codex" && prov != "chatgpt" {
-			return reconcile.MatrixRecord{}, false
+	if len(recs) == 0 && l.db != nil {
+		rows, err := l.db.QueryContext(l.ctx, `
+			SELECT COALESCE(at_ms, 0)
+			FROM wire_events
+			WHERE LOWER(provider) IN ('openai', 'openai-codex', 'codex', 'chatgpt')
+		`)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var atMs int64
+				if rows.Scan(&atMs) == nil && atMs > 0 {
+					ts := time.UnixMilli(atMs).UTC()
+					recs = append(recs, reconcile.MatrixRecord{ID: ts.Format("2006-01-02"), Timestamp: ts})
+				}
+			}
 		}
-		ts := parseFlexibleTimestamp(raw.TS)
-		if ts.IsZero() {
-			return reconcile.MatrixRecord{}, false
+	}
+	if len(recs) == 0 {
+		if fileErr != nil {
+			return reconcile.SourceDataset{Code: reconcile.SourceWire, Available: false, Unavailable: fileErr.Error(), JoinKey: "session_day"}
 		}
-		return reconcile.MatrixRecord{ID: ts.UTC().Format("2006-01-02"), Timestamp: ts.UTC()}, true
-	})
-	if err != nil {
-		return reconcile.SourceDataset{Code: reconcile.SourceWire, Available: false, Unavailable: err.Error(), JoinKey: "session_day"}
+		if path == "" {
+			return reconcile.SourceDataset{Code: reconcile.SourceWire, Available: false, Unavailable: "wire-usage.jsonl not present", JoinKey: "session_day"}
+		}
 	}
 	return reconcile.SourceDataset{Code: reconcile.SourceWire, Available: true, JoinKey: "session_day", Records: recs}
 }

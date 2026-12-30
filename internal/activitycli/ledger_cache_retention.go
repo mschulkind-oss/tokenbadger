@@ -86,12 +86,12 @@ func runLedgerCacheRetention(ctx context.Context, env ledgerEnv, args []string, 
 	if err != nil {
 		return runtimeError("cache-retention", err)
 	}
-	if dbPath != "" {
-		if strings.HasSuffix(dbPath, ".sqlite") {
-			p.StateDir = filepath.Dir(dbPath)
-		} else {
-			p.StateDir = dbPath
+	if trimmedDB := strings.TrimSpace(dbPath); trimmedDB != "" {
+		cleaned := filepath.Clean(trimmedDB)
+		if filepath.Base(cleaned) != "ledger.sqlite" {
+			return usageError(fmt.Sprintf("cache-retention: --db must point to a ledger.sqlite file (got %q)", dbPath))
 		}
+		p.StateDir = filepath.Dir(cleaned)
 	}
 	r, closeReader, err := env.openReader(ctx, p)
 	if err != nil {

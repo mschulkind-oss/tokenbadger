@@ -1028,8 +1028,12 @@ func appendQuotaObservations(quotaDir string, obs []quota.Observation) error {
 	return nil
 }
 
-type ledgerReconciler interface {
+type ledgerObservedReader interface {
 	ObservedBuckets(ctx context.Context) ([]reconcile.ObservedBucket, error)
+}
+
+type ledgerReconciler interface {
+	ledgerObservedReader
 	RecordReconciliationFindings(ctx context.Context, findings []reconcile.Finding) error
 }
 
@@ -1066,11 +1070,12 @@ type ledgerWireReconciler interface {
 }
 
 func ledgerReconcile(ctx context.Context, env ledgerEnv, p config.Profile, billedFile, bedrockCE, bedrockCW string, threeStream bool, providerFilter, sinceRaw, untilRaw string, threshold float64, format string, stdout io.Writer) error {
-	if strings.TrimSpace(bedrockCE) != "" {
+	if strings.TrimSpace(bedrockCE) != "" || strings.TrimSpace(bedrockCW) != "" {
 		threeStream = true
 	}
 	var (
 		wireRec ledgerWireReconciler
+		obsRec  ledgerObservedReader
 		rec     ledgerReconciler
 		release func()
 		err     error
@@ -1082,7 +1087,7 @@ func ledgerReconcile(ctx context.Context, env ledgerEnv, p config.Profile, bille
 		}
 		defer func() { _ = closeFn() }()
 		var ok bool
-		rec, ok = r.(ledgerReconciler)
+		obsRec, ok = r.(ledgerObservedReader)
 		if !ok {
 			return runtimeError("reconcile", errors.New("ledger reader does not support reconcile"))
 		}
@@ -1107,10 +1112,11 @@ func ledgerReconcile(ctx context.Context, env ledgerEnv, p config.Profile, bille
 		if !ok {
 			return runtimeError("reconcile", errors.New("ledger store does not support reconcile"))
 		}
+		obsRec = rec
 		wireRec, _ = s.(ledgerWireReconciler)
 	}
 
-	observed, err := rec.ObservedBuckets(ctx)
+	observed, err := obsRec.ObservedBuckets(ctx)
 	if err != nil {
 		return runtimeError("reconcile", err)
 	}
@@ -1193,7 +1199,10 @@ func ledgerReconcile(ctx context.Context, env ledgerEnv, p config.Profile, bille
 		if perr != nil {
 			return usageError(fmt.Sprintf("reconcile: invalid --until: %v", perr))
 		}
-		untilDay = t.UTC().Format("2006-01-02")
+		// untilDay is an exclusive YYYY-MM-DD upper bound for both
+		// FetchBedrockCostExplorer and filter*Buckets, so YYYY-MM-DD --until
+		// is inclusive of that day (matching --matrix and --bedrock-cw).
+		untilDay = t.UTC().AddDate(0, 0, 1).Format("2006-01-02")
 	}
 
 	if strings.TrimSpace(bedrockCE) != "" {

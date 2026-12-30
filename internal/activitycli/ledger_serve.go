@@ -75,7 +75,8 @@ func (l *lazyReader) get(ctx context.Context) (wire.Reader, error) {
 	if l.now != nil {
 		now = l.now
 	}
-	retry := l.open != nil && (l.tried.IsZero() || (l.code == ledger.ErrMissing.Error() && now().Sub(l.tried) >= ledgerRetryEvery))
+	retryable := l.code == ledger.ErrMissing.Error() || l.code == codeLedgerUnopened
+	retry := l.open != nil && (l.tried.IsZero() || (retryable && now().Sub(l.tried) >= ledgerRetryEvery))
 	if retry {
 		l.tried = now()
 		r, err := l.open(ctx)

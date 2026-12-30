@@ -322,3 +322,72 @@ func TestLedgerReconcileErrors(t *testing.T) {
 		t.Fatalf("expected kilo no_provider_api finding, got %+v", res)
 	}
 }
+
+func TestLedgerReconcileBedrockCWUsesReadOnlyReader(t *testing.T) {
+	p, profilePath := setupProfileWithState(t)
+	seedReconcileFacts(t, p.StateDir, []struct {
+		session, respID, provider, model string
+		at                               time.Time
+		inTok, outTok                    int64
+		bedrock                          bool
+	}{
+		{"s1", "r1", "", "claude-sonnet-4-5-20250929", time.Date(2026, 4, 10, 10, 0, 0, 0, time.UTC), 100, 100, true},
+	})
+	cwPath := filepath.Join(t.TempDir(), "cw.json")
+	if err := os.WriteFile(cwPath, []byte(`{"MetricDataResults":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	holdElsewhere(t, p.StateDir)
+
+	env := defaultLedgerEnv()
+	env.fetchProviders = func(context.Context, time.Time) provider.Result {
+		return provider.Result{OpenRouter: provider.Account{Status: "unavailable"}}
+	}
+	var out bytes.Buffer
+	if err := runLedger(context.Background(), env, []string{
+		"reconcile", "--profile", profilePath, "--bedrock-cw", cwPath, "--format", "json",
+	}, &out, &bytes.Buffer{}); err != nil {
+		t.Fatalf("reconcile --bedrock-cw should use read-only reader when writer lock is held, got %v", err)
+	}
+	var res reconcile.ThreeStreamResult
+	if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+		t.Fatalf("unmarshal three-stream result: %v", err)
+	}
+}
+
+func TestLedgerReconcileUntilInclusiveDate(t *testing.T) {
+	p, profilePath := setupProfileWithState(t)
+	seedReconcileFacts(t, p.StateDir, []struct {
+		session, respID, provider, model string
+		at                               time.Time
+		inTok, outTok                    int64
+		bedrock                          bool
+	}{
+		{"s-before", "r-before", "", "claude-sonnet-4-5-20250929", time.Date(2026, 4, 9, 12, 0, 0, 0, time.UTC), 100, 100, true},
+		{"s-target", "r-target", "", "claude-sonnet-4-5-20250929", time.Date(2026, 4, 10, 12, 0, 0, 0, time.UTC), 100, 100, true},
+		{"s-after", "r-after", "", "claude-sonnet-4-5-20250929", time.Date(2026, 4, 11, 12, 0, 0, 0, time.UTC), 100, 100, true},
+	})
+	cwPath := filepath.Join(t.TempDir(), "cw.json")
+	if err := os.WriteFile(cwPath, []byte(`{"MetricDataResults":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	env := defaultLedgerEnv()
+	env.fetchProviders = func(context.Context, time.Time) provider.Result {
+		return provider.Result{OpenRouter: provider.Account{Status: "unavailable"}}
+	}
+	var out bytes.Buffer
+	if err := runLedger(context.Background(), env, []string{
+		"reconcile", "--profile", profilePath, "--bedrock-cw", cwPath,
+		"--provider", "bedrock", "--since", "2026-04-10", "--until", "2026-04-10", "--format", "json",
+	}, &out, &bytes.Buffer{}); err != nil {
+		t.Fatalf("reconcile --since 2026-04-10 --until 2026-04-10 failed: %v", err)
+	}
+	var res reconcile.ThreeStreamResult
+	if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(res.Buckets) != 1 || res.Buckets[0].Day != "2026-04-10" {
+		t.Fatalf("expected only 2026-04-10 bucket, got %+v", res.Buckets)
+	}
+}
