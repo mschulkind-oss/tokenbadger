@@ -277,7 +277,7 @@ func sessionDetailEndpoint(scope uistate.Scope, since, asOf time.Time, cardVersi
 	if grain != "" {
 		v.Set("grain", grain)
 	}
-	path := "/api/v1/sessions/" + key
+	path := "/api/v1/sessions/" + url.PathEscape(key)
 	if len(v) == 0 {
 		return path
 	}

@@ -15,6 +15,28 @@ func runConfig(args []string, out, diag io.Writer) int {
 		subcmd = args[0]
 	}
 
+	switch subcmd {
+	case "help", "--help", "-h":
+		fmt.Fprintln(out, "tokenbadger config — manage user-level configuration")
+		fmt.Fprintln(out, "")
+		fmt.Fprintln(out, "Usage:")
+		fmt.Fprintln(out, "  tokenbadger config [show]         Display active configuration and path")
+		fmt.Fprintln(out, "  tokenbadger config path           Print path to configuration file")
+		fmt.Fprintln(out, "  tokenbadger config get <key>      Retrieve value for key (e.g. web.port)")
+		fmt.Fprintln(out, "  tokenbadger config set <key> <val> Update and save key (e.g. web.port 8088)")
+		fmt.Fprintln(out, "  tokenbadger config init           Ensure configuration file exists with defaults")
+		return 0
+
+	case "path":
+		path, err := config.DefaultConfigPath()
+		if err != nil {
+			fmt.Fprintf(diag, "error resolving user config: %v\n", err)
+			return 1
+		}
+		fmt.Fprintln(out, path)
+		return 0
+	}
+
 	path, cfg, err := config.EnsureUserConfig()
 	if err != nil {
 		fmt.Fprintf(diag, "error resolving user config: %v\n", err)
@@ -22,9 +44,6 @@ func runConfig(args []string, out, diag io.Writer) int {
 	}
 
 	switch subcmd {
-	case "path":
-		fmt.Fprintln(out, path)
-		return 0
 
 	case "show", "view", "cat":
 		redacted := *cfg
@@ -87,17 +106,6 @@ func runConfig(args []string, out, diag io.Writer) int {
 			return 1
 		}
 		fmt.Fprintf(out, "Updated %s = %s in %s\n", key, val, path)
-		return 0
-
-	case "help", "--help", "-h":
-		fmt.Fprintln(out, "tokenbadger config — manage user-level configuration")
-		fmt.Fprintln(out, "")
-		fmt.Fprintln(out, "Usage:")
-		fmt.Fprintln(out, "  tokenbadger config [show]         Display active configuration and path")
-		fmt.Fprintln(out, "  tokenbadger config path           Print path to configuration file")
-		fmt.Fprintln(out, "  tokenbadger config get <key>      Retrieve value for key (e.g. web.port)")
-		fmt.Fprintln(out, "  tokenbadger config set <key> <val> Update and save key (e.g. web.port 8088)")
-		fmt.Fprintln(out, "  tokenbadger config init           Ensure configuration file exists with defaults")
 		return 0
 
 	default:

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -19,11 +20,19 @@ import (
 // there.
 func runQuotaResets(args []string, out, diag io.Writer, durableDir string) int {
 	fs := flag.NewFlagSet("quota resets", flag.ContinueOnError)
+	fs.SetOutput(diag)
 	plan := fs.String("plan", "", "filter to plan ID")
 	sinceStr := fs.String("since", "", "only report resets observed at or after this instant (RFC3339, or a duration back such as 168h)")
 	limit := fs.Int("limit", 0, "maximum number of findings to show (0 = all)")
 	jsonFlag := fs.Bool("json", false, "output JSON format")
-	if fs.Parse(args) != nil {
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 1
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintf(diag, "unexpected arguments: %v\n", fs.Args())
 		return 1
 	}
 
@@ -120,6 +129,9 @@ func parseResetSince(s string, now time.Time) (time.Time, error) {
 		return time.Time{}, nil
 	}
 	if d, err := time.ParseDuration(s); err == nil {
+		if d <= 0 {
+			return time.Time{}, fmt.Errorf("duration %q must be positive", s)
+		}
 		return now.Add(-d), nil
 	}
 	t, err := time.Parse(time.RFC3339, s)

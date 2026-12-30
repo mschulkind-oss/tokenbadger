@@ -327,9 +327,10 @@ func TestQuotaLivenessHandler(t *testing.T) {
 // which it is, because that is the only thing the page can key on.
 func TestCurrentQuotaPayloadMarksNoReadingSentinel(t *testing.T) {
 	reg, dir := livenessTestRegistry(t)
+	resetsAt := livenessFixedNow.Add(4*time.Hour + 59*time.Minute)
 	writeTrackerState(t, dir, map[string]*quota.QuotaSnapshot{
 		"openai-codex": {Plan: "openai-codex", Timestamp: livenessFixedNow, UsedPercent: 0, Source: "ai-usagebar", RawText: "\u26a0"},
-		"antigravity":  {Plan: "antigravity", Timestamp: livenessFixedNow, UsedPercent: 0, WindowMinutes: 300, ResetsIn: "Resets in 4h 59m", Source: "ai-usagebar"},
+		"antigravity":  {Plan: "antigravity", Timestamp: livenessFixedNow, UsedPercent: 0, WindowMinutes: 300, ResetsIn: "Resets in 4h 59m", ResetsAt: &resetsAt, Source: "ai-usagebar"},
 	})
 	resp := buildCurrentQuotaResponseAt(reg, livenessFixedNow)
 
@@ -481,10 +482,11 @@ func TestQuotaLivenessSentinelJudgedOnLastRealReading(t *testing.T) {
 func TestQuotaLivenessGenuineZeroReadingStaysFresh(t *testing.T) {
 	reg, dir := livenessTestRegistry(t)
 	readAt := livenessFixedNow.Add(-30 * time.Second)
+	resetsAt := livenessFixedNow.Add(4*time.Hour + 59*time.Minute)
 	writeTrackerState(t, dir, map[string]*quota.QuotaSnapshot{
 		"antigravity": {
 			Plan: "antigravity", Timestamp: readAt, UsedPercent: 0, WindowMinutes: 300,
-			ResetsIn: "Resets in 4h 59m", Source: "ai-usagebar",
+			ResetsAt: &resetsAt, ResetsIn: "Resets in 4h 59m", Source: "ai-usagebar",
 			Windows: []quota.QuotaWindow{
 				{Label: "Gemini", UsedPercent: 0, WindowMinutes: 300, ResetsIn: "Resets in 4h 59m"},
 				{Label: "Claude & GPT OSS", UsedPercent: 0, WindowMinutes: 300, ResetsIn: "Resets in 4h 59m"},

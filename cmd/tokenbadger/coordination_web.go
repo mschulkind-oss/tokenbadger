@@ -244,9 +244,12 @@ func coordinationEnvelope(payload derive.CoordinationPayload, res local.Result, 
 // coordinationEndpoint reproduces a view as a URL with the effective window
 // pinned, so a copied link cannot drift with the clock.
 func coordinationEndpoint(scope uistate.Scope, since, asOf time.Time, cardVersion, view, runKey string) string {
-	path := "/api/v1/coordination/" + view
+	if view == CoordinationViewAll {
+		return ""
+	}
+	path := "/api/v1/coordination/" + url.PathEscape(view)
 	if view == CoordinationViewLanes {
-		path = "/api/v1/coordination/runs/" + runKey + "/lanes"
+		path = "/api/v1/coordination/runs/" + url.PathEscape(runKey) + "/lanes"
 	}
 	v := uistate.EncodeQuery(scope)
 	if repos, ok := v["repo"]; ok {

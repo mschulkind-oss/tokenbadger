@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/config"
@@ -20,6 +21,9 @@ import (
 // is read-only, so an unconfigured write fails EROFS loudly instead of
 // silently doing nothing.
 func tagsCLIPath(explicit string) (string, error) {
+	if strings.TrimSpace(explicit) != "" {
+		return tagsReadPath(explicit, ""), nil
+	}
 	_, cfg, err := config.EnsureUserConfig()
 	if err != nil {
 		return "", err

@@ -69,15 +69,21 @@ func serveCostPrice(w http.ResponseWriter, r *http.Request, cache *exploreSnapsh
 		return
 	}
 
+	var tagStoreUnreadable bool
 	records, tagWarnings, err := tags.Load(tagsPath)
 	if err != nil {
-		writeCostError(w, "tag_store_unreadable")
-		return
-	}
-	since, asOf, unknown := tags.Window(tags.Current(records), scope.Tags, since, asOf)
-	if len(unknown) > 0 {
-		writeCostError(w, "unknown_tag")
-		return
+		if len(scope.Tags) > 0 {
+			writeCostError(w, "tag_store_unreadable")
+			return
+		}
+		tagStoreUnreadable = true
+	} else {
+		var unknown []string
+		since, asOf, unknown = tags.Window(tags.Current(records), scope.Tags, since, asOf)
+		if len(unknown) > 0 {
+			writeCostError(w, "unknown_tag")
+			return
+		}
 	}
 
 	card, err := pricing.ResolveOptionalCard(q.Get("card_version"))
@@ -102,8 +108,11 @@ func serveCostPrice(w http.ResponseWriter, r *http.Request, cache *exploreSnapsh
 	// The envelope reports the window this handler priced, not the token the
 	// query parsed to, so a pinned lower bound is never reported as a preset.
 	reportScope := derive.ReportScopeOf(scope, since, asOf)
-	warnings := make([]serve.Warning, 0, len(res.Warnings)+len(tagWarnings))
+	warnings := make([]serve.Warning, 0, len(res.Warnings)+len(tagWarnings)+1)
 	warnings = append(warnings, res.Warnings...)
+	if tagStoreUnreadable {
+		warnings = append(warnings, serve.Warning{Code: "tag_store_unreadable", Source: "tags", Count: 1})
+	}
 	for _, tw := range tagWarnings {
 		warnings = append(warnings, serve.Warning{Code: tw.Code, Source: "tags", Count: 1})
 	}
@@ -121,7 +130,7 @@ func serveCostPrice(w http.ResponseWriter, r *http.Request, cache *exploreSnapsh
 		// cap, so the envelope reports the cap it can prove and leaves the
 		// SDK flag false rather than claiming a cap that did not bite.
 		SDKLimited: false,
-		Partial:    len(tagWarnings) > 0,
+		Partial:    len(tagWarnings) > 0 || tagStoreUnreadable,
 		AsOf:       asOf, Scope: reportScope, Grain: grain, N: roll.Matched, NUnit: "rows",
 		RateCardVersion: roll.CardVersion, SubscriptionModelVersion: roll.SubscriptionModelVersion,
 		TagScope:  reportScope.Tags,
@@ -141,10 +150,17 @@ func writeCostError(w http.ResponseWriter, code string) {
 // pinned, so a copied link cannot drift with the clock.
 func costEndpoint(scope uistate.Scope, since, asOf time.Time, cardVersion string) string {
 	v := uistate.EncodeQuery(scope)
-	v.Set("since", since.UTC().Format(time.RFC3339))
-	v.Set("as_of", asOf.UTC().Format(time.RFC3339))
+	if !since.IsZero() {
+		v.Set("since", since.UTC().Format(time.RFC3339))
+	}
+	if !asOf.IsZero() {
+		v.Set("as_of", asOf.UTC().Format(time.RFC3339))
+	}
 	if cardVersion != "" {
 		v.Set("card_version", cardVersion)
+	}
+	if len(v) == 0 {
+		return "/api/v1/costs/price"
 	}
 	return "/api/v1/costs/price?" + v.Encode()
 }
@@ -152,8 +168,16 @@ func costEndpoint(scope uistate.Scope, since, asOf time.Time, cardVersion string
 // costCLI is the command that reproduces the view. Every flag it names is
 // defined by `report` in the same commit that emits it.
 func costCLI(scope uistate.Scope, since, asOf time.Time, cardVersion string) string {
-	parts := []string{"tokenbadger", "report", "--show-cost", "--format", "json",
-		"--since", since.UTC().Format(time.RFC3339), "--as-of", asOf.UTC().Format(time.RFC3339)}
+	parts := []string{"tokenbadger", "report", "--show-cost", "--format", "json"}
+	if !since.IsZero() {
+		parts = append(parts, "--since", since.UTC().Format(time.RFC3339))
+	}
+	if !asOf.IsZero() {
+		parts = append(parts, "--as-of", asOf.UTC().Format(time.RFC3339))
+	}
+	if len(scope.Projects) > 0 {
+		parts = append(parts, "--repo", strings.Join(scope.Projects, ","))
+	}
 	if len(scope.Tags) > 0 {
 		parts = append(parts, "--tag", strings.Join(scope.Tags, ","))
 	}

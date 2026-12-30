@@ -86,6 +86,8 @@ func runProjects(args []string, out, diag io.Writer) int {
 	}
 	if *rangeToken != "" {
 		scope.Range = *rangeToken
+	} else if !start.IsZero() && !end.IsZero() {
+		scope.Range = uistate.RangeCustom
 	}
 	if end.IsZero() {
 		scope.AsOf = now
@@ -103,23 +105,35 @@ func runProjects(args []string, out, diag io.Writer) int {
 	}
 
 	subs := costSubscriptions()
-	if slugs := splitCSV(*tagScope); len(slugs) > 0 {
-		_, cfg, err := config.EnsureUserConfig()
+	var tagWarnings []tags.Warning
+	var tagPartial bool
+	var tagsPath string
+	if _, cfg, err := config.EnsureUserConfig(); err == nil && cfg != nil {
+		tagsPath = tagsReadPath("", configuredDurableDir(cfg))
+	} else if len(splitCSV(*tagScope)) > 0 {
+		fmt.Fprintln(diag, "config unavailable")
+		return 1
+	}
+	if tagsPath != "" {
+		records, tw, err := tags.Load(tagsPath)
 		if err != nil {
-			fmt.Fprintln(diag, "config unavailable")
-			return 1
+			if len(splitCSV(*tagScope)) > 0 {
+				fmt.Fprintln(diag, "tag store unreadable")
+				return 1
+			}
+			tagWarnings = append(tagWarnings, tags.Warning{Code: "tag_store_unreadable"})
+			tagPartial = true
+		} else {
+			tagWarnings = tw
+			if slugs := splitCSV(*tagScope); len(slugs) > 0 {
+				from, to, unknown := tags.Window(tags.Current(records), slugs, scope.Since, scope.AsOf)
+				if len(unknown) > 0 {
+					fmt.Fprintln(diag, "unknown tag")
+					return 1
+				}
+				scope.Since, scope.AsOf = from, to
+			}
 		}
-		records, _, err := tags.Load(tagsReadPath("", configuredDurableDir(cfg)))
-		if err != nil {
-			fmt.Fprintln(diag, "tag store unreadable")
-			return 1
-		}
-		from, to, unknown := tags.Window(tags.Current(records), slugs, scope.Since, scope.AsOf)
-		if len(unknown) > 0 {
-			fmt.Fprintln(diag, "unknown tag")
-			return 1
-		}
-		scope.Since, scope.AsOf = from, to
 	}
 
 	card, err := pricing.ResolveOptionalCard(*cardVersion)
@@ -145,7 +159,8 @@ func runProjects(args []string, out, diag io.Writer) int {
 		Since: scope.Since, AsOf: scope.AsOf,
 		Projects: scope.Projects, Models: scope.Models, Providers: scope.Providers,
 	}, card, subs)
-	attachExplain(&ranking, card, scope, scope.Since, scope.AsOf)
+	reportScope := derive.ReportScopeOf(scope, scope.Since, scope.AsOf)
+	attachExplain(&ranking, card, reportScope, scope.Since, scope.AsOf)
 
 	if *format == "text" {
 		renderProjectsText(out, ranking)
@@ -156,13 +171,18 @@ func runProjects(args []string, out, diag io.Writer) int {
 	if grain == "" {
 		grain = "transcript"
 	}
+	warnings := make([]serve.Warning, 0, len(res.Warnings)+len(tagWarnings))
+	warnings = append(warnings, res.Warnings...)
+	for _, tw := range tagWarnings {
+		warnings = append(warnings, serve.Warning{Code: tw.Code, Source: "tags", Count: 1})
+	}
 	env := serve.Build(ranking, serve.Params{
-		Coverage: res.Coverage, Warnings: res.Warnings,
+		Coverage: res.Coverage, Warnings: warnings,
 		Matched: ranking.MatchedRows(), Limited: res.Limited || res.GapLimited,
-		Partial: false,
-		AsOf:    scope.AsOf, Scope: scope, Grain: grain, N: ranking.MatchedRows(), NUnit: "rows",
+		Partial: tagPartial || len(tagWarnings) > 0,
+		AsOf:    scope.AsOf, Scope: reportScope, Grain: grain, N: ranking.MatchedRows(), NUnit: "rows",
 		RateCardVersion: pricing.CardVersion(card), SubscriptionModelVersion: pricing.SubscriptionModelVersion,
-		TagScope:  scope.Tags,
+		TagScope:  reportScope.Tags,
 		AgentLink: &serve.AgentLink{CLI: projectsCLI(scope, scope.Since, scope.AsOf, pricing.CardVersion(card)), Endpoint: projectsEndpoint(scope, scope.Since, scope.AsOf, pricing.CardVersion(card))},
 	})
 	e := json.NewEncoder(out)

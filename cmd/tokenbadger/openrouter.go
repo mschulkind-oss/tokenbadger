@@ -124,6 +124,9 @@ func runOpenRouterFetch(args []string, out, diag io.Writer, reader provider.Read
 	if actErr != nil {
 		fmt.Fprintf(diag, "warning: fetch activity failed: %v\n", actErr)
 	}
+	if err != nil && actErr != nil {
+		return 1
+	}
 
 	if *jsonFlag {
 		res := map[string]any{

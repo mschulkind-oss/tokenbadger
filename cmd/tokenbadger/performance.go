@@ -108,6 +108,14 @@ func runPerformance(args []string, out, diag io.Writer) int {
 		printPerformanceHelp(diag)
 		return 1
 	}
+	if *repo != "" && (*section == "wire" || *section == "breakdown" || *section == "cold-cache" || *grain == "ebpf_wire") {
+		fmt.Fprintf(diag, "--repo is not supported with --section %s\n", *section)
+		return 1
+	}
+	if *model != "" && (*section == "breakdown" || *section == "cold-cache") {
+		fmt.Fprintf(diag, "--model is not supported with --section %s\n", *section)
+		return 1
+	}
 	// (Era defaults resolve later: provider sections default to era2,
 	// local sections to all. Validation happens at parse.)
 	if *format != "json" && *format != "text" {
@@ -208,15 +216,29 @@ func runPerformance(args []string, out, diag io.Writer) int {
 
 	var wirePerf *ledger.WirePerfSummary
 	if needWire {
-		wp := loadWirePerfSummary(start, asOf, *providerName, *model)
+		wp, err := loadWirePerfSummary(start, asOf, *providerName, *model)
+		if err != nil {
+			fmt.Fprintf(diag, "wire performance query failed: %v\n", err)
+			return 1
+		}
 		if wp != nil && (*section == "wire" || *grain == "ebpf_wire" || wp.TotalRequests > 0) {
 			wirePerf = wp
+		} else if *section == "wire" {
+			wirePerf = &ledger.WirePerfSummary{
+				Grain:    "ebpf_wire",
+				Boundary: "socket",
+				Rows:     []ledger.WirePerfRow{},
+			}
 		}
 	}
 
 	var breakdown *ledger.SessionTimeBreakdownReport
 	if needBreakdown {
-		bd := loadEfficiencyBreakdown(start, asOf, *providerName)
+		bd, err := loadEfficiencyBreakdown(start, asOf, *providerName)
+		if err != nil {
+			fmt.Fprintf(diag, "efficiency breakdown query failed: %v\n", err)
+			return 1
+		}
 		if bd != nil && (*section == "breakdown" || bd.Sessions > 0) {
 			breakdown = bd
 		} else if *section == "breakdown" {
@@ -227,7 +249,11 @@ func runPerformance(args []string, out, diag io.Writer) int {
 
 	var coldCache *ledger.ColdCacheReport
 	if needColdCache {
-		cc := loadColdCacheAttribution(start, asOf, *providerName)
+		cc, err := loadColdCacheAttribution(start, asOf, *providerName)
+		if err != nil {
+			fmt.Fprintf(diag, "cold-cache attribution query failed: %v\n", err)
+			return 1
+		}
 		if cc != nil && (*section == "cold-cache" || cc.Events > 0) {
 			coldCache = cc
 		} else if *section == "cold-cache" {
@@ -286,19 +312,22 @@ func resolvePerfStateDir() string {
 	return stateDir
 }
 
-func loadWirePerfSummary(since, asOf time.Time, providerFilter, modelFilter string) *ledger.WirePerfSummary {
+func loadWirePerfSummary(since, asOf time.Time, providerFilter, modelFilter string) (*ledger.WirePerfSummary, error) {
 	stateDir := resolvePerfStateDir()
 	dbPath := filepath.Join(stateDir, "ledger.sqlite")
 	if _, err := os.Stat(dbPath); err != nil {
-		return nil
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
 	}
 	cat, err := price.Load(nil)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	reader, err := ledger.OpenReadOnly(context.Background(), stateDir, cat)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer reader.Close()
 	var sinceMS, untilMS int64
@@ -310,9 +339,9 @@ func loadWirePerfSummary(since, asOf time.Time, providerFilter, modelFilter stri
 	}
 	sum, err := reader.WirePerformanceSummary(context.Background(), sinceMS, untilMS, providerFilter, modelFilter)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	return &sum
+	return &sum, nil
 }
 
 func emptyEfficiencyBreakdown(since, asOf time.Time) ledger.SessionTimeBreakdownReport {
@@ -333,19 +362,22 @@ func emptyEfficiencyBreakdown(since, asOf time.Time) ledger.SessionTimeBreakdown
 	}
 }
 
-func loadEfficiencyBreakdown(since, asOf time.Time, providerFilter string) *ledger.SessionTimeBreakdownReport {
+func loadEfficiencyBreakdown(since, asOf time.Time, providerFilter string) (*ledger.SessionTimeBreakdownReport, error) {
 	stateDir := resolvePerfStateDir()
 	dbPath := filepath.Join(stateDir, "ledger.sqlite")
 	if _, err := os.Stat(dbPath); err != nil {
-		return nil
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
 	}
 	cat, err := price.Load(nil)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	reader, err := ledger.OpenReadOnly(context.Background(), stateDir, cat)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer reader.Close()
 	var sinceMS, untilMS int64
@@ -361,9 +393,9 @@ func loadEfficiencyBreakdown(since, asOf time.Time, providerFilter string) *ledg
 		Provider: providerFilter,
 	})
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	return &rep
+	return &rep, nil
 }
 
 func renderEfficiencyBreakdownText(w io.Writer, bd ledger.SessionTimeBreakdownReport) {
@@ -409,19 +441,22 @@ func emptyColdCacheAttribution(since, asOf time.Time) ledger.ColdCacheReport {
 	}
 }
 
-func loadColdCacheAttribution(since, asOf time.Time, providerFilter string) *ledger.ColdCacheReport {
+func loadColdCacheAttribution(since, asOf time.Time, providerFilter string) (*ledger.ColdCacheReport, error) {
 	stateDir := resolvePerfStateDir()
 	dbPath := filepath.Join(stateDir, "ledger.sqlite")
 	if _, err := os.Stat(dbPath); err != nil {
-		return nil
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
 	}
 	cat, err := price.Load(nil)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	reader, err := ledger.OpenReadOnly(context.Background(), stateDir, cat)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer reader.Close()
 	var sinceMS, untilMS int64
@@ -439,9 +474,9 @@ func loadColdCacheAttribution(since, asOf time.Time, providerFilter string) *led
 		Top:      ledger.DefaultColdCacheTop,
 	})
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	return &rep
+	return &rep, nil
 }
 
 func renderColdCacheText(w io.Writer, cc ledger.ColdCacheReport) {

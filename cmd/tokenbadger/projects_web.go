@@ -48,15 +48,21 @@ func serveProjects(w http.ResponseWriter, r *http.Request, cache *exploreSnapsho
 		return
 	}
 
+	var tagStoreUnreadable bool
 	records, tagWarnings, err := tags.Load(tagsPath)
 	if err != nil {
-		writeCostError(w, "tag_store_unreadable")
-		return
-	}
-	since, asOf, unknown := tags.Window(tags.Current(records), scope.Tags, since, asOf)
-	if len(unknown) > 0 {
-		writeCostError(w, "unknown_tag")
-		return
+		if len(scope.Tags) > 0 {
+			writeCostError(w, "tag_store_unreadable")
+			return
+		}
+		tagStoreUnreadable = true
+	} else {
+		var unknown []string
+		since, asOf, unknown = tags.Window(tags.Current(records), scope.Tags, since, asOf)
+		if len(unknown) > 0 {
+			writeCostError(w, "unknown_tag")
+			return
+		}
 	}
 
 	card, err := pricing.ResolveOptionalCard(q.Get("card_version"))
@@ -69,7 +75,10 @@ func serveProjects(w http.ResponseWriter, r *http.Request, cache *exploreSnapsho
 		Since: since, AsOf: asOf,
 		Projects: scope.Projects, Models: scope.Models, Providers: scope.Providers,
 	}, card, subs())
-	attachExplain(&ranking, card, scope, since, asOf)
+	// The envelope reports the window this handler priced, not the token the
+	// query parsed to, so a pinned lower bound is never reported as a preset.
+	reportScope := derive.ReportScopeOf(scope, since, asOf)
+	attachExplain(&ranking, card, reportScope, since, asOf)
 
 	grain := ranking.EvidenceGrain()
 	if grain == "" {
@@ -79,11 +88,11 @@ func serveProjects(w http.ResponseWriter, r *http.Request, cache *exploreSnapsho
 		grain = "transcript"
 	}
 	endpoint := projectsEndpoint(scope, since, asOf, pricing.CardVersion(card))
-	// The envelope reports the window this handler priced, not the token the
-	// query parsed to, so a pinned lower bound is never reported as a preset.
-	reportScope := derive.ReportScopeOf(scope, since, asOf)
-	warnings := make([]serve.Warning, 0, len(res.Warnings)+len(tagWarnings))
+	warnings := make([]serve.Warning, 0, len(res.Warnings)+len(tagWarnings)+1)
 	warnings = append(warnings, res.Warnings...)
+	if tagStoreUnreadable {
+		warnings = append(warnings, serve.Warning{Code: "tag_store_unreadable", Source: "tags", Count: 1})
+	}
 	for _, tw := range tagWarnings {
 		warnings = append(warnings, serve.Warning{Code: tw.Code, Source: "tags", Count: 1})
 	}
@@ -94,7 +103,7 @@ func serveProjects(w http.ResponseWriter, r *http.Request, cache *exploreSnapsho
 		// cap, so the envelope reports the cap it can prove and leaves the
 		// SDK flag false rather than claiming a cap that did not bite.
 		SDKLimited: false,
-		Partial:    len(tagWarnings) > 0,
+		Partial:    len(tagWarnings) > 0 || tagStoreUnreadable,
 		AsOf:       asOf, Scope: reportScope, Grain: grain, N: ranking.MatchedRows(), NUnit: "rows",
 		RateCardVersion: pricing.CardVersion(card), SubscriptionModelVersion: pricing.SubscriptionModelVersion,
 		TagScope:  reportScope.Tags,

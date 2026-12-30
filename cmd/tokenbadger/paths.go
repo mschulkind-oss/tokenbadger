@@ -130,7 +130,11 @@ func resolvePathsReport(durableFlag, cacheFlag, profileSpec string) (pathsReport
 	profileFile := resolved.Path
 	stateDir := resolved.DefaultDir
 	stateSource := "xdg"
-	if prof, loadErr := config.Load(profileSpec); loadErr == nil && prof.StateDir != "" {
+	prof, loadErr := config.Load(profileSpec)
+	if loadErr != nil {
+		return pathsReport{}, loadErr
+	}
+	if prof.StateDir != "" {
 		stateDir = prof.StateDir
 		if prof.StateDir != resolved.DefaultDir {
 			stateSource = "profile"

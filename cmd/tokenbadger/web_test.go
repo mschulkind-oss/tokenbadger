@@ -34,24 +34,29 @@ func setupTestWebHandler(t *testing.T) http.Handler {
 		t.Fatalf("failed to create test registry: %v", err)
 	}
 
+	now := time.Now().UTC()
+	codexResetsAt := now.Add(4 * time.Hour)
+	metamuseResetsAt := now.Add(3 * time.Hour)
 	mockProber := &quota.MockProber{
 		Snapshots: map[string]*quota.QuotaSnapshot{
 			"openai-codex": {
 				Plan:          "openai-codex",
-				Timestamp:     time.Now().UTC(),
+				Timestamp:     now,
 				UsedPercent:   18.5,
 				PlanType:      "pro",
 				WindowMinutes: 300,
 				ResetsIn:      "3d 14h",
+				ResetsAt:      &codexResetsAt,
 				Source:        "mock-ai-usagebar",
 			},
 			"metamuse-coder": {
 				Plan:          "metamuse-coder",
-				Timestamp:     time.Now().UTC(),
+				Timestamp:     now,
 				UsedPercent:   34.0,
 				PlanType:      "mimo-coder",
 				WindowMinutes: 300,
 				ResetsIn:      "4d 08h",
+				ResetsAt:      &metamuseResetsAt,
 				Source:        "mock-metamuse",
 			},
 		},

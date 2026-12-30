@@ -418,8 +418,13 @@ func modelsEndpoint(scope uistate.Scope, since, asOf time.Time, grain, sense, ca
 // modelsCLI is the command that reproduces the view. Every flag it names is
 // defined by `models` in the same commit that emits it.
 func modelsCLI(scope uistate.Scope, since, asOf time.Time, grain, sense, cardVersion string) string {
-	parts := []string{"tokenbadger", "models", "--format", "json",
-		"--since", since.UTC().Format(time.RFC3339), "--as-of", asOf.UTC().Format(time.RFC3339)}
+	parts := []string{"tokenbadger", "models", "--format", "json"}
+	if !since.IsZero() {
+		parts = append(parts, "--since", since.UTC().Format(time.RFC3339))
+	}
+	if !asOf.IsZero() {
+		parts = append(parts, "--as-of", asOf.UTC().Format(time.RFC3339))
+	}
 	if len(scope.Projects) > 0 {
 		parts = append(parts, "--project", strings.Join(scope.Projects, ","))
 	}

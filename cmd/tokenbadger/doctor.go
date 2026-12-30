@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
@@ -1008,6 +1009,16 @@ func checkQuotaGaps(durableDir string) DoctorCheckResult {
 				lastSummary = &r
 			}
 		}
+		if err := scanner.Err(); err != nil {
+			return DoctorCheckResult{
+				Category: "Storage & Logs",
+				Name:     name,
+				Status:   StatusFail.String(),
+				Details:  fmt.Sprintf("error scanning %s: %v", debugPath, err),
+				Remedy:   "Inspect quota_probe_debug.jsonl for I/O or line-length issues",
+				RawCode:  StatusFail,
+			}
+		}
 		if lastSummary != nil && (len(lastSummary.GapWriteErrors) > 0 || lastSummary.StateWriteError != "") {
 			var errs []string
 			if len(lastSummary.GapWriteErrors) > 0 {
@@ -1375,14 +1386,21 @@ func checkPiTelemetryIntegration() DoctorCheckResult {
 }
 
 func countLines(path string) int {
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return 0
 	}
+	defer f.Close()
+
+	buf := make([]byte, 32*1024)
 	count := 0
-	for _, b := range data {
-		if b == '\n' {
-			count++
+	for {
+		n, readErr := f.Read(buf)
+		if n > 0 {
+			count += bytes.Count(buf[:n], []byte{'\n'})
+		}
+		if readErr != nil {
+			break
 		}
 	}
 	return count
@@ -1519,6 +1537,9 @@ func readEdgeLog(path string) ([]*quota.EdgeRecord, error) {
 		if err := json.Unmarshal(scanner.Bytes(), &edge); err == nil {
 			edges = append(edges, &edge)
 		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
 	}
 	return edges, nil
 }

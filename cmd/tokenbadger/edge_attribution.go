@@ -98,22 +98,6 @@ func loadEdgeAttributionLookup(path string) edgeAttributionLookup {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			if envDurable := os.Getenv("YOLO_DURABLE_DIR"); envDurable != "" {
-				dp := filepath.Join(envDurable, config.DefaultEdgeAttributionFile)
-				if dData, dErr := os.ReadFile(dp); dErr == nil {
-					var art backfillArtifact
-					if err := json.Unmarshal(dData, &art); err == nil && art.Edges != nil {
-						return edgeAttributionLookup{entries: art.Edges}
-					}
-				}
-			}
-			fallback := filepath.Join(".yolo", "durable", config.DefaultEdgeAttributionFile)
-			if dData, dErr := os.ReadFile(fallback); dErr == nil {
-				var art backfillArtifact
-				if err := json.Unmarshal(dData, &art); err == nil && art.Edges != nil {
-					return edgeAttributionLookup{entries: art.Edges}
-				}
-			}
 			return edgeAttributionLookup{}
 		}
 		return edgeAttributionLookup{warning: fmt.Sprintf("edge attribution artifact %s could not be read: %v", path, err)}

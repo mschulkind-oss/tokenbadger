@@ -43,6 +43,7 @@ const convergedDefaultWebPort = 8310
 
 // WebServerOptions configures the read-only HTTP server dependencies.
 type WebServerOptions struct {
+	Context       context.Context
 	Host          string
 	Port          int
 	Registry      *quota.Registry
@@ -545,19 +546,29 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 		query := r.URL.Query()
 		planFilter := query.Get("plan")
 		stepType := query.Get("step_type")
+		if stepType != "" && stepType != "single_step" && stepType != "multi_step" && stepType != "reset" {
+			writeWebJSONError(w, http.StatusBadRequest, fmt.Sprintf("bad step_type: %q", stepType))
+			return
+		}
 		sinceStr := query.Get("since")
 		limit := 50
 		if lStr := query.Get("limit"); lStr != "" {
-			if lVal, err := strconv.Atoi(lStr); err == nil {
-				limit = lVal
+			lVal, err := strconv.Atoi(lStr)
+			if err != nil || lVal < 0 {
+				writeWebJSONError(w, http.StatusBadRequest, fmt.Sprintf("bad limit: %q", lStr))
+				return
 			}
+			limit = lVal
 		}
 
 		var sinceTime time.Time
 		if sinceStr != "" {
-			if t, err := time.Parse(time.RFC3339, sinceStr); err == nil {
-				sinceTime = t
+			t, err := time.Parse(time.RFC3339, sinceStr)
+			if err != nil {
+				writeWebJSONError(w, http.StatusBadRequest, fmt.Sprintf("bad since: %v", err))
+				return
 			}
+			sinceTime = t
 		}
 
 		resp, err := buildEdgesResponse(edgesPath, planFilter, stepType, sinceTime, limit, loadEdgeAttributionLookup(edgeAttributionPath))
@@ -589,7 +600,7 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 				Grain:     "quota_edge",
 				N:         0,
 				NUnit:     "edges",
-				AgentLink: &serve.AgentLink{CLI: "tokenbadger quota correlate --json", Endpoint: r.URL.RequestURI()},
+				AgentLink: &serve.AgentLink{CLI: "tokenbadger quota correlate", Endpoint: r.URL.RequestURI()},
 			})
 			_ = json.NewEncoder(w).Encode(env)
 			return
@@ -609,7 +620,7 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 			Grain:     "quota_edge",
 			N:         len(edges),
 			NUnit:     "edges",
-			AgentLink: &serve.AgentLink{CLI: "tokenbadger quota correlate --json", Endpoint: r.URL.RequestURI()},
+			AgentLink: &serve.AgentLink{CLI: "tokenbadger quota correlate", Endpoint: r.URL.RequestURI()},
 		})
 		_ = json.NewEncoder(w).Encode(env)
 	})
@@ -630,7 +641,7 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 				Grain:     "quota_edge",
 				N:         0,
 				NUnit:     "edges",
-				AgentLink: &serve.AgentLink{CLI: "tokenbadger quota analysis --json", Endpoint: r.URL.RequestURI()},
+				AgentLink: &serve.AgentLink{CLI: "tokenbadger quota analyze --json", Endpoint: r.URL.RequestURI()},
 			})
 			_ = json.NewEncoder(w).Encode(env)
 			return
@@ -642,20 +653,22 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 		}
 		// Optional window: the edges log is append-only history, so any
 		// window can be re-solved retroactively for drift analysis.
+		var since, until time.Time
 		if sinceStr := r.URL.Query().Get("since"); sinceStr != "" {
-			since, err := time.Parse(time.RFC3339, sinceStr)
+			since, err = time.Parse(time.RFC3339, sinceStr)
 			if err != nil {
 				writeWebJSONError(w, http.StatusBadRequest, fmt.Sprintf("bad since: %v", err))
 				return
 			}
-			var until time.Time
-			if untilStr := r.URL.Query().Get("until"); untilStr != "" {
-				until, err = time.Parse(time.RFC3339, untilStr)
-				if err != nil {
-					writeWebJSONError(w, http.StatusBadRequest, fmt.Sprintf("bad until: %v", err))
-					return
-				}
+		}
+		if untilStr := r.URL.Query().Get("until"); untilStr != "" {
+			until, err = time.Parse(time.RFC3339, untilStr)
+			if err != nil {
+				writeWebJSONError(w, http.StatusBadRequest, fmt.Sprintf("bad until: %v", err))
+				return
 			}
+		}
+		if !since.IsZero() || !until.IsZero() {
 			edges = derive.FilterEdgesByWindow(edges, since, until)
 		}
 
@@ -668,7 +681,7 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 			Grain:     "quota_edge",
 			N:         len(edges),
 			NUnit:     "edges",
-			AgentLink: &serve.AgentLink{CLI: "tokenbadger quota analysis --json", Endpoint: r.URL.RequestURI()},
+			AgentLink: &serve.AgentLink{CLI: "tokenbadger quota analyze --json", Endpoint: r.URL.RequestURI()},
 		})
 		_ = json.NewEncoder(w).Encode(env)
 	})
@@ -694,7 +707,7 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 			Grain:     "transcript",
 			N:         summary.TotalCacheableTurns,
 			NUnit:     "turns",
-			AgentLink: &serve.AgentLink{CLI: "tokenbadger cache --json", Endpoint: r.URL.RequestURI()},
+			AgentLink: &serve.AgentLink{CLI: "tokenbadger quota cache-lifetime --json", Endpoint: r.URL.RequestURI()},
 		})
 		_ = json.NewEncoder(w).Encode(env)
 	})
@@ -713,7 +726,7 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 			Grain:     "transcript",
 			N:         len(resp.Sources),
 			NUnit:     "sources",
-			AgentLink: &serve.AgentLink{CLI: "tokenbadger sources --json", Endpoint: "/api/v1/quota/sources"},
+			AgentLink: &serve.AgentLink{CLI: "tokenbadger sources", Endpoint: "/api/v1/quota/sources"},
 		})
 		_ = json.NewEncoder(w).Encode(env)
 	})
@@ -782,7 +795,10 @@ func NewWebHandler(opts WebServerOptions) http.Handler {
 		notify := func(oldUnits, newUnits int) {
 			activityHub.PublishEvent(server.EventExploreUpdated, map[string]int{"old_units": oldUnits, "new_units": newUnits})
 		}
-		hubCtx := context.Background()
+		hubCtx := opts.Context
+		if hubCtx == nil {
+			hubCtx = context.Background()
+		}
 		// The refresh interval comes from the cache's own captured TTL (set by
 		// newExploreSnapshotCache), not a second read of the package var.
 		snapshotCache.startBackgroundRefresh(hubCtx, snapshotCache.ttl, activityHub.HasClients, notify)
@@ -1231,14 +1247,32 @@ func prepareWebRuntime(args []string, diag io.Writer) (webOptions, WebServerOpti
 		return b
 	}
 
+	bgCtx, bgCancel := context.WithCancel(context.Background())
+	if !o.demoMode && !o.offline {
+		go func() {
+			ticker := time.NewTicker(30 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-bgCtx.Done():
+					return
+				case t := <-ticker.C:
+					recorder.Sample(t.UTC())
+				}
+			}
+		}()
+	}
+
 	activityHub := server.NewHub(snapshotActivity)
 	cleanup := func() {
+		bgCancel()
 		if ledgerReader != nil {
 			ledgerReader.Close()
 		}
 	}
 
 	opts := WebServerOptions{
+		Context:             bgCtx,
 		Host:                o.host,
 		Port:                o.port,
 		Registry:            reg,
@@ -1312,6 +1346,7 @@ func runWeb(args []string, out, diag io.Writer) int {
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
 
 	select {
 	case err := <-serverErrCh:
@@ -1396,8 +1431,8 @@ func buildCurrentQuotaResponseAtWithInterval(reg *quota.Registry, now time.Time,
 		var snap *quota.QuotaSnapshot
 		var err error
 		if cachedSnaps != nil {
-			if bestSnap, ok := cachedSnaps[p.ID]; ok && bestSnap != nil {
-				snap = bestSnap
+			if bestSnap, ok := cachedSnaps[canonicalExportPlanID(p)]; ok && bestSnap != nil {
+				snap = normalizeExpiredSnapshot(bestSnap, now)
 			}
 		}
 		if resp.StateError != "" && snap == nil {
@@ -1445,27 +1480,23 @@ func buildCurrentQuotaResponseAtWithInterval(reg *quota.Registry, now time.Time,
 				pv.LastProbeDurationSec = snap.DurationSecs
 			}
 
-			if !noReading && p.WindowMinutes > 0 && snap.UsedPercent >= 0 {
+			if !noReading && p.WindowMinutes > 0 && snap.UsedPercent >= 0 && snap.ResetsAt != nil && !snap.ResetsAt.IsZero() {
 				pacing := &PlanPacing{}
 				winDuration := time.Duration(p.WindowMinutes) * time.Minute
 
-				if snap.ResetsAt != nil && !snap.ResetsAt.IsZero() {
-					winStart := snap.ResetsAt.Add(-winDuration)
-					elapsed := now.Sub(winStart)
-					if elapsed < 0 {
-						elapsed = 0
-					}
-					elapsedPct := (elapsed.Seconds() / winDuration.Seconds()) * 100.0
-					if elapsedPct > 100.0 {
-						elapsedPct = 100.0
-					}
-					pacing.ElapsedWindowPct = math.Round(elapsedPct*10) / 10
+				winStart := snap.ResetsAt.Add(-winDuration)
+				elapsed := now.Sub(winStart)
+				if elapsed < 0 {
+					elapsed = 0
+				}
+				elapsedPct := (elapsed.Seconds() / winDuration.Seconds()) * 100.0
+				if elapsedPct > 100.0 {
+					elapsedPct = 100.0
+				}
+				pacing.ElapsedWindowPct = math.Round(elapsedPct*10) / 10
 
-					if elapsed.Hours() > 0 {
-						pacing.VelocityPctPerHour = math.Round((snap.UsedPercent/elapsed.Hours())*100) / 100
-					}
-				} else {
-					pacing.ElapsedWindowPct = 50.0
+				if elapsed.Hours() > 0 {
+					pacing.VelocityPctPerHour = math.Round((snap.UsedPercent/elapsed.Hours())*100) / 100
 				}
 
 				if snap.UsedPercent < pacing.ElapsedWindowPct {
@@ -1583,7 +1614,7 @@ func buildEdgesResponse(edgesLogPath, planFilter, stepType string, sinceTime tim
 
 		isReset := e.IsReset || e.DeltaPercent < 0
 		isSingle := quota.EdgeIsCalibratedStep(e)
-		isMulti := !isReset && math.Abs(e.DeltaPercent-1.0) > 0.05
+		isMulti := !isReset && !e.WindowSwitch && !e.WindowRoll && !e.GapRecovery && !isSingle && e.DeltaPercent > 0
 
 		if stepType == "single_step" && !isSingle {
 			continue

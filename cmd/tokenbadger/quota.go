@@ -57,6 +57,27 @@ func runQuota(args []string, out, diag io.Writer) int {
 		return runQuotaExport(subArgs, out, diag, reg, nil)
 	}
 
+	switch sub {
+	case "cache-lifetime", "cache-lifetimes", "cache":
+		return runQuotaCacheLifetime(subArgs, out, diag)
+	case "service":
+		return runQuotaService(subArgs, out, diag)
+	case "help", "--help", "-h":
+		if len(subArgs) > 0 && isMetamuseHelpTarget(subArgs[0]) {
+			printMetamuseHelp(out)
+			return 0
+		}
+		printQuotaHelp(out)
+		return 0
+	case "metamuse":
+		if len(subArgs) > 0 && (subArgs[0] == "help" || subArgs[0] == "--help" || subArgs[0] == "-h") {
+			printMetamuseHelp(out)
+			return 0
+		}
+		printMetamuseHelp(out)
+		return 0
+	}
+
 	reg, err := quota.NewRegistry("")
 	if err != nil {
 		fmt.Fprintf(diag, "error loading quota registry: %v\n", err)
@@ -112,9 +133,6 @@ func runQuota(args []string, out, diag io.Writer) int {
 
 		// Poll both DeepSeek Flash releases on the existing OpenRouter schedule.
 		endpointsDir := reg.DurableDir()
-		if envDir := os.Getenv("YOLO_DURABLE_DIR"); envDir != "" {
-			endpointsDir = envDir
-		}
 		tracker.RegisterPeriodicTask("openrouter_endpoints", interval, func(ctx context.Context) {
 			apiKey, _ := provider.ResolveOpenRouterKeys(os.Getenv)
 			client := &http.Client{Timeout: 20 * time.Second}
@@ -257,7 +275,10 @@ func runQuotaStatus(args []string, out, diag io.Writer, reg *quota.Registry, pro
 	fs := flag.NewFlagSet("quota status", flag.ContinueOnError)
 	planFlag := fs.String("plan", "", "filter to specific plan ID")
 	jsonFlag := fs.Bool("json", false, "output JSON format")
-	if fs.Parse(args) != nil {
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 1
 	}
 
@@ -304,11 +325,12 @@ func runQuotaStatus(args []string, out, diag io.Writer, reg *quota.Registry, pro
 	}
 
 	var results []planStatus
+	now := time.Now().UTC()
 	for _, p := range targets {
 		snap, err := prober.Probe(ctx, p)
 		if (err != nil || snap == nil) && cachedSnaps != nil {
-			if bestSnap, ok := cachedSnaps[p.ID]; ok && bestSnap != nil {
-				snap = cachedSnapshotForStatus(bestSnap)
+			if bestSnap, ok := cachedSnaps[canonicalExportPlanID(p)]; ok && bestSnap != nil {
+				snap = normalizeExpiredSnapshot(cachedSnapshotForStatus(bestSnap), now)
 				err = nil
 			}
 		}
@@ -344,6 +366,10 @@ func runQuotaStatus(args []string, out, diag io.Writer, reg *quota.Registry, pro
 			continue
 		}
 		s := r.Snapshot
+		if s == nil {
+			fmt.Fprintf(out, "%-18s | %-11s | %-12s | %-25s | %s\n", r.Plan, "unknown", "-", "-", "-")
+			continue
+		}
 		usedPct := s.UsedPercent
 		winMins := s.WindowMinutes
 		resetsIn := s.ResetsIn
@@ -360,7 +386,7 @@ func runQuotaStatus(args []string, out, diag io.Writer, reg *quota.Registry, pro
 		}
 		resetStr := resetsIn
 		if resetStr == "" && resetsAt != nil {
-			resetStr = resetsAt.Format("15:04:05 UTC")
+			resetStr = resetsAt.UTC().Format("15:04:05 UTC")
 		}
 		if resetStr == "" {
 			resetStr = "-"
@@ -421,18 +447,32 @@ func runQuotaWatch(args []string, out, diag io.Writer, tracker *quota.Tracker) i
 		_ = tracker.ReleaseRecorderLock()
 	}()
 
+	baseInterval := time.Duration(*interval) * time.Second
+	if baseInterval <= 0 {
+		baseInterval = quota.DefaultPollInterval
+	}
+
+	webCtx, webCancel := context.WithCancel(context.Background())
+	defer webCancel()
+
 	var webServer *http.Server
 	if *web && *port > 0 {
 		webAddr := fmt.Sprintf("%s:%d", *host, *port)
 		handler := NewWebHandler(WebServerOptions{
-			Host:             *host,
-			Port:             *port,
-			WatchIntervalSec: *interval,
-			Registry:         tracker.Registry(),
+			Context:             webCtx,
+			Host:                *host,
+			Port:                *port,
+			WatchIntervalSec:    *interval,
+			Registry:            tracker.Registry(),
+			EdgeAttributionPath: edgeAttributionReadPath(userCfg, tracker.DurableDir()),
 		})
 		webServer = &http.Server{
-			Addr:    webAddr,
-			Handler: handler,
+			Addr:              webAddr,
+			Handler:           handler,
+			ReadHeaderTimeout: 5 * time.Second,
+			ReadTimeout:       10 * time.Second,
+			IdleTimeout:       60 * time.Second,
+			MaxHeaderBytes:    16 << 10,
 		}
 		go func() {
 			if err := webServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -444,7 +484,7 @@ func runQuotaWatch(args []string, out, diag io.Writer, tracker *quota.Tracker) i
 
 	// The poll cadence defines a stale comparison base (>3x interval flags a
 	// restart-with-age), so the tracker must know the watch interval.
-	tracker.SetPollInterval(time.Duration(*interval) * time.Second)
+	tracker.SetPollInterval(baseInterval)
 	tracker.SetProbeDebugEnabled(!*noProbeDebug)
 
 	cacheRoot, _ := config.ResolveCacheDir("")
@@ -468,16 +508,18 @@ func runQuotaWatch(args []string, out, diag io.Writer, tracker *quota.Tracker) i
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
 
-	baseInterval := time.Duration(*interval) * time.Second
-	if baseInterval <= 0 {
-		baseInterval = quota.DefaultPollInterval
-	}
 	timer := time.NewTimer(jitterWatchInterval(baseInterval))
 	defer timer.Stop()
 
 	// Initial tick
-	if edges, err := tracker.Tick(context.Background()); err == nil {
+	initCtx, initCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	edges, err := tracker.Tick(initCtx)
+	initCancel()
+	if err != nil {
+		fmt.Fprintf(diag, "initial tick error: %v\n", err)
+	} else {
 		for _, e := range edges {
 			if e.DeltaPercent != 0 {
 				fmt.Fprintf(out, "EDGE DETECTED: [%s] %.1f%% -> %.1f%% (Δ%+.1f%%)\n", e.Plan, e.FromPercent, e.ToPercent, e.DeltaPercent)
@@ -492,6 +534,7 @@ func runQuotaWatch(args []string, out, diag io.Writer, tracker *quota.Tracker) i
 		select {
 		case <-sigCh:
 			fmt.Fprintln(out, "Stopping quota watcher daemon.")
+			webCancel()
 			if webServer != nil {
 				shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 				defer cancel()
@@ -591,7 +634,10 @@ func runQuotaEdges(args []string, out, diag io.Writer, tracker *quota.Tracker) i
 	plan := fs.String("plan", "", "filter to plan ID")
 	jsonFlag := fs.Bool("json", false, "output JSON format")
 	attrPathFlag := fs.String("attribution-path", "", "path to derived edge_attribution.json artifact")
-	if fs.Parse(args) != nil {
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 1
 	}
 
@@ -609,6 +655,9 @@ func runQuotaEdges(args []string, out, diag io.Writer, tracker *quota.Tracker) i
 	_, userCfg, _ := config.EnsureUserConfig()
 	attrPath := resolveEdgeAttributionPath(*attrPathFlag, userCfg, tracker.DurableDir())
 	lookup := loadEdgeAttributionLookup(attrPath)
+	if lookup.warning != "" {
+		fmt.Fprintf(diag, "warning: %s\n", lookup.warning)
+	}
 	attachReconstructedAttribution(edges, lookup)
 
 	if *jsonFlag {
@@ -677,7 +726,10 @@ func runQuotaRecordTier(args []string, out, diag io.Writer, tracker *quota.Track
 	tier := fs.String("tier", "", "tier name (e.g. ai-pro, ai-ultra-5x, ai-ultra-20x)")
 	sinceStr := fs.String("since", "", "RFC3339 effective timestamp (default: now UTC)")
 	note := fs.String("note", "", "optional note")
-	if fs.Parse(args) != nil {
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 1
 	}
 	era := quota.PlanEra{
@@ -701,7 +753,10 @@ func runQuotaCorrelate(args []string, out, diag io.Writer, tracker *quota.Tracke
 	eraTier := fs.String("era", "", "filter to configured plan tier (default: latest configured tier)")
 	allEras := fs.Bool("all-eras", false, "disable automatic latest-tier filtering and pool all eras")
 	attrPathFlag := fs.String("attribution-path", "", "path to derived edge_attribution.json artifact")
-	if fs.Parse(args) != nil {
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 1
 	}
 
@@ -743,6 +798,9 @@ func runQuotaCorrelate(args []string, out, diag io.Writer, tracker *quota.Tracke
 
 	attrPath := resolveEdgeAttributionPath(*attrPathFlag, userCfg, tracker.DurableDir())
 	lookup := loadEdgeAttributionLookup(attrPath)
+	if lookup.warning != "" {
+		fmt.Fprintf(diag, "warning: %s\n", lookup.warning)
+	}
 	attachReconstructedAttribution(edges, lookup)
 
 	// Antigravity's edges carry no measured tokens: its consumption is only
@@ -816,7 +874,10 @@ func runQuotaBackfill(args []string, out, diag io.Writer, tracker *quota.Tracker
 	outPath := fs.String("out", "", "write the derived edge_id -> tokens/models JSON artifact here (default: the path the edges API reads, config.ResolveEdgeAttributionPath: quota.edge_attribution_path, else <db_dir>/edge_attribution.json)")
 	jsonFlag := fs.Bool("json", false, "print the derived artifact as JSON to stdout")
 	examples := fs.Int("examples", 5, "number of attributed edges to show in the text summary")
-	if fs.Parse(args) != nil {
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 1
 	}
 
@@ -1020,7 +1081,10 @@ func runQuotaAnalyze(args []string, out, diag io.Writer, tracker *quota.Tracker)
 	eraTier := fs.String("era", "", "filter to configured plan tier (default: latest configured tier)")
 	allEras := fs.Bool("all-eras", false, "disable automatic latest-tier filtering and pool all eras")
 	attrPathFlag := fs.String("attribution-path", "", "path to derived edge_attribution.json artifact")
-	if fs.Parse(args) != nil {
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 1
 	}
 
@@ -1069,6 +1133,9 @@ func runQuotaAnalyze(args []string, out, diag io.Writer, tracker *quota.Tracker)
 
 	attrPath := resolveEdgeAttributionPath(*attrPathFlag, userCfg, tracker.DurableDir())
 	lookup := loadEdgeAttributionLookup(attrPath)
+	if lookup.warning != "" {
+		fmt.Fprintf(diag, "warning: %s\n", lookup.warning)
+	}
 	attachReconstructedAttribution(edges, lookup)
 
 	report := derive.RunRegressionAnalysis(edges, *plan)
@@ -1117,7 +1184,10 @@ func runQuotaCacheLifetime(args []string, out, diag io.Writer) int {
 	vendor := fs.String("vendor", "meta", "filter to vendor (meta|openai-codex|openrouter|all)")
 	model := fs.String("model", "", "filter to model ID")
 	jsonFlag := fs.Bool("json", false, "output JSON format")
-	if fs.Parse(args) != nil {
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 1
 	}
 
@@ -1166,7 +1236,10 @@ func runQuotaPlans(args []string, out, diag io.Writer, reg *quota.Registry) int 
 	enable := fs.String("enable", "", "enable plan by ID")
 	disable := fs.String("disable", "", "disable plan by ID")
 	initCfg := fs.Bool("init", false, "write default quota_config.json if missing (idempotent)")
-	if fs.Parse(args) != nil {
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 1
 	}
 
@@ -1320,6 +1393,29 @@ func runQuotaService(args []string, out, diag io.Writer) int {
 		fmt.Fprintf(diag, "unknown service action %q; use install, uninstall, restart, start, stop, status, or cat\n", cmd)
 		return 1
 	}
+}
+
+func normalizeExpiredSnapshot(snap *quota.QuotaSnapshot, now time.Time) *quota.QuotaSnapshot {
+	if snap == nil {
+		return nil
+	}
+	cp := *snap
+	if len(cp.Windows) > 0 {
+		cp.Windows, _ = normalizeExpiredWindows(cp.Windows, cp.Timestamp, now)
+	}
+	if cp.ResetsAt != nil && !cp.ResetsAt.IsZero() && now.After(*cp.ResetsAt) && (cp.Timestamp.IsZero() || !cp.Timestamp.After(*cp.ResetsAt)) {
+		cp.UsedPercent = 0
+		cp.ResetsAt = nil
+		cp.ResetsIn = ""
+	}
+	if cp.BindingWindow != nil {
+		bwList, _ := normalizeExpiredWindows([]quota.QuotaWindow{*cp.BindingWindow}, cp.Timestamp, now)
+		if len(bwList) == 1 {
+			bw := bwList[0]
+			cp.BindingWindow = &bw
+		}
+	}
+	return &cp
 }
 
 // cachedSnapshotForStatus labels a status fallback with the reading's age. Since
