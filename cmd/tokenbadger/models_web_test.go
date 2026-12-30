@@ -21,6 +21,7 @@ import (
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
 	"github.com/mschulkind-oss/tokenbadger/internal/localfixture"
 	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
+	"github.com/mschulkind-oss/tokenbadger/internal/uistate"
 )
 
 func modelsMux(t *testing.T, res local.Result, tagsPath, generationsPath string, subs []pricing.Subscription) *http.ServeMux {
@@ -272,5 +273,83 @@ func TestModelsNoSecrets(t *testing.T) {
 		if strings.Contains(body, banned) {
 			t.Fatalf("payload contains %q", banned)
 		}
+	}
+}
+
+func TestModelsAdherenceWindowed(t *testing.T) {
+	res, subs := modelsFixtureResult(), []pricing.Subscription{localfixture.Subscription()}
+	dir := t.TempDir()
+	gensPath := filepath.Join(dir, "openrouter_generations.jsonl")
+	// 2 StreamLake records inside modelsWindow (2026-10-01..2026-10-13) and
+	// 2 non-StreamLake records outside modelsWindow (2026-09-25).
+	lines := strings.Join([]string{
+		`{"generation_id":"g1","model":"zai/glm-4.5:floor","provider":"StreamLake","session_id":"s1","tokens_prompt":100,"tokens_completion":50,"cached_tokens":0,"total_tokens":150,"cost":0.01,"created_at":"2026-10-10T01:00:00Z"}`,
+		`{"generation_id":"g2","model":"zai/glm-4.5:floor","provider":"StreamLake","session_id":"s1","tokens_prompt":100,"tokens_completion":50,"cached_tokens":0,"total_tokens":150,"cost":0.01,"created_at":"2026-10-10T02:00:00Z"}`,
+		`{"generation_id":"g3","model":"zai/glm-4.5:floor","provider":"OtherProvider","session_id":"s2","tokens_prompt":100,"tokens_completion":50,"cached_tokens":0,"total_tokens":150,"cost":0.01,"created_at":"2026-09-25T01:00:00Z"}`,
+		`{"generation_id":"g4","model":"zai/glm-4.5:floor","provider":"OtherProvider","session_id":"s2","tokens_prompt":100,"tokens_completion":50,"cached_tokens":0,"total_tokens":150,"cost":0.01,"created_at":"2026-09-25T02:00:00Z"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(gensPath, []byte(lines), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mux := modelsMux(t, res, "", gensPath, subs)
+	rec, env := getModels(t, mux, "/api/v1/models?"+modelsWindow)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if env.Data.Providers.FloorRequests != 2 || env.Data.Providers.Adherent != 2 {
+		t.Fatalf("adherence = floor:%d adherent:%d, want FloorRequests=2 Adherent=2 (unwindowed records leaked)",
+			env.Data.Providers.FloorRequests, env.Data.Providers.Adherent)
+	}
+}
+
+func TestModelsMultiProjectSpeedFilter(t *testing.T) {
+	res, subs := modelsFixtureResult(), []pricing.Subscription{localfixture.Subscription()}
+	completed := 1000.0
+	ts := time.Date(2026, 10, 12, 5, 0, 0, 0, time.UTC)
+	outTok := int64(100)
+	res.SDKObservations = append(res.SDKObservations,
+		local.SDKObservation{
+			Grain:       "sdk-stream",
+			Outcome:     "success",
+			Time:        ts,
+			Repo:        "gamma",
+			Model:       "gamma-only-model",
+			Provider:    "openrouter",
+			CompletedMS: &completed,
+			Tokens:      local.Tokens{Output: local.Token{Value: &outTok}},
+		},
+		local.SDKObservation{
+			Grain:       "sdk-stream",
+			Outcome:     "success",
+			Time:        ts,
+			Repo:        "alpha",
+			Model:       "alpha-speed-model",
+			Provider:    "openrouter",
+			CompletedMS: &completed,
+			Tokens:      local.Tokens{Output: local.Token{Value: &outTok}},
+		},
+	)
+
+	mux := modelsMux(t, res, "", "", subs)
+	rec, env := getModels(t, mux, "/api/v1/models?"+modelsWindow+"&grain=sdk&project=alpha&project=beta")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	for _, row := range env.Data.EndpointHealth.Rows {
+		if row.ModelFamily == "gamma-only-model" {
+			t.Fatalf("multi-project speed filter leaked out-of-scope model %q", row.ModelFamily)
+		}
+	}
+
+	// Verify modelsSpeedFilter preserves multi-value slices and tag bounds directly.
+	t1 := time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 10, 12, 0, 0, 0, 0, time.UTC)
+	f := modelsSpeedFilter(uistate.Scope{
+		Projects:  []string{"alpha", "beta"},
+		Models:    []string{"m1", "m2"},
+		Providers: []string{"p1", "p2"},
+	}, modelsResolved{TagSince: t1, TagUntil: t2}, "sdk")
+	if len(f.Projects) != 2 || len(f.Models) != 2 || len(f.Providers) != 2 || !f.TagSince.Equal(t1) || !f.TagUntil.Equal(t2) {
+		t.Fatalf("modelsSpeedFilter stripped multi-value scope or tag bounds: %+v", f)
 	}
 }

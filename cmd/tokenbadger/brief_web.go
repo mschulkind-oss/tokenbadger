@@ -110,6 +110,9 @@ func buildBrief(res local.Result, scope uistate.Scope, since, asOf time.Time, ca
 
 	records, tagWarnings, err := tags.Load(tagsPath)
 	if err != nil {
+		if len(scope.Tags) > 0 {
+			return derive.BriefPayload{}, resolved, warnings, false, "tag_store_unreadable"
+		}
 		// An unreadable store is an omission with a reason, never a silent
 		// empty tag set.
 		inputs.TagStoreError = derive.OmitTagStoreUnreadable
@@ -138,7 +141,7 @@ func buildBrief(res local.Result, scope uistate.Scope, since, asOf time.Time, ca
 
 	if generationsPath != "" {
 		inputs.GenerationsPath = generationsPath
-		inputs.Generations = generationDays(provider.ReadGenerationsLog(generationsPath))
+		inputs.Generations = generationDays(provider.ReadGenerationsLog(filepath.Dir(generationsPath)))
 		if sentinels, err := quota.ReadContinuitySentinels(filepath.Dir(generationsPath)); err != nil {
 			warnings = append(warnings, serve.Warning{Code: "quota_sentinels_unreadable", Source: "quota", Count: 1})
 			partial = true

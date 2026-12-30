@@ -307,3 +307,19 @@ func TestEnvelopeOnEveryDerivationEndpoint(t *testing.T) {
 		t.Fatalf("agent link query %v does not carry the request's tag", link.Query())
 	}
 }
+
+func TestWriteCostErrorEscapesJSON(t *testing.T) {
+	rec := httptest.NewRecorder()
+	payload := `bad","injected":"true`
+	writeCostError(rec, payload)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rec.Code)
+	}
+	var got map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("invalid JSON from writeCostError: %v\nbody=%s", err, rec.Body.String())
+	}
+	if len(got) != 1 || got["error"] != payload {
+		t.Fatalf("decoded = %+v, want single error=%q", got, payload)
+	}
+}

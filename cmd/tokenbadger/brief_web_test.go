@@ -302,3 +302,36 @@ func TestBriefQuotaOscillationParity(t *testing.T) {
 		t.Fatalf("web vs cli mismatch: web=%+v cli=%+v", webOsc[0], cliOsc[0])
 	}
 }
+
+func TestBriefReadsGenerationsFromDir(t *testing.T) {
+	res, subs := briefFixtureResult(), []pricing.Subscription{localfixture.Subscription()}
+	dir := t.TempDir()
+	gensPath := filepath.Join(dir, "openrouter_generations.jsonl")
+	genLine := `{"generation_id":"g1","model":"anthropic/claude-3.7-sonnet","provider":"StreamLake","session_id":"s1","tokens_prompt":100,"tokens_completion":50,"cached_tokens":20,"total_tokens":150,"cost":0.01,"created_at":"2026-10-12T04:00:00Z"}` + "\n"
+	if err := os.WriteFile(gensPath, []byte(genLine), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mux := briefMux(t, res, writeTagFixture(t), gensPath, subs)
+	rec, env := getBrief(t, mux, "/api/v1/brief?since=2026-10-12T00:00:00Z&as_of=2026-10-12T08:00:00Z")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	for _, om := range env.Data.EventsOmitted {
+		if om.Reason == derive.OmitGenerationsUnavailable {
+			t.Fatalf("brief failed to read generations from %s: omitted=%+v", gensPath, env.Data.EventsOmitted)
+		}
+	}
+}
+
+func TestBriefUnreadableTagStoreFailsClosedWithTagScope(t *testing.T) {
+	res, subs := briefFixtureResult(), []pricing.Subscription{localfixture.Subscription()}
+	// Passing a directory as tagsPath makes tags.Load fail with a read error.
+	mux := briefMux(t, res, t.TempDir(), "", subs)
+	rec, _ := getBrief(t, mux, "/api/v1/brief?since=2026-10-12T00:00:00Z&as_of=2026-10-12T08:00:00Z&tag=mid")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "tag_store_unreadable") {
+		t.Fatalf("body = %s, want tag_store_unreadable", rec.Body.String())
+	}
+}

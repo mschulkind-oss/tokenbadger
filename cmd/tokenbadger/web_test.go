@@ -717,3 +717,94 @@ func TestWebOfflineModeCapabilitiesSSEAndZeroWriteSideEffects(t *testing.T) {
 			beforeInfo.ModTime(), beforeInfo.Size(), afterInfo.ModTime(), afterInfo.Size())
 	}
 }
+
+func TestCurrentQuotaRespectsDisabledOpenRouterAndNoFabricatedBalance(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "quota_config.json")
+	reg, err := quota.NewRegistry(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.SetEnabled("openrouter", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.SetEnabled("deepseek", true); err != nil {
+		t.Fatal(err)
+	}
+
+	resp := buildCurrentQuotaResponseAtWithInterval(reg, time.Now().UTC(), 60)
+	for _, p := range resp.Plans {
+		if p.ID == "openrouter" {
+			t.Fatalf("disabled openrouter plan was force-injected into current quota plans: %+v", p)
+		}
+		if p.ID == "deepseek" {
+			if p.CreditBalanceUSD != nil {
+				t.Fatalf("deepseek CreditBalanceUSD = %v, want nil when no snapshot exists", *p.CreditBalanceUSD)
+			}
+			if p.Source == "streamlake-floor (pinned)" {
+				t.Fatalf("deepseek Source = %q, want non-fabricated source", p.Source)
+			}
+		}
+	}
+}
+
+func TestInferenceSourcesCacheHitRateNormalizationAndZeroTime(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "quota_config.json")
+	reg, err := quota.NewRegistry(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Set mixed-case Vendor on an existing plan to verify case-insensitive key matching.
+	if p, ok := reg.Get("anthropic-claude"); ok {
+		p.Vendor = "Anthropic"
+	} else {
+		t.Fatalf("expected anthropic-claude plan in default registry")
+	}
+
+	in := int64(1000)
+	out := int64(5000)
+	cr := int64(3000)
+	cw := int64(200)
+	ts := time.Date(2026, 10, 12, 10, 0, 0, 0, time.UTC)
+
+	obs := []local.Observation{
+		{
+			ID:       "obs-1",
+			Provider: "anthropic",
+			Model:    "claude-3-7-sonnet",
+			Time:     ts,
+			Tokens: local.Tokens{
+				Input:      local.Token{Value: &in},
+				Output:     local.Token{Value: &out},
+				CacheRead:  local.Token{Value: &cr},
+				CacheWrite: local.Token{Value: &cw},
+			},
+		},
+		{
+			ID:       "obs-2-zero-time",
+			Provider: "anthropic",
+			Model:    "claude-3-7-sonnet",
+			Time:     time.Time{},
+		},
+	}
+
+	resp := buildInferenceSourcesResponse(obs, reg)
+	var matches []InferenceSourceSummary
+	for _, s := range resp.Sources {
+		if strings.EqualFold(s.Vendor, "anthropic") {
+			matches = append(matches, s)
+		}
+	}
+	if len(matches) != 1 {
+		t.Fatalf("expected 1 merged anthropic source, got %d: %+v", len(matches), matches)
+	}
+	got := matches[0]
+	if got.TotalTokens != 9200 {
+		t.Fatalf("TotalTokens = %d, want 9200 (input+output+cache_read+cache_write)", got.TotalTokens)
+	}
+	if got.CacheHitRatePct != 75.0 {
+		t.Fatalf("CacheHitRatePct = %v, want 75.0 (cached/(input+cached))", got.CacheHitRatePct)
+	}
+	if got.FirstSeen != ts.Format(time.RFC3339) {
+		t.Fatalf("FirstSeen = %q, want %q (zero-time observation must not overwrite)", got.FirstSeen, ts.Format(time.RFC3339))
+	}
+}

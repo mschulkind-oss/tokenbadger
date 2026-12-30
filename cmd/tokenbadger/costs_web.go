@@ -134,7 +134,7 @@ func serveCostPrice(w http.ResponseWriter, r *http.Request, cache *exploreSnapsh
 func writeCostError(w http.ResponseWriter, code string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusBadRequest)
-	_, _ = w.Write([]byte(`{"error":"` + code + `"}`))
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
 }
 
 // costEndpoint reproduces the rollup as a URL with the effective window

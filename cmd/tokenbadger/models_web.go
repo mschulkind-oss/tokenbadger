@@ -152,7 +152,8 @@ func buildModels(res local.Result, scope uistate.Scope, since, asOf time.Time, g
 		inputs.Upstream = true
 		resolved.NewestGeneration = newestGeneration(gens)
 		inputs.Generations = modelsGenerationDays(gens)
-		inputs.Adherence = modelsAdherence(gens)
+		windowedGens := cacheWindowGenerations(gens, resolved.Since, resolved.AsOf, resolved.TagSince, resolved.TagUntil)
+		inputs.Adherence = modelsAdherence(windowedGens)
 	}
 
 	// The reproducing pair and the explain name the window this build priced
@@ -183,23 +184,15 @@ func buildModels(res local.Result, scope uistate.Scope, since, asOf time.Time, g
 	return models, resolved, ""
 }
 
-// modelsSpeedFilter maps the canonical scope onto aggregate.SpeedFilter.
-// That filter names one model, provider and project; a dimension the scope
-// narrows to several values is left unfiltered for the speed cells (the
-// ledger's own rows still follow the full scope).
+// modelsSpeedFilter maps the canonical scope onto derive.Filter for speed and
+// endpoint-health cells, preserving multi-value dimensions and tag bounds.
 func modelsSpeedFilter(scope uistate.Scope, resolved modelsResolved, grain string) derive.Filter {
 	return derive.Filter{
 		Since: resolved.Since, AsOf: resolved.AsOf,
-		Models: singleScopeSlice(scope.Models), Providers: singleScopeSlice(scope.Providers),
-		Projects: singleScopeSlice(scope.Projects), Grain: grain,
+		Models: scope.Models, Providers: scope.Providers, Projects: scope.Projects,
+		TagSince: resolved.TagSince, TagUntil: resolved.TagUntil,
+		Grain: grain,
 	}
-}
-
-func singleScopeSlice(values []string) []string {
-	if len(values) == 1 {
-		return values
-	}
-	return nil
 }
 
 // modelsGenerationDays maps the generations log into derive's typed input,

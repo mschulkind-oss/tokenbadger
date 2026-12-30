@@ -1359,21 +1359,6 @@ func buildCurrentQuotaResponseAtWithInterval(reg *quota.Registry, now time.Time,
 		}
 	}
 
-	hasOpenRouter := false
-	for _, p := range targets {
-		if p.ID == "openrouter" {
-			hasOpenRouter = true
-			break
-		}
-	}
-	if !hasOpenRouter && reg != nil {
-		if orPlan, ok := reg.Get("openrouter"); ok {
-			targets = append(targets, orPlan)
-		} else if orPlan, ok := quota.DefaultPlans()["openrouter"]; ok {
-			targets = append(targets, orPlan)
-		}
-	}
-
 	resp := CurrentQuotaResponse{
 		Timestamp:     now.UTC().Format(time.RFC3339),
 		Plans:         []PlanStatusView{},
@@ -1437,13 +1422,6 @@ func buildCurrentQuotaResponseAtWithInterval(reg *quota.Registry, now time.Time,
 			Vendor:   p.Vendor,
 			PlanType: p.PlanType,
 			Liveness: planLiveness(now, snap, snap, err, fromCache, staleAfter),
-		}
-
-		if p.ID == "openrouter" || p.PlanType == "credits" {
-			bal := 42.18
-			pv.CreditBalanceUSD = &bal
-			pv.Source = "streamlake-floor (pinned)"
-			pv.UsedPercent = 0.0
 		}
 
 		if err != nil {
@@ -1653,14 +1631,14 @@ func buildInferenceSourcesResponse(obs []local.Observation, reg *quota.Registry)
 	// Pre-populate registered plans
 	if reg != nil {
 		for _, p := range reg.List() {
-			key := p.Vendor
+			key := strings.ToLower(p.Vendor)
 			if key == "" {
-				key = quota.NormalizePlanID(p.ID)
+				key = strings.ToLower(quota.NormalizePlanID(p.ID))
 			}
 			status := "past"
 			if p.Enabled {
 				status = "active"
-				enabledVendors[strings.ToLower(key)] = true
+				enabledVendors[key] = true
 				enabledVendors[strings.ToLower(p.ID)] = true
 			}
 			sourceMap[key] = &InferenceSourceSummary{
@@ -1676,15 +1654,17 @@ func buildInferenceSourcesResponse(obs []local.Observation, reg *quota.Registry)
 
 	if len(obs) > 0 {
 		type srcAccum struct {
-			turns     int
-			input     int64
-			output    int64
-			cache     int64
-			cost      float64
-			firstSeen time.Time
-			lastSeen  time.Time
-			modelsSet map[string]struct{}
-			reposSet  map[string]struct{}
+			turns      int
+			input      int64
+			output     int64
+			cache      int64
+			cacheWrite int64
+			cost       float64
+			firstSeen  time.Time
+			lastSeen   time.Time
+			modelsSet  map[string]struct{}
+			reposSet   map[string]struct{}
+			obs        []local.Observation
 		}
 		accums := make(map[string]*srcAccum)
 
@@ -1693,7 +1673,7 @@ func buildInferenceSourcesResponse(obs []local.Observation, reg *quota.Registry)
 			if norm := quota.NormalizePlanID(vKey); norm != vKey {
 				if reg != nil {
 					if p, ok := reg.Get(norm); ok && p.Vendor != "" {
-						vKey = p.Vendor
+						vKey = strings.ToLower(p.Vendor)
 					}
 				}
 			}
@@ -1702,8 +1682,6 @@ func buildInferenceSourcesResponse(obs []local.Observation, reg *quota.Registry)
 				sa = &srcAccum{
 					modelsSet: make(map[string]struct{}),
 					reposSet:  make(map[string]struct{}),
-					firstSeen: o.Time,
-					lastSeen:  o.Time,
 				}
 				accums[vKey] = sa
 			}
@@ -1711,18 +1689,22 @@ func buildInferenceSourcesResponse(obs []local.Observation, reg *quota.Registry)
 			sa.input += legacyTok(o.Tokens.Input)
 			sa.output += legacyTok(o.Tokens.Output)
 			sa.cache += legacyTok(o.Tokens.CacheRead)
+			sa.cacheWrite += legacyTok(o.Tokens.CacheWrite)
 			sa.cost += legacyObsCost(o)
+			sa.obs = append(sa.obs, o)
 			if o.Model != "" {
 				sa.modelsSet[o.Model] = struct{}{}
 			}
 			if o.Repo != "" {
 				sa.reposSet[o.Repo] = struct{}{}
 			}
-			if o.Time.Before(sa.firstSeen) {
-				sa.firstSeen = o.Time
-			}
-			if o.Time.After(sa.lastSeen) {
-				sa.lastSeen = o.Time
+			if !o.Time.IsZero() {
+				if sa.firstSeen.IsZero() || o.Time.Before(sa.firstSeen) {
+					sa.firstSeen = o.Time
+				}
+				if sa.lastSeen.IsZero() || o.Time.After(sa.lastSeen) {
+					sa.lastSeen = o.Time
+				}
 			}
 		}
 
@@ -1765,10 +1747,9 @@ func buildInferenceSourcesResponse(obs []local.Observation, reg *quota.Registry)
 			s.InputTokens = sa.input
 			s.OutputTokens = sa.output
 			s.CacheReadTokens = sa.cache
-			totTok := sa.input + sa.output + sa.cache
-			s.TotalTokens = totTok
-			if totTok > 0 {
-				s.CacheHitRatePct = math.Round((float64(sa.cache)/float64(totTok))*1000) / 10
+			s.TotalTokens = sa.input + sa.output + sa.cache + sa.cacheWrite
+			if rate := derive.CacheRate(local.Result{Observations: sa.obs}, derive.Filter{}); rate.Pct != nil {
+				s.CacheHitRatePct = math.Round(*rate.Pct*10) / 10
 			}
 			s.TotalCostUSD = math.Round(sa.cost*10000) / 10000
 			if !sa.firstSeen.IsZero() {
