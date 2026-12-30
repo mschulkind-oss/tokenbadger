@@ -20,15 +20,27 @@ type credential struct {
 	ExpiresAt   json.RawMessage `json:"expiresAt"`
 }
 
+func resolveClaudeConfigDir(options Options) string {
+	if options.ClaudeConfigDir != "" {
+		return options.ClaudeConfigDir
+	}
+	return os.Getenv("CLAUDE_CONFIG_DIR")
+}
+
+func credentialRoots(options Options) []string {
+	roots := append([]string(nil), options.WorkspaceRoots...)
+	if config := resolveClaudeConfigDir(options); config != "" {
+		roots = append(roots, config)
+	}
+	return roots
+}
+
 func discover(options Options) ([]credentialSource, []Diagnostic) {
 	home := options.HomeDir
 	if home == "" {
 		home, _ = os.UserHomeDir()
 	}
-	config := options.ClaudeConfigDir
-	if config == "" {
-		config = os.Getenv("CLAUDE_CONFIG_DIR")
-	}
+	config := resolveClaudeConfigDir(options)
 	if config == "" && home != "" {
 		config = filepath.Join(home, ".claude")
 	}
@@ -86,9 +98,10 @@ func ReadClaudeCredentials(options Options, now time.Time) (string, string) {
 		home, _ = os.UserHomeDir()
 	}
 	sources, _ := discover(options)
+	roots := credentialRoots(options)
 	lastStatus := "credentials_missing"
 	for _, src := range sources {
-		tok, status := readCredential(src, home, options.WorkspaceRoots, now)
+		tok, status := readCredential(src, home, roots, now)
 		if status == "ok" && tok != "" {
 			return tok, "ok"
 		}

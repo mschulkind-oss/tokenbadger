@@ -141,12 +141,16 @@ func FetchClaudeUsageCoordinated(
 			}, nil
 		}
 		if entry.NextAllowedAt.After(now) && len(entry.RawBody) > 0 {
-			if windows, extra, err := ParseClaudeUsage(entry.RawBody); err == nil && !anyWindowPastReset(windows, now) {
+			if parsed, err := parseClaude(entry.RawBody); err == nil && !anyWindowPastReset(parsed.windows, now) {
 				return ClaudeUsageResponse{
-					Status:  http.StatusOK,
-					Windows: windows,
-					Extra:   extra,
-					RawBody: append([]byte(nil), entry.RawBody...),
+					Status:              http.StatusOK,
+					Windows:             parsed.windows,
+					Extra:               parsed.extra,
+					IgnoredKeys:         parsed.ignoredKeys,
+					IgnoredKeysOmitted:  parsed.ignoredKeysOmitted,
+					IgnoredShape:        parsed.ignoredShape,
+					IgnoredShapeOmitted: parsed.ignoredShapeOmitted,
+					RawBody:             append([]byte(nil), entry.RawBody...),
 				}, nil
 			}
 		}
@@ -323,18 +327,22 @@ func readBrokerUsageCache(path, token string, now time.Time, ttl time.Duration) 
 		if len(payload) == 0 {
 			continue
 		}
-		windows, extra, err := ParseClaudeUsage(payload)
-		if err != nil || len(windows) == 0 {
+		parsed, err := parseClaude(payload)
+		if err != nil || len(parsed.windows) == 0 {
 			continue
 		}
-		if anyWindowPastReset(windows, now) {
+		if anyWindowPastReset(parsed.windows, now) {
 			return ClaudeUsageResponse{}, false
 		}
 		return ClaudeUsageResponse{
-			Status:  http.StatusOK,
-			Windows: windows,
-			Extra:   extra,
-			RawBody: payload,
+			Status:              http.StatusOK,
+			Windows:             parsed.windows,
+			Extra:               parsed.extra,
+			IgnoredKeys:         parsed.ignoredKeys,
+			IgnoredKeysOmitted:  parsed.ignoredKeysOmitted,
+			IgnoredShape:        parsed.ignoredShape,
+			IgnoredShapeOmitted: parsed.ignoredShapeOmitted,
+			RawBody:             payload,
 		}, true
 	}
 	return ClaudeUsageResponse{}, false

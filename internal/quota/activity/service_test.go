@@ -333,3 +333,118 @@ func waitSnapshot(t *testing.T, s *Service, predicate func(Snapshot) bool) {
 	}
 	t.Fatalf("snapshot condition not reached: %s", s.JSON())
 }
+
+func TestServiceRestartHydratesStateFromJournalHistory(t *testing.T) {
+	home, config, state := fixture(t)
+	lock := filepath.Join(t.TempDir(), "lock")
+	resetAt := time.Now().UTC().Add(4 * time.Hour).Truncate(time.Second)
+	t1 := time.Now().UTC().Add(-2 * time.Minute)
+	t2 := t1.Add(30 * time.Second)
+	t3 := t2.Add(30 * time.Second)
+	t4 := t3.Add(30 * time.Second)
+	shape := map[string]string{"mystery": "string"}
+
+	runOnce := func(now time.Time, fn sampler) History {
+		s := start(context.Background(), Options{HomeDir: home, ClaudeConfigDir: config, StateDir: state, Interval: time.Hour, Now: func() time.Time { return now }}, fn, lock, "")
+		waitSnapshot(t, s, func(v Snapshot) bool { return v.Status == "ready" })
+		var h History
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if json.Unmarshal(s.HistoryJSON(), &h) == nil {
+				for _, o := range h.Observations {
+					if o.ObservedAt.Equal(now) {
+						_ = s.Close()
+						return h
+					}
+				}
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		_ = s.Close()
+		t.Fatalf("observation at %v not recorded: %s", now, s.HistoryJSON())
+		return History{}
+	}
+
+	sources, _ := discover(Options{HomeDir: home, ClaudeConfigDir: config})
+	accountKey := sources[0].key
+	filterAccount := func(obs []Observation) []Observation {
+		var out []Observation
+		for _, o := range obs {
+			if o.AccountKey == accountKey {
+				out = append(out, o)
+			}
+		}
+		return out
+	}
+
+	h1 := runOnce(t1, func(context.Context, string, time.Time, time.Duration) (providerResponse, error) {
+		return providerResponse{status: 200, result: providerResult{
+			windows:      []Window{{ID: "five_hour", Label: "5-hour", UtilizationPercent: floatPtr(20), ResetsAt: &resetAt}},
+			ignoredShape: shape,
+		}}, nil
+	})
+	acc1 := filterAccount(h1.Observations)
+	if len(acc1) != 1 || acc1[0].IgnoredShape["mystery"] != "string" {
+		t.Fatalf("unexpected h1: %+v", acc1)
+	}
+
+	h2 := runOnce(t2, func(context.Context, string, time.Time, time.Duration) (providerResponse, error) {
+		return providerResponse{status: 200, result: providerResult{
+			windows:      []Window{{ID: "five_hour", Label: "5-hour", UtilizationPercent: floatPtr(35), ResetsAt: &resetAt}},
+			ignoredShape: shape,
+		}}, nil
+	})
+	acc2 := filterAccount(h2.Observations)
+	if len(acc2) != 2 {
+		t.Fatalf("expected 2 observations in h2, got %d", len(acc2))
+	}
+	obs2 := acc2[1]
+	if obs2.PreviousSuccessAt == nil || !obs2.PreviousSuccessAt.Equal(t1) {
+		t.Fatalf("obs2 PreviousSuccessAt=%v, want %v", obs2.PreviousSuccessAt, t1)
+	}
+	if len(obs2.IgnoredShape) != 0 {
+		t.Fatalf("obs2 re-emitted unchanged IgnoredShape: %+v", obs2.IgnoredShape)
+	}
+	if len(obs2.Edges) != 1 || obs2.Edges[0].Kind != "usage_changed" || obs2.Edges[0].UtilizationDelta == nil || *obs2.Edges[0].UtilizationDelta != 15 {
+		t.Fatalf("obs2 edges=%+v, want usage_changed (+15)", obs2.Edges)
+	}
+
+	h3 := runOnce(t3, func(context.Context, string, time.Time, time.Duration) (providerResponse, error) {
+		return providerResponse{status: 500}, nil
+	})
+	acc3 := filterAccount(h3.Observations)
+	if len(acc3) != 3 || len(acc3[2].Edges) != 1 || acc3[2].Edges[0].Kind != "gap_started" {
+		t.Fatalf("obs3 edges=%+v, want gap_started", acc3)
+	}
+
+	h4 := runOnce(t4, func(context.Context, string, time.Time, time.Duration) (providerResponse, error) {
+		return providerResponse{status: 200, result: providerResult{
+			windows:      []Window{{ID: "five_hour", Label: "5-hour", UtilizationPercent: floatPtr(40), ResetsAt: &resetAt}},
+			ignoredShape: shape,
+		}}, nil
+	})
+	acc4 := filterAccount(h4.Observations)
+	if len(acc4) != 4 {
+		t.Fatalf("expected 4 observations in h4, got %d", len(acc4))
+	}
+	obs4 := acc4[3]
+	if obs4.PreviousSuccessAt == nil || !obs4.PreviousSuccessAt.Equal(t2) {
+		t.Fatalf("obs4 PreviousSuccessAt=%v, want %v", obs4.PreviousSuccessAt, t2)
+	}
+	hasGapRecovered := false
+	hasUsageChanged := false
+	for _, e := range obs4.Edges {
+		if e.Kind == "baseline" {
+			t.Fatalf("obs4 emitted spurious baseline: %+v", obs4.Edges)
+		}
+		if e.Kind == "gap_recovered" {
+			hasGapRecovered = true
+		}
+		if e.Kind == "usage_changed" {
+			hasUsageChanged = true
+		}
+	}
+	if !hasGapRecovered || !hasUsageChanged {
+		t.Fatalf("obs4 edges=%+v, want gap_recovered and usage_changed", obs4.Edges)
+	}
+}

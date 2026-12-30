@@ -59,14 +59,22 @@ func requestClaude(ctx context.Context, token string, now time.Time, timeout tim
 	if err != nil {
 		return providerResponse{}, err
 	}
+	return providerResponseFromClaude(resp), nil
+}
+
+func providerResponseFromClaude(resp ClaudeUsageResponse) providerResponse {
 	return providerResponse{
 		status:     resp.Status,
 		retryAfter: resp.RetryAfter,
 		result: providerResult{
-			windows: resp.Windows,
-			extra:   resp.Extra,
+			windows:             resp.Windows,
+			extra:               resp.Extra,
+			ignoredKeys:         resp.IgnoredKeys,
+			ignoredKeysOmitted:  resp.IgnoredKeysOmitted,
+			ignoredShape:        resp.IgnoredShape,
+			ignoredShapeOmitted: resp.IgnoredShapeOmitted,
 		},
-	}, nil
+	}
 }
 func newClaudeClient(timeout time.Duration) *http.Client {
 	tr := &http.Transport{Proxy: nil, DialContext: (&net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}).DialContext,
@@ -80,11 +88,15 @@ func doClaude(ctx context.Context, token string, now time.Time, client httpDoer)
 
 // ClaudeUsageResponse is the parsed result of polling the Claude OAuth usage endpoint.
 type ClaudeUsageResponse struct {
-	Status     int
-	RetryAfter *float64
-	Windows    []Window
-	Extra      *ExtraUsage
-	RawBody    []byte
+	Status              int
+	RetryAfter          *float64
+	Windows             []Window
+	Extra               *ExtraUsage
+	IgnoredKeys         []string
+	IgnoredKeysOmitted  int
+	IgnoredShape        map[string]string
+	IgnoredShapeOmitted int
+	RawBody             []byte
 }
 
 // FetchClaudeUsage polls endpoint (defaulting to ClaudeEndpoint when empty)
@@ -100,11 +112,15 @@ func FetchClaudeUsage(ctx context.Context, endpoint, token string, now time.Time
 	}
 	pr, raw, err := doClaudeEndpoint(ctx, endpoint, token, now, client)
 	return ClaudeUsageResponse{
-		Status:     pr.status,
-		RetryAfter: pr.retryAfter,
-		Windows:    pr.result.windows,
-		Extra:      pr.result.extra,
-		RawBody:    raw,
+		Status:              pr.status,
+		RetryAfter:          pr.retryAfter,
+		Windows:             pr.result.windows,
+		Extra:               pr.result.extra,
+		IgnoredKeys:         pr.result.ignoredKeys,
+		IgnoredKeysOmitted:  pr.result.ignoredKeysOmitted,
+		IgnoredShape:        pr.result.ignoredShape,
+		IgnoredShapeOmitted: pr.result.ignoredShapeOmitted,
+		RawBody:             raw,
 	}, err
 }
 

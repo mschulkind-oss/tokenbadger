@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math"
 	"os"
 	"reflect"
@@ -149,6 +150,7 @@ func (s *Service) run(ctx context.Context, o Options, call sampler, lockDir stri
 	for _, src := range sources {
 		states = append(states, &accountState{source: src})
 	}
+	hydrateAccountStates(states, historyObs)
 	observations := historyObs
 	var diagnostics = append([]Diagnostic{}, j.diagnostics...)
 	diagnostics = append(diagnostics, discDiag...)
@@ -190,7 +192,7 @@ func (s *Service) run(ctx context.Context, o Options, call sampler, lockDir stri
 				return
 			}
 			now := o.Now().UTC()
-			token, credStatus := readCredential(state.source, o.HomeDir, o.WorkspaceRoots, now)
+			token, credStatus := readCredential(state.source, o.HomeDir, credentialRoots(o), now)
 			response := providerResponse{}
 			status := credStatus
 			started := now
@@ -424,6 +426,36 @@ func durationFromSeconds(seconds float64) time.Duration {
 	}
 	return time.Duration(seconds * float64(time.Second))
 }
+func hydrateAccountStates(states []*accountState, history []Observation) {
+	if len(states) == 0 || len(history) == 0 {
+		return
+	}
+	byAccount := make(map[string]*accountState, len(states))
+	for _, st := range states {
+		byAccount[st.source.key] = st
+	}
+	for _, obs := range history {
+		st, ok := byAccount[obs.AccountKey]
+		if !ok {
+			continue
+		}
+		obsCopy := obs
+		if obsCopy.Status == "ok" {
+			st.previous = st.current
+			st.current = &obsCopy
+			st.inGap = false
+			if !st.shapeEmitted || len(obsCopy.IgnoredShape) > 0 || obsCopy.IgnoredShapeOmitted > 0 {
+				st.shapeEmitted = true
+				st.lastShape = maps.Clone(obsCopy.IgnoredShape)
+				st.lastShapeOmitted = obsCopy.IgnoredShapeOmitted
+			}
+		} else if st.current != nil {
+			st.inGap = true
+		}
+		st.latest = &obsCopy
+	}
+}
+
 func attachObservationEdges(state *accountState, obs *Observation) {
 	if state.current != nil {
 		obs.PreviousSuccessAt = timePtr(state.current.ObservedAt)

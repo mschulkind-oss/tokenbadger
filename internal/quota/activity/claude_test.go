@@ -89,3 +89,28 @@ func TestClaudeHTTPRefusesRedirectAndBoundsSuccessBody(t *testing.T) {
 		t.Fatalf("oversized response error=%v", err)
 	}
 }
+
+func TestFetchClaudeUsagePreservesIgnoredKeysAndShape(t *testing.T) {
+	client := newClaudeClient(15 * time.Second)
+	client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		body := `{"five_hour":{"utilization":25},"fable_extra":{"utilization":10},"unknown_scalar":"hi"}`
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})
+	resp, err := FetchClaudeUsage(context.Background(), claudeEndpoint, "synthetic-access-token", time.Now(), client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.IgnoredKeys) != 1 || resp.IgnoredKeys[0] != "unknown_scalar" || resp.IgnoredKeysOmitted != 0 {
+		t.Fatalf("ignored keys=%v omitted=%d", resp.IgnoredKeys, resp.IgnoredKeysOmitted)
+	}
+	if resp.IgnoredShape["unknown_scalar"] != "string" || resp.IgnoredShapeOmitted != 0 {
+		t.Fatalf("ignored shape=%v omitted=%d", resp.IgnoredShape, resp.IgnoredShapeOmitted)
+	}
+	pr := providerResponseFromClaude(resp)
+	if len(pr.result.ignoredKeys) != 1 || pr.result.ignoredKeys[0] != "unknown_scalar" {
+		t.Fatalf("providerResult ignoredKeys=%v", pr.result.ignoredKeys)
+	}
+	if pr.result.ignoredShape["unknown_scalar"] != "string" {
+		t.Fatalf("providerResult ignoredShape=%v", pr.result.ignoredShape)
+	}
+}

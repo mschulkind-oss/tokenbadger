@@ -112,3 +112,40 @@ func TestDiscoveryIsBoundedDeduplicatedAndDoesNotRevealPaths(t *testing.T) {
 		t.Fatalf("unexpected diagnostics %#v", diags)
 	}
 }
+
+func TestReadClaudeCredentialsAcceptsExternalClaudeConfigDir(t *testing.T) {
+	home := t.TempDir()
+	externalConfig := t.TempDir()
+	path := filepath.Join(externalConfig, ".credentials.json")
+	if err := os.WriteFile(path, []byte(`{"claudeAiOauth":{"accessToken":"external-token","expiresAt":4102444800000}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 10, 9, 0, 0, 0, 0, time.UTC)
+
+	tok, status := ReadClaudeCredentials(Options{HomeDir: home, ClaudeConfigDir: externalConfig}, now)
+	if status != "ok" || tok != "external-token" {
+		t.Fatalf("external ClaudeConfigDir failed: tok=%q status=%q", tok, status)
+	}
+
+	t.Setenv("CLAUDE_CONFIG_DIR", externalConfig)
+	tok, status = ReadClaudeCredentials(Options{HomeDir: home}, now)
+	if status != "ok" || tok != "external-token" {
+		t.Fatalf("CLAUDE_CONFIG_DIR env failed: tok=%q status=%q", tok, status)
+	}
+
+	// Symlink inside externalConfig pointing outside must still be rejected.
+	outside := t.TempDir()
+	target := filepath.Join(outside, "cred.json")
+	if err := os.WriteFile(target, []byte(`{"claudeAiOauth":{"accessToken":"outside-token"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	if _, status := ReadClaudeCredentials(Options{HomeDir: home, ClaudeConfigDir: externalConfig}, now); status != "credentials_invalid" {
+		t.Fatalf("symlink in externalConfig status=%q, want credentials_invalid", status)
+	}
+}
