@@ -80,7 +80,10 @@ func NewSampler(opts Options) *Sampler {
 	}
 	numCPU := opts.NumCPU
 	if numCPU <= 0 {
-		numCPU = runtime.NumCPU()
+		numCPU = countHostCPUs(filepath.Join(procRoot, "stat"))
+		if numCPU <= 0 {
+			numCPU = runtime.NumCPU()
+		}
 		if numCPU <= 0 {
 			numCPU = 1
 		}
@@ -279,6 +282,34 @@ func readHostStat(path string) (busy, total uint64, ok bool) {
 		busy = total - idle
 	}
 	return busy, total, true
+}
+
+// countHostCPUs counts per-CPU lines (cpu0, cpu1, ...) in /proc/stat so the
+// CPU percentage multiplier matches the system-wide CPU set summed in the
+// aggregate "cpu" line rather than the process's CPU affinity mask.
+func countHostCPUs(path string) int {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	count := 0
+	for _, line := range strings.Split(string(data), "\n") {
+		if !strings.HasPrefix(line, "cpu") {
+			continue
+		}
+		rest := line[3:]
+		if len(rest) == 0 || rest[0] < '0' || rest[0] > '9' {
+			continue
+		}
+		i := 0
+		for i < len(rest) && rest[i] >= '0' && rest[i] <= '9' {
+			i++
+		}
+		if i < len(rest) && (rest[i] == ' ' || rest[i] == '\t') {
+			count++
+		}
+	}
+	return count
 }
 
 func readHostMemUsedBytes(path string) int64 {

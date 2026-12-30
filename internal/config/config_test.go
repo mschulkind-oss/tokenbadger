@@ -482,3 +482,80 @@ func TestCollectorResolversAndExtraSubHomesValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestSaveAndInitConfigPermissions(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgDir := filepath.Join(tmpDir, "tokenbadger")
+	cfgPath := filepath.Join(cfgDir, "config.json")
+	t.Setenv("TOKENBADGER_CONFIG", cfgPath)
+
+	_, cfg, err := EnsureUserConfig()
+	if err != nil {
+		t.Fatalf("EnsureUserConfig failed: %v", err)
+	}
+
+	dirInfo, err := os.Stat(cfgDir)
+	if err != nil {
+		t.Fatalf("stat config dir: %v", err)
+	}
+	if perm := dirInfo.Mode().Perm(); perm != 0o700 {
+		t.Fatalf("config dir mode = %o, want 0700", perm)
+	}
+
+	fileInfo, err := os.Stat(cfgPath)
+	if err != nil {
+		t.Fatalf("stat config file: %v", err)
+	}
+	if perm := fileInfo.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("initial config file mode = %o, want 0600", perm)
+	}
+
+	cfg.OpenRouter.APIKey = "sk-or-secret"
+	if err := SaveUserConfig(cfgPath, cfg); err != nil {
+		t.Fatalf("SaveUserConfig failed: %v", err)
+	}
+
+	fileInfo, err = os.Stat(cfgPath)
+	if err != nil {
+		t.Fatalf("stat saved config file: %v", err)
+	}
+	if perm := fileInfo.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("saved config file mode = %o, want 0600", perm)
+	}
+}
+
+func TestConfigValidationInEnsureSaveAndSetField(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.json")
+	t.Setenv("TOKENBADGER_CONFIG", cfgPath)
+
+	// SetField must reject invalid extra_sub_homes and empty home_path_resolvers.
+	cfg := DefaultUserConfig()
+	if err := cfg.SetField("collector.extra_sub_homes", "../escape"); err == nil {
+		t.Fatal("expected SetField error for ../escape")
+	}
+	if err := cfg.SetField("collector.extra_sub_homes", "/abs/path"); err == nil {
+		t.Fatal("expected SetField error for /abs/path")
+	}
+	if err := cfg.SetField("collector.home_path_resolvers", ":"); err == nil {
+		t.Fatal("expected SetField error for empty home_path_resolvers entry")
+	}
+
+	// SaveUserConfig must reject invalid config without writing it.
+	bad := DefaultUserConfig()
+	bad.Collector.ExtraSubHomes = []string{"../escape"}
+	if err := SaveUserConfig(cfgPath, bad); err == nil {
+		t.Fatal("expected SaveUserConfig error for invalid extra_sub_homes")
+	}
+	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
+		t.Fatalf("SaveUserConfig should not have created %s on validation failure", cfgPath)
+	}
+
+	// EnsureUserConfig must reject an invalid config file on disk.
+	if err := os.WriteFile(cfgPath, []byte(`{"collector":{"extra_sub_homes":["../escape"]}}`), 0o600); err != nil {
+		t.Fatalf("write bad config: %v", err)
+	}
+	if _, _, err := EnsureUserConfig(); err == nil {
+		t.Fatal("expected EnsureUserConfig error for invalid config on disk")
+	}
+}

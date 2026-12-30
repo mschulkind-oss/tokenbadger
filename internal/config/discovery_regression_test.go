@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/collector"
@@ -94,5 +95,56 @@ func TestDiscoveryProfileRoundtrip(t *testing.T) {
 	p, e = Load(path)
 	if e != nil || p.CollectionPaths == nil || p.NativeRoots == nil {
 		t.Fatal(e, p)
+	}
+}
+
+func TestDiscoveryContinuationNegativeOffsetAndEmptyRelative(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "code")
+	if err := os.MkdirAll(filepath.Join(root, "proj", ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := Profile{
+		CollectionPaths: []string{root},
+		NativeRoots:     map[string][]string{},
+		StateDir:        filepath.Join(base, "state"),
+	}
+
+	// Empty Relative must always be rejected as discovery-continuation-invalid.
+	s, err := p.Discover(context.Background(), collector.DiscoverySnapshot{
+		Collections: []string{root},
+		Resume:      []string{`{"Collection":"` + root + `","Relative":"","Offset":0}`},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Complete {
+		t.Fatalf("expected incomplete snapshot for empty Relative, got %#v", s)
+	}
+	foundInvalid := false
+	for _, d := range s.Diagnostics {
+		if d.Code == "discovery-continuation-invalid" && d.Count > 0 {
+			foundInvalid = true
+		}
+	}
+	if !foundInvalid {
+		t.Fatalf("expected discovery-continuation-invalid diagnostic, got %#v", s.Diagnostics)
+	}
+
+	// Negative Offset on Linux represents an unsigned 64-bit d_off cookie with
+	// bit 63 set and must NOT be rejected as discovery-continuation-invalid.
+	if runtime.GOOS == "linux" {
+		s, err = p.Discover(context.Background(), collector.DiscoverySnapshot{
+			Collections: []string{root},
+			Resume:      []string{`{"Collection":"` + root + `","Relative":"proj","Offset":-9223372036854775808}`},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range s.Diagnostics {
+			if d.Code == "discovery-continuation-invalid" {
+				t.Fatalf("unexpected discovery-continuation-invalid for Linux 64-bit cookie: %#v", s.Diagnostics)
+			}
+		}
 	}
 }

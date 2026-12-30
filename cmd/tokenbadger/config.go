@@ -27,7 +27,14 @@ func runConfig(args []string, out, diag io.Writer) int {
 		return 0
 
 	case "show", "view", "cat":
-		data, err := json.MarshalIndent(cfg, "", "  ")
+		redacted := *cfg
+		if redacted.OpenRouter.APIKey != "" {
+			redacted.OpenRouter.APIKey = "[redacted]"
+		}
+		if redacted.OpenRouter.ManagementKey != "" {
+			redacted.OpenRouter.ManagementKey = "[redacted]"
+		}
+		data, err := json.MarshalIndent(&redacted, "", "  ")
 		if err != nil {
 			fmt.Fprintf(diag, "error formatting config: %v\n", err)
 			return 1

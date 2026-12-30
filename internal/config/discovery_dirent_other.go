@@ -12,6 +12,12 @@ import (
 
 const nonLinuxDirPageSize = 150
 
+// validContinuationOffset requires non-negative offsets for index-based
+// directory paging on non-Linux platforms.
+func validContinuationOffset(offset int64) bool {
+	return offset >= 0
+}
+
 // directoryPage on non-Linux platforms (notably macOS APFS) avoids raw
 // lseek+ReadDirent/getdirentries cookies, which do not advance reliably across
 // reopened fds on Darwin. Instead, it duplicates the already-verified O_NOFOLLOW

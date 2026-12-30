@@ -447,29 +447,11 @@ func SaveUserConfig(path string, cfg *UserConfig) error {
 	}
 
 	applySanityDefaults(cfg)
-
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal config: %w", err)
-	}
-	data = append(data, '\n')
-
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return fmt.Errorf("create config dir %q: %w", dir, err)
+	if err := cfg.Validate(); err != nil {
+		return fmt.Errorf("config %q: %w", path, err)
 	}
 
-	tmpFile := fmt.Sprintf("%s.tmp.%d", path, os.Getpid())
-	if err := os.WriteFile(tmpFile, data, 0644); err != nil {
-		return fmt.Errorf("write temp config %q: %w", tmpFile, err)
-	}
-
-	if err := os.Rename(tmpFile, path); err != nil {
-		_ = os.Remove(tmpFile)
-		return fmt.Errorf("replace config %q: %w", path, err)
-	}
-
-	return nil
+	return writeConfigJSON(path, cfg)
 }
 
 func loadOrInit(path string) (*UserConfig, bool, error) {
@@ -490,29 +472,54 @@ func loadOrInit(path string) (*UserConfig, bool, error) {
 	}
 
 	applySanityDefaults(cfg)
+	if err := cfg.Validate(); err != nil {
+		return nil, false, fmt.Errorf("config %q: %w", path, err)
+	}
 	return cfg, false, nil
 }
 
 func writeInitialConfig(path string, cfg *UserConfig) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return fmt.Errorf("create config dir %q: %w", dir, err)
-	}
+	return writeConfigJSON(path, cfg)
+}
 
+func writeConfigJSON(path string, cfg *UserConfig) error {
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
-		return fmt.Errorf("marshal default config: %w", err)
+		return fmt.Errorf("marshal config: %w", err)
 	}
 	data = append(data, '\n')
 
-	tmpFile := fmt.Sprintf("%s.tmp.%d", path, os.Getpid())
-	if err := os.WriteFile(tmpFile, data, 0644); err != nil {
-		return fmt.Errorf("write default config: %w", err)
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return fmt.Errorf("create config dir %q: %w", dir, err)
+	}
+
+	f, err := os.CreateTemp(dir, filepath.Base(path)+".tmp.*")
+	if err != nil {
+		return fmt.Errorf("create temp config in %q: %w", dir, err)
+	}
+	tmpFile := f.Name()
+	cleanup := func() {
+		_ = f.Close()
+		_ = os.Remove(tmpFile)
+	}
+
+	if _, err := f.Write(data); err != nil {
+		cleanup()
+		return fmt.Errorf("write temp config %q: %w", tmpFile, err)
+	}
+	if err := f.Sync(); err != nil {
+		cleanup()
+		return fmt.Errorf("sync temp config %q: %w", tmpFile, err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmpFile)
+		return fmt.Errorf("close temp config %q: %w", tmpFile, err)
 	}
 
 	if err := os.Rename(tmpFile, path); err != nil {
 		_ = os.Remove(tmpFile)
-		return fmt.Errorf("replace config: %w", err)
+		return fmt.Errorf("replace config %q: %w", path, err)
 	}
 
 	return nil
@@ -622,10 +629,22 @@ func (c *UserConfig) SetField(key, value string) error {
 		c.Collector.SessionRoots = filepath.SplitList(v)
 		return nil
 	case "collector.home_path_resolvers":
-		c.Collector.HomePathResolvers = filepath.SplitList(v)
+		resolvers := filepath.SplitList(v)
+		for i, r := range resolvers {
+			if strings.TrimSpace(r) == "" {
+				return fmt.Errorf("collector.home_path_resolvers[%d]: command must be non-empty", i)
+			}
+		}
+		c.Collector.HomePathResolvers = resolvers
 		return nil
 	case "collector.extra_sub_homes":
-		c.Collector.ExtraSubHomes = filepath.SplitList(v)
+		subs := filepath.SplitList(v)
+		for i, sub := range subs {
+			if err := validateRelativeSubHome(sub); err != nil {
+				return fmt.Errorf("collector.extra_sub_homes[%d] (%q): %w", i, sub, err)
+			}
+		}
+		c.Collector.ExtraSubHomes = subs
 		return nil
 	default:
 		return fmt.Errorf("unknown config key %q", key)

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/mschulkind-oss/tokenbadger/internal/config"
 )
 
 func TestConfigCLI(t *testing.T) {
@@ -94,5 +96,31 @@ func TestConfigCLI(t *testing.T) {
 	code = runConfig([]string{"durable-dir"}, out, diag)
 	if code != 0 || !strings.Contains(out.String(), "/custom/db") || !strings.Contains(out.String(), "source: quota.db_dir") {
 		t.Fatalf("expected /custom/db (source: quota.db_dir), got %q (code %d, err %s)", out.String(), code, diag.String())
+	}
+}
+
+func TestConfigShowRedactsSecrets(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.json")
+	t.Setenv("TOKENBADGER_CONFIG", cfgPath)
+
+	cfg := config.DefaultUserConfig()
+	cfg.OpenRouter.APIKey = "sk-or-v1-secret-api"
+	cfg.OpenRouter.ManagementKey = "sk-or-v1-secret-mgmt"
+	if err := config.SaveUserConfig(cfgPath, cfg); err != nil {
+		t.Fatalf("SaveUserConfig failed: %v", err)
+	}
+
+	out := &bytes.Buffer{}
+	diag := &bytes.Buffer{}
+	if code := runConfig([]string{"show"}, out, diag); code != 0 {
+		t.Fatalf("config show failed: %s", diag.String())
+	}
+	shown := out.String()
+	if strings.Contains(shown, "sk-or-v1-secret-api") || strings.Contains(shown, "sk-or-v1-secret-mgmt") {
+		t.Fatalf("config show leaked plaintext OpenRouter keys:\n%s", shown)
+	}
+	if !strings.Contains(shown, "[redacted]") {
+		t.Fatalf("expected [redacted] in config show output:\n%s", shown)
 	}
 }

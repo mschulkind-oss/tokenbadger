@@ -351,7 +351,7 @@ func (p Profile) DiscoverCounted(ctx context.Context, prior collector.DiscoveryS
 			if json.Unmarshal([]byte(raw), &q) == nil && !allowed[q.Collection] {
 				continue
 			}
-			if json.Unmarshal([]byte(raw), &q) != nil || q.Offset < 0 || filepath.IsAbs(q.Relative) || !validDiscoveryPath(filepath.Join(q.Collection, q.Relative)) || !pathContains(q.Collection, filepath.Join(q.Collection, q.Relative)) {
+			if json.Unmarshal([]byte(raw), &q) != nil || !validContinuationOffset(q.Offset) || q.Relative == "" || filepath.IsAbs(q.Relative) || !validDiscoveryPath(filepath.Join(q.Collection, q.Relative)) || !pathContains(q.Collection, filepath.Join(q.Collection, q.Relative)) {
 				diagnose("discovery-continuation-invalid")
 				continue
 			}

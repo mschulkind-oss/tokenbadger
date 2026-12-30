@@ -379,3 +379,56 @@ func TestSamplerNvidiaSMIFallbackAndTimeout(t *testing.T) {
 		t.Errorf("GPUMemBytes = %v, want %d", samples[0].GPUMemBytes, wantMem)
 	}
 }
+
+func TestNewSamplerCountsHostCPUsFromProcStat(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	procRoot := filepath.Join(root, "proc")
+	cgRoot := filepath.Join(root, "cgroup")
+	drmRoot := filepath.Join(root, "drm")
+
+	var stat strings.Builder
+	stat.WriteString("cpu  100 0 50 850 0 0 0 0 0 0\n")
+	for i := 0; i < 16; i++ {
+		fmt.Fprintf(&stat, "cpu%d 10 0 5 85 0 0 0 0 0 0\n", i)
+	}
+	stat.WriteString("intr 12345\n")
+	writeFile(t, filepath.Join(procRoot, "stat"), stat.String())
+	writeFile(t, filepath.Join(procRoot, "meminfo"), "MemTotal: 1024 kB\nMemAvailable: 512 kB\n")
+
+	now := time.Unix(1700000000, 0)
+	s := NewSampler(Options{
+		ProcRoot:         procRoot,
+		CgroupRoot:       cgRoot,
+		DRMRoot:          drmRoot,
+		DisableNvidiaSMI: true,
+		Now:              func() time.Time { return now },
+		PageSize:         4096,
+	})
+	if s.numCPU != 16 {
+		t.Fatalf("s.numCPU = %d, want 16 from /proc/stat", s.numCPU)
+	}
+
+	if _, err := s.Sample(ctx); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Second)
+	// deltaBusy = 100, deltaTotal = 1000 -> 10% of 16 CPUs = 160.0%.
+	var stat2 strings.Builder
+	stat2.WriteString("cpu  200 0 50 1750 0 0 0 0 0 0\n")
+	for i := 0; i < 16; i++ {
+		fmt.Fprintf(&stat2, "cpu%d 20 0 5 175 0 0 0 0 0 0\n", i)
+	}
+	writeFile(t, filepath.Join(procRoot, "stat"), stat2.String())
+
+	samples, err := s.Sample(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(samples) != 1 || samples[0].Scope != ScopeHost {
+		t.Fatalf("unexpected samples: %+v", samples)
+	}
+	if !approxEqual(samples[0].CPUPct, 160.0, 0.01) {
+		t.Fatalf("Host CPUPct = %v, want 160.0", samples[0].CPUPct)
+	}
+}

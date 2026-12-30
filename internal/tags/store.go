@@ -155,6 +155,7 @@ func Window(current []Record, slugs []string, since, asOf time.Time) (time.Time,
 		bySlug[rec.Slug] = rec
 	}
 	var unionStart, unionEnd time.Time
+	openEnd := false
 	var unknown []string
 	for _, slug := range slugs {
 		rec, ok := bySlug[slug]
@@ -165,11 +166,13 @@ func Window(current []Record, slugs []string, since, asOf time.Time) (time.Time,
 		start, end := rec.Since, asOf
 		if rec.Until != nil {
 			end = *rec.Until
+		} else if asOf.IsZero() {
+			openEnd = true
 		}
 		if unionStart.IsZero() || start.Before(unionStart) {
 			unionStart = start
 		}
-		if unionEnd.IsZero() || end.After(unionEnd) {
+		if !openEnd && (unionEnd.IsZero() || end.After(unionEnd)) {
 			unionEnd = end
 		}
 	}
@@ -179,7 +182,7 @@ func Window(current []Record, slugs []string, since, asOf time.Time) (time.Time,
 	if !since.IsZero() && unionStart.Before(since) {
 		unionStart = since
 	}
-	if !unionEnd.IsZero() && (asOf.IsZero() || unionEnd.Before(asOf)) {
+	if !openEnd && !unionEnd.IsZero() && (asOf.IsZero() || unionEnd.Before(asOf)) {
 		asOf = unionEnd
 	}
 	return unionStart, asOf, nil

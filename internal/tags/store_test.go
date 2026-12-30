@@ -227,3 +227,44 @@ func TestPathResolutionOrder(t *testing.T) {
 		t.Fatalf("default = %q", got)
 	}
 }
+
+func TestWindowOpenEndedAndClosedUnion(t *testing.T) {
+	closedUntil := ts(t, "2026-10-10T00:00:00Z")
+	closed := record(t, "closed", "Closed", "2026-10-01T00:00:00Z", "2026-10-01T00:00:00Z")
+	closed.Until = &closedUntil
+
+	open := record(t, "open", "Open", "2026-10-12T00:00:00Z", "2026-10-12T00:00:00Z")
+	current := []Record{closed, open}
+
+	// Both orders with asOf.IsZero() must keep the upper bound unbounded (zero)
+	// rather than clamping to closed.Until (which would even produce until < open.Since).
+	for _, slugs := range [][]string{{"closed", "open"}, {"open", "closed"}} {
+		start, end, unknown := Window(current, slugs, time.Time{}, time.Time{})
+		if len(unknown) != 0 {
+			t.Fatalf("Window(%v) unknown = %v", slugs, unknown)
+		}
+		if !start.Equal(closed.Since) {
+			t.Fatalf("Window(%v) start = %v, want %v", slugs, start, closed.Since)
+		}
+		if !end.IsZero() {
+			t.Fatalf("Window(%v) end = %v, want zero (unbounded)", slugs, end)
+		}
+	}
+
+	// When asOf is provided, the union of an open-ended tag and a closed tag
+	// ends at asOf (unless closed.Until > asOf, still clamped to asOf).
+	asOf := ts(t, "2026-10-20T00:00:00Z")
+	start, end, unknown := Window(current, []string{"closed", "open"}, time.Time{}, asOf)
+	if len(unknown) != 0 || !start.Equal(closed.Since) || !end.Equal(asOf) {
+		t.Fatalf("Window with asOf = (%v, %v, %v), want (%v, %v, nil)", start, end, unknown, closed.Since, asOf)
+	}
+
+	// Closed-only union clamps to the latest closed.Until when before asOf.
+	closed2Until := ts(t, "2026-10-15T00:00:00Z")
+	closed2 := record(t, "closed2", "Closed 2", "2026-10-05T00:00:00Z", "2026-10-05T00:00:00Z")
+	closed2.Until = &closed2Until
+	start, end, unknown = Window([]Record{closed, closed2}, []string{"closed", "closed2"}, time.Time{}, asOf)
+	if len(unknown) != 0 || !start.Equal(closed.Since) || !end.Equal(closed2Until) {
+		t.Fatalf("Window closed union = (%v, %v, %v), want (%v, %v, nil)", start, end, unknown, closed.Since, closed2Until)
+	}
+}

@@ -12,6 +12,13 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// validContinuationOffset accepts any 64-bit cookie on Linux because
+// filesystem directory cookies (d_off) are opaque unsigned 64-bit hashes that
+// may have bit 63 set and decode as negative int64 values.
+func validContinuationOffset(int64) bool {
+	return true
+}
+
 // directoryPage uses platform directory cookies, not indices or producer reads.
 // One fixed-size getdents page bounds allocations and enumeration per visit.
 func directoryPage(f *os.File, offset int64) ([]string, int64, bool, error) {
