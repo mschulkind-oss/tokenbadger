@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -735,5 +736,104 @@ func TestV1TypedSSECoalescesByEventTypeAndCompactsJSON(t *testing.T) {
 	_, ev, data := readTypedSSEFrame(t, reader)
 	if ev != EventLedgerGeneration || data != `{"generation":77}` {
 		t.Fatalf("expected compacted SSE frame, got event=%q data=%q", ev, data)
+	}
+}
+
+func TestV1TodayPlanOnlyProjectAndPlanUnpricedPartial(t *testing.T) {
+	origNow := ledgerNow
+	ledgerNow = func() time.Time { return time.Date(2026, 12, 7, 10, 30, 0, 0, time.UTC) }
+	defer func() { ledgerNow = origNow }()
+
+	projSeries := makeTodaySeries("workspace,channel", wire.SeriesGroup{
+		Keys: []string{"plan-only-repo", "subscription"},
+		Columns: &wire.SeriesColumns{
+			SubscriptionResponses:    []int64{3, 0, 0, 0},
+			SubscriptionPlanListUSD:  []string{"1.50", "0", "0", "0"},
+			SubscriptionPlanUnpriced: []int64{2, 0, 0, 0},
+		},
+	})
+	modelSeries := makeTodaySeries("model,channel", wire.SeriesGroup{
+		Keys: []string{"claude-sonnet", "subscription"},
+		Columns: &wire.SeriesColumns{
+			SubscriptionResponses:    []int64{3, 0, 0, 0},
+			SubscriptionPlanListUSD:  []string{"1.50", "0", "0", "0"},
+			SubscriptionPlanUnpriced: []int64{2, 0, 0, 0},
+		},
+	})
+	projSeries.Generation = 5
+	modelSeries.Generation = 5
+	tl := &todayTestLedger{
+		fakeLedger: &fakeLedger{},
+		byGroup: map[string]wire.Series{
+			"workspace,channel": projSeries,
+			"model,channel":     modelSeries,
+		},
+	}
+	hub := NewHub(activity.Empty(time.Now()))
+	h := Handler(hub, Config{
+		Hosts:  []string{"localhost:8310"},
+		Ledger: tl,
+		Mode:   "live",
+	})
+
+	req := httptest.NewRequest("GET", "/api/v1/today", nil)
+	req.Host = "localhost:8310"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/today = %d: %s", rec.Code, rec.Body.String())
+	}
+	var env v1Envelope
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+		t.Fatal(err)
+	}
+	if !env.Partial {
+		t.Fatalf("expected partial=true when PlanUnpricedResponses > 0")
+	}
+	var payload TodayPayload
+	if err := json.Unmarshal(env.Data, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Projects.Rows) != 1 || payload.Projects.Rows[0].Project != "plan-only-repo" {
+		t.Fatalf("expected plan-only-repo in Projects.Rows, got %+v", payload.Projects.Rows)
+	}
+	if payload.Summary.Responses != 3 || payload.Summary.PlanUnpricedResponses != 2 || payload.Summary.PlanListUSD != 1.5 {
+		t.Fatalf("unexpected Summary: %+v", payload.Summary)
+	}
+}
+
+func TestV1CapabilitiesProfilesErrorAndInvalidRawPayloads(t *testing.T) {
+	hub := NewHub(activity.Snapshot{})
+	hub.mu.Lock()
+	hub.current = Frame{JSON: []byte("{invalid-json")}
+	hub.mu.Unlock()
+
+	h := Handler(hub, Config{
+		Hosts: []string{"localhost:8310"},
+		Mode:  "live",
+		Profiles: func() ([]config.ProfileInfo, error) {
+			return nil, errors.New("profiles dir unreadable")
+		},
+		QuotaSnapshot: func() []byte { return []byte{} },
+		QuotaHistory:  func() []byte { return []byte("not-json") },
+	})
+
+	for _, path := range []string{"/api/v1/capabilities", "/api/v1/activity/snapshot", "/api/v1/quota", "/api/v1/quota/history"} {
+		req := httptest.NewRequest("GET", path, nil)
+		req.Host = "localhost:8310"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d: %s", path, rec.Code, rec.Body.String())
+		}
+		if path == "/api/v1/capabilities" {
+			var env v1Envelope
+			if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+				t.Fatal(err)
+			}
+			if !env.Partial || len(env.Warnings) == 0 || env.Warnings[0].Code != "profiles-unavailable" {
+				t.Fatalf("expected partial=true and profiles-unavailable warning, got partial=%v warnings=%+v", env.Partial, env.Warnings)
+			}
+		}
 	}
 }

@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	quota "github.com/mschulkind-oss/tokenbadger/internal/quota/activity"
 )
 
 func TestFlagsDefaultsRepeatedRootsAndSecurity(t *testing.T) {
@@ -71,5 +73,48 @@ func TestActivityServeEmitsDeprecationNotice(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "deprecated") || !strings.Contains(stderr.String(), "tokenbadger web") {
 		t.Fatalf("expected deprecation notice on stderr, got: %q", stderr.String())
+	}
+}
+
+func TestSanitizeDefaultProfile(t *testing.T) {
+	if got := sanitizeDefaultProfile(""); got != "default" {
+		t.Fatalf("empty = %q, want default", got)
+	}
+	if got := sanitizeDefaultProfile("/abs/path/to/profile.json"); got != "default" {
+		t.Fatalf("abs path = %q, want default", got)
+	}
+	if got := sanitizeDefaultProfile("custom.json"); got != "default" {
+		t.Fatalf("json path = %q, want default", got)
+	}
+	if got := sanitizeDefaultProfile("work"); got != "work" {
+		t.Fatalf("named profile = %q, want work", got)
+	}
+}
+
+func TestQuotaLinesKeepsDistinctAccountsWithEmptyWindows(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	snap := quota.Snapshot{
+		Accounts: []quota.Account{
+			{
+				Provider:     "claude",
+				AccountLabel: "acct-one",
+				Current: &quota.Observation{
+					ObservedAt: now,
+					Windows:    []quota.Window{{ID: "five_hour"}},
+				},
+			},
+			{
+				Provider:     "claude",
+				AccountLabel: "acct-two",
+				Current: &quota.Observation{
+					ObservedAt: now,
+					Windows:    []quota.Window{{ID: "five_hour"}},
+				},
+			},
+		},
+	}
+	lines := quotaLines(snap, time.UTC, now)
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 quota lines for distinct accounts with empty windows, got %d: %v", len(lines), lines)
 	}
 }

@@ -80,3 +80,25 @@ func TestReportScopeOf(t *testing.T) {
 		t.Fatalf("narrowed preset should become custom: %+v", narrowed)
 	}
 }
+
+func TestScopeWindowTodayAnchorsToMidnight(t *testing.T) {
+	loc := time.FixedZone("EST", -5*3600)
+	defaultAsOf := time.Date(2026, 12, 7, 15, 30, 0, 0, loc)
+	q := url.Values{"range": {uistate.RangeToday}}
+	scope, err := uistate.ParseQuery(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	since, asOf, err := ScopeWindow(scope, q, defaultAsOf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSince := time.Date(2026, 12, 7, 0, 0, 0, 0, loc)
+	if !since.Equal(wantSince) || !asOf.Equal(defaultAsOf) {
+		t.Fatalf("ScopeWindow(today) = (%v, %v), want (%v, %v)", since, asOf, wantSince, defaultAsOf)
+	}
+	rep := ReportScopeOf(scope, since, asOf)
+	if rep.Range != uistate.RangeToday {
+		t.Fatalf("ReportScopeOf(today) = %q, want %q", rep.Range, uistate.RangeToday)
+	}
+}

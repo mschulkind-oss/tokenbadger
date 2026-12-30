@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1046,6 +1047,54 @@ func TestCodexWireReadsAtMsAndFallsBackToDB(t *testing.T) {
 		ds := loader.codexWire()
 		if !ds.Available || len(ds.Records) != 1 || ds.Records[0].ID != "2026-04-11" {
 			t.Fatalf("unexpected codexWire fallback dataset: %+v", ds)
+		}
+	})
+}
+
+func TestMatrixSourceLoaderEscapesSQLiteURIAndSurfacesScannerErrors(t *testing.T) {
+	t.Run("sqlite URI special chars in StateDir", func(t *testing.T) {
+		stateDir := filepath.Join(t.TempDir(), "state?v=1#frag%20")
+		if err := os.MkdirAll(stateDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		dbPath := filepath.Join(stateDir, "ledger.sqlite")
+		dbURI := (&url.URL{Scheme: "file", Path: dbPath}).String()
+		db, err := sql.Open("sqlite", dbURI)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`CREATE TABLE facts (id INTEGER PRIMARY KEY, response_id TEXT, at_ms INTEGER, harness TEXT, other_provider TEXT, route TEXT, model TEXT);`); err != nil {
+			_ = db.Close()
+			t.Fatal(err)
+		}
+		_ = db.Close()
+
+		loader := newMatrixSourceLoader(context.Background(), ledgerEnv{}, config.Profile{StateDir: stateDir}, "")
+		defer loader.close()
+		if loader.db == nil {
+			t.Fatalf("expected ledger.sqlite to open despite URI-special chars in StateDir, got err=%q", loader.dbErr)
+		}
+	})
+
+	t.Run("agySessionSteps surfaces scanner error on oversize line", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		wsDir := t.TempDir()
+		brainDir := filepath.Join(wsDir, ".yolo", "unified-home", ".gemini", "antigravity-cli", "brain", "conv-1", ".system_generated", "logs")
+		if err := os.MkdirAll(brainDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// Exceeds agySessionSteps 16 MiB scanner token limit.
+		oversize := strings.Repeat("x", 17*1024*1024) + "\n"
+		if err := os.WriteFile(filepath.Join(brainDir, "transcript.jsonl"), []byte(oversize), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		loader := &matrixSourceLoader{
+			ctx:     context.Background(),
+			profile: config.Profile{Workspaces: []string{wsDir}},
+		}
+		ds := loader.agySessionSteps()
+		if ds.Available || ds.Unavailable == "" {
+			t.Fatalf("expected agySessionSteps to surface scanner error, got %+v", ds)
 		}
 	})
 }

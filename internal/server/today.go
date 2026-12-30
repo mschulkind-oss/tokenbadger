@@ -308,7 +308,7 @@ func (h *handler) v1Today(w http.ResponseWriter, r *http.Request) {
 	payload := BuildTodayPayload(pair, loc, TodayDefaultTop, h.mode(), activeAgents, brief, quotaSnap)
 
 	var warnings []serve.Warning
-	partial := !pair.Settled || payload.Summary.UnpricedResponses > 0
+	partial := !pair.Settled || payload.Summary.UnpricedResponses > 0 || payload.Summary.PlanUnpricedResponses > 0
 	if !pair.Settled {
 		warnings = append(warnings, serve.Warning{
 			Code:   "ledger-generation-skew",
@@ -428,14 +428,14 @@ func BuildTodayPayload(
 
 	var filteredProj []*todayRowAcc
 	for _, r := range projRows {
-		if r.billedAny() || r.quota != 0 {
+		if r.billedAny() || r.quota != 0 || r.planList != 0 || r.planUnpriced != 0 {
 			filteredProj = append(filteredProj, r)
 		}
 	}
 
 	projHours := seriesHours(pair.Projects, loc)
 	projSum := newTodayRowAcc([]string{"TOTAL"}, len(pair.Projects.Buckets), projHours)
-	for _, r := range filteredProj {
+	for _, r := range projRows {
 		r.addTo(&projSum)
 	}
 	slices.SortStableFunc(filteredProj, func(x, y *todayRowAcc) int {

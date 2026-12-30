@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mschulkind-oss/tokenbadger/internal/activity"
 	"github.com/mschulkind-oss/tokenbadger/internal/buildinfo"
 	"github.com/mschulkind-oss/tokenbadger/internal/config"
 	quota "github.com/mschulkind-oss/tokenbadger/internal/quota/activity"
@@ -144,10 +145,21 @@ func isAnalyticsV1Route(p string) bool {
 func (h *handler) v1Capabilities(w http.ResponseWriter, r *http.Request) {
 	now := ledgerNow().UTC()
 	var infos []config.ProfileInfo
+	var profilesErr error
 	if h.config.Profiles != nil {
-		infos, _ = h.config.Profiles()
+		infos, profilesErr = h.config.Profiles()
 	} else {
-		infos, _ = config.ListProfiles()
+		infos, profilesErr = config.ListProfiles()
+	}
+	var warnings []serve.Warning
+	partial := false
+	if profilesErr != nil {
+		partial = true
+		warnings = append(warnings, serve.Warning{
+			Code:   "profiles-unavailable",
+			Source: "config",
+			Count:  1,
+		})
 	}
 	profiles := make([]ProfileCapability, 0, len(infos))
 	for _, info := range infos {
@@ -201,11 +213,13 @@ func (h *handler) v1Capabilities(w http.ResponseWriter, r *http.Request) {
 		profile = h.defaultProfile()
 	}
 	writeEnvelope(w, serve.Build(caps, serve.Params{
-		AsOf:    now,
-		Profile: profile,
-		Grain:   "capabilities",
-		N:       len(profiles),
-		NUnit:   "profiles",
+		Warnings: warnings,
+		Partial:  partial,
+		AsOf:     now,
+		Profile:  profile,
+		Grain:    "capabilities",
+		N:        len(profiles),
+		NUnit:    "profiles",
 	}))
 }
 
@@ -252,7 +266,15 @@ func (h *handler) v1ActivitySnapshot(w http.ResponseWriter, r *http.Request) {
 	if len(raw) > 0 && json.Unmarshal(raw, &meta) == nil && meta.GeneratedAt != nil && !meta.GeneratedAt.IsZero() {
 		asOf = meta.GeneratedAt.UTC()
 	}
-	writeEnvelope(w, serve.Build(json.RawMessage(raw), serve.Params{
+	var payload any
+	if len(bytes.TrimSpace(raw)) > 0 && json.Valid(raw) {
+		payload = json.RawMessage(raw)
+	} else {
+		empty := activity.Empty(now)
+		empty.Mode = h.mode()
+		payload = empty
+	}
+	writeEnvelope(w, serve.Build(payload, serve.Params{
 		AsOf:    asOf,
 		Profile: h.requestProfile(r),
 		Grain:   "live",
@@ -268,7 +290,12 @@ func (h *handler) v1Quota(w http.ResponseWriter, r *http.Request, history bool) 
 	}
 	var payload any
 	if read != nil {
-		payload = json.RawMessage(read())
+		raw := read()
+		if len(bytes.TrimSpace(raw)) > 0 && json.Valid(raw) {
+			payload = json.RawMessage(raw)
+		} else {
+			payload = quota.Initial(h.mode(), "unavailable")
+		}
 	} else {
 		payload = quota.Initial(h.mode(), "disabled")
 	}

@@ -37,7 +37,7 @@ func ScopeWindow(scope uistate.Scope, q url.Values, defaultAsOf time.Time) (time
 		if q.Get("range") == "" {
 			return time.Time{}, asOf, nil
 		}
-		since = asOf.Add(-uistate.RangeWindow(scope.Range))
+		since = uistate.RangeWindowSince(scope.Range, asOf)
 	}
 	if !since.Before(asOf) {
 		return time.Time{}, time.Time{}, fmt.Errorf("since_not_before_as_of")
@@ -58,7 +58,7 @@ func ReportScopeOf(scope uistate.Scope, since, asOf time.Time) uistate.Scope {
 		out.AsOf = asOf
 		return out
 	}
-	if scope.Range != uistate.RangeCustom && since.Equal(asOf.Add(-uistate.RangeWindow(scope.Range))) {
+	if scope.Range != uistate.RangeCustom && since.Equal(uistate.RangeWindowSince(scope.Range, asOf)) {
 		out.AsOf = asOf
 		return out
 	}

@@ -366,8 +366,10 @@ func normalize(values []string) []string {
 	return out
 }
 
-// RangeWindow returns a preset's duration. last-seen is client-only and has no
-// server window; unknown tokens default to 24h.
+// RangeWindow returns a fixed-width preset's duration. last-seen is client-only
+// and has no server window; today is calendar-anchored (local midnight of the
+// evaluation instant) and must be resolved via RangeWindowSince rather than
+// asOf.Add(-RangeWindow(RangeToday)). Unknown tokens default to 24h.
 func RangeWindow(token string) time.Duration {
 	switch token {
 	case Range8h:
@@ -379,4 +381,15 @@ func RangeWindow(token string) time.Duration {
 	default:
 		return 24 * time.Hour
 	}
+}
+
+// RangeWindowSince resolves the lower bound [since, asOf] for a preset token.
+// For RangeToday it returns midnight on asOf's calendar date in asOf's location;
+// for fixed-width presets it subtracts RangeWindow(token) from asOf.
+func RangeWindowSince(token string, asOf time.Time) time.Time {
+	if token == RangeToday {
+		y, m, d := asOf.Date()
+		return time.Date(y, m, d, 0, 0, 0, 0, asOf.Location())
+	}
+	return asOf.Add(-RangeWindow(token))
 }

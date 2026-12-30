@@ -222,6 +222,15 @@ func (c *Collector) pruneHistory(available map[string]map[string]bool) bool {
 		perRoot[entry.root]++
 		items += entry.items
 	}
+	active := map[string]bool{}
+	for _, r := range c.roots {
+		active[r.Path] = true
+	}
+	for root := range c.last {
+		if len(c.last[root]) == 0 && !active[root] {
+			delete(c.last, root)
+		}
+	}
 	return pruned
 }
 
@@ -289,7 +298,11 @@ func (c *Collector) run(ctx context.Context, publish func(activity.Snapshot), ne
 	}
 	updateWatches()
 	rescan()
-	ticker := time.NewTicker(c.options.RescanInterval)
+	rescanInterval := c.options.RescanInterval
+	if rescanInterval <= 0 {
+		rescanInterval = 5 * time.Second
+	}
+	ticker := time.NewTicker(rescanInterval)
 	defer ticker.Stop()
 	var timer *time.Timer
 	var debounce <-chan time.Time

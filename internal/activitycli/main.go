@@ -287,10 +287,7 @@ func runWithStderr(ctx context.Context, args []string, stderr io.Writer) (result
 		b, _ := json.Marshal(recorder.Snapshot(time.Now().UTC()))
 		return b
 	}
-	defaultProfile := o.profile
-	if defaultProfile == "" {
-		defaultProfile = "default"
-	}
+	defaultProfile := sanitizeDefaultProfile(o.profile)
 	handler := server.Handler(hub, server.Config{
 		Hosts:           hosts,
 		Origins:         origins,
@@ -301,7 +298,7 @@ func runWithStderr(ctx context.Context, args []string, stderr io.Writer) (result
 		QuotaHistory:    quotaHistory,
 		Ledger:          ledgerReader,
 		LedgerZone:      ledgerZone,
-		Mode:            "live",
+		Mode:            initial.Mode,
 		DefaultProfile:  defaultProfile,
 	})
 	if verbose {
@@ -373,9 +370,11 @@ func runWithStderr(ctx context.Context, args []string, stderr io.Writer) (result
 	}()
 	defer func() { cancel(); <-heartbeatDone }()
 	var result error
+	updatesDone := false
 	select {
 	case <-ctx.Done():
 	case err := <-updates:
+		updatesDone = true
 		result = err
 	case err := <-served:
 		if !errors.Is(err, http.ErrServerClosed) {
@@ -388,7 +387,20 @@ func runWithStderr(ctx context.Context, args []string, stderr io.Writer) (result
 	// Close terminates long-lived SSE streams too; no mutations are sent to producers.
 	_ = httpServer.Shutdown(shutdown)
 	_ = httpServer.Close()
+	if !updatesDone {
+		<-updates
+	}
 	return result
+}
+
+func sanitizeDefaultProfile(spec string) string {
+	if spec == "" {
+		return "default"
+	}
+	if rp, err := config.ResolveProfile(spec); err == nil && rp.Name != "" {
+		return rp.Name
+	}
+	return "default"
 }
 
 // processExit reports err and returns the process exit status.

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -250,12 +251,12 @@ func newMatrixSourceLoader(ctx context.Context, env ledgerEnv, p config.Profile,
 		l.dbErr = "ledger.sqlite not present"
 		return l
 	}
-	dsn := fmt.Sprintf("file:%s?mode=ro&_busy_timeout=2000", dbPath)
+	dsn := (&url.URL{Scheme: "file", Path: dbPath, RawQuery: "mode=ro&_busy_timeout=2000"}).String()
 	db, err := sql.Open("sqlite", dsn)
 	if err == nil {
 		if pingErr := db.PingContext(ctx); pingErr != nil {
 			_ = db.Close()
-			dsnImmutable := fmt.Sprintf("file:%s?mode=ro&immutable=1", dbPath)
+			dsnImmutable := (&url.URL{Scheme: "file", Path: dbPath, RawQuery: "mode=ro&immutable=1"}).String()
 			db2, err2 := sql.Open("sqlite", dsnImmutable)
 			if err2 == nil && db2.PingContext(ctx) == nil {
 				db = db2
@@ -400,11 +401,15 @@ func (l *matrixSourceLoader) openRouterSession() reconcile.SourceDataset {
 		}
 		recs = append(recs, reconcile.MatrixRecord{ID: id, Timestamp: obs.Time.UTC()})
 	}
-	recs = append(recs, l.openRouterAutoModeRecords(bridge)...)
+	autoRecs, err := l.openRouterAutoModeRecords(bridge)
+	if err != nil {
+		return reconcile.SourceDataset{Code: reconcile.SourceSession, Available: false, Unavailable: err.Error(), JoinKey: "request_id"}
+	}
+	recs = append(recs, autoRecs...)
 	return reconcile.SourceDataset{Code: reconcile.SourceSession, Available: true, JoinKey: "request_id", Records: recs}
 }
 
-func (l *matrixSourceLoader) openRouterAutoModeRecords(bridge map[string]string) []reconcile.MatrixRecord {
+func (l *matrixSourceLoader) openRouterAutoModeRecords(bridge map[string]string) ([]reconcile.MatrixRecord, error) {
 	paths := l.discoverPiAutoModeFiles()
 	var recs []reconcile.MatrixRecord
 	for _, path := range paths {
@@ -454,9 +459,13 @@ func (l *matrixSourceLoader) openRouterAutoModeRecords(bridge map[string]string)
 				recs = append(recs, reconcile.MatrixRecord{ID: id, Timestamp: resp.At.UTC()})
 			}
 		}
+		if err := sc.Err(); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
 		_ = f.Close()
 	}
-	return recs
+	return recs, nil
 }
 
 func isPiRecapFile(name string) bool {
@@ -582,6 +591,9 @@ func (l *matrixSourceLoader) openRouterTracker() reconcile.SourceDataset {
 			ts = time.UnixMilli(atMs).UTC()
 		}
 		recs = append(recs, reconcile.MatrixRecord{ID: id, Timestamp: ts})
+	}
+	if err := rows.Err(); err != nil {
+		return reconcile.SourceDataset{Code: reconcile.SourceTracker, Available: false, Unavailable: err.Error(), JoinKey: "request_id"}
 	}
 	return reconcile.SourceDataset{Code: reconcile.SourceTracker, Available: true, JoinKey: "request_id", Records: recs}
 }
@@ -775,6 +787,7 @@ func (l *matrixSourceLoader) agySessionSteps() reconcile.SourceDataset {
 	close(jobCh)
 
 	workerRecs := make([][]reconcile.MatrixRecord, workers)
+	workerErrs := make([]error, workers)
 	var wg sync.WaitGroup
 	wg.Add(workers)
 	for w := range workers {
@@ -819,12 +832,23 @@ func (l *matrixSourceLoader) agySessionSteps() reconcile.SourceDataset {
 						Timestamp: ts.UTC(),
 					})
 				}
+				if err := sc.Err(); err != nil {
+					workerErrs[slot] = err
+					_ = f.Close()
+					break
+				}
 				_ = f.Close()
 			}
 			workerRecs[slot] = localRecs
 		}(w)
 	}
 	wg.Wait()
+
+	for _, wErr := range workerErrs {
+		if wErr != nil {
+			return reconcile.SourceDataset{Code: reconcile.SourceSession, Available: false, Unavailable: wErr.Error(), JoinKey: "request_step"}
+		}
+	}
 
 	var total int
 	for _, chunk := range workerRecs {
@@ -952,6 +976,9 @@ func (l *matrixSourceLoader) agyTracker(joinKey string) reconcile.SourceDataset 
 		}
 		recs = append(recs, reconcile.MatrixRecord{ID: id, Timestamp: ts})
 	}
+	if err := rows.Err(); err != nil {
+		return reconcile.SourceDataset{Code: reconcile.SourceTracker, Available: false, Unavailable: err.Error(), JoinKey: joinKey}
+	}
 	return reconcile.SourceDataset{Code: reconcile.SourceTracker, Available: true, JoinKey: joinKey, Records: recs}
 }
 
@@ -993,6 +1020,9 @@ func (l *matrixSourceLoader) codexTracker() reconcile.SourceDataset {
 			ts := time.UnixMilli(atMs).UTC()
 			recs = append(recs, reconcile.MatrixRecord{ID: ts.Format("2006-01-02"), Timestamp: ts})
 		}
+	}
+	if err := rows.Err(); err != nil {
+		return reconcile.SourceDataset{Code: reconcile.SourceTracker, Available: false, Unavailable: err.Error(), JoinKey: "session_day"}
 	}
 	return reconcile.SourceDataset{Code: reconcile.SourceTracker, Available: true, JoinKey: "session_day", Records: recs}
 }

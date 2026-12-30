@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // vectorsPath is the shared vector file both this package and
@@ -300,5 +301,18 @@ func TestConvergedAndLegacyPages(t *testing.T) {
 	}
 	if _, _, err := ParseHash("#/unknown-page"); err == nil || err.Error() != CodeRouteInvalid {
 		t.Fatalf("ParseHash(#/unknown-page) err = %v, want %s", err, CodeRouteInvalid)
+	}
+}
+
+func TestRangeWindowSinceToday(t *testing.T) {
+	loc := time.FixedZone("EST", -5*3600)
+	asOf := time.Date(2026, 12, 7, 15, 30, 0, 0, loc)
+	got := RangeWindowSince(RangeToday, asOf)
+	want := time.Date(2026, 12, 7, 0, 0, 0, 0, loc)
+	if !got.Equal(want) {
+		t.Fatalf("RangeWindowSince(today) = %v, want %v", got, want)
+	}
+	if got8h := RangeWindowSince(Range8h, asOf); !got8h.Equal(asOf.Add(-8 * time.Hour)) {
+		t.Fatalf("RangeWindowSince(8h) = %v, want %v", got8h, asOf.Add(-8*time.Hour))
 	}
 }

@@ -64,3 +64,34 @@ func TestSetRootsDuringRun(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestCollectorZeroRescanIntervalAndPruneRemovedRoots(t *testing.T) {
+	root1 := privateRoot(t)
+	root2 := privateRoot(t)
+	now := time.Now()
+	put(t, root1, testPublication(now, "startup1"))
+	put(t, root2, testPublication(now, "startup2"))
+
+	c := New([]Root{root1, root2}, Options{}) // RescanInterval == 0
+	c.Scan(now)
+	if len(c.last) != 2 {
+		t.Fatalf("expected 2 roots in c.last, got %d", len(c.last))
+	}
+
+	// Remove root1 and empty its map, then pruneHistory should drop root1 from c.last.
+	c.SetRoots([]Root{root2})
+	c.mu.Lock()
+	c.last[root1.Path] = map[string]activity.Publication{}
+	c.pruneHistory(map[string]map[string]bool{root2.Path: {"startup2.json": true}})
+	_, stillHasRoot1 := c.last[root1.Path]
+	c.mu.Unlock()
+	if stillHasRoot1 {
+		t.Fatalf("expected removed empty root %q to be pruned from c.last", root1.Path)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if err := c.Run(ctx, func(activity.Snapshot) {}); err != nil {
+		t.Fatalf("c.Run with zero RescanInterval failed: %v", err)
+	}
+}

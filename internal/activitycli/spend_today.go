@@ -551,9 +551,9 @@ func quotaLines(s quota.Snapshot, loc *time.Location, now time.Time) []string {
 				key = append(key, k)
 			}
 		}
-		if id := strings.Join(key, ","); seen[id] {
+		if id := strings.Join(key, ","); len(key) > 0 && seen[id] {
 			continue
-		} else {
+		} else if len(key) > 0 {
 			seen[id] = true
 		}
 		parts := []string{"observed " + when(o.ObservedAt)}
