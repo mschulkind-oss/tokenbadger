@@ -18,6 +18,11 @@ func TestRegimeOfTable(t *testing.T) {
 		{"openai-codex", "gpt-5.1-codex", RegimeSubscription},
 		{"anthropic", "claude-opus-4", RegimeSubscription},
 		{"metamuse", "muse-coder", RegimeSubscription},
+		{"metamuse", "mimo-coder", RegimeSubscription},
+		{"bedrock", "anthropic.claude-opus-5-5", RegimeMetered},
+		{"amazon-bedrock", "openai.gpt-6.1-sol", RegimeMetered},
+		{"github-copilot", "claude-opus-5.5", RegimeMetered},
+		{"copilot", "openai.gpt-6.1-sol", RegimeMetered},
 		{"", "unknown", RegimeUnknown},
 		{"", "", RegimeUnknown},
 	}

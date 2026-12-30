@@ -244,3 +244,43 @@ func TestPriceCatalogFallbackWithoutCard(t *testing.T) {
 		t.Fatalf("expected nil/rate_unknown for unmapped model, got %+v", u)
 	}
 }
+
+func TestRollupPopulatesBases(t *testing.T) {
+	card := streamlake(t)
+	subs := codexSub(t)
+
+	// Uniform card-priced metered rollup -> ActualBasis = BasisCard, ShadowBasis = "".
+	cardRoll := Rollup([]Mix{
+		{Regime: RegimeMetered, Model: "deepseek-v4.1-flash", Input: pi(1_000_000), Output: pi(0), CacheRead: pi(0)},
+	}, &card, subs)
+	if cardRoll.ActualBasis != BasisCard || cardRoll.ShadowBasis != "" {
+		t.Fatalf("cardRoll bases = (%q, %q), want (%q, %q)", cardRoll.ActualBasis, cardRoll.ShadowBasis, BasisCard, "")
+	}
+	expCard := ExplainCost(cardRoll.Cost, &card, nil, "/api/v1/costs")
+	if expCard.ComponentBasis["actual"] != BasisCard {
+		t.Fatalf("cardRoll explain component_basis = %v, want actual=%q", expCard.ComponentBasis, BasisCard)
+	}
+
+	// Uniform reported metered rollup -> ActualBasis = BasisReported.
+	rep := 1.25
+	repRoll := Rollup([]Mix{
+		{Regime: RegimeMetered, Model: "deepseek-v4.1-flash", ReportedUSD: &rep},
+	}, &card, subs)
+	if repRoll.ActualBasis != BasisReported {
+		t.Fatalf("repRoll ActualBasis = %q, want %q", repRoll.ActualBasis, BasisReported)
+	}
+
+	// Mixed reported + card metered + subscription -> ActualBasis = BasisMixed, ShadowBasis = BasisCapacityAmortized.
+	mixedRoll := Rollup([]Mix{
+		{Regime: RegimeMetered, Model: "deepseek-v4.1-flash", ReportedUSD: &rep},
+		{Regime: RegimeMetered, Model: "deepseek-v4.1-flash", Input: pi(1_000_000), Output: pi(0), CacheRead: pi(0)},
+		{Regime: RegimeSubscription, Route: "codex", Model: "gpt-5.1-codex", Input: pi(1_000_000), Output: pi(0), CacheRead: pi(0)},
+	}, &card, subs)
+	if mixedRoll.ActualBasis != BasisMixed || mixedRoll.ShadowBasis != BasisCapacityAmortized {
+		t.Fatalf("mixedRoll bases = (%q, %q), want (%q, %q)", mixedRoll.ActualBasis, mixedRoll.ShadowBasis, BasisMixed, BasisCapacityAmortized)
+	}
+	expMixed := ExplainCost(mixedRoll.Cost, &card, nil, "/api/v1/costs")
+	if expMixed.ComponentBasis["actual"] != BasisMixed || expMixed.ComponentBasis["shadow"] != BasisCapacityAmortized {
+		t.Fatalf("mixedRoll explain component_basis = %v", expMixed.ComponentBasis)
+	}
+}

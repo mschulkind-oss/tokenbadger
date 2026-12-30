@@ -422,9 +422,9 @@ func ParseWorkMetadataJSON(data []byte, defaultProvider string) ([]WorkAggregate
 
 	// Case 2: object envelope
 	var env struct {
-		Provider string           `json:"provider"`
-		Records  json.RawMessage  `json:"records"`
-		Data     []adminAPIBucket `json:"data"`
+		Provider string          `json:"provider"`
+		Records  json.RawMessage `json:"records"`
+		Data     json.RawMessage `json:"data"`
 	}
 	if err := json.Unmarshal(trimmed, &env); err != nil {
 		return nil, fmt.Errorf("decode work metadata envelope: %w", err)
@@ -445,8 +445,15 @@ func ParseWorkMetadataJSON(data []byte, defaultProvider string) ([]WorkAggregate
 		return recs, nil
 	}
 
-	if len(env.Data) > 0 {
-		return parseAdminAPIBuckets(env.Data, prov)
+	if len(env.Data) > 0 && string(bytes.TrimSpace(env.Data)) != "null" {
+		var buckets []adminAPIBucket
+		if err := json.Unmarshal(env.Data, &buckets); err != nil {
+			return nil, fmt.Errorf("decode data field: %w", err)
+		}
+		if len(buckets) == 0 {
+			return []WorkAggregateRecord{}, nil
+		}
+		return parseAdminAPIBuckets(buckets, prov)
 	}
 
 	// Case 3: single WorkAggregateRecord object

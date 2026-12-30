@@ -18,7 +18,7 @@ var (
 	// marketplaceRoutes are resale routes: a card prices them.
 	marketplaceRoutes = []string{"openrouter", "streamlake", "together", "fireworks", "deepinfra", "kilo", "floor"}
 	// meteredRoutes are direct provider bills.
-	meteredRoutes = []string{"deepseek", "mimo", "direct"}
+	meteredRoutes = []string{"deepseek", "mimo", "direct", "bedrock", "amazon-bedrock", "github-copilot", "copilot"}
 	// subscriptionRoutes are subscription-billed CLIs and plans; their usage
 	// prices to shadow (fee ÷ capacity), never to a card.
 	subscriptionRoutes = []string{"openai-codex", "codex", "metamuse", "muse", "antigravity", "anthropic", "claude", "gemini", "meta"}
@@ -36,15 +36,26 @@ func matchesAny(haystack string, needles []string) bool {
 
 // RegimeOf classifies a row from the provider and model it carries.
 func RegimeOf(provider, model string) Regime {
-	// A marketplace route wins over everything: "deepseek-floor" served by
-	// StreamLake is a metered purchase even though "deepseek" is direct.
-	if matchesAny(provider, marketplaceRoutes) || matchesAny(model, marketplaceRoutes) {
+	// Match explicit provider first so metered providers (e.g. bedrock,
+	// github-copilot) and subscription providers (e.g. metamuse) are not
+	// misclassified by model-name substrings (e.g. claude, mimo-coder).
+	if matchesAny(provider, marketplaceRoutes) {
 		return RegimeMarketplace
 	}
-	if matchesAny(provider, meteredRoutes) || matchesAny(model, meteredRoutes) {
+	if matchesAny(provider, meteredRoutes) {
 		return RegimeMetered
 	}
-	if matchesAny(provider, subscriptionRoutes) || matchesAny(model, subscriptionRoutes) {
+	if matchesAny(provider, subscriptionRoutes) {
+		return RegimeSubscription
+	}
+	// Fall back to model-name substring matching when provider is absent/unknown.
+	if matchesAny(model, marketplaceRoutes) {
+		return RegimeMarketplace
+	}
+	if matchesAny(model, meteredRoutes) {
+		return RegimeMetered
+	}
+	if matchesAny(model, subscriptionRoutes) {
 		return RegimeSubscription
 	}
 	return RegimeUnknown

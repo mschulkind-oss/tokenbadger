@@ -679,6 +679,7 @@ func PriceWorkload(events []WorkloadEvent, card ScheduleCard) (PricedWorkload, e
 	segIndex := map[segKey]int{}
 	gapCounts := map[string]*PriceGap{}
 	seenFees := map[string]FeeComponent{}
+	feeSubtotal := map[string]float64{}
 	feeOrder := make([]string, 0)
 
 	var sumKnown float64
@@ -861,11 +862,16 @@ func PriceWorkload(events []WorkloadEvent, card ScheduleCard) (PricedWorkload, e
 			})
 		}
 
+		seenInRow := make(map[string]bool, len(row.Fees))
 		for _, fee := range row.Fees {
 			fk := fmt.Sprintf("%s|%s|%g|%s|%g|%t", fee.Kind, fee.Basis, fee.Value, fee.Unit, fee.Floor, fee.Recoverable)
 			if _, ok := seenFees[fk]; !ok {
 				seenFees[fk] = fee
 				feeOrder = append(feeOrder, fk)
+			}
+			if !seenInRow[fk] {
+				seenInRow[fk] = true
+				feeSubtotal[fk] += evCost
 			}
 		}
 
@@ -913,18 +919,19 @@ func PriceWorkload(events []WorkloadEvent, card ScheduleCard) (PricedWorkload, e
 		out.Fees = make([]AppliedFee, 0, len(feeOrder))
 		for _, fk := range feeOrder {
 			fee := seenFees[fk]
+			basisSum := feeSubtotal[fk]
 			var raw float64
 			switch fee.Unit {
 			case "fraction":
-				raw = sumKnown * fee.Value
+				raw = basisSum * fee.Value
 			case "percent":
-				raw = sumKnown * (fee.Value / 100.0)
+				raw = basisSum * (fee.Value / 100.0)
 			case "USD":
 				raw = fee.Value
 			}
 			applied := raw
 			floorHit := false
-			if sumKnown > 0 && fee.Floor > 0 && applied < fee.Floor {
+			if basisSum > 0 && fee.Floor > 0 && applied < fee.Floor {
 				applied = fee.Floor
 				floorHit = true
 			}

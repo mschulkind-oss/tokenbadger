@@ -161,7 +161,7 @@ type AllocatedUnit struct {
 	TotalTokens       int64    `json:"total_tokens"`
 	QuotaDemand       float64  `json:"quota_demand"`
 	QuotaMeasured     bool     `json:"quota_measured"`
-	ValueDensity      float64  `json:"value_density"`
+	ValueDensity      *float64 `json:"value_density"`
 	ValueDensityKnown bool     `json:"value_density_known"`
 	UnboundedDensity  bool     `json:"unbounded_density,omitempty"`
 	BaseFraction      float64  `json:"base_fraction"`
@@ -262,13 +262,15 @@ func AllocateBasePlusSpill(in SpillInput) (WindowAllocation, error) {
 			au.ValueDensityKnown = true
 			if demand == 0 {
 				if *u.ShadowCostUSD > 0 {
-					au.ValueDensity = math.Inf(1)
+					// Leave ValueDensity nil when unbounded so JSON marshaling never fails on +Inf.
 					au.UnboundedDensity = true
 				} else {
-					au.ValueDensity = 0
+					v := 0.0
+					au.ValueDensity = &v
 				}
 			} else {
-				au.ValueDensity = *u.ShadowCostUSD / demand
+				v := *u.ShadowCostUSD / demand
+				au.ValueDensity = &v
 			}
 		}
 
@@ -276,7 +278,7 @@ func AllocateBasePlusSpill(in SpillInput) (WindowAllocation, error) {
 	}
 	out.TotalQuotaDemand = totalQuotaDemand
 
-	// Sort by QuotaMeasured desc, ValueDensityKnown desc, ValueDensity desc, UnitID asc.
+	// Sort by QuotaMeasured desc, ValueDensityKnown desc, UnboundedDensity desc, ValueDensity desc, UnitID asc.
 	sort.SliceStable(scored, func(i, j int) bool {
 		a, b := scored[i].alloc, scored[j].alloc
 		if a.QuotaMeasured != b.QuotaMeasured {
@@ -285,8 +287,11 @@ func AllocateBasePlusSpill(in SpillInput) (WindowAllocation, error) {
 		if a.ValueDensityKnown != b.ValueDensityKnown {
 			return a.ValueDensityKnown
 		}
-		if a.ValueDensityKnown && a.ValueDensity != b.ValueDensity {
-			return a.ValueDensity > b.ValueDensity
+		if a.UnboundedDensity != b.UnboundedDensity {
+			return a.UnboundedDensity
+		}
+		if a.ValueDensityKnown && a.ValueDensity != nil && b.ValueDensity != nil && *a.ValueDensity != *b.ValueDensity {
+			return *a.ValueDensity > *b.ValueDensity
 		}
 		return a.UnitID < b.UnitID
 	})
@@ -341,7 +346,7 @@ func AllocateBasePlusSpill(in SpillInput) (WindowAllocation, error) {
 				au.BaseFraction = 0
 				au.SpillFraction = 1
 			}
-		} else if au.ValueDensityKnown && au.ValueDensity < effectiveMinDensity {
+		} else if au.ValueDensityKnown && !au.UnboundedDensity && au.ValueDensity != nil && *au.ValueDensity < effectiveMinDensity {
 			au.BaseFraction = 0
 			au.SpillFraction = 1
 		} else if remC <= 0 {

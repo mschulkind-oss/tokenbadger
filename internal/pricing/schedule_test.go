@@ -645,3 +645,86 @@ func TestPriceWorkloadEndpointMismatchAndPriceGapDedup(t *testing.T) {
 		t.Fatalf("unexpected coverage: %v", res.Coverage)
 	}
 }
+
+func TestPriceWorkloadEffectiveDatedFeeChange(t *testing.T) {
+	checked := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	split := time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC)
+	card := ScheduleCard{
+		CardID:   "deepseek/deepseek-v4.1-flash/direct",
+		Provider: "deepseek",
+		ModelKey: "deepseek-v4.1-flash",
+		Currency: CurrencyUSD,
+		Unit:     UnitUSDPer1MTokens,
+		Version:  "vat-change@2026-10",
+		Rows: []ScheduleRow{
+			{
+				RowID:         "oct-early",
+				EffectiveFrom: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC),
+				EffectiveTo:   &split,
+				Fields: ScheduleFields{
+					Input:      FieldRate{Rate: 1.0, Billed: BoolPtr(true)},
+					Output:     FieldRate{Rate: 1.0, Billed: BoolPtr(true)},
+					CacheRead:  FieldRate{Rate: 0.0, Billed: BoolPtr(false)},
+					CacheWrite: FieldRate{Rate: 0.0, Billed: BoolPtr(false)},
+					Reasoning:  ReasoningFieldPolicy{Billed: BoolPtr(false), Reason: "subset_of_output"},
+				},
+				Fees: []FeeComponent{
+					{ComponentID: "vat", Kind: "vat", Basis: "invoice_amount", Value: 5.0, Unit: "percent", Recoverable: true},
+				},
+				SourceURL:       "https://api-docs.deepseek.com/quick_start/pricing",
+				SourceCheckedAt: checked,
+			},
+			{
+				RowID:         "oct-late",
+				EffectiveFrom: time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC),
+				Fields: ScheduleFields{
+					Input:      FieldRate{Rate: 1.0, Billed: BoolPtr(true)},
+					Output:     FieldRate{Rate: 1.0, Billed: BoolPtr(true)},
+					CacheRead:  FieldRate{Rate: 0.0, Billed: BoolPtr(false)},
+					CacheWrite: FieldRate{Rate: 0.0, Billed: BoolPtr(false)},
+					Reasoning:  ReasoningFieldPolicy{Billed: BoolPtr(false), Reason: "subset_of_output"},
+				},
+				Fees: []FeeComponent{
+					{ComponentID: "vat", Kind: "vat", Basis: "invoice_amount", Value: 6.0, Unit: "percent", Recoverable: true},
+				},
+				SourceURL:       "https://api-docs.deepseek.com/quick_start/pricing",
+				SourceCheckedAt: checked,
+			},
+		},
+	}
+
+	events := []WorkloadEvent{
+		{
+			EventID:     "e1",
+			Timestamp:   time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC),
+			ModelServed: "deepseek-v4.1-flash",
+			Input:       TokenFieldValue{Value: 100_000_000, Fidelity: FidelityObserved}, // $100
+			Output:      TokenFieldValue{Value: 0, Fidelity: FidelityObserved},
+		},
+		{
+			EventID:     "e2",
+			Timestamp:   time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC),
+			ModelServed: "deepseek-v4.1-flash",
+			Input:       TokenFieldValue{Value: 200_000_000, Fidelity: FidelityObserved}, // $200
+			Output:      TokenFieldValue{Value: 0, Fidelity: FidelityObserved},
+		},
+	}
+
+	res, err := PriceWorkload(events, card)
+	if err != nil {
+		t.Fatalf("PriceWorkload error: %v", err)
+	}
+	if !approxEqual(*res.SumKnownUSD, 300.0, 1e-9) {
+		t.Fatalf("SumKnownUSD = %v, want 300.0", *res.SumKnownUSD)
+	}
+	if len(res.Fees) != 2 {
+		t.Fatalf("len(Fees) = %d, want 2: %+v", len(res.Fees), res.Fees)
+	}
+	// 5% of $100 = $5.00, 6% of $200 = $12.00 -> total $17.00 (not 11% of $300 = $33.00).
+	if !approxEqual(res.Fees[0].AmountUSD, 5.0, 1e-9) || !approxEqual(res.Fees[1].AmountUSD, 12.0, 1e-9) {
+		t.Fatalf("fee amounts = [%v, %v], want [5.0, 12.0]", res.Fees[0].AmountUSD, res.Fees[1].AmountUSD)
+	}
+	if !approxEqual(*res.TotalFeesUSD, 17.0, 1e-9) || !approxEqual(*res.AllInGrossUSD, 317.0, 1e-9) {
+		t.Fatalf("totalFees=%v gross=%v, want 17.0 and 317.0", *res.TotalFeesUSD, *res.AllInGrossUSD)
+	}
+}

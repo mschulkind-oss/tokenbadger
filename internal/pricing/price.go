@@ -167,6 +167,7 @@ func Rollup(rows []Mix, card *Card, subs []Subscription) Totals {
 	var actual, shadow float64
 	actualBad, shadowBad := "", ""
 	actualApplicable, shadowApplicable := false, false
+	actualBasis := ""
 	unknownModels := map[string]bool{}
 
 	for _, m := range rows {
@@ -176,6 +177,13 @@ func Rollup(rows []Mix, card *Card, subs []Subscription) Totals {
 			actualApplicable = true
 			if c.Actual != nil {
 				actual += *c.Actual
+				if c.ActualBasis != "" {
+					if actualBasis == "" {
+						actualBasis = c.ActualBasis
+					} else if actualBasis != c.ActualBasis {
+						actualBasis = BasisMixed
+					}
+				}
 			} else {
 				if actualBad == "" {
 					actualBad = c.ActualNull
@@ -213,6 +221,7 @@ func Rollup(rows []Mix, card *Card, subs []Subscription) Totals {
 		t.ActualNull = actualBad
 	default:
 		t.Actual = f64(actual)
+		t.ActualBasis = actualBasis
 	}
 	switch {
 	case !shadowApplicable:
@@ -221,6 +230,7 @@ func Rollup(rows []Mix, card *Card, subs []Subscription) Totals {
 		t.ShadowNull = shadowBad
 	default:
 		t.Shadow = f64(shadow)
+		t.ShadowBasis = BasisCapacityAmortized
 	}
 
 	poisoned := actualBad != "" || shadowBad != "" || t.RegimeUnknownN > 0

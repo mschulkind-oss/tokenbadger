@@ -1,6 +1,7 @@
 package pricing
 
 import (
+	"encoding/json"
 	"math"
 	"testing"
 	"time"
@@ -89,8 +90,14 @@ func TestSpillCacheHeavyFlipsBetweenBranchAAndBranchB(t *testing.T) {
 
 	cacheB := byID(resB.Allocations, "cache-heavy")
 	outB := byID(resB.Allocations, "output-heavy")
-	if cacheB.BaseFraction != 1.0 || cacheB.SpillFraction != 0.0 || !cacheB.UnboundedDensity {
-		t.Fatalf("Branch B: cache-heavy should flip to 100%% base with unbounded density, got %+v", cacheB)
+	if cacheB.BaseFraction != 1.0 || cacheB.SpillFraction != 0.0 || !cacheB.UnboundedDensity || cacheB.ValueDensity != nil {
+		t.Fatalf("Branch B: cache-heavy should flip to 100%% base with unbounded density and nil ValueDensity, got %+v", cacheB)
+	}
+	if resB.Allocations[0].UnitID != "cache-heavy" {
+		t.Fatalf("Branch B: expected unbounded unit sorted first, got %q", resB.Allocations[0].UnitID)
+	}
+	if _, err := json.Marshal(resB); err != nil {
+		t.Fatalf("json.Marshal(resB) failed: %v", err)
 	}
 	if outB.BaseFraction != 1.0 || outB.SpillFraction != 0.0 {
 		t.Fatalf("Branch B: output-heavy also fits in 1M capacity, got %+v", outB)

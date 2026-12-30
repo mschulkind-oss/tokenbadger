@@ -31,6 +31,7 @@ const (
 const (
 	BasisReported          = "reported"
 	BasisCard              = "card"
+	BasisMixed             = "mixed"
 	BasisCapacityAmortized = "capacity_amortized"
 )
 

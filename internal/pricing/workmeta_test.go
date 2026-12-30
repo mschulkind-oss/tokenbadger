@@ -285,3 +285,24 @@ func TestWorkMetaTwoDimCoverageAndSingleNoProviderAPIFinding(t *testing.T) {
 		t.Fatalf("expected 1 deduplicated finding across runs, got %+v", sum2.Findings)
 	}
 }
+
+func TestWorkMetaParseEmptyDataArray(t *testing.T) {
+	emptyEnv := `{"provider":"anthropic","data":[]}`
+	recs, err := ParseWorkMetadataJSON([]byte(emptyEnv), "")
+	if err != nil {
+		t.Fatalf("ParseWorkMetadataJSON empty data: %v", err)
+	}
+	if len(recs) != 0 {
+		t.Fatalf("got %d records, want 0: %+v", len(recs), recs)
+	}
+	sum, err := SummarizeWorkMetadata(recs, nil)
+	if err != nil {
+		t.Fatalf("SummarizeWorkMetadata empty: %v", err)
+	}
+	if sum.Coverage.TokenCoverage.Total != 0 || sum.Coverage.TokenCoverage.Ratio != nil {
+		t.Fatalf("token coverage = %+v, want total=0 ratio=nil", sum.Coverage.TokenCoverage)
+	}
+	if sum.Coverage.AttributionCoverage.Total != 0 || sum.Coverage.AttributionCoverage.Ratio != nil {
+		t.Fatalf("attribution coverage = %+v, want total=0 ratio=nil", sum.Coverage.AttributionCoverage)
+	}
+}
