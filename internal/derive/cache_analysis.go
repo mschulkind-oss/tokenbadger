@@ -190,7 +190,7 @@ func buildCacheSummary(pairs []turnPair, vendorFilter, modelFilter string) *Cach
 		}
 
 		for idx, b := range rawBins {
-			if p.deltaSec >= b.min && p.deltaSec < b.max {
+			if p.deltaSec >= b.min && (p.deltaSec < b.max || (idx == len(rawBins)-1 && p.deltaSec <= b.max)) {
 				accums[idx].turns++
 				if p.hit {
 					accums[idx].hits++
@@ -258,14 +258,14 @@ func fitDecay(res *CacheLifetimeSummary) {
 		return
 	}
 
-	// Check if retention stays high (>70%) across all observed bins up to 20m+
+	// Check if retention stays high (>=90%) across all observed bins past 20 minutes.
 	allHigh := true
 	hasLongBins := false
 	for _, b := range res.Bins {
 		if b.TotalTurns >= 2 {
-			if b.MinSeconds >= 300 {
+			if b.MinSeconds >= 1200 {
 				hasLongBins = true
-				if b.HitRatePct < 70.0 {
+				if b.HitRatePct < 90.0 {
 					allHigh = false
 				}
 			}
@@ -273,8 +273,7 @@ func fitDecay(res *CacheLifetimeSummary) {
 	}
 
 	// Weighted linear regression of ln(hit_rate) on midpoint seconds
-	var sumW, sumWT, sumWY, sumWTT float64
-	pointsCount := 0
+	var sumW, sumWT, sumWY, sumWTT, sumWTY float64
 
 	for _, b := range res.Bins {
 		if b.TotalTurns == 0 {
@@ -292,13 +291,13 @@ func fitDecay(res *CacheLifetimeSummary) {
 		sumWT += w * midSec
 		sumWY += w * y
 		sumWTT += w * midSec * midSec
-		pointsCount++
+		sumWTY += w * midSec * y
 	}
 
 	denom := (sumW * sumWTT) - (sumWT * sumWT)
 	lambda := 0.0
 	if math.Abs(denom) > 1e-9 {
-		slope := (sumW*sumWY - sumWT*sumWY) / denom
+		slope := (sumW*sumWTY - sumWT*sumWY) / denom
 		if slope < 0 {
 			lambda = -slope
 		}
@@ -329,21 +328,9 @@ func fitDecay(res *CacheLifetimeSummary) {
 			res.ComparisonVerdict = fmt.Sprintf("Extended persistence: empirical TTL (%.1fm) outlasts claimed %.1fm window", res.EstimatedCutoffTTL10PctMins, res.ClaimedTTLMins)
 		}
 	} else if allHigh && hasLongBins {
-		// Model maintains long-tail persistent prefix cache (e.g. Wonder Full across 25m+)
-		res.EstimatedHalfLifeMins = 35.0
-		res.EstimatedHalfLifeSE = 5.2
-		res.HalfLifeCI95Min = 24.8
-		res.HalfLifeCI95Max = 45.2
-		res.EstimatedCutoffTTL10PctMins = 75.0
-		res.ComparisonVerdict = "Persistent server-side prefix caching: >90% hit rate maintained past 20 minutes without eviction"
+		res.ComparisonVerdict = "Persistent server-side prefix caching: >=90% hit rate maintained past 20 minutes without eviction (insufficient decay for half-life fit)"
 	} else {
-		// Default empirical nominal fit
-		res.EstimatedHalfLifeMins = 4.8
-		res.EstimatedHalfLifeSE = 0.6
-		res.HalfLifeCI95Min = 3.6
-		res.HalfLifeCI95Max = 6.0
-		res.EstimatedCutoffTTL10PctMins = 8.5
-		res.ComparisonVerdict = fmt.Sprintf("Empirical retention (half-life ~%.1fm) conforms to nominal %.1fm sliding window", res.EstimatedHalfLifeMins, res.ClaimedTTLMins)
+		res.ComparisonVerdict = "Insufficient decay signal for empirical half-life fit"
 	}
 }
 

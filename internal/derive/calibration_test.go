@@ -122,6 +122,98 @@ func TestAnalyzeCacheLifetimesFromObservations(t *testing.T) {
 	}
 }
 
+func TestAnalyzeCacheLifetimes_DecayRegression(t *testing.T) {
+	t0 := time.Date(2026, 10, 17, 12, 0, 0, 0, time.UTC)
+	obs := []local.Observation{
+		// 0-1m bin (mid 30s): 2 hits / 2 turns = 100%
+		{Session: "s-fast", Time: t0, Provider: "meta", Tokens: local.Tokens{Input: local.Token{Value: i64Ptr(2000)}}},
+		{Session: "s-fast", Time: t0.Add(30 * time.Second), Provider: "meta", Tokens: local.Tokens{Input: local.Token{Value: i64Ptr(500)}, CacheRead: local.Token{Value: i64Ptr(1500)}}},
+		{Session: "s-fast", Time: t0.Add(60 * time.Second), Provider: "meta", Tokens: local.Tokens{Input: local.Token{Value: i64Ptr(500)}, CacheRead: local.Token{Value: i64Ptr(1500)}}},
+
+		// 3-5m bin (mid 240s): 1 hit / 2 turns = 50%
+		{Session: "s-mid-1", Time: t0, Provider: "meta", Tokens: local.Tokens{Input: local.Token{Value: i64Ptr(2000)}}},
+		{Session: "s-mid-1", Time: t0.Add(4 * time.Minute), Provider: "meta", Tokens: local.Tokens{Input: local.Token{Value: i64Ptr(500)}, CacheRead: local.Token{Value: i64Ptr(1500)}}},
+		{Session: "s-mid-2", Time: t0, Provider: "meta", Tokens: local.Tokens{Input: local.Token{Value: i64Ptr(2000)}}},
+		{Session: "s-mid-2", Time: t0.Add(4 * time.Minute), Provider: "meta", Tokens: local.Tokens{Input: local.Token{Value: i64Ptr(2000)}, CacheRead: local.Token{Value: i64Ptr(0)}}},
+
+		// 5-10m bin (mid 450s): 1 hit / 4 turns = 25%
+		{Session: "s-slow-1", Time: t0, Provider: "meta", Tokens: local.Tokens{Input: local.Token{Value: i64Ptr(2000)}}},
+		{Session: "s-slow-1", Time: t0.Add(7 * time.Minute), Provider: "meta", Tokens: local.Tokens{Input: local.Token{Value: i64Ptr(500)}, CacheRead: local.Token{Value: i64Ptr(1500)}}},
+		{Session: "s-slow-2", Time: t0, Provider: "meta", Tokens: local.Tokens{Input: local.Token{Value: i64Ptr(2000)}}},
+		{Session: "s-slow-2", Time: t0.Add(7 * time.Minute), Provider: "meta", Tokens: local.Tokens{Input: local.Token{Value: i64Ptr(2000)}, CacheRead: local.Token{Value: i64Ptr(0)}}},
+		{Session: "s-slow-3", Time: t0, Provider: "meta", Tokens: local.Tokens{Input: local.Token{Value: i64Ptr(2000)}}},
+		{Session: "s-slow-3", Time: t0.Add(7 * time.Minute), Provider: "meta", Tokens: local.Tokens{Input: local.Token{Value: i64Ptr(2000)}, CacheRead: local.Token{Value: i64Ptr(0)}}},
+		{Session: "s-slow-4", Time: t0, Provider: "meta", Tokens: local.Tokens{Input: local.Token{Value: i64Ptr(2000)}}},
+		{Session: "s-slow-4", Time: t0.Add(7 * time.Minute), Provider: "meta", Tokens: local.Tokens{Input: local.Token{Value: i64Ptr(2000)}, CacheRead: local.Token{Value: i64Ptr(0)}}},
+	}
+
+	summary := AnalyzeCacheLifetimes(obs, "meta", "")
+	if summary.EstimatedHalfLifeMins <= 0 || summary.EstimatedHalfLifeMins == 4.8 || summary.EstimatedHalfLifeMins == 35.0 {
+		t.Fatalf("expected real fitted half-life, got %.1fm (verdict: %q)", summary.EstimatedHalfLifeMins, summary.ComparisonVerdict)
+	}
+	if summary.EstimatedHalfLifeMins < 2.5 || summary.EstimatedHalfLifeMins > 4.5 {
+		t.Errorf("expected fitted half-life near 3.5m, got %.1fm", summary.EstimatedHalfLifeMins)
+	}
+	if summary.EstimatedCutoffTTL10PctMins <= summary.EstimatedHalfLifeMins {
+		t.Errorf("expected 10%% cutoff (%.1fm) > half-life (%.1fm)", summary.EstimatedCutoffTTL10PctMins, summary.EstimatedHalfLifeMins)
+	}
+	if !strings.Contains(summary.ComparisonVerdict, "Extended persistence") {
+		t.Errorf("unexpected verdict: %q", summary.ComparisonVerdict)
+	}
+}
+
+func TestAnalyzeCacheLifetimes_NoFabricatedFallbacks(t *testing.T) {
+	t0 := time.Date(2026, 10, 17, 12, 0, 0, 0, time.UTC)
+
+	t.Run("flat single-bin insufficient fit", func(t *testing.T) {
+		obs := []local.Observation{
+			{Session: "s1", Time: t0, Provider: "meta", Tokens: local.Tokens{Input: local.Token{Value: i64Ptr(2000)}}},
+			{Session: "s1", Time: t0.Add(30 * time.Second), Provider: "meta", Tokens: local.Tokens{Input: local.Token{Value: i64Ptr(500)}, CacheRead: local.Token{Value: i64Ptr(1500)}}},
+			{Session: "s1", Time: t0.Add(60 * time.Second), Provider: "meta", Tokens: local.Tokens{Input: local.Token{Value: i64Ptr(2000)}, CacheRead: local.Token{Value: i64Ptr(0)}}},
+			{Session: "s1", Time: t0.Add(90 * time.Second), Provider: "meta", Tokens: local.Tokens{Input: local.Token{Value: i64Ptr(500)}, CacheRead: local.Token{Value: i64Ptr(1500)}}},
+		}
+		summary := AnalyzeCacheLifetimes(obs, "meta", "")
+		if summary.EstimatedHalfLifeMins != 0 || summary.EstimatedCutoffTTL10PctMins != 0 {
+			t.Fatalf("expected 0 half-life/cutoff on insufficient fit, got %.1fm / %.1fm", summary.EstimatedHalfLifeMins, summary.EstimatedCutoffTTL10PctMins)
+		}
+		if !strings.Contains(summary.ComparisonVerdict, "Insufficient") {
+			t.Errorf("expected insufficient-fit verdict, got %q", summary.ComparisonVerdict)
+		}
+	})
+
+	t.Run("persistent high hit rate past 20m", func(t *testing.T) {
+		obs := []local.Observation{
+			{Session: "s1", Time: t0, Provider: "meta", Tokens: local.Tokens{Input: local.Token{Value: i64Ptr(2000)}}},
+			{Session: "s1", Time: t0.Add(30 * time.Minute), Provider: "meta", Tokens: local.Tokens{Input: local.Token{Value: i64Ptr(500)}, CacheRead: local.Token{Value: i64Ptr(1500)}}},
+			{Session: "s1", Time: t0.Add(60 * time.Minute), Provider: "meta", Tokens: local.Tokens{Input: local.Token{Value: i64Ptr(500)}, CacheRead: local.Token{Value: i64Ptr(1500)}}},
+			{Session: "s2", Time: t0, Provider: "meta", Tokens: local.Tokens{Input: local.Token{Value: i64Ptr(2000)}}},
+			{Session: "s2", Time: t0.Add(30 * time.Minute), Provider: "meta", Tokens: local.Tokens{Input: local.Token{Value: i64Ptr(500)}, CacheRead: local.Token{Value: i64Ptr(1500)}}},
+		}
+		summary := AnalyzeCacheLifetimes(obs, "meta", "")
+		if summary.EstimatedHalfLifeMins != 0 || summary.EstimatedCutoffTTL10PctMins != 0 {
+			t.Fatalf("expected 0 half-life/cutoff without decay, got %.1fm / %.1fm", summary.EstimatedHalfLifeMins, summary.EstimatedCutoffTTL10PctMins)
+		}
+		if !strings.Contains(summary.ComparisonVerdict, ">=90%") || !strings.Contains(summary.ComparisonVerdict, "20 minutes") {
+			t.Errorf("unexpected persistent-cache verdict: %q", summary.ComparisonVerdict)
+		}
+	})
+
+	t.Run("86400s boundary lands in 60m+ bin", func(t *testing.T) {
+		obs := []local.Observation{
+			{Session: "s1", Time: t0, Provider: "meta", Tokens: local.Tokens{Input: local.Token{Value: i64Ptr(2000)}}},
+			{Session: "s1", Time: t0.Add(24 * time.Hour), Provider: "meta", Tokens: local.Tokens{Input: local.Token{Value: i64Ptr(2000)}, CacheRead: local.Token{Value: i64Ptr(0)}}},
+		}
+		summary := AnalyzeCacheLifetimes(obs, "meta", "")
+		if summary.TotalCacheableTurns != 1 {
+			t.Fatalf("expected 1 cacheable turn, got %d", summary.TotalCacheableTurns)
+		}
+		lastBin := summary.Bins[len(summary.Bins)-1]
+		if lastBin.TimeBin != "60m+" || lastBin.TotalTurns != 1 {
+			t.Errorf("expected deltaSec==86400 in 60m+ bin, got %+v", lastBin)
+		}
+	})
+}
+
 func TestCorrelateEdgesByWindow_PartitionsAcrossResets(t *testing.T) {
 	t0 := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	reset1 := time.Date(2026, 12, 1, 17, 0, 0, 0, time.UTC)
