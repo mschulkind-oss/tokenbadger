@@ -236,26 +236,35 @@ release *args:
 
 # Format Go code
 format:
-    gofmt -w cmd internal web tools/release-gate
+    gofmt -w cmd internal web tools/release-gate engines/bedrock-spend
 
 # Lint Go code with go vet and staticcheck
 lint:
     go vet ./cmd/... ./internal/... ./web/... ./tools/release-gate/...
+    (cd engines/bedrock-spend && go vet ./...)
     staticcheck ./cmd/... ./internal/... ./web/... ./tools/release-gate/...
+    (cd engines/bedrock-spend && staticcheck ./...)
 
 # Read-only lint check for CI and hooks
 lint-ci:
-    test -z "$(gofmt -l cmd internal web tools/release-gate)" || (gofmt -l cmd internal web tools/release-gate && exit 1)
+    test -z "$(gofmt -l cmd internal web tools/release-gate engines/bedrock-spend)" || (gofmt -l cmd internal web tools/release-gate engines/bedrock-spend && exit 1)
     go vet ./cmd/... ./internal/... ./web/... ./tools/release-gate/...
+    (cd engines/bedrock-spend && go vet ./...)
     staticcheck ./cmd/... ./internal/... ./web/... ./tools/release-gate/...
+    (cd engines/bedrock-spend && staticcheck ./...)
     sh scripts/test-changelog-section.sh
+
+# Run Go test suite for engines/bedrock-spend sub-module
+test-bedrock *args:
+    cd engines/bedrock-spend && go test -p 1 ./... {{args}}
 
 # Run Go test suite (-p 1 avoids SQLite IO contention across ledger/usage packages)
 # with per-test timing: prints each test's duration and the slowest tests, and
 # keeps the raw `go test -json` stream in .test-metrics/last.json (gotestsum pinned).
 test *args:
     mkdir -p .test-metrics
-    go run gotest.tools/gotestsum@v1.13.0 --jsonfile .test-metrics/last.json --format testname -- -p 1 ./cmd/... ./internal/... ./web/... ./tools/release-gate/... {{args}}; rc=$?; just slowest; exit $rc
+    go run gotest.tools/gotestsum@v1.13.0 --jsonfile .test-metrics/last.json --format testname -- -p 1 ./cmd/... ./internal/... ./web/... ./tools/release-gate/... {{args}}; rc=$?; just slowest; [ $rc -eq 0 ] || exit $rc
+    if [ -z {{ quote(args) }} ]; then just test-bedrock; fi
 
 # Alias for `just test` (which now surfaces per-test timing directly).
 test-slow *args:
@@ -285,8 +294,8 @@ test-python:
     PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
     PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p "test_*.py" -v
 
-# Run all suites (Go + frontend + pack + yeet-tap + Python + doc-anchors-selftest)
-test-all: test test-frontend test-pack test-yeet-tap test-python check-doc-anchors-selftest
+# Run all suites (Go + bedrock-spend + frontend + pack + yeet-tap + Python + doc-anchors)
+test-all: test test-frontend test-pack test-yeet-tap test-python check-doc-anchors check-doc-anchors-selftest
 
 # Watch live quota on the host or in-jail across enabled plans (Codex, Metamuse)
 watch-quota interval="30":

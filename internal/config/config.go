@@ -42,8 +42,11 @@ type TagsConfig struct {
 // never a Go literal: an unconfigured route prices to null with a named
 // reason, never to a list-rate stand-in.
 type PricingConfig struct {
-	Subscriptions []pricing.Subscription     `json:"subscriptions,omitempty"`
-	AccountPools  []pricing.AccountPoolAlias `json:"account_pools,omitempty"`
+	Subscriptions []pricing.Subscription `json:"subscriptions,omitempty"`
+	// AccountPools is reserved for shared-account capacity pooling
+	// (pricing.ResolveAccountPool) and is not yet integrated into runtime
+	// pricing; Validate rejects non-empty values until wired.
+	AccountPools []pricing.AccountPoolAlias `json:"account_pools,omitempty"`
 }
 
 // Validate rejects a configuration that cannot price a subscription row.
@@ -58,9 +61,29 @@ func (c *UserConfig) Validate() error {
 			return fmt.Errorf("pricing.subscriptions[%d] (%s): %s", i, s.Route, reason)
 		}
 	}
-	seenPools := make(map[string]struct{}, len(c.Pricing.AccountPools))
+	if len(c.Pricing.AccountPools) > 0 {
+		if err := validateAccountPools(c.Pricing.AccountPools); err != nil {
+			return err
+		}
+		return errors.New("pricing.account_pools is not yet integrated into runtime pricing; remove account_pools from config")
+	}
+	for i, r := range c.Collector.HomePathResolvers {
+		if strings.TrimSpace(r) == "" {
+			return fmt.Errorf("collector.home_path_resolvers[%d]: command must be non-empty", i)
+		}
+	}
+	for i, sub := range c.Collector.ExtraSubHomes {
+		if err := validateRelativeSubHome(sub); err != nil {
+			return fmt.Errorf("collector.extra_sub_homes[%d] (%q): %w", i, sub, err)
+		}
+	}
+	return nil
+}
+
+func validateAccountPools(pools []pricing.AccountPoolAlias) error {
+	seenPools := make(map[string]struct{}, len(pools))
 	seenCreds := make(map[string]string)
-	for i, p := range c.Pricing.AccountPools {
+	for i, p := range pools {
 		poolID := strings.TrimSpace(p.PoolID)
 		if poolID == "" {
 			return fmt.Errorf("pricing.account_pools[%d]: pool_id required", i)
@@ -81,16 +104,6 @@ func (c *UserConfig) Validate() error {
 				return fmt.Errorf("pricing.account_pools[%d] (%s): credential %q already assigned to pool %q", i, poolID, cred, prevPool)
 			}
 			seenCreds[cred] = poolID
-		}
-	}
-	for i, r := range c.Collector.HomePathResolvers {
-		if strings.TrimSpace(r) == "" {
-			return fmt.Errorf("collector.home_path_resolvers[%d]: command must be non-empty", i)
-		}
-	}
-	for i, sub := range c.Collector.ExtraSubHomes {
-		if err := validateRelativeSubHome(sub); err != nil {
-			return fmt.Errorf("collector.extra_sub_homes[%d] (%q): %w", i, sub, err)
 		}
 	}
 	return nil

@@ -11,7 +11,7 @@ See [docs/charter.md](docs/charter.md) for the four-pillar scope and non-goals.
 - `internal/aggregate/`, `internal/derive/`, `internal/pricing/` — speed/context/TTFT analytics, dashboard derivations, rate cards & Personal Pricing Index (MPI).
 - `engines/bedrock-spend/` — Bedrock pricing catalog, spend engine, and offline CUR2 billing backtest.
 - `cmd/tokenbadger/web/static/` — embedded web dashboard assets (`//go:embed` in `cmd/tokenbadger/web/embed.go`).
-- `frontend/` + `web/` — React/Vite/TypeScript activity, usage, quota, and coordinators dashboard (`just activity-web-sync`).
+- `frontend/` + `web/` — React/Vite/TypeScript activity, usage, quota, and coordinators dashboard (built via `just build` / `npm --prefix frontend run build`).
 - `pack/` — optional metadata-only Pi and Claude Code observer extensions.
 - `tools/` + `tests/` — Bedrock catalog, pricing index (`pricing_index.py`), ledger recount, and Python verification suite (`just test-python`).
 

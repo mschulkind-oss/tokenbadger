@@ -326,3 +326,44 @@ func TestAuditP2S9_TagsValidationLoadAndConcurrentAdd(t *testing.T) {
 		t.Fatalf("concurrent Add: ok=%d dup=%d, want 1/%d", okCount, dupCount, workers-1)
 	}
 }
+
+func TestWindowEdgeCases(t *testing.T) {
+	closedUntil := ts(t, "2026-10-10T00:00:00Z")
+	closed := record(t, "closed", "Closed", "2026-10-01T00:00:00Z", "2026-10-01T00:00:00Z")
+	closed.Until = &closedUntil
+	current := []Record{closed}
+
+	reqSince := ts(t, "2026-10-03T00:00:00Z")
+	reqAsOf := ts(t, "2026-10-20T00:00:00Z")
+
+	// Empty slug list returns requested bounds untouched.
+	start, end, unknown := Window(current, nil, reqSince, reqAsOf)
+	if len(unknown) != 0 || !start.Equal(reqSince) || !end.Equal(reqAsOf) {
+		t.Fatalf("empty slugs = (%v, %v, %v), want (%v, %v, nil)", start, end, unknown, reqSince, reqAsOf)
+	}
+
+	// Unknown slugs fail closed with the missing slugs and leave bounds unchanged.
+	start, end, unknown = Window(current, []string{"closed", "missing-a", "missing-b"}, reqSince, reqAsOf)
+	if !start.Equal(reqSince) || !end.Equal(reqAsOf) || len(unknown) != 2 || unknown[0] != "missing-a" || unknown[1] != "missing-b" {
+		t.Fatalf("unknown slugs = (%v, %v, %v)", start, end, unknown)
+	}
+
+	// Requested since later than tag.Since clamps start to requested since.
+	start, end, unknown = Window(current, []string{"closed"}, reqSince, reqAsOf)
+	if len(unknown) != 0 || !start.Equal(reqSince) || !end.Equal(closedUntil) {
+		t.Fatalf("clamped since = (%v, %v, %v), want (%v, %v, nil)", start, end, unknown, reqSince, closedUntil)
+	}
+
+	// Closed-only tag with zero asOf clamps end to tag.Until.
+	start, end, unknown = Window(current, []string{"closed"}, time.Time{}, time.Time{})
+	if len(unknown) != 0 || !start.Equal(closed.Since) || !end.Equal(closedUntil) {
+		t.Fatalf("closed with zero asOf = (%v, %v, %v), want (%v, %v, nil)", start, end, unknown, closed.Since, closedUntil)
+	}
+
+	// Disjoint window (tag.Until < reqSince) yields empty intersection (start >= end).
+	afterUntil := ts(t, "2026-10-15T00:00:00Z")
+	start, end, unknown = Window(current, []string{"closed"}, afterUntil, reqAsOf)
+	if len(unknown) != 0 || start.Before(end) {
+		t.Fatalf("disjoint window = (%v, %v, %v), want start >= end", start, end, unknown)
+	}
+}

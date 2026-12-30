@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
@@ -412,8 +413,12 @@ func TestPricingAccountPoolsValidation(t *testing.T) {
 	cfg.Pricing.AccountPools = []pricing.AccountPoolAlias{
 		{PoolID: "claude-team", Credentials: []string{"acct-1", "acct-2"}},
 	}
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("expected valid account_pools, got %v", err)
+	if err := validateAccountPools(cfg.Pricing.AccountPools); err != nil {
+		t.Fatalf("expected valid account_pools structure, got %v", err)
+	}
+	err := cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "not yet integrated") {
+		t.Fatalf("expected Validate() to gate unintegrated account_pools, got %v", err)
 	}
 
 	cases := []struct {
@@ -449,10 +454,13 @@ func TestPricingAccountPoolsValidation(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			if err := validateAccountPools(tc.pools); err == nil {
+				t.Fatalf("expected validation error for %s, got nil", tc.name)
+			}
 			c := DefaultUserConfig()
 			c.Pricing.AccountPools = tc.pools
 			if err := c.Validate(); err == nil {
-				t.Fatalf("expected validation error for %s, got nil", tc.name)
+				t.Fatalf("expected Validate() error for %s, got nil", tc.name)
 			}
 		})
 	}

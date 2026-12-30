@@ -355,3 +355,108 @@ func TestAuditP2S9_SpillAccounting(t *testing.T) {
 		t.Fatalf("expected nil TotalSpend when a spilled unit lacks ActualCostUSD, got %v", *res.TotalSpend)
 	}
 }
+
+func TestSpillJSONMarshalAllBranches(t *testing.T) {
+	fee := 100.0
+	capQuota := 1_000_000.0
+	capTokens := int64(1_000_000)
+
+	branchA, err := NewBranchAWeights(1.0, "branch-a")
+	if err != nil {
+		t.Fatalf("NewBranchAWeights: %v", err)
+	}
+	w, err := quotaweights.Embedded()
+	if err != nil {
+		t.Fatalf("quotaweights.Embedded: %v", err)
+	}
+	measured, err := NewMeasuredWeights(w, quotaweights.FiveHour)
+	if err != nil {
+		t.Fatalf("NewMeasuredWeights: %v", err)
+	}
+
+	units := []SpillUnit{
+		{
+			UnitID:        "sonnet-output",
+			Model:         "claude-sonnet-5-5",
+			Output:        500_000,
+			ShadowCostUSD: pf(3.0),
+			ActualCostUSD: pf(2.5),
+		},
+		{
+			UnitID:        "cache-only",
+			Model:         "claude-sonnet-5-5",
+			CacheRead:     1_000_000,
+			ShadowCostUSD: pf(0.05),
+		},
+	}
+
+	cases := []struct {
+		name string
+		in   SpillInput
+	}{
+		{
+			name: "branch_a_rolling",
+			in: SpillInput{
+				FeeUSD:         &fee,
+				CapacityQuota:  &capQuota,
+				CapacityTokens: &capTokens,
+				Weights:        branchA,
+				WindowShape:    WindowRolling,
+				Units:          units,
+			},
+		},
+		{
+			name: "branch_b_fixed_unbounded_density",
+			in: SpillInput{
+				FeeUSD:         &fee,
+				CapacityQuota:  &capQuota,
+				CapacityTokens: &capTokens,
+				Weights:        NewBranchBWeights("branch-b"),
+				WindowShape:    WindowFixed,
+				WindowDuration: 7 * 24 * time.Hour,
+				TimeRemaining:  10 * time.Minute,
+				Units:          units,
+			},
+		},
+		{
+			name: "branch_measured_rolling",
+			in: SpillInput{
+				FeeUSD:        &fee,
+				CapacityQuota: &capQuota,
+				Weights:       measured,
+				WindowShape:   WindowRolling,
+				Units:         units,
+			},
+		},
+		{
+			name: "branch_b_unmeasured_capacity",
+			in: SpillInput{
+				FeeUSD:        &fee,
+				CapacityQuota: nil,
+				Weights:       NewBranchBWeights("branch-b-unmeasured"),
+				WindowShape:   WindowRolling,
+				Units:         units,
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := AllocateBasePlusSpill(tc.in)
+			if err != nil {
+				t.Fatalf("AllocateBasePlusSpill(%s): %v", tc.name, err)
+			}
+			raw, err := json.Marshal(res)
+			if err != nil {
+				t.Fatalf("json.Marshal(%s): %v", tc.name, err)
+			}
+			var decoded WindowAllocation
+			if err := json.Unmarshal(raw, &decoded); err != nil {
+				t.Fatalf("json.Unmarshal(%s): %v", tc.name, err)
+			}
+			if decoded.BranchAssumption.Branch != res.BranchAssumption.Branch {
+				t.Fatalf("decoded branch = %q, want %q", decoded.BranchAssumption.Branch, res.BranchAssumption.Branch)
+			}
+		})
+	}
+}
