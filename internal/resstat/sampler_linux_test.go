@@ -143,7 +143,7 @@ func TestSamplerHostJailAgentAndTick0Baseline(t *testing.T) {
 		t.Errorf("host GPUMemBytes = %v, want 3000000", host.GPUMemBytes)
 	}
 
-	jail, ok := byKey["jail:yolo-jail-1"]
+	jail, ok := byKey["jail:user.slice/yolo-jail-1"]
 	if !ok {
 		t.Fatalf("missing jail sample in %+v", samples1)
 	}
@@ -264,10 +264,10 @@ func TestSamplerBoundedCgroupWalk(t *testing.T) {
 		}
 		var foundD4, foundD5 bool
 		for _, sm := range samples {
-			if sm.Scope == ScopeJail && sm.ScopeID == "yolo-jail-depth4" {
+			if sm.Scope == ScopeJail && sm.ScopeID == "a/b/c/yolo-jail-depth4" {
 				foundD4 = true
 			}
-			if sm.Scope == ScopeJail && sm.ScopeID == "yolo-jail-depth5" {
+			if sm.Scope == ScopeJail && sm.ScopeID == "a/b/c/yolo-jail-depth4/yolo-jail-depth5" {
 				foundD5 = true
 			}
 		}
@@ -430,5 +430,96 @@ func TestNewSamplerCountsHostCPUsFromProcStat(t *testing.T) {
 	}
 	if !approxEqual(samples[0].CPUPct, 160.0, 0.01) {
 		t.Fatalf("Host CPUPct = %v, want 160.0", samples[0].CPUPct)
+	}
+}
+
+func TestAuditP2S9_SamplerHostSeedCgroupKeyPidsAndStarttime(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	procRoot := filepath.Join(root, "proc")
+	cgRoot := filepath.Join(root, "cgroup")
+	drmRoot := filepath.Join(root, "drm-empty")
+
+	// Start with missing /proc/stat on tick 0 so hasHostCPU stays false.
+	writeFile(t, filepath.Join(procRoot, "meminfo"), "MemTotal: 1024 kB\nMemAvailable: 512 kB\n")
+	writeFile(t, filepath.Join(procRoot, "100", "comm"), "pi\n")
+	// 22+ fields after ") ": field 11=utime, 12=stime, 19=starttime, 21=rss
+	writeFile(t, filepath.Join(procRoot, "100", "stat"),
+		"100 (pi) S 1 1 1 0 -1 0 0 0 0 0 100 0 0 0 20 0 1 0 555 0 10\n")
+
+	// Two cgroups with same basename under different slices, plus pids.current.
+	cg1 := filepath.Join(cgRoot, "slice-a", "yolo-jail-1")
+	cg2 := filepath.Join(cgRoot, "slice-b", "yolo-jail-1")
+	writeFile(t, filepath.Join(cg1, "cpu.stat"), "usage_usec 1000\n")
+	writeFile(t, filepath.Join(cg1, "pids.current"), "7\n")
+	writeFile(t, filepath.Join(cg1, "cgroup.procs"), "")
+	writeFile(t, filepath.Join(cg2, "cpu.stat"), "usage_usec 2000\n")
+	writeFile(t, filepath.Join(cg2, "pids.current"), "3\n")
+
+	now := time.Unix(1700000000, 0)
+	s := NewSampler(Options{
+		ProcRoot:         procRoot,
+		CgroupRoot:       cgRoot,
+		DRMRoot:          drmRoot,
+		DisableNvidiaSMI: true,
+		NumCPU:           1,
+		PageSize:         4096,
+		Now:              func() time.Time { return now },
+	})
+
+	// Tick 0: seeds without host stat.
+	if samples, err := s.Sample(ctx); err != nil || samples != nil {
+		t.Fatalf("tick 0 = (%v, %v), want (nil, nil)", samples, err)
+	}
+
+	// Tick 1: /proc/stat appears for the first time -> must NOT emit 0% host or agent samples.
+	now = now.Add(time.Second)
+	writeFile(t, filepath.Join(procRoot, "stat"), "cpu  100 0 0 900 0 0 0 0 0 0\n")
+	writeFile(t, filepath.Join(procRoot, "100", "stat"),
+		"100 (pi) S 1 1 1 0 -1 0 0 0 0 0 150 0 0 0 20 0 1 0 555 0 10\n")
+	writeFile(t, filepath.Join(cg1, "cpu.stat"), "usage_usec 501000\n")
+	writeFile(t, filepath.Join(cg2, "cpu.stat"), "usage_usec 252000\n")
+
+	samples, err := s.Sample(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var jailKeys = map[string]int64{}
+	for _, sm := range samples {
+		if sm.Scope == ScopeHost || sm.Scope == ScopeAgent {
+			t.Fatalf("unexpected %s sample on first host stat tick: %+v", sm.Scope, sm)
+		}
+		if sm.Scope == ScopeJail {
+			jailKeys[sm.ScopeID] = sm.ActiveProcs
+		}
+	}
+	if jailKeys["slice-a/yolo-jail-1"] != 7 || jailKeys["slice-b/yolo-jail-1"] != 3 {
+		t.Fatalf("jailKeys = %+v, want both relative paths with pids.current 7 and 3", jailKeys)
+	}
+
+	// Tick 2: PID 100 is reused with a DIFFERENT starttime (999 != 555) -> must skip agent delta.
+	now = now.Add(time.Second)
+	writeFile(t, filepath.Join(procRoot, "stat"), "cpu  200 0 0 1800 0 0 0 0 0 0\n")
+	writeFile(t, filepath.Join(procRoot, "100", "stat"),
+		"100 (pi) S 1 1 1 0 -1 0 0 0 0 0 999 0 0 0 20 0 1 0 999 0 10\n")
+
+	samples, err = s.Sample(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawHost, sawAgent bool
+	for _, sm := range samples {
+		if sm.Scope == ScopeHost {
+			sawHost = true
+		}
+		if sm.Scope == ScopeAgent {
+			sawAgent = true
+		}
+	}
+	if !sawHost {
+		t.Fatal("expected host sample on tick 2")
+	}
+	if sawAgent {
+		t.Fatal("expected no agent sample when PID 100 starttime changed (PID reuse)")
 	}
 }

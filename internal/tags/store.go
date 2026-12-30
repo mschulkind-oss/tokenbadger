@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"sort"
+	"syscall"
 	"time"
 )
 
@@ -68,6 +69,10 @@ func Load(path string) ([]Record, []Warning, error) {
 			warnings = append(warnings, Warning{Code: CodeRecordInvalid, Line: line})
 			continue
 		}
+		if err := rec.Validate(); err != nil {
+			warnings = append(warnings, Warning{Code: CodeRecordInvalid, Line: line})
+			continue
+		}
 		records = append(records, rec)
 	}
 	if err := sc.Err(); err != nil {
@@ -118,6 +123,16 @@ func Add(path string, rec Record) error {
 	if err := rec.Validate(); err != nil {
 		return err
 	}
+	lf, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return err
+	}
+	defer lf.Close()
+	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	defer func() { _ = syscall.Flock(int(lf.Fd()), syscall.LOCK_UN) }()
+
 	records, _, err := Load(path)
 	if err != nil {
 		return err

@@ -206,3 +206,40 @@ func TestAmortizeByProjectUnmeasuredCapacityYieldsNil(t *testing.T) {
 		t.Fatalf("expected nil allocated capacity for unmeasured capacity, got %+v", res.Projects[0])
 	}
 }
+
+func TestAuditP2S9_ResolveSubscriptionSharedRoute(t *testing.T) {
+	fee := 200.0
+	capA := int64(1_000_000)
+	capB := int64(500_000)
+	measured := mustTime(t, "2026-10-01T00:00:00Z")
+	subs := []Subscription{
+		{
+			Route:          "claude-max",
+			FeeUSD:         &fee,
+			Period:         "30d",
+			CapacityTokens: &capA,
+			Models:         []string{"claude-sonnet-4"},
+			MeasuredAt:     &measured,
+		},
+		{
+			Route:          "claude-max",
+			FeeUSD:         &fee,
+			Period:         "30d",
+			CapacityTokens: &capB,
+			Models:         []string{"claude-opus-4"},
+			MeasuredAt:     &measured,
+		},
+	}
+
+	sub, reason := ResolveSubscription(subs, "claude-max", "claude-opus-4")
+	if reason != "" || sub == nil {
+		t.Fatalf("expected second subscription to match claude-opus-4, got sub=%v reason=%q", sub, reason)
+	}
+	if sub.CapacityTokens == nil || *sub.CapacityTokens != capB {
+		t.Fatalf("expected second subscription capacity %d, got %+v", capB, sub.CapacityTokens)
+	}
+
+	if _, reason := ResolveSubscription(subs, "claude-max", "claude-haiku-4"); reason != ReasonCapacityUnknownForMix {
+		t.Fatalf("expected %q for unconfigured model, got %q", ReasonCapacityUnknownForMix, reason)
+	}
+}

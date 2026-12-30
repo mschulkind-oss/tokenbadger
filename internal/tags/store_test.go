@@ -268,3 +268,61 @@ func TestWindowOpenEndedAndClosedUnion(t *testing.T) {
 		t.Fatalf("Window closed union = (%v, %v, %v), want (%v, %v, nil)", start, end, unknown, closed.Since, closed2Until)
 	}
 }
+
+func TestAuditP2S9_TagsValidationLoadAndConcurrentAdd(t *testing.T) {
+	// 1. Zero CreatedAt must be rejected by Validate.
+	r := record(t, "ok", "Ok", "2026-10-01T00:00:00Z", "2026-10-22T09:00:00Z")
+	r.CreatedAt = time.Time{}
+	wantCode(t, r.Validate(), CodeCreatedAtInvalid)
+
+	// 2. Load must validate records and warn with CodeRecordInvalid on valid JSON
+	// that fails field validation (e.g. "{}"), skipping it.
+	dir := t.TempDir()
+	path := Path(dir)
+	mustAdd(t, path, record(t, "a", "A", "2026-10-01T00:00:00Z", "2026-10-22T09:00:00Z"))
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if _, err := f.WriteString("{}\n"); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	f.Close()
+
+	recs, warns, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(recs) != 1 || recs[0].Slug != "a" {
+		t.Fatalf("expected only valid record 'a', got %+v", recs)
+	}
+	if len(warns) != 1 || warns[0].Code != CodeRecordInvalid || warns[0].Line != 2 {
+		t.Fatalf("warnings = %+v, want 1 warning at line 2", warns)
+	}
+
+	// 3. Concurrent Add of the same slug must serialize via flock and allow only one winner.
+	concPath := filepath.Join(dir, "concurrent.jsonl")
+	const workers = 8
+	errs := make(chan error, workers)
+	start := make(chan struct{})
+	for i := 0; i < workers; i++ {
+		go func(idx int) {
+			<-start
+			rec := record(t, "race-slug", "Race", "2026-10-01T00:00:00Z", "2026-10-22T09:00:00Z")
+			errs <- Add(concPath, rec)
+		}(i)
+	}
+	close(start)
+	var okCount, dupCount int
+	for i := 0; i < workers; i++ {
+		e := <-errs
+		if e == nil {
+			okCount++
+		} else {
+			dupCount++
+		}
+	}
+	if okCount != 1 || dupCount != workers-1 {
+		t.Fatalf("concurrent Add: ok=%d dup=%d, want 1/%d", okCount, dupCount, workers-1)
+	}
+}

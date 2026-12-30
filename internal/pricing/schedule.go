@@ -548,13 +548,35 @@ func (c HolidayCalendar) isSuppressed(dateYYYYMMDD string) bool {
 // IsPeakAt reports whether instant t falls inside any peak window after
 // timezone conversion and holiday/adjusted-working-day suppression.
 func (p PeakSchedule) IsPeakAt(t time.Time) bool {
+	return p.isPeakAt(t, nil)
+}
+
+func (p PeakSchedule) isPeakAt(t time.Time, preloadedLocs map[string]*time.Location) bool {
 	if t.IsZero() {
 		return false
 	}
 	for _, w := range p.Windows {
-		loc, err := time.LoadLocation(w.Timezone)
-		if err != nil {
-			continue
+		var loc *time.Location
+		if preloadedLocs != nil {
+			var ok bool
+			loc, ok = preloadedLocs[w.Timezone]
+			if !ok {
+				var err error
+				loc, err = time.LoadLocation(w.Timezone)
+				if err != nil {
+					loc = nil
+				}
+				preloadedLocs[w.Timezone] = loc
+			}
+			if loc == nil {
+				continue
+			}
+		} else {
+			var err error
+			loc, err = time.LoadLocation(w.Timezone)
+			if err != nil {
+				continue
+			}
 		}
 		lt := t.In(loc)
 		if p.Calendar != nil && p.Calendar.isSuppressed(lt.Format("2006-01-02")) {
@@ -685,6 +707,22 @@ func PriceWorkload(events []WorkloadEvent, card ScheduleCard) (PricedWorkload, e
 	var sumKnown float64
 	var firstNullReason string
 
+	peakLocs := make(map[string]*time.Location)
+	for _, row := range card.Rows {
+		if row.Peak == nil {
+			continue
+		}
+		for _, w := range row.Peak.Windows {
+			if _, ok := peakLocs[w.Timezone]; !ok {
+				loc, err := time.LoadLocation(w.Timezone)
+				if err != nil {
+					loc = nil
+				}
+				peakLocs[w.Timezone] = loc
+			}
+		}
+	}
+
 	for _, ev := range events {
 		pe := PricedEvent{
 			EventID:       ev.EventID,
@@ -728,7 +766,6 @@ func PriceWorkload(events []WorkloadEvent, card ScheduleCard) (PricedWorkload, e
 		}
 		if matchKind == "requested_fallback" {
 			pe.PriceFidelity = FidelityEstimated
-			out.PriceFidelity = FidelityEstimated
 		}
 
 		// Endpoint pinning & mismatch downgrade (§4.4).
@@ -739,21 +776,11 @@ func PriceWorkload(events []WorkloadEvent, card ScheduleCard) (PricedWorkload, e
 				pe.PriceFidelity = FidelityEstimated
 				pe.Counterfactual = true
 				pe.CounterfactualReason = "served_endpoint_mismatch"
-				out.PriceFidelity = FidelityEstimated
-				out.Counterfactual = true
-				if out.CounterfactualReason == "" {
-					out.CounterfactualReason = pe.CounterfactualReason
-				}
 			case ev.ServedEndpoint == "" || (ev.EndpointPinned != nil && !*ev.EndpointPinned):
 				pe.EndpointStatus = EndpointStatusUnpinnedCounterfactual
 				pe.PriceFidelity = FidelityEstimated
 				pe.Counterfactual = true
 				pe.CounterfactualReason = "unpinned_counterfactual"
-				out.PriceFidelity = FidelityEstimated
-				out.Counterfactual = true
-				if out.CounterfactualReason == "" {
-					out.CounterfactualReason = pe.CounterfactualReason
-				}
 			default:
 				pe.EndpointStatus = EndpointStatusPinnedConfirmed
 			}
@@ -779,7 +806,7 @@ func PriceWorkload(events []WorkloadEvent, card ScheduleCard) (PricedWorkload, e
 
 		mult := 1.0
 		isPeak := false
-		if row.Peak != nil && row.Peak.IsPeakAt(ev.Timestamp) {
+		if row.Peak != nil && row.Peak.isPeakAt(ev.Timestamp, peakLocs) {
 			mult = row.Peak.Multiplier
 			isPeak = true
 		}
@@ -818,7 +845,6 @@ func PriceWorkload(events []WorkloadEvent, card ScheduleCard) (PricedWorkload, e
 			cc.KnownCount++
 			if fs.val.Fidelity == FidelityEstimated {
 				pe.PriceFidelity = FidelityEstimated
-				out.PriceFidelity = FidelityEstimated
 			}
 			fc := float64(fs.val.Value) * (fs.rate.Rate * mult) / 1_000_000.0
 			pricedFields[fs.name] = fc
@@ -841,6 +867,15 @@ func PriceWorkload(events []WorkloadEvent, card ScheduleCard) (PricedWorkload, e
 		pe.PricedFields = pricedFields
 		out.CountKnown++
 		sumKnown += evCost
+		if pe.PriceFidelity == FidelityEstimated {
+			out.PriceFidelity = FidelityEstimated
+		}
+		if pe.Counterfactual {
+			out.Counterfactual = true
+			if out.CounterfactualReason == "" {
+				out.CounterfactualReason = pe.CounterfactualReason
+			}
+		}
 
 		sk := segKey{rowIdx: rowIdx, isPeak: isPeak}
 		if idx, ok := segIndex[sk]; ok {

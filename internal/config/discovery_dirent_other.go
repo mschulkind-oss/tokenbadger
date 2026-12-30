@@ -4,13 +4,12 @@ package config
 
 import (
 	"io"
-	"io/fs"
 	"os"
 
 	"golang.org/x/sys/unix"
 )
 
-const nonLinuxDirPageSize = 150
+var nonLinuxDirCache nonLinuxDirPageCache
 
 // validContinuationOffset requires non-negative offsets for index-based
 // directory paging on non-Linux platforms.
@@ -18,57 +17,56 @@ func validContinuationOffset(offset int64) bool {
 	return offset >= 0
 }
 
-// directoryPage on non-Linux platforms (notably macOS APFS) avoids raw
-// lseek+ReadDirent/getdirentries cookies, which do not advance reliably across
-// reopened fds on Darwin. Instead, it duplicates the already-verified O_NOFOLLOW
-// directory fd, reads sorted entries via Go's stdlib ReadDir, and pages by
-// deterministic entry index.
-func directoryPage(f *os.File, offset int64) ([]string, int64, bool, error) {
-	if offset < 0 {
-		offset = 0
-	}
+func readAllDirNamesBounded(f *os.File) ([]string, error) {
 	dupFD, err := unix.Dup(int(f.Fd()))
 	if err != nil {
-		return nil, offset, false, err
+		return nil, err
 	}
 	if _, err := unix.Seek(dupFD, 0, io.SeekStart); err != nil {
 		_ = unix.Close(dupFD)
-		return nil, offset, false, err
+		return nil, err
 	}
 	df := os.NewFile(uintptr(dupFD), f.Name())
 	defer df.Close()
 
-	entries, err := df.ReadDir(-1)
+	return collectBoundedDirNames(df.ReadDir, func(name string) bool {
+		var st unix.Stat_t
+		return unix.Fstatat(int(f.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW) == nil && st.Mode&unix.S_IFMT == unix.S_IFDIR
+	})
+}
+
+// directoryPage on non-Linux platforms (notably macOS APFS) avoids raw
+// lseek+ReadDirent/getdirentries cookies, which do not advance reliably across
+// reopened fds on Darwin. Instead, it reads entries in bounded ReadDir batches
+// (never ReadDir(-1)) and caches the directory names per pass in a small
+// bounded cache keyed by (dev, ino, mtime) so multi-page walks are O(1) per page.
+func directoryPage(f *os.File, offset int64) ([]string, int64, bool, error) {
+	if offset < 0 {
+		offset = 0
+	}
+
+	var st unix.Stat_t
+	var cacheKey nonLinuxDirCacheKey
+	haveKey := unix.Fstat(int(f.Fd()), &st) == nil
+	if haveKey {
+		cacheKey = nonLinuxDirCacheKey{
+			dev:   uint64(st.Dev),
+			ino:   uint64(st.Ino),
+			mtime: st.Mtim.Nano(),
+		}
+		if cached, ok := nonLinuxDirCache.get(cacheKey); ok {
+			page, next, eof := pageFromNames(cached, offset)
+			return page, next, eof, nil
+		}
+	}
+
+	names, err := readAllDirNamesBounded(f)
 	if err != nil {
 		return nil, offset, false, err
 	}
-	if offset >= int64(len(entries)) {
-		return nil, offset, true, nil
+	if haveKey {
+		nonLinuxDirCache.put(cacheKey, names)
 	}
-	end := offset + nonLinuxDirPageSize
-	if end > int64(len(entries)) {
-		end = int64(len(entries))
-	}
-	names := make([]string, 0, end-offset)
-	for _, entry := range entries[offset:end] {
-		name := entry.Name()
-		if name == "." || name == ".." {
-			continue
-		}
-		mode := entry.Type()
-		if mode&fs.ModeSymlink != 0 {
-			continue
-		}
-		if mode.IsDir() {
-			names = append(names, name)
-			continue
-		}
-		if mode == 0 {
-			var st unix.Stat_t
-			if unix.Fstatat(int(f.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW) == nil && st.Mode&unix.S_IFMT == unix.S_IFDIR {
-				names = append(names, name)
-			}
-		}
-	}
-	return names, end, end >= int64(len(entries)), nil
+	page, next, eof := pageFromNames(names, offset)
+	return page, next, eof, nil
 }

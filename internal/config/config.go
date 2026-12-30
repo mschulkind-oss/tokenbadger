@@ -378,11 +378,11 @@ const CollectorRootsEnv = "TOKENBADGER_COLLECTOR_ROOTS"
 // 2. $XDG_CONFIG_HOME/tokenbadger/config.json
 // 3. ~/.config/tokenbadger/config.json
 func DefaultConfigPath() (string, error) {
-	if custom := os.Getenv("TOKENBADGER_CONFIG"); custom != "" {
+	if custom := ExpandHome(strings.TrimSpace(os.Getenv("TOKENBADGER_CONFIG"))); custom != "" {
 		return custom, nil
 	}
 
-	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
+	if xdg := ExpandHome(strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME"))); xdg != "" {
 		return filepath.Join(xdg, "tokenbadger", "config.json"), nil
 	}
 

@@ -104,31 +104,35 @@ func ResolveSubscription(subs []Subscription, route, model string) (*Subscriptio
 	if route == "" {
 		return nil, ReasonCapacityUnknown
 	}
-	var found *Subscription
+	var matchedRoute bool
+	var anyValid bool
+	var firstInvalidReason string
 	for i := range subs {
-		if subs[i].Route == route {
-			found = &subs[i]
-			break
+		if subs[i].Route != route {
+			continue
+		}
+		matchedRoute = true
+		if reason := subs[i].Valid(); reason != "" {
+			if firstInvalidReason == "" {
+				firstInvalidReason = reason
+			}
+			continue
+		}
+		anyValid = true
+		// A capacity measured on one model mix does not transfer to another.
+		for _, m := range subs[i].Models {
+			if m == model {
+				return &subs[i], ""
+			}
 		}
 	}
-	if found == nil {
+	if !matchedRoute {
 		return nil, ReasonCapacityUnknown
 	}
-	if reason := found.Valid(); reason != "" {
-		return nil, reason
-	}
-	// A capacity measured on one model mix does not transfer to another.
-	inMix := false
-	for _, m := range found.Models {
-		if m == model {
-			inMix = true
-			break
-		}
-	}
-	if !inMix {
+	if anyValid {
 		return nil, ReasonCapacityUnknownForMix
 	}
-	return found, ""
+	return nil, firstInvalidReason
 }
 
 // ShadowFromCapacity is the subscription side of the blended dollar:

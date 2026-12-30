@@ -32,7 +32,8 @@ var knownAgentComms = map[string]struct{}{
 }
 
 type procCPUBaseline struct {
-	jiffies uint64
+	jiffies   uint64
+	starttime uint64
 }
 
 type cgroupBaseline struct {
@@ -131,9 +132,10 @@ func (s *Sampler) Sample(ctx context.Context) ([]Sample, error) {
 	atMS := now.UnixMilli()
 
 	hostBusy, hostTotal, hostCPUOK := readHostStat(filepath.Join(s.procRoot, "stat"))
+	hadHostCPU := s.hasHostCPU
 	var deltaHostTotal uint64
 	var hostCPUPct float64
-	if hostCPUOK && s.hasHostCPU {
+	if hostCPUOK && hadHostCPU {
 		if hostTotal > s.prevHostTotal && hostBusy >= s.prevHostBusy {
 			deltaHostTotal = hostTotal - s.prevHostTotal
 			deltaBusy := hostBusy - s.prevHostBusy
@@ -156,7 +158,7 @@ func (s *Sampler) Sample(ctx context.Context) ([]Sample, error) {
 			}
 		}
 		for pid, p := range procs {
-			s.prevPIDs[pid] = procCPUBaseline{jiffies: p.jiffies}
+			s.prevPIDs[pid] = procCPUBaseline{jiffies: p.jiffies, starttime: p.starttime}
 		}
 		s.seeded = true
 		return nil, nil
@@ -166,18 +168,20 @@ func (s *Sampler) Sample(ctx context.Context) ([]Sample, error) {
 
 	// Host sample.
 	if hostCPUOK {
-		memUsedBytes := readHostMemUsedBytes(filepath.Join(s.procRoot, "meminfo"))
-		gpuUtil, gpuMem := s.probeHostGPU(ctx)
-		out = append(out, Sample{
-			AtMS:        atMS,
-			Scope:       ScopeHost,
-			ScopeID:     "host",
-			CPUPct:      hostCPUPct,
-			MemRSSBytes: memUsedBytes,
-			GPUUtilPct:  gpuUtil,
-			GPUMemBytes: gpuMem,
-			ActiveProcs: int64(totalProcs),
-		})
+		if hadHostCPU {
+			memUsedBytes := readHostMemUsedBytes(filepath.Join(s.procRoot, "meminfo"))
+			gpuUtil, gpuMem := s.probeHostGPU(ctx)
+			out = append(out, Sample{
+				AtMS:        atMS,
+				Scope:       ScopeHost,
+				ScopeID:     "host",
+				CPUPct:      hostCPUPct,
+				MemRSSBytes: memUsedBytes,
+				GPUUtilPct:  gpuUtil,
+				GPUMemBytes: gpuMem,
+				ActiveProcs: int64(totalProcs),
+			})
+		}
 		s.prevHostBusy = hostBusy
 		s.prevHostTotal = hostTotal
 		s.hasHostCPU = true
@@ -220,9 +224,12 @@ func (s *Sampler) Sample(ctx context.Context) ([]Sample, error) {
 	agents := make(map[string]*agentAgg)
 	nextPIDs := make(map[int]procCPUBaseline, len(procs))
 	for pid, p := range procs {
-		nextPIDs[pid] = procCPUBaseline{jiffies: p.jiffies}
+		nextPIDs[pid] = procCPUBaseline{jiffies: p.jiffies, starttime: p.starttime}
+		if !hadHostCPU {
+			continue
+		}
 		prev, ok := s.prevPIDs[pid]
-		if !ok {
+		if !ok || prev.starttime != p.starttime {
 			continue
 		}
 		var cpuPct float64
@@ -388,7 +395,11 @@ func (s *Sampler) scanCgroups() map[string]cgroupReading {
 			name := filepath.Base(cur.path)
 			if isJailCgroupName(name) {
 				if r, ok := readCgroupDir(cur.path); ok {
-					out[name] = r
+					key, err := filepath.Rel(s.cgroupRoot, cur.path)
+					if err != nil || key == "" || key == "." {
+						key = name
+					}
+					out[filepath.ToSlash(key)] = r
 				}
 			}
 		}
@@ -435,7 +446,11 @@ func readCgroupDir(dir string) (cgroupReading, bool) {
 			r.memBytes = v
 		}
 	}
-	if procsData, err := os.ReadFile(filepath.Join(dir, "cgroup.procs")); err == nil {
+	if pidsData, err := os.ReadFile(filepath.Join(dir, "pids.current")); err == nil {
+		if v, err := strconv.ParseInt(strings.TrimSpace(string(pidsData)), 10, 64); err == nil && v >= 0 {
+			r.activeProcs = v
+		}
+	} else if procsData, err := os.ReadFile(filepath.Join(dir, "cgroup.procs")); err == nil {
 		for _, line := range strings.Split(string(procsData), "\n") {
 			if strings.TrimSpace(line) != "" {
 				r.activeProcs++
@@ -446,9 +461,10 @@ func readCgroupDir(dir string) (cgroupReading, bool) {
 }
 
 type procReading struct {
-	comm     string
-	jiffies  uint64
-	rssPages int64
+	comm      string
+	jiffies   uint64
+	starttime uint64
+	rssPages  int64
 }
 
 func isDigits(s string) bool {
@@ -496,43 +512,49 @@ func (s *Sampler) scanProcs() (map[int]procReading, int) {
 		if err != nil {
 			continue
 		}
-		jiffies, rssPages, ok := parseProcStat(string(statData))
+		jiffies, starttime, rssPages, ok := parseProcStat(string(statData))
 		if !ok {
 			continue
 		}
 		out[pid] = procReading{
-			comm:     comm,
-			jiffies:  jiffies,
-			rssPages: rssPages,
+			comm:      comm,
+			jiffies:   jiffies,
+			starttime: starttime,
+			rssPages:  rssPages,
 		}
 	}
 	return out, totalProcs
 }
 
-func parseProcStat(statStr string) (jiffies uint64, rssPages int64, ok bool) {
+func parseProcStat(statStr string) (jiffies uint64, starttime uint64, rssPages int64, ok bool) {
 	rparen := strings.LastIndexByte(statStr, ')')
 	if rparen < 0 || rparen+1 >= len(statStr) {
-		return 0, 0, false
+		return 0, 0, 0, false
 	}
 	fields := strings.Fields(statStr[rparen+1:])
 	// After ") ", field 0 is state (proc stat field 3), so:
-	// utime (field 14) = index 11, stime (field 15) = index 12, rss (field 24) = index 21.
+	// utime (field 14) = index 11, stime (field 15) = index 12,
+	// starttime (field 22) = index 19, rss (field 24) = index 21.
 	if len(fields) <= 21 {
-		return 0, 0, false
+		return 0, 0, 0, false
 	}
 	utime, err := strconv.ParseUint(fields[11], 10, 64)
 	if err != nil {
-		return 0, 0, false
+		return 0, 0, 0, false
 	}
 	stime, err := strconv.ParseUint(fields[12], 10, 64)
 	if err != nil {
-		return 0, 0, false
+		return 0, 0, 0, false
+	}
+	starttime, err = strconv.ParseUint(fields[19], 10, 64)
+	if err != nil {
+		return 0, 0, 0, false
 	}
 	rss, err := strconv.ParseInt(fields[21], 10, 64)
 	if err != nil || rss < 0 {
-		return 0, 0, false
+		return 0, 0, 0, false
 	}
-	return utime + stime, rss, true
+	return utime + stime, starttime, rss, true
 }
 
 func (s *Sampler) probeHostGPU(ctx context.Context) (*float64, *int64) {

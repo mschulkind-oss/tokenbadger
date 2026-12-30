@@ -311,3 +311,47 @@ func TestSpillValidationErrors(t *testing.T) {
 		t.Fatal("expected error for unknown window_shape")
 	}
 }
+
+func TestAuditP2S9_SpillAccounting(t *testing.T) {
+	fee := 100.0
+	capQ := 100.0
+	sHigh := 20.0
+	sLow := 1.0
+	act1 := 2.5
+
+	res, err := AllocateBasePlusSpill(SpillInput{
+		FeeUSD:                   &fee,
+		CapacityQuota:            &capQ,
+		Weights:                  NewBranchBWeights("test"),
+		WindowShape:              WindowRolling,
+		RollingReserveMinDensity: 0.5, // requires >= $0.50 per quota unit
+		Units: []SpillUnit{
+			// high density: 20 / 10 = 2.0 >= 0.5 -> base
+			{UnitID: "u-high", Model: "m1", Input: 10, ShadowCostUSD: &sHigh, ActualCostUSD: &act1},
+			// unknown density: ShadowCostUSD == nil -> must spill when EffectiveMinDensity > 0
+			{UnitID: "u-unknown", Model: "m1", Input: 30, ShadowCostUSD: nil, ActualCostUSD: &act1},
+			// low density: 1 / 60 = 0.0167 < 0.5 -> spill; ActualCostUSD == nil -> SpilledActual/TotalSpend must be nil
+			{UnitID: "u-low", Model: "m1", Input: 60, ShadowCostUSD: &sLow, ActualCostUSD: nil},
+		},
+	})
+	if err != nil {
+		t.Fatalf("AllocateBasePlusSpill: %v", err)
+	}
+	if res.BaseQuotaUsed != 10 {
+		t.Fatalf("BaseQuotaUsed = %v, want 10", res.BaseQuotaUsed)
+	}
+	if math.Abs(res.BaseShare-0.1) > 1e-9 {
+		t.Fatalf("BaseShare = %v, want 0.1 (BaseQuotaUsed / TotalQuotaDemand)", res.BaseShare)
+	}
+	for _, au := range res.Allocations {
+		if au.UnitID == "u-unknown" && au.SpillFraction != 1 {
+			t.Fatalf("expected unknown-density unit to spill when EffectiveMinDensity > 0, got %+v", au)
+		}
+	}
+	if res.SpilledActual != nil {
+		t.Fatalf("expected nil SpilledActual when a spilled unit lacks ActualCostUSD, got %v", *res.SpilledActual)
+	}
+	if res.TotalSpend != nil {
+		t.Fatalf("expected nil TotalSpend when a spilled unit lacks ActualCostUSD, got %v", *res.TotalSpend)
+	}
+}

@@ -101,15 +101,18 @@ func runRoutes(args []string, out, diag io.Writer) int {
 		return 2
 	}
 	var turns []routehealth.Turn
+	var collectNotes []string
 	for _, home := range homesToRead {
-		got, err := routehealth.Collect(home, sinceT, asOfT)
+		got, notes, err := routehealth.CollectWithNotes(home, sinceT, asOfT)
 		if err != nil {
 			fmt.Fprintf(diag, "routes health: %s: %v\n", home, err)
 			return 1
 		}
 		turns = append(turns, got...)
+		collectNotes = append(collectNotes, notes...)
 	}
 	rep := routehealth.Summarize(turns, *minCold)
+	rep.Notes = append(rep.Notes, collectNotes...)
 	rep.Since, rep.AsOf = sinceT, asOfT
 	switch *format {
 	case "json":

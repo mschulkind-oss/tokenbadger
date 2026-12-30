@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"github.com/mschulkind-oss/tokenbadger/internal/collector"
+	"golang.org/x/sys/unix"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -267,10 +269,16 @@ func Load(path string) (Profile, error) {
 	if e = SafePath(path, false); e != nil {
 		return p, e
 	}
-	b, e := os.ReadFile(path)
-	if os.IsNotExist(e) {
-		return p, nil
+	fd, e := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	if e != nil {
+		if os.IsNotExist(e) || errors.Is(e, unix.ENOENT) {
+			return p, nil
+		}
+		return p, e
 	}
+	f := os.NewFile(uintptr(fd), path)
+	b, e := io.ReadAll(io.LimitReader(f, 65537))
+	f.Close()
 	if e != nil {
 		return p, e
 	}

@@ -326,6 +326,7 @@ func MarkColdResets(turns []Turn, minInput int64) {
 	hadCache := false
 	for i := range turns {
 		t := &turns[i]
+		t.Reset = false
 		if t.Session != seenSession {
 			seenSession, hadCache = t.Session, false
 		}
@@ -557,7 +558,16 @@ func stamp(t time.Time) string {
 // .yolo-sessions/<id>/agent are read too: a yolo jail keeps each launch's agent
 // state there rather than in the home's own agent directory.
 func Collect(piHome string, since, asOf time.Time) ([]Turn, error) {
+	turns, _, err := CollectWithNotes(piHome, since, asOf)
+	return turns, err
+}
+
+// CollectWithNotes behaves like Collect and also returns diagnostic notes
+// describing any skipped or errored transcript paths.
+func CollectWithNotes(piHome string, since, asOf time.Time) ([]Turn, []string, error) {
 	var turns []Turn
+	var notes []string
+	var walkErrors, parseErrors int
 	caches := []string{}
 	agentDirs := []string{filepath.Join(piHome, "agent")}
 	sessRoot := filepath.Join(piHome, ".yolo-sessions")
@@ -571,26 +581,55 @@ func Collect(piHome string, since, asOf time.Time) ([]Turn, error) {
 	for _, dir := range agentDirs {
 		caches = append(caches, filepath.Join(dir, "or-route-cache.jsonl"))
 		root := filepath.Join(dir, "sessions")
-		err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".jsonl") {
+		dirLabel, err := filepath.Rel(piHome, dir)
+		if err != nil || dirLabel == "" || dirLabel == "." {
+			dirLabel = filepath.Base(dir)
+		}
+		dirLabel = filepath.ToSlash(dirLabel)
+		err = filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				if path == root && os.IsNotExist(walkErr) {
+					return walkErr
+				}
+				walkErrors++
 				return nil
 			}
-			got, e := ParsePiSession(path, filepath.Base(dir)+"/"+filepath.Base(path), since, asOf)
-			if e != nil {
+			if d.IsDir() || !strings.HasSuffix(path, ".jsonl") {
 				return nil
+			}
+			relPath, err := filepath.Rel(root, path)
+			if err != nil || relPath == "" {
+				relPath = filepath.Base(path)
+			}
+			relSlash := filepath.ToSlash(relPath)
+			source := dirLabel + "/" + relSlash
+			got, e := ParsePiSession(path, source, since, asOf)
+			if e != nil {
+				parseErrors++
+				return nil
+			}
+			sessionID := dirLabel + "/" + strings.TrimSuffix(relSlash, ".jsonl")
+			for i := range got {
+				got[i].Session = sessionID
 			}
 			turns = append(turns, got...)
 			return nil
 		})
 		if err != nil && !os.IsNotExist(err) {
-			return nil, err
+			return nil, nil, err
 		}
+	}
+	if walkErrors > 0 {
+		notes = append(notes, fmt.Sprintf("%d transcript path(s) could not be walked and were skipped", walkErrors))
+	}
+	if parseErrors > 0 {
+		notes = append(notes, fmt.Sprintf("%d transcript file(s) failed to parse and were skipped", parseErrors))
 	}
 	cache := map[string]CacheRow{}
 	for _, p := range caches {
 		got, err := LoadRouteCache(p)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for k, v := range got {
 			cache[k] = v
@@ -603,5 +642,5 @@ func Collect(piHome string, since, asOf time.Time) ([]Turn, error) {
 		}
 		return turns[i].Time.Before(turns[j].Time)
 	})
-	return turns, nil
+	return turns, notes, nil
 }

@@ -3,6 +3,7 @@ package routehealth
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -214,5 +215,87 @@ func TestParsePiSessionDropsAborts(t *testing.T) {
 	}
 	if turns[0].Status != 429 {
 		t.Fatalf("meta 429 status: %+v", turns[0])
+	}
+}
+
+func TestAuditP2S9_MarkColdResetsAndCollectIdentity(t *testing.T) {
+	// 1. MarkColdResets must clear stale Reset=true when re-run with higher minInput.
+	t0 := time.Date(2026, 11, 13, 16, 0, 0, 0, time.UTC)
+	turns := []Turn{
+		{Session: "s1", Time: t0, Status: 200, CacheRead: 1000, Input: 5000},
+		{Session: "s1", Time: t0.Add(time.Second), Status: 200, CacheRead: 0, Input: 10000},
+	}
+	repLow := Summarize(turns, 5000)
+	if repLow.Routes[0].Resets != 1 {
+		t.Fatalf("expected 1 reset at minInput=5000, got %+v", repLow.Routes)
+	}
+	repHigh := Summarize(turns, 20000)
+	if repHigh.Routes[0].Resets != 0 {
+		t.Fatalf("expected 0 resets at minInput=20000 (stale Reset must be cleared), got %+v", repHigh.Routes)
+	}
+
+	// 2. CollectWithNotes must disambiguate .yolo-sessions/<id>/agent and subdirs,
+	// and report parse errors in notes.
+	home := t.TempDir()
+	line := `{"type":"message","timestamp":"2026-11-13T16:00:00Z","message":{"role":"assistant","model":"m","provider":"openrouter","usage":{"input":100,"output":10,"cacheRead":0}}}` + "\n"
+	p1 := filepath.Join(home, ".yolo-sessions", "jail-a", "agent", "sessions", "sub1", "same.jsonl")
+	p2 := filepath.Join(home, ".yolo-sessions", "jail-b", "agent", "sessions", "sub2", "same.jsonl")
+	for _, p := range []string{p1, p2} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Create an unreadable file (or directory named bad.jsonl? No, a file with >8MiB line triggers bufio.ErrTooLong).
+	badPath := filepath.Join(home, "agent", "sessions", "too-long.jsonl")
+	if err := os.MkdirAll(filepath.Dir(badPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	big := make([]byte, (8<<20)+100)
+	for i := range big {
+		big[i] = 'a'
+	}
+	if err := os.WriteFile(badPath, big, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got, notes, err := CollectWithNotes(home, time.Time{}, time.Time{})
+	if err != nil {
+		t.Fatalf("CollectWithNotes: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("got %d turns, want 2", len(got))
+	}
+	if got[0].Session == got[1].Session {
+		t.Fatalf("expected distinct sessions, both got %q", got[0].Session)
+	}
+	if got[0].Source == got[1].Source {
+		t.Fatalf("expected distinct sources, both got %q", got[0].Source)
+	}
+	if len(notes) == 0 || !strings.Contains(notes[0], "failed to parse") {
+		t.Fatalf("expected parse error note, got %+v", notes)
+	}
+
+	// 3. Missing top-level agent/sessions directory (normal when sessions live
+	// only under .yolo-sessions/<id>/agent/sessions) must not emit a walk-error note.
+	homeNoTopSessions := t.TempDir()
+	pOnlyYolo := filepath.Join(homeNoTopSessions, ".yolo-sessions", "jail-a", "agent", "sessions", "s1.jsonl")
+	if err := os.MkdirAll(filepath.Dir(pOnlyYolo), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pOnlyYolo, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gotNoTop, notesNoTop, err := CollectWithNotes(homeNoTopSessions, time.Time{}, time.Time{})
+	if err != nil {
+		t.Fatalf("CollectWithNotes (no top-level sessions): %v", err)
+	}
+	if len(gotNoTop) != 1 {
+		t.Fatalf("got %d turns, want 1", len(gotNoTop))
+	}
+	if len(notesNoTop) != 0 {
+		t.Fatalf("expected no notes when top-level agent/sessions is absent, got %+v", notesNoTop)
 	}
 }

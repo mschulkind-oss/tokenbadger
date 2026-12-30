@@ -728,3 +728,91 @@ func TestPriceWorkloadEffectiveDatedFeeChange(t *testing.T) {
 		t.Fatalf("totalFees=%v gross=%v, want 17.0 and 317.0", *res.TotalFeesUSD, *res.AllInGrossUSD)
 	}
 }
+
+func TestAuditP2S9_PriceWorkloadUnpriceableDoesNotDowngrade(t *testing.T) {
+	checked := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	rowStart := time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC)
+	card := ScheduleCard{
+		CardID:   "anthropic/claude-sonnet-4/direct",
+		Provider: "anthropic",
+		ModelKey: "claude-sonnet-4",
+		Endpoint: "api.anthropic.com",
+		Currency: CurrencyUSD,
+		Unit:     UnitUSDPer1MTokens,
+		Version:  "v1",
+		Rows: []ScheduleRow{
+			{
+				RowID:         "oct",
+				EffectiveFrom: rowStart,
+				Fields: ScheduleFields{
+					Input:      FieldRate{Rate: 3.0, Billed: BoolPtr(true)},
+					Output:     FieldRate{Rate: 15.0, Billed: BoolPtr(true)},
+					CacheRead:  FieldRate{Rate: 0.0, Billed: BoolPtr(false)},
+					CacheWrite: FieldRate{Rate: 0.0, Billed: BoolPtr(false)},
+					Reasoning:  ReasoningFieldPolicy{Billed: BoolPtr(false), Reason: "subset_of_output"},
+				},
+				Peak: &PeakSchedule{
+					Multiplier: 2.0,
+					Windows: []PeakWindow{
+						{Timezone: "America/New_York", Start: "09:00", End: "17:00"},
+					},
+					Calendar: &HolidayCalendar{Name: "us"},
+				},
+				SourceURL:       "https://anthropic.com/pricing",
+				SourceCheckedAt: checked,
+			},
+		},
+	}
+
+	pinned := true
+	unpinned := false
+	events := []WorkloadEvent{
+		// Unpriceable (before EffectiveFrom), also requested_fallback and unpinned:
+		// must NOT taint workload fidelity or counterfactual flag.
+		{
+			EventID:        "unpriceable-before-effective",
+			Timestamp:      time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC),
+			ModelRequested: "claude-sonnet-4",
+			EndpointPinned: &unpinned,
+			Input:          TokenFieldValue{Value: 1000, Fidelity: FidelityEstimated},
+			Output:         TokenFieldValue{Value: 1000, Fidelity: FidelityObserved},
+		},
+		// Unpriceable (field unavailable) with unpinned endpoint:
+		{
+			EventID:        "unpriceable-missing-field",
+			Timestamp:      time.Date(2026, 10, 12, 14, 0, 0, 0, time.UTC),
+			ModelServed:    "claude-sonnet-4",
+			ServedEndpoint: "other.example.com",
+			Input:          TokenFieldValue{Value: 0, Fidelity: FidelityUnavailable},
+			Output:         TokenFieldValue{Value: 1000, Fidelity: FidelityObserved},
+		},
+		// Valid observed & pinned event during America/New_York peak (10:00 EDT = 14:00 UTC):
+		{
+			EventID:        "valid-peak",
+			Timestamp:      time.Date(2026, 10, 12, 14, 0, 0, 0, time.UTC),
+			ModelServed:    "claude-sonnet-4",
+			ServedEndpoint: "api.anthropic.com",
+			EndpointPinned: &pinned,
+			Input:          TokenFieldValue{Value: 1_000_000, Fidelity: FidelityObserved},
+			Output:         TokenFieldValue{Value: 0, Fidelity: FidelityObserved},
+		},
+	}
+
+	res, err := PriceWorkload(events, card)
+	if err != nil {
+		t.Fatalf("PriceWorkload error: %v", err)
+	}
+	if res.PriceFidelity != FidelityObserved {
+		t.Fatalf("PriceFidelity = %q, want %q", res.PriceFidelity, FidelityObserved)
+	}
+	if res.Counterfactual {
+		t.Fatalf("expected Counterfactual=false, got true (reason=%q)", res.CounterfactualReason)
+	}
+	if res.CountKnown != 1 || res.CountUnavailable != 2 {
+		t.Fatalf("counts known=%d unavail=%d, want 1/2", res.CountKnown, res.CountUnavailable)
+	}
+	// Peak multiplier 2.0 * $3.00 = $6.00
+	if res.SumKnownUSD == nil || !approxEqual(*res.SumKnownUSD, 6.0, 1e-9) {
+		t.Fatalf("SumKnownUSD = %v, want 6.0", res.SumKnownUSD)
+	}
+}

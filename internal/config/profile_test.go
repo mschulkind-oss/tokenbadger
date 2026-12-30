@@ -282,3 +282,30 @@ func TestListAndInspectProfiles(t *testing.T) {
 		t.Fatalf("unexpected profile order/names: %+v", profiles)
 	}
 }
+
+func TestAuditP2S9_ProfileLoadRejectsTooLargeAndSymlink(t *testing.T) {
+	dir := t.TempDir()
+	bigPath := filepath.Join(dir, "big-profile.json")
+	big := make([]byte, 65537)
+	for i := range big {
+		big[i] = ' '
+	}
+	if err := os.WriteFile(bigPath, big, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(bigPath); err == nil {
+		t.Fatal("expected Load to reject profile > 65536 bytes")
+	}
+
+	target := filepath.Join(dir, "real-profile.json")
+	if err := os.WriteFile(target, []byte(`{"version":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link-profile.json")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(link); err == nil {
+		t.Fatal("expected Load to reject symlink profile")
+	}
+}

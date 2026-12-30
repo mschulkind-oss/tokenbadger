@@ -74,6 +74,7 @@ const (
 	CodeSupersedesUnknown  = "supersedes_unknown"
 	CodeDuplicateSlug      = "duplicate_slug"
 	CodeCreatedByInvalid   = "created_by_invalid"
+	CodeCreatedAtInvalid   = "created_at_invalid"
 	CodeRecordInvalid      = "tag_record_invalid"
 )
 
@@ -101,6 +102,9 @@ func (r Record) Validate() error {
 	case "agent", "owner":
 	default:
 		return errf(CodeCreatedByInvalid, "%q", r.CreatedBy)
+	}
+	if r.CreatedAt.IsZero() {
+		return errf(CodeCreatedAtInvalid, "%q", r.Slug)
 	}
 	return nil
 }

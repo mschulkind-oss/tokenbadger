@@ -559,3 +559,30 @@ func TestConfigValidationInEnsureSaveAndSetField(t *testing.T) {
 		t.Fatal("expected EnsureUserConfig error for invalid config on disk")
 	}
 }
+
+func TestAuditP2S9_DefaultConfigPathExpandsHomeAndTrimsSpace(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("TOKENBADGER_CONFIG", "  ~/tb.json  ")
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	got, err := DefaultConfigPath()
+	if err != nil {
+		t.Fatalf("DefaultConfigPath: %v", err)
+	}
+	want := filepath.Join(home, "tb.json")
+	if got != want {
+		t.Fatalf("TOKENBADGER_CONFIG: got %q, want %q", got, want)
+	}
+
+	t.Setenv("TOKENBADGER_CONFIG", "")
+	t.Setenv("XDG_CONFIG_HOME", "  ~/xdg-cfg  ")
+	got, err = DefaultConfigPath()
+	if err != nil {
+		t.Fatalf("DefaultConfigPath XDG: %v", err)
+	}
+	want = filepath.Join(home, "xdg-cfg", "tokenbadger", "config.json")
+	if got != want {
+		t.Fatalf("XDG_CONFIG_HOME: got %q, want %q", got, want)
+	}
+}

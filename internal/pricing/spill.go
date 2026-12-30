@@ -331,6 +331,7 @@ func AllocateBasePlusSpill(in SpillInput) (WindowAllocation, error) {
 	var spilledTokens, spilledShadowCoveredTokens int64
 	var spilledActualSum float64
 	var hasSpilledActual bool
+	var missingSpilledActual bool
 	var anySpilled bool
 
 	for i := range scored {
@@ -346,6 +347,9 @@ func AllocateBasePlusSpill(in SpillInput) (WindowAllocation, error) {
 				au.BaseFraction = 0
 				au.SpillFraction = 1
 			}
+		} else if effectiveMinDensity > 0 && !au.ValueDensityKnown {
+			au.BaseFraction = 0
+			au.SpillFraction = 1
 		} else if au.ValueDensityKnown && !au.UnboundedDensity && au.ValueDensity != nil && *au.ValueDensity < effectiveMinDensity {
 			au.BaseFraction = 0
 			au.SpillFraction = 1
@@ -377,13 +381,15 @@ func AllocateBasePlusSpill(in SpillInput) (WindowAllocation, error) {
 			if au.ActualCostUSD != nil {
 				spilledActualSum += *au.ActualCostUSD * au.SpillFraction
 				hasSpilledActual = true
+			} else {
+				missingSpilledActual = true
 			}
 		}
 		out.Allocations = append(out.Allocations, *au)
 	}
 
 	if hasCapQuota && totalQuotaDemand > 0 {
-		out.BaseShare = math.Min(1.0, *in.CapacityQuota/totalQuotaDemand)
+		out.BaseShare = out.BaseQuotaUsed / totalQuotaDemand
 	}
 
 	if !anySpilled {
@@ -401,7 +407,7 @@ func AllocateBasePlusSpill(in SpillInput) (WindowAllocation, error) {
 		}
 	}
 
-	if hasSpilledActual {
+	if hasSpilledActual && !missingSpilledActual {
 		out.SpilledActual = &spilledActualSum
 	}
 
@@ -411,7 +417,7 @@ func AllocateBasePlusSpill(in SpillInput) (WindowAllocation, error) {
 		if !anySpilled {
 			spend := *in.FeeUSD
 			out.TotalSpend = &spend
-		} else if hasSpilledActual {
+		} else if hasSpilledActual && !missingSpilledActual {
 			spend := *in.FeeUSD + spilledActualSum
 			out.TotalSpend = &spend
 		}

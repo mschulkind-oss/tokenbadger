@@ -191,9 +191,18 @@ func rootHomes(root, userHome string) ([]Home, []homeCandidateBase, []homeCandid
 	// .dotfiles/.yolo/setups/<name>/home. The Muse Code client keeps its
 	// sessions under these homes, and yolo binds its own agent homes there,
 	// so they are scanned like any other home.
-	homes = append(homes, setupHomes(filepath.Join(root, ".yolo", "setups"), "LOCAL", label)...)
-	homes = append(homes, setupHomes(filepath.Join(root, ".dotfiles", ".yolo", "setups"), "DOTFILES", label)...)
-	homes = append(homes, yoloJailHomes(root, "LOCAL", label)...)
+	for _, h := range setupHomes(filepath.Join(root, ".yolo", "setups"), "LOCAL", label) {
+		homes = append(homes, h)
+		bases = append(bases, homeCandidateBase{path: h.Path, repo: h.Repo, label: h.Label})
+	}
+	for _, h := range setupHomes(filepath.Join(root, ".dotfiles", ".yolo", "setups"), "DOTFILES", label) {
+		homes = append(homes, h)
+		bases = append(bases, homeCandidateBase{path: h.Path, repo: h.Repo, label: h.Label})
+	}
+	for _, h := range yoloJailHomes(root, "LOCAL", label) {
+		homes = append(homes, h)
+		bases = append(bases, homeCandidateBase{path: h.Path, repo: h.Repo, label: h.Label})
+	}
 	// workspaces holds yolo workspaces, which carry a `.yolo/home` like any
 	// repo checkout and keep their agent stores there.
 	for _, group := range []string{"code", "projects", "workspaces"} {
@@ -262,8 +271,14 @@ func repoGroupHomes(groupDir, group string) ([]Home, []homeCandidateBase, []home
 		// A repo that runs yolo keeps its setup homes under its own .yolo, the
 		// same shape a root does. Skipping them hid every AGY brain transcript
 		// in a repo that has no `.yolo/home` of its own.
-		homes = append(homes, setupHomes(filepath.Join(repo, ".yolo", "setups"), label, label)...)
-		homes = append(homes, setupHomes(filepath.Join(repo, ".dotfiles", ".yolo", "setups"), "DOTFILES", label)...)
+		for _, h := range setupHomes(filepath.Join(repo, ".yolo", "setups"), label, label) {
+			homes = append(homes, h)
+			bases = append(bases, homeCandidateBase{path: h.Path, repo: h.Repo, label: h.Label, workspaceScoped: true})
+		}
+		for _, h := range setupHomes(filepath.Join(repo, ".dotfiles", ".yolo", "setups"), "DOTFILES", label) {
+			homes = append(homes, h)
+			bases = append(bases, homeCandidateBase{path: h.Path, repo: h.Repo, label: h.Label, workspaceScoped: true})
+		}
 		if p := filepath.Join(repo, ".pi"); isRealDir(p) {
 			homes = append(homes, Home{Path: p, Repo: label, Label: label + "/repo-pi"})
 		}
@@ -374,9 +389,13 @@ func worktreeHomes(repo, label string) ([]Home, []homeCandidateBase, []homeCandi
 			if !d.IsDir() || d.Type()&os.ModeSymlink != 0 {
 				continue
 			}
-			paths := []string{filepath.Join(root, d.Name())}
+			type wtPath struct {
+				path    string
+				wtLabel string
+			}
+			paths := []wtPath{{path: filepath.Join(root, d.Name()), wtLabel: label + "/worktree/" + d.Name()}}
 			if d.Name() == "pi-subagents" {
-				entries, e := os.ReadDir(paths[0])
+				entries, e := os.ReadDir(paths[0].path)
 				if e == nil {
 					if len(entries) > 512 {
 						entries = entries[:512]
@@ -384,13 +403,16 @@ func worktreeHomes(repo, label string) ([]Home, []homeCandidateBase, []homeCandi
 					}
 					for _, entry := range entries {
 						if entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
-							paths = append(paths, filepath.Join(paths[0], entry.Name()))
+							paths = append(paths, wtPath{
+								path:    filepath.Join(paths[0].path, entry.Name()),
+								wtLabel: label + "/worktree/" + d.Name() + "/" + entry.Name(),
+							})
 						}
 					}
 				}
 			}
-			for _, p := range paths {
-				wtLabel := label + "/worktree/" + d.Name()
+			for _, item := range paths {
+				p, wtLabel := item.path, item.wtLabel
 				bases = append(bases, homeCandidateBase{path: p, repo: label, label: wtLabel, workspaceScoped: true})
 				workspaces = append(workspaces, homeCandidateBase{path: p, repo: label, label: wtLabel, workspaceScoped: true})
 				for _, store := range []string{".pi", ".yolo/home", ".yolo/unified-home"} {
