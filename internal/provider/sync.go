@@ -91,7 +91,11 @@ type UpstreamGeneration struct {
 	// persisted zero can be told apart from the zero the old writer stored for
 	// an unreported metric; a record without it predates that distinction, so
 	// its zeros read unknown.
-	CacheCountsReported bool `json:"cache_counts_reported,omitempty"`
+	// PromptTokensReported records that the analytics row carried tokens_prompt
+	// even if cached_tokens was absent, so a genuine zero prompt count is not
+	// discarded by promptTokensKnown.
+	PromptTokensReported bool `json:"prompt_tokens_reported,omitempty"`
+	CacheCountsReported  bool `json:"cache_counts_reported,omitempty"`
 	// tokensPromptAbsent and cachedTokensAbsent mark a count the analytics row
 	// did not carry; MarshalJSON omits the key so the value stays unknown on
 	// re-read instead of becoming a recorded zero.
@@ -106,7 +110,7 @@ type UpstreamGeneration struct {
 // cannot be told from the zero the old writer stored for an unreported
 // metric. A nonzero value can only have come from the metric.
 func (g *UpstreamGeneration) promptTokensKnown() bool {
-	return !g.tokensPromptAbsent && (g.TokensPrompt != 0 || g.CacheCountsReported)
+	return !g.tokensPromptAbsent && (g.TokensPrompt != 0 || g.PromptTokensReported || g.CacheCountsReported)
 }
 
 // ProviderAdherence tracks routing adherence (e.g. StreamLake :floor pinning).
@@ -895,10 +899,10 @@ func fetchAnalyticsRange(ctx context.Context, client HTTPClient, targetURL, key 
 	// error to make progress.
 	if until.Sub(since) > maxAnalyticsQueryWindow {
 		mid := since.Add(until.Sub(since) / 2)
-		if err := fetchAnalyticsRange(ctx, client, targetURL, key, since, mid, depth+1, budget, out, meta, onLeaf); err != nil {
+		if err := fetchAnalyticsRange(ctx, client, targetURL, key, since, mid, depth, budget, out, meta, onLeaf); err != nil {
 			return err
 		}
-		return fetchAnalyticsRange(ctx, client, targetURL, key, mid, until, depth+1, budget, out, meta, onLeaf)
+		return fetchAnalyticsRange(ctx, client, targetURL, key, mid, until, depth, budget, out, meta, onLeaf)
 	}
 
 	// The API accepts at most three dimensions. Fetch generation_id paired with
@@ -1179,27 +1183,32 @@ func requestAnalyticsPairwiseTracked(ctx context.Context, client HTTPClient, tar
 				if t, err := time.Parse("2006-01-02", activityDate(dayStamp)); err == nil {
 					createdAt = t.UTC()
 				}
+			} else if dayStamp, ok := p["date__day"].(string); ok && dayStamp != "" {
+				if t, err := time.Parse("2006-01-02", activityDate(dayStamp)); err == nil {
+					createdAt = t.UTC()
+				}
 			}
 		}
 
 		gens = append(gens, &UpstreamGeneration{
-			GenerationID:        id,
-			Model:               model,
-			Provider:            provider,
-			SessionID:           sessionID,
-			TokensPrompt:        prompt,
-			TokensCompletion:    comp,
-			CachedTokens:        cached,
-			TotalTokens:         prompt + comp,
-			Cost:                cost,
-			CreatedAt:           createdAt,
-			FetchSource:         FetchSourceOpenRouterAnalytics,
-			FetchCoverage:       CoverageComplete,
-			FetchedAt:           &fetchedAt,
-			CacheCountsKnown:    promptOK && cachedOK,
-			CacheCountsReported: promptOK && cachedOK,
-			tokensPromptAbsent:  !promptOK,
-			cachedTokensAbsent:  !cachedOK,
+			GenerationID:         id,
+			Model:                model,
+			Provider:             provider,
+			SessionID:            sessionID,
+			TokensPrompt:         prompt,
+			TokensCompletion:     comp,
+			CachedTokens:         cached,
+			TotalTokens:          prompt + comp,
+			Cost:                 cost,
+			CreatedAt:            createdAt,
+			FetchSource:          FetchSourceOpenRouterAnalytics,
+			FetchCoverage:        CoverageComplete,
+			FetchedAt:            &fetchedAt,
+			CacheCountsKnown:     promptOK && cachedOK,
+			PromptTokensReported: promptOK,
+			CacheCountsReported:  promptOK && cachedOK,
+			tokensPromptAbsent:   !promptOK,
+			cachedTokensAbsent:   !cachedOK,
 		})
 	}
 
@@ -1362,7 +1371,7 @@ func ReconcileSessions(gens []*UpstreamGeneration, obs []local.Observation) (*Re
 
 	// Step 1: Match by Generation ID
 	for _, gen := range gens {
-		if gen.GenerationID == "" {
+		if gen == nil || gen.GenerationID == "" {
 			continue
 		}
 		o := idx.take(obs, gen.GenerationID)
@@ -1400,7 +1409,7 @@ func ReconcileSessions(gens []*UpstreamGeneration, obs []local.Observation) (*Re
 
 	// Record unmatched generations without heuristic pairing (no local cache mutation).
 	for _, gen := range gens {
-		if matchedGens[matchIdentity(gen.GenerationID)] {
+		if gen == nil || matchedGens[matchIdentity(gen.GenerationID)] {
 			continue
 		}
 
@@ -2543,6 +2552,7 @@ func (s *AutoSyncer) StartAutoLoop(ctx context.Context) func() {
 
 	ticker := time.NewTicker(s.interval)
 	stopCh := make(chan struct{})
+	var stopOnce sync.Once
 
 	go func() {
 		for {
@@ -2560,6 +2570,8 @@ func (s *AutoSyncer) StartAutoLoop(ctx context.Context) func() {
 	}()
 
 	return func() {
-		close(stopCh)
+		stopOnce.Do(func() {
+			close(stopCh)
+		})
 	}
 }

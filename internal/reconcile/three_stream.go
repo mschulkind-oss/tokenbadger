@@ -72,7 +72,7 @@ func ReconcileThreeStreams(sessions, wire []ObservedBucket, billed []BilledBucke
 	dayLevelBilling := make(map[string]bool)
 	for _, b := range billed {
 		if strings.TrimSpace(b.Model) == "*" {
-			dayLevelBilling[canonicalProvider(b.Provider)+"\x00"+strings.TrimSpace(b.Day)] = true
+			dayLevelBilling[canonicalProvider(b.Provider)+"\x00"+normalizeUTCDay(b.Day)] = true
 		}
 	}
 
@@ -93,7 +93,7 @@ func ReconcileThreeStreams(sessions, wire []ObservedBucket, billed []BilledBucke
 	grid := make(map[bucketKey]*triple)
 	get := func(prov, day, model string) *triple {
 		p := canonicalProvider(prov)
-		d := strings.TrimSpace(day)
+		d := normalizeUTCDay(day)
 		m := canonicalModel(p, model)
 		if dayLevelBilling[p+"\x00"+d] {
 			m = "*"
@@ -208,10 +208,16 @@ func classifyThreeStream(b ThreeStreamBucket, threshold float64) (ThreeStreamCla
 	hasWire := b.WireTokens != nil || b.WireCostUSD != nil
 	hasBilled := b.BilledTokens != nil || b.BilledCostUSD != nil
 
-	// Compare by USD when both sides have cost, else fall back to tokens.
+	// Compare both USD and tokens when present; fall back to tokens when cost is absent.
 	closePair := func(tokA *int64, costA *float64, tokB *int64, costB *float64) bool {
 		if costA != nil && costB != nil {
-			return withinThresholdFloat(*costA, *costB, threshold)
+			if !withinThresholdFloat(*costA, *costB, threshold) {
+				return false
+			}
+			if tokA != nil && tokB != nil {
+				return withinThresholdFloat(float64(*tokA), float64(*tokB), threshold)
+			}
+			return true
 		}
 		if tokA != nil && tokB != nil {
 			return withinThresholdFloat(float64(*tokA), float64(*tokB), threshold)
@@ -259,7 +265,8 @@ func withinThresholdFloat(a, b, threshold float64) bool {
 	if denom == 0 {
 		return true
 	}
-	return math.Abs(a-b)/denom <= threshold
+	const floatEpsilon = 1e-12
+	return math.Abs(a-b)/denom <= threshold+floatEpsilon
 }
 
 func roundUSD6(v float64) float64 {

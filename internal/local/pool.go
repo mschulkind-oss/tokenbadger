@@ -136,10 +136,14 @@ func runSessionFile(o Options, t sessionTask) sessionOutcome {
 	// per-message output tokens and compaction usage. They are emitted only
 	// when the file has no shutdown metrics, so a shutdown aggregate is never
 	// added to its own constituents.
-	var copilotMsgOut int64
-	var copilotMsgTime time.Time
+	type copilotMsgAccum struct {
+		out    int64
+		lastAt time.Time
+	}
+	copilotMsgByModel := map[string]copilotMsgAccum{}
 	var copilotSawShutdown bool
 	var copilotCompactions []struct {
+		model                    string
 		at                       time.Time
 		input, output, cacheRead *int64
 	}
@@ -341,10 +345,12 @@ func runSessionFile(o Options, t sessionTask) sessionOutcome {
 			}
 			if typ == "assistant.message" {
 				if n := field(obj(m["data"]), "outputTokens"); n != nil {
-					copilotMsgOut += *n
-					if at := stamp(str(m, "timestamp")); !at.IsZero() {
-						copilotMsgTime = at
+					entry := copilotMsgByModel[model]
+					entry.out += *n
+					if at := stamp(str(m, "timestamp")); !at.IsZero() && (entry.lastAt.IsZero() || at.After(entry.lastAt)) {
+						entry.lastAt = at
 					}
+					copilotMsgByModel[model] = entry
 				}
 				return
 			}
@@ -352,9 +358,10 @@ func runSessionFile(o Options, t sessionTask) sessionOutcome {
 				used := obj(obj(m["data"])["compactionTokensUsed"])
 				if len(used) > 0 {
 					copilotCompactions = append(copilotCompactions, struct {
+						model                    string
 						at                       time.Time
 						input, output, cacheRead *int64
-					}{stamp(str(m, "timestamp")), field(used, "input"), field(used, "output"), field(used, "cachedInput")})
+					}{model, stamp(str(m, "timestamp")), field(used, "input"), field(used, "output"), field(used, "cachedInput")})
 				}
 				return
 			}
@@ -508,9 +515,22 @@ func runSessionFile(o Options, t sessionTask) sessionOutcome {
 		cachedLines(f, o.CacheDir, o.Revalidate, &coll, consume, collectWarn)
 	}
 	if t.agent == "copilot" && !copilotSawShutdown {
-		if copilotMsgOut > 0 && !copilotMsgTime.IsZero() {
-			out := copilotMsgOut
-			y := Observation{Agent: "copilot", ID: session + "/message-output", Time: copilotMsgTime, Model: label(model), Provider: "github-copilot"}
+		msgModels := make([]string, 0, len(copilotMsgByModel))
+		for m := range copilotMsgByModel {
+			msgModels = append(msgModels, m)
+		}
+		sort.Strings(msgModels)
+		for _, m := range msgModels {
+			acc := copilotMsgByModel[m]
+			if acc.out <= 0 || acc.lastAt.IsZero() {
+				continue
+			}
+			out := acc.out
+			id := session + "/message-output"
+			if len(msgModels) > 1 {
+				id += "/" + label(m)
+			}
+			y := Observation{Agent: "copilot", ID: id, Time: acc.lastAt, Model: label(m), Provider: "github-copilot"}
 			y.Tokens = Tokens{Output: observed(&out), Total: observed(&out)}
 			if o.Since.IsZero() || !y.Time.Before(o.Since) {
 				emit(y)
@@ -520,7 +540,7 @@ func runSessionFile(o Options, t sessionTask) sessionOutcome {
 			if c.at.IsZero() || c.output == nil {
 				continue
 			}
-			y := Observation{Agent: "copilot", ID: session + "/compaction/" + c.at.Format(time.RFC3339Nano), Time: c.at, Model: label(model), Provider: "github-copilot"}
+			y := Observation{Agent: "copilot", ID: session + "/compaction/" + c.at.Format(time.RFC3339Nano), Time: c.at, Model: label(c.model), Provider: "github-copilot"}
 			// cachedInput is contained in input for this store, so Total is
 			// input + output, never input + cached + output.
 			y.Tokens = Tokens{Input: observed(c.input), Output: observed(c.output), CacheRead: observed(c.cacheRead), Reasoning: observed(nil)}

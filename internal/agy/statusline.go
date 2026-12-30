@@ -372,7 +372,11 @@ func BuildModelAttributionIndex(r io.Reader) map[string]string {
 			e = &convEntry{}
 			entries[p.ConversationID] = e
 		}
-		if observedAt := parseTime(receivedAt); observedAt != nil {
+		observedAt := parseTime(receivedAt)
+		if observedAt == nil {
+			observedAt = deriveObservedAtFromQuota(p.Quota)
+		}
+		if observedAt != nil {
 			if !e.hasDated || observedAt.Before(e.earliestAt) {
 				e.hasDated = true
 				e.earliestAt = *observedAt
@@ -397,6 +401,9 @@ func BuildModelAttributionIndex(r io.Reader) map[string]string {
 		case !e.undatedConflict && e.undatedModel != "":
 			out[convID] = e.undatedModel
 		}
+	}
+	if err := sc.Err(); err != nil {
+		return out
 	}
 	return out
 }

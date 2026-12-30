@@ -1026,12 +1026,32 @@ func BuildUpstreamMatrix(timing []UpstreamTimingRow, gens []*UpstreamGeneration,
 	}
 	res := UpstreamMatrixResult{Era: string(era), Cells: []UpstreamMatrixCell{}}
 	type cellKey struct{ family, provider string }
-	tVals := make(map[cellKey][]float64)
-	ttVals := make(map[cellKey][]float64)
+	type dayMetricAccum struct {
+		sum    float64
+		weight float64
+	}
+	tDayVals := make(map[cellKey]map[string]*dayMetricAccum)
+	ttDayVals := make(map[cellKey]map[string]*dayMetricAccum)
 	cDays := make(map[cellKey]map[string]*cacheWeight)
 	tReq := make(map[cellKey]int64)
 	tDays := make(map[cellKey]map[string]bool)
 	tProv := make(map[cellKey]string)
+	addDayMetric := func(dst map[cellKey]map[string]*dayMetricAccum, k cellKey, day string, v float64, req int64) {
+		if dst[k] == nil {
+			dst[k] = make(map[string]*dayMetricAccum)
+		}
+		acc := dst[k][day]
+		if acc == nil {
+			acc = &dayMetricAccum{}
+			dst[k][day] = acc
+		}
+		w := float64(req)
+		if w <= 0 {
+			w = 1
+		}
+		acc.sum += v * w
+		acc.weight += w
+	}
 	for _, r := range timing {
 		if era != EraAll && r.Day == CutoffDay {
 			res.ExcludedCutoffDayRows++
@@ -1043,10 +1063,10 @@ func BuildUpstreamMatrix(timing []UpstreamTimingRow, gens []*UpstreamGeneration,
 		k := cellKey{family: upstreamModelFamily(r.Model), provider: r.Provider}
 		tProv[k] = r.Provider
 		if v, ok := r.Values[sel.Throughput]; ok {
-			tVals[k] = append(tVals[k], v)
+			addDayMetric(tDayVals, k, r.Day, v, r.Requests)
 		}
 		if v, ok := r.Values[sel.TTFT]; ok {
-			ttVals[k] = append(ttVals[k], v)
+			addDayMetric(ttDayVals, k, r.Day, v, r.Requests)
 		}
 		// The cache headline is a request-weighted mean of daily upstream
 		// ratios: a day with 60,000 requests moves it far more than a day with
@@ -1144,12 +1164,24 @@ func BuildUpstreamMatrix(timing []UpstreamTimingRow, gens []*UpstreamGeneration,
 		} else {
 			cell.Provider = gProv[k]
 		}
-		if vals, ok := tVals[k]; ok && len(vals) > 0 {
+		foldDaily := func(m map[string]*dayMetricAccum) []float64 {
+			if len(m) == 0 {
+				return nil
+			}
+			out := make([]float64, 0, len(m))
+			for _, acc := range m {
+				if acc.weight > 0 {
+					out = append(out, acc.sum/acc.weight)
+				}
+			}
+			return out
+		}
+		if vals := foldDaily(tDayVals[k]); len(vals) > 0 {
 			tc := &TimingCell{
 				Source:           "openrouter-upstream timing log",
 				Aggregation:      TimingAggregationNote,
 				ThroughputP50:    nearestRankMedian(vals),
-				TTFTAgg:          nearestRankMedian(ttVals[k]),
+				TTFTAgg:          nearestRankMedian(foldDaily(ttDayVals[k])),
 				Requests:         tReq[k],
 				DaysCovered:      len(tDays[k]),
 				ThroughputMetric: sel.Throughput,

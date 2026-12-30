@@ -282,8 +282,23 @@ func cleanWorkspacePath(ws string) string {
 // conversationId and workspace are decoded; prompt display text is never read.
 func antigravityHistoryWorkspaces(geminiBase string) map[string]antigravityWorkspaceMeta {
 	out := map[string]antigravityWorkspaceMeta{}
-	for _, subdir := range []string{"antigravity-cli", "antigravity"} {
-		f, err := os.Open(filepath.Join(geminiBase, subdir, "history.jsonl"))
+	var paths []string
+	switch filepath.Base(geminiBase) {
+	case "antigravity-cli", "antigravity":
+		paths = []string{filepath.Join(geminiBase, "history.jsonl")}
+	case "brain":
+		paths = []string{filepath.Join(filepath.Dir(geminiBase), "history.jsonl")}
+	default:
+		paths = []string{
+			filepath.Join(geminiBase, "antigravity-cli", "history.jsonl"),
+			filepath.Join(geminiBase, "antigravity", "history.jsonl"),
+		}
+		if filepath.Base(geminiBase) != ".gemini" && filepath.Base(geminiBase) != "gemini" {
+			paths = append(paths, filepath.Join(geminiBase, "history.jsonl"))
+		}
+	}
+	for _, path := range paths {
+		f, err := os.Open(path)
 		if err != nil {
 			continue
 		}

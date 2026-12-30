@@ -341,19 +341,21 @@ func reconcileWorkflows(r *Result, warn func(string, string), o Options) {
 			r.Duplicates++
 			continue
 		}
-		if !o.AsOf.IsZero() && !a.ObservedAt.IsZero() && a.ObservedAt.After(o.AsOf) {
+		if a.Disposition == "included" && !o.AsOf.IsZero() && !a.ObservedAt.IsZero() && a.ObservedAt.After(o.AsOf) {
 			a.Disposition = "historical_unavailable"
 			warn("workflow_historical_unavailable", a.Repo)
 		}
-		if conflictedSessions[a.Session] {
-			a.Disposition = "ambiguous_overlap"
-			warn("workflow_overlap", a.Repo)
-		} else if n, ok := raw[a.Session]; ok {
-			a.Disposition = "ambiguous_overlap"
-			if sameUsage(a.Tokens, n) && counts[a.Session] == 1 && (a.Status == "done" || a.Status == "error" || a.Status == "skipped") {
-				a.Disposition = "raw_cross_check"
-			} else {
+		if a.Disposition == "included" {
+			if conflictedSessions[a.Session] {
+				a.Disposition = "ambiguous_overlap"
 				warn("workflow_overlap", a.Repo)
+			} else if n, ok := raw[a.Session]; ok {
+				a.Disposition = "ambiguous_overlap"
+				if sameUsage(a.Tokens, n) && counts[a.Session] == 1 && (a.Status == "done" || a.Status == "error" || a.Status == "skipped") {
+					a.Disposition = "raw_cross_check"
+				} else {
+					warn("workflow_overlap", a.Repo)
+				}
 			}
 		}
 		seen[a.AgentKey] = a

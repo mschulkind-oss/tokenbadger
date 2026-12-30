@@ -301,47 +301,57 @@ func scanBrainDir(brainPath string, from, to time.Time, intervals []dayInterval,
 			continue
 		}
 		convDir := filepath.Join(brainPath, ent.Name())
-		tf := filepath.Join(convDir, ".system_generated", "logs", "transcript_full.jsonl")
-		fi, err := os.Stat(tf)
-		if err != nil {
-			tf = filepath.Join(convDir, ".system_generated", "logs", "transcript.jsonl")
-			fi, err = os.Stat(tf)
+		logsDir := filepath.Join(convDir, ".system_generated", "logs")
+		candidates := []string{
+			filepath.Join(logsDir, "transcript_full.jsonl"),
+			filepath.Join(logsDir, "transcript.jsonl"),
+		}
+		var foundAny bool
+		for _, tf := range candidates {
+			fi, err := os.Stat(tf)
 			if err != nil {
 				continue
 			}
+			foundAny = true
+			// Fast skip: a transcript whose mtime precedes `from` cannot hold lines created >= `from`.
+			if fi.ModTime().Before(from) {
+				continue
+			}
+			metered, err := scanTranscriptFile(tf, from, to, intervals, pt)
+			if err != nil {
+				return err
+			}
+			if metered > 0 {
+				break
+			}
 		}
-		if seenConv != nil {
+		if foundAny && seenConv != nil {
 			seenConv[ent.Name()] = true
-		}
-		// Fast skip: a transcript whose mtime precedes `from` cannot hold lines created >= `from`.
-		if fi.ModTime().Before(from) {
-			continue
-		}
-		if err := scanTranscriptFile(tf, from, to, intervals, pt); err != nil {
-			return err
 		}
 	}
 	return nil
 }
 
-func scanTranscriptFile(path string, from, to time.Time, intervals []dayInterval, pt *projectTotals) error {
+func scanTranscriptFile(path string, from, to time.Time, intervals []dayInterval, pt *projectTotals) (int, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil
+			return 0, nil
 		}
-		return err
+		return 0, err
 	}
 	defer f.Close()
 
+	metered := 0
 	reader := bufio.NewReaderSize(f, 64*1024)
 	for {
 		line, err := reader.ReadBytes('\n')
 		if len(line) > 0 {
-			if bytes.Contains(line, []byte("input_tokens")) || bytes.Contains(line, []byte("output_tokens")) {
+			if bytes.Contains(line, []byte("input_tokens")) || bytes.Contains(line, []byte("output_tokens")) || bytes.Contains(line, []byte("cache_read_tokens")) {
 				var rec transcriptTokenLine
 				if json.Unmarshal(line, &rec) == nil && rec.CreatedAt != "" {
 					if ts, parseErr := time.Parse(time.RFC3339Nano, rec.CreatedAt); parseErr == nil {
+						metered++
 						if !ts.Before(from) && ts.Before(to) {
 							if idx := findBucket(intervals, ts); idx >= 0 {
 								pt.buckets[idx].input += rec.InputTokens
@@ -358,10 +368,10 @@ func scanTranscriptFile(path string, from, to time.Time, intervals []dayInterval
 			if errors.Is(err, io.EOF) {
 				break
 			}
-			return err
+			return metered, err
 		}
 	}
-	return nil
+	return metered, nil
 }
 
 func findBucket(intervals []dayInterval, ts time.Time) int {
@@ -455,9 +465,15 @@ func DiscoverBrainDirsWithConfig(profilePath string, collectorCfg config.Collect
 
 	var validSubs []string
 	for _, rawSub := range collectorCfg.ExtraSubHomes {
-		if s := strings.TrimSpace(rawSub); s != "" && !filepath.IsAbs(s) && !strings.HasPrefix(s, "..") {
-			validSubs = append(validSubs, s)
+		s := strings.TrimSpace(rawSub)
+		if s == "" {
+			continue
 		}
+		clean := filepath.Clean(filepath.FromSlash(s))
+		if filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+			continue
+		}
+		validSubs = append(validSubs, clean)
 	}
 
 	for _, ws := range workspaces {

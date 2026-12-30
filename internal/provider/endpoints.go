@@ -235,7 +235,7 @@ func FetchEndpoints(ctx context.Context, client HTTPClient, openRouterURL, model
 		} `json:"data"`
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&raw); err != nil {
 		return nil, fmt.Errorf("decode endpoints json: %w", err)
 	}
 
@@ -348,7 +348,7 @@ func DetectEndpointEvents(model string, prev, curr []EndpointInfo, now time.Time
 		}
 
 		// Check for price changes
-		priceChanged := p.PromptMtok != c.PromptMtok || p.CompletionMtok != c.CompletionMtok || p.CacheReadMtok != c.CacheReadMtok || p.Pricing.Discount != c.Pricing.Discount
+		priceChanged := p.PromptMtok != c.PromptMtok || p.CompletionMtok != c.CompletionMtok || p.CacheReadMtok != c.CacheReadMtok || p.Pricing.InputCacheWrite != c.Pricing.InputCacheWrite || p.Pricing.Discount != c.Pricing.Discount
 		if priceChanged {
 			prevCopy := p
 			events = append(events, EndpointEvent{

@@ -296,7 +296,7 @@ func reconcileSDK(r *Result, o Options, warn func(string, string)) {
 				warn("sdk_identity_conflict", x.Repo)
 				continue
 			}
-			if x.Pairing != "conflict" && y.Pairing != "conflict" && sameSDKStart(x, y) && (x.Pairing == "open" || y.Pairing == "open") {
+			if x.Pairing != "conflict" && y.Pairing != "conflict" && sameSDKStart(x, y) && x.Pairing != y.Pairing && (x.Pairing == "open" || y.Pairing == "open") {
 				if x.Pairing == "open" && y.Pairing != "open" {
 					x = y
 					x.Pairing = "paired"

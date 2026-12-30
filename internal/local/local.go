@@ -697,20 +697,30 @@ func add(x Observation, h Home, source string, c *Coverage, r *Result, seen map[
 			markRequestConflict(r, x, old)
 			r.Conflicts++
 			warn("identity_conflict", x.Agent)
-			x.ID += "/" + hashKey(source)
-			seen[key+"/"+source] = x
+			conflictKey := key + "/" + source
+			suffix := 0
+			for _, exists := seen[conflictKey]; exists; _, exists = seen[conflictKey] {
+				suffix++
+				conflictKey = fmt.Sprintf("%s/%s#%d", key, source, suffix)
+			}
+			if suffix > 0 {
+				x.ID += fmt.Sprintf("/%s#%d", hashKey(source), suffix)
+			} else {
+				x.ID += "/" + hashKey(source)
+			}
+			key = conflictKey
+		} else {
+			if reconcileRequestedDuplicates(&x, &old) {
+				r.Conflicts++
+				warn("requested_settings_conflict", x.Agent)
+			}
+			seen[key] = old
+			r.Duplicates++
+			if better(x, old) {
+				seen[key] = x
+			}
 			return
 		}
-		if reconcileRequestedDuplicates(&x, &old) {
-			r.Conflicts++
-			warn("requested_settings_conflict", x.Agent)
-		}
-		seen[key] = old
-		r.Duplicates++
-		if better(x, old) {
-			seen[key] = x
-		}
-		return
 	}
 	seen[key] = x
 	c.Units++

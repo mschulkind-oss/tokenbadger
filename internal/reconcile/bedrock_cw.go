@@ -55,7 +55,6 @@ type CloudWatchMetricQuery struct {
 }
 
 var bedrockCWMetricNames = []string{
-	"Invocations",
 	"InputTokenCount",
 	"OutputTokenCount",
 	"CacheReadInputTokenCount",
@@ -138,21 +137,21 @@ func AggregateBedrockCloudWatchResults(results []CloudWatchMetricDataResult) []B
 					continue
 				}
 			}
-			day := ts.UTC().Format("2006-01-02")
-			k := key{day: day, model: model}
-			b := byKey[k]
-			if b == nil {
-				zero := int64(0)
-				b = &BilledBucket{
-					Day:      day,
-					Provider: "bedrock",
-					Model:    model,
-					Tokens:   &zero,
-				}
-				byKey[k] = b
-			}
 			switch metricName {
 			case "InputTokenCount", "CacheReadInputTokenCount", "CacheWriteInputTokenCount", "OutputTokenCount":
+				day := ts.UTC().Format("2006-01-02")
+				k := key{day: day, model: model}
+				b := byKey[k]
+				if b == nil {
+					zero := int64(0)
+					b = &BilledBucket{
+						Day:      day,
+						Provider: "bedrock",
+						Model:    model,
+						Tokens:   &zero,
+					}
+					byKey[k] = b
+				}
 				*b.Tokens += v
 			}
 		}
