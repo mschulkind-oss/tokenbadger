@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { parseQuotaHistory, parseQuotaSnapshot } from "./quotaApi";
 import type { QuotaHistory, QuotaSnapshot } from "./quotaTypes";
 
@@ -15,9 +15,12 @@ export interface QuotaFeed {
   historyConnection: QuotaConnection;
   snapshotError: string | null;
   historyError: string | null;
+  retry?: () => void;
 }
 
-const INITIAL_FEED: QuotaFeed = {
+type QuotaFeedState = Omit<QuotaFeed, "retry">;
+
+const INITIAL_FEED: QuotaFeedState = {
   snapshot: null,
   history: null,
   snapshotConnection: "connecting",
@@ -49,11 +52,24 @@ export function useQuota(
   active: boolean,
   options?: UseQuotaOptions,
 ): QuotaFeed {
-  const [feed, setFeed] = useState<QuotaFeed>(INITIAL_FEED);
   const mode = options?.mode ?? "live";
   const profile = options?.profile ?? "";
   const useV1 = options?.useV1 ?? false;
   const refreshKey = options?.refreshKey ?? 0;
+  const [manualRetryKey, setManualRetryKey] = useState(0);
+  const sourceKey = `${useV1 ? "v1" : "legacy"}:${profile}`;
+
+  const [feedState, setFeedState] = useState<{
+    key: string;
+    feed: QuotaFeedState;
+  }>({
+    key: sourceKey,
+    feed: INITIAL_FEED,
+  });
+
+  const retry = useCallback(() => {
+    setManualRetryKey((k) => k + 1);
+  }, []);
 
   useEffect(() => {
     if (!active) return;
@@ -62,6 +78,15 @@ export function useQuota(
     let historyTimer: ReturnType<typeof setTimeout> | undefined;
     let snapshotController: AbortController | undefined;
     let historyController: AbortController | undefined;
+
+    const updateFeed = (
+      updater: (previous: QuotaFeedState) => QuotaFeedState,
+    ) => {
+      setFeedState((prev) => ({
+        key: sourceKey,
+        feed: updater(prev.key === sourceKey ? prev.feed : INITIAL_FEED),
+      }));
+    };
 
     const suffix =
       useV1 && profile ? `?profile=${encodeURIComponent(profile)}` : "";
@@ -110,19 +135,23 @@ export function useQuota(
         snapshotPath,
         parseQuotaSnapshot,
         (snapshot) =>
-          setFeed((previous) => ({
+          updateFeed((previous) => ({
             ...previous,
             snapshot,
             snapshotConnection: "connected",
             snapshotError: null,
           })),
         () =>
-          setFeed((previous) => ({
+          updateFeed((previous) => ({
             ...previous,
             snapshotConnection: "disconnected",
             snapshotError: previous.snapshot
-              ? "Quota refresh failed. Showing the last validated snapshot while retrying."
-              : "Quota data is unavailable. Retrying automatically; unknown is not zero.",
+              ? mode === "offline"
+                ? "Quota refresh failed. Showing the last validated snapshot."
+                : "Quota refresh failed. Showing the last validated snapshot while retrying."
+              : mode === "offline"
+                ? "Quota data is unavailable; unknown is not zero."
+                : "Quota data is unavailable. Retrying automatically; unknown is not zero.",
           })),
         (controller) => {
           snapshotController = controller;
@@ -142,19 +171,21 @@ export function useQuota(
         historyPath,
         parseQuotaHistory,
         (history) =>
-          setFeed((previous) => ({
+          updateFeed((previous) => ({
             ...previous,
             history,
             historyConnection: "connected",
             historyError: null,
           })),
         () =>
-          setFeed((previous) => ({
+          updateFeed((previous) => ({
             ...previous,
             historyConnection: "disconnected",
             historyError: previous.history
               ? "Quota history refresh failed. Showing the last validated history."
-              : "Quota history is unavailable; retrying automatically.",
+              : mode === "offline"
+                ? "Quota history is unavailable."
+                : "Quota history is unavailable; retrying automatically.",
           })),
         (controller) => {
           historyController = controller;
@@ -177,7 +208,8 @@ export function useQuota(
       snapshotController?.abort();
       historyController?.abort();
     };
-  }, [active, mode, profile, useV1, refreshKey]);
+  }, [active, mode, profile, useV1, refreshKey, manualRetryKey, sourceKey]);
 
-  return feed;
+  const activeFeed = feedState.key === sourceKey ? feedState.feed : INITIAL_FEED;
+  return { ...activeFeed, retry };
 }

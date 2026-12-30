@@ -468,4 +468,31 @@ describe("TodayView", () => {
     expect(screen.getByText("Nothing unusual in this window.")).toBeInTheDocument();
     expect(screen.getByText(/2 agents at/)).toBeInTheDocument();
   });
+
+  it("renders without crashing when brief is null in a partial response", async () => {
+    const partialPayload = {
+      ...makeTodayPayload(),
+      brief: null as unknown as TodayPayload["brief"],
+    };
+    vi.mocked(fetch).mockResolvedValueOnce(
+      jsonResponse(makeEnvelope(partialPayload)),
+    );
+
+    render(
+      <TodayView
+        scope={{ ...emptyScope(), range: "today" }}
+        mode="live"
+        capabilities={liveCapabilities}
+        ledgerGeneration={0}
+        onSelectProject={vi.fn()}
+        onNavigate={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("Recent events")).toBeInTheDocument();
+    expect(screen.getByText("Peak concurrency")).toBeInTheDocument();
+    expect(
+      screen.getAllByText("Nothing unusual in this window."),
+    ).toHaveLength(2);
+  });
 });

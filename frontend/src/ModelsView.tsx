@@ -3,7 +3,9 @@ import type { EChartsCoreOption } from "echarts/core";
 import {
   ApiV1Error,
   createSupersededFetcher,
+  envelopeMeta,
   fetchV1,
+  type ActiveEnvelopeMeta,
   type ServeEnvelope,
 } from "./apiV1";
 import {
@@ -228,6 +230,7 @@ export interface RepricePayload {
 export interface ModelsViewProps {
   scope: Scope;
   refreshTick?: number;
+  onEnvelope?: (meta: ActiveEnvelopeMeta | null) => void;
 }
 
 const CHART_PALETTE = [
@@ -249,8 +252,16 @@ function formatTokS(v: number | null | undefined): string {
   return `${v.toFixed(1)} tok/s`;
 }
 
-export function ModelsView({ scope, refreshTick = 0 }: ModelsViewProps) {
+export function ModelsView({
+  scope,
+  refreshTick = 0,
+  onEnvelope,
+}: ModelsViewProps) {
   const fetcherRef = useRef(createSupersededFetcher());
+  const onEnvelopeRef = useRef(onEnvelope);
+  useEffect(() => {
+    onEnvelopeRef.current = onEnvelope;
+  }, [onEnvelope]);
   const [grain, setGrain] = useState<string>("");
   const [sense, setSense] = useState<"shadow" | "actual">("shadow");
   const [trendMode, setTrendMode] = useState<"pct" | "abs">("pct");
@@ -287,6 +298,7 @@ export function ModelsView({ scope, refreshTick = 0 }: ModelsViewProps) {
       .then((res) => {
         if (!active) return;
         setEnvelope(res);
+        onEnvelopeRef.current?.(envelopeMeta(res));
         setError(null);
         setLoading(false);
       })
@@ -530,6 +542,7 @@ export function ModelsView({ scope, refreshTick = 0 }: ModelsViewProps) {
           subscriptionModelVersion={envelope.subscription_model_version}
           tagScope={envelope.tag_scope}
           partial={envelope.partial}
+          warningsCount={envelope.warnings?.length}
         />
       )}
 

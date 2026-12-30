@@ -3,7 +3,9 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import {
   ApiV1Error,
   createSupersededFetcher,
+  envelopeMeta,
   fetchV1,
+  type ActiveEnvelopeMeta,
   type ServeEnvelope,
 } from "./apiV1";
 import {
@@ -122,6 +124,7 @@ export interface CoordinationRunsPayload {
 export interface CoordinationViewProps {
   scope: Scope;
   refreshTick?: number;
+  onEnvelope?: (meta: ActiveEnvelopeMeta | null) => void;
 }
 
 function formatBlended(cost: BlendedCost | undefined): string {
@@ -137,8 +140,13 @@ function formatBlended(cost: BlendedCost | undefined): string {
 export function CoordinationView({
   scope,
   refreshTick = 0,
+  onEnvelope,
 }: CoordinationViewProps) {
   const fetcherRef = useRef(createSupersededFetcher());
+  const onEnvelopeRef = useRef(onEnvelope);
+  useEffect(() => {
+    onEnvelopeRef.current = onEnvelope;
+  }, [onEnvelope]);
   const [rollupsEnv, setRollupsEnv] =
     useState<ServeEnvelope<CoordinationRollupsPayload> | null>(null);
   const [runsEnv, setRunsEnv] =
@@ -147,6 +155,8 @@ export function CoordinationView({
   const [fetchedLanes, setFetchedLanes] = useState<
     Record<string, CoordinationLane[]>
   >({});
+  const [laneLoading, setLaneLoading] = useState<Record<string, boolean>>({});
+  const [laneError, setLaneError] = useState<Record<string, string | null>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<ApiV1Error | Error | null>(null);
 
@@ -155,6 +165,14 @@ export function CoordinationView({
   const load = useCallback(() => {
     setRetryTick((c) => c + 1);
   }, []);
+
+  useEffect(() => {
+    setExpandedRuns({});
+    setFetchedLanes({});
+    setLaneLoading({});
+    setLaneError({});
+    fetcherRef.current.abortAll();
+  }, [scope]);
 
   useEffect(() => {
     let active = true;
@@ -175,6 +193,7 @@ export function CoordinationView({
         if (!active) return;
         setRollupsEnv(rollRes);
         setRunsEnv(runsRes);
+        onEnvelopeRef.current?.(envelopeMeta(rollRes));
         setError(null);
         setLoading(false);
       })
@@ -194,6 +213,37 @@ export function CoordinationView({
     return () => fetcher.abortAll();
   }, []);
 
+  const fetchRunLanes = useCallback(
+    (runKey: string) => {
+      setLaneLoading((prev) => ({ ...prev, [runKey]: true }));
+      setLaneError((prev) => ({ ...prev, [runKey]: null }));
+      void fetcherRef.current
+        .run(`lanes:${runKey}`, (signal) =>
+          fetchV1<{ lanes: CoordinationLane[] }>(
+            `/api/v1/coordination/runs/${encodeURIComponent(runKey)}/lanes`,
+            { scope, signal },
+          ),
+        )
+        .then((res) => {
+          setFetchedLanes((prev) => ({
+            ...prev,
+            [runKey]: res.data.lanes ?? [],
+          }));
+          setLaneLoading((prev) => ({ ...prev, [runKey]: false }));
+        })
+        .catch((err: unknown) => {
+          if (err instanceof DOMException && err.name === "AbortError") return;
+          setLaneError((prev) => ({
+            ...prev,
+            [runKey]:
+              err instanceof Error ? err.message : "Failed to load lanes.",
+          }));
+          setLaneLoading((prev) => ({ ...prev, [runKey]: false }));
+        });
+    },
+    [scope],
+  );
+
   const toggleRun = useCallback(
     (run: CoordinationRun) => {
       const next = !expandedRuns[run.run_key];
@@ -201,24 +251,13 @@ export function CoordinationView({
       if (
         next &&
         (!run.lanes || run.lanes.length === 0) &&
-        !fetchedLanes[run.run_key]
+        !fetchedLanes[run.run_key] &&
+        !laneLoading[run.run_key]
       ) {
-        void fetchV1<{ lanes: CoordinationLane[] }>(
-          `/api/v1/coordination/runs/${encodeURIComponent(run.run_key)}/lanes`,
-          { scope },
-        )
-          .then((res) => {
-            setFetchedLanes((prev) => ({
-              ...prev,
-              [run.run_key]: res.data.lanes ?? [],
-            }));
-          })
-          .catch(() => {
-            // Leave empty if lane fetch fails
-          });
+        fetchRunLanes(run.run_key);
       }
     },
-    [expandedRuns, fetchedLanes, scope],
+    [expandedRuns, fetchedLanes, laneLoading, fetchRunLanes],
   );
 
   const rollups = rollupsEnv?.data?.rollups;
@@ -257,6 +296,7 @@ export function CoordinationView({
             subscriptionModelVersion={rollupsEnv.subscription_model_version}
             tagScope={rollupsEnv.tag_scope}
             partial={rollupsEnv.partial}
+            warningsCount={rollupsEnv.warnings?.length}
           />
         )}
       </div>
@@ -447,7 +487,41 @@ export function CoordinationView({
                               background: "var(--tb-surface-subtle)",
                             }}
                           >
-                            {lanes.length === 0 ? (
+                            {laneLoading[run.run_key] ? (
+                              <span
+                                style={{
+                                  fontSize: "12px",
+                                  color: "var(--tb-ink-muted)",
+                                }}
+                              >
+                                Loading lanes...
+                              </span>
+                            ) : laneError[run.run_key] ? (
+                              <div
+                                style={{
+                                  display: "flex",
+                                  alignItems: "center",
+                                  gap: "8px",
+                                  fontSize: "12px",
+                                  color: "var(--tb-error)",
+                                }}
+                              >
+                                <span>
+                                  Failed to load lanes:{" "}
+                                  {laneError[run.run_key]}
+                                </span>
+                                <button
+                                  type="button"
+                                  className="tb-btn"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    fetchRunLanes(run.run_key);
+                                  }}
+                                >
+                                  Retry
+                                </button>
+                              </div>
+                            ) : lanes.length === 0 ? (
                               <span
                                 style={{
                                   fontSize: "12px",

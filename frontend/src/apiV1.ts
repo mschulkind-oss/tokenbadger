@@ -1,29 +1,55 @@
 import type { Scope } from "./urlState";
 
 export interface CoverageItem {
-  source?: string;
-  harness?: string;
-  files?: number;
-  events?: number;
-  status?: string;
-  note?: string;
+  status: string;
+  sdk_evidence_views?: number;
+  workflow_units?: number;
+  agent: string;
+  root: string;
+  stores: number;
+  files: number;
+  read: number;
+  rejected: number;
+  units: number;
+  first?: string | null;
+  last?: string | null;
+  scanned_roots?: string[];
+  absent_roots?: string[];
 }
 
 export interface WarningItem {
-  code?: string;
-  message?: string;
-  source?: string;
+  code: string;
+  source: string;
+  count: number;
 }
 
 export interface StaleItem {
   source: string;
-  label?: string;
-  as_of?: string;
+  newest?: string | null;
+  bound_hours: number;
 }
 
 export interface AgentLink {
   cli: string;
   endpoint: string;
+}
+
+export interface ActiveEnvelopeMeta {
+  agent_link?: AgentLink;
+  stale: StaleItem[];
+  warnings: WarningItem[];
+  partial: boolean;
+  as_of: string;
+}
+
+export function envelopeMeta<T>(env: ServeEnvelope<T>): ActiveEnvelopeMeta {
+  return {
+    agent_link: env.agent_link,
+    stale: env.stale ?? [],
+    warnings: env.warnings ?? [],
+    partial: env.partial,
+    as_of: env.as_of,
+  };
 }
 
 export interface ScopeView {

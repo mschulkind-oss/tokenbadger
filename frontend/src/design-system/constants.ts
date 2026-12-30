@@ -3,6 +3,8 @@
  * Defined once here — never invented per view.
  */
 
+import { DEFAULT_TIMEZONE, dateTimeFormatter } from "../time";
+
 export const PD = {
   /** Minimum lookback window in hours for "Since last seen". */
   SINCE_LAST_SEEN_FLOOR_HOURS: 8,
@@ -29,10 +31,12 @@ export function isUnknownNumber(
 
 export function formatCost(value: number | null | undefined): string {
   if (isUnknownNumber(value)) return PD.UNKNOWN_LABEL;
-  if (value >= 100) return `$${value.toFixed(0)}`;
-  if (value >= 10) return `$${value.toFixed(2)}`;
-  if (value >= 0.01 || value === 0) return `$${value.toFixed(2)}`;
-  return `$${value.toFixed(4)}`;
+  const sign = value < 0 ? "-" : "";
+  const abs = Math.abs(value);
+  if (abs >= 100) return `${sign}$${abs.toFixed(0)}`;
+  if (abs >= 10) return `${sign}$${abs.toFixed(2)}`;
+  if (abs >= 0.01 || abs === 0) return `${sign}$${abs.toFixed(2)}`;
+  return `${sign}$${abs.toFixed(4)}`;
 }
 
 export function formatPercent(
@@ -57,20 +61,33 @@ export function formatCount(value: number | null | undefined): string {
   return Math.round(value).toLocaleString("en-US");
 }
 
-export function formatTimeHHMM(iso?: string | null): string {
+export function formatTimeHHMM(
+  iso?: string | null,
+  timeZone: string = DEFAULT_TIMEZONE,
+): string {
   if (!iso) return PD.UNKNOWN_LABEL;
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return PD.UNKNOWN_LABEL;
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mm = String(d.getMinutes()).padStart(2, "0");
-  return `${hh}:${mm}`;
+  return dateTimeFormatter({
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    timeZone,
+  }).format(d);
 }
 
-export function formatShortDate(iso?: string | null): string {
+export function formatShortDate(
+  iso?: string | null,
+  timeZone: string = DEFAULT_TIMEZONE,
+): string {
   if (!iso) return PD.UNKNOWN_LABEL;
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return PD.UNKNOWN_LABEL;
-  return d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  return dateTimeFormatter({
+    month: "short",
+    day: "numeric",
+    timeZone,
+  }).format(d);
 }
 
 export interface ShareSegment {

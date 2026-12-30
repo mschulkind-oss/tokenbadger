@@ -3,7 +3,9 @@ import { ArrowLeft } from "lucide-react";
 import {
   ApiV1Error,
   createSupersededFetcher,
+  envelopeMeta,
   fetchV1,
+  type ActiveEnvelopeMeta,
   type ServeEnvelope,
 } from "./apiV1";
 import {
@@ -94,6 +96,7 @@ export interface SessionDetailViewProps {
   scope: Scope;
   onBack: () => void;
   refreshTick?: number;
+  onEnvelope?: (meta: ActiveEnvelopeMeta | null) => void;
 }
 
 function formatBlended(cost: BlendedCost | undefined): string {
@@ -111,8 +114,13 @@ export function SessionDetailView({
   scope,
   onBack,
   refreshTick = 0,
+  onEnvelope,
 }: SessionDetailViewProps) {
   const fetcherRef = useRef(createSupersededFetcher());
+  const onEnvelopeRef = useRef(onEnvelope);
+  useEffect(() => {
+    onEnvelopeRef.current = onEnvelope;
+  }, [onEnvelope]);
   const [listEnv, setListEnv] =
     useState<ServeEnvelope<SessionsListPayload> | null>(null);
   const [detailEnv, setDetailEnv] =
@@ -128,7 +136,10 @@ export function SessionDetailView({
 
   useEffect(() => {
     let active = true;
+    setError(null);
+    setLoading(true);
     if (!sessionKey) {
+      setDetailEnv(null);
       void fetcherRef.current
         .run("sessions-list", (signal) =>
           fetchV1<SessionsListPayload>("/api/v1/sessions", {
@@ -139,6 +150,7 @@ export function SessionDetailView({
         .then((res) => {
           if (!active) return;
           setListEnv(res);
+          onEnvelopeRef.current?.(envelopeMeta(res));
           setError(null);
           setLoading(false);
         })
@@ -153,6 +165,9 @@ export function SessionDetailView({
       };
     }
 
+    setDetailEnv((prev) =>
+      prev && prev.data?.header?.session_key === sessionKey ? prev : null,
+    );
     void fetcherRef.current
       .run("session-detail", (signal) =>
         fetchV1<SessionDetailPayload>(
@@ -163,6 +178,7 @@ export function SessionDetailView({
       .then((res) => {
         if (!active) return;
         setDetailEnv(res);
+        onEnvelopeRef.current?.(envelopeMeta(res));
         setError(null);
         setLoading(false);
       })
@@ -213,6 +229,7 @@ export function SessionDetailView({
               subscriptionModelVersion={listEnv.subscription_model_version}
               tagScope={listEnv.tag_scope}
               partial={listEnv.partial}
+              warningsCount={listEnv.warnings?.length}
             />
           )}
         </div>
@@ -286,7 +303,11 @@ export function SessionDetailView({
     );
   }
 
-  const detail = detailEnv?.data;
+  const matchingDetailEnv =
+    detailEnv && detailEnv.data?.header?.session_key === sessionKey
+      ? detailEnv
+      : null;
+  const detail = matchingDetailEnv?.data;
   const header = detail?.header;
 
   return (
@@ -312,24 +333,27 @@ export function SessionDetailView({
             Session <span className="tb-mono">{sessionKey}</span>
           </h2>
         </div>
-        {detailEnv && (
+        {matchingDetailEnv && (
           <ProvenanceLine
             windowLabel={scope.range}
-            grain={detailEnv.grain}
-            n={detailEnv.n}
-            nUnit={detailEnv.n_unit}
-            rateCardVersion={detailEnv.rate_card_version}
-            subscriptionModelVersion={detailEnv.subscription_model_version}
-            tagScope={detailEnv.tag_scope}
-            partial={detailEnv.partial}
+            grain={matchingDetailEnv.grain}
+            n={matchingDetailEnv.n}
+            nUnit={matchingDetailEnv.n_unit}
+            rateCardVersion={matchingDetailEnv.rate_card_version}
+            subscriptionModelVersion={
+              matchingDetailEnv.subscription_model_version
+            }
+            tagScope={matchingDetailEnv.tag_scope}
+            partial={matchingDetailEnv.partial}
+            warningsCount={matchingDetailEnv.warnings?.length}
           />
         )}
       </div>
 
       {error && (
         <SurfaceState
-          kind={isTimeout && detailEnv ? "partial" : "error"}
-          staleData={Boolean(isTimeout && detailEnv)}
+          kind={isTimeout && matchingDetailEnv ? "partial" : "error"}
+          staleData={Boolean(isTimeout && matchingDetailEnv)}
           title={
             isTimeout ? "Query timed out" : "Failed to load session vitals"
           }
@@ -338,7 +362,7 @@ export function SessionDetailView({
         />
       )}
 
-      {loading && !detailEnv && (
+      {loading && !matchingDetailEnv && (
         <SurfaceState kind="loading" message="Loading session vitals..." />
       )}
 

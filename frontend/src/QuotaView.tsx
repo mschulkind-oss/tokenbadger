@@ -448,6 +448,7 @@ export function QuotaView({
             feed.historyError ??
             "Quota data disconnected."
           }
+          onRetry={feed.retry}
         />
       )}
       {feed.snapshotError && feed.historyError && (

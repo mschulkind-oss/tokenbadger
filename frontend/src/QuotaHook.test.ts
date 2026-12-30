@@ -206,4 +206,48 @@ describe("useQuota", () => {
     expect(fetchMock).toHaveBeenCalledTimes(4);
     expect(result.current.snapshot?.generatedAt).toBe("2026-10-09T12:05:00Z");
   });
+
+  it("resets feed when profile changes and omits retrying copy in offline mode", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("profile=personal")) {
+        if (url.startsWith("/api/v1/quota/history")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ data: history() }),
+          } as Response;
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ data: snapshot() }),
+        } as Response;
+      }
+      return {
+        ok: false,
+        status: 503,
+        json: async () => null,
+      } as Response;
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { result, rerender } = renderHook(
+      ({ profile }) =>
+        useQuota(true, { useV1: true, mode: "offline", profile }),
+      { initialProps: { profile: "personal" } },
+    );
+    await flushPromises();
+    expect(result.current.snapshot?.status).toBe("ready");
+
+    rerender({ profile: "work" });
+    expect(result.current.snapshot).toBeNull();
+    expect(result.current.history).toBeNull();
+    await flushPromises();
+    expect(result.current.snapshot).toBeNull();
+    expect(result.current.snapshotConnection).toBe("disconnected");
+    expect(result.current.snapshotError).not.toMatch(/retrying/i);
+    expect(result.current.historyError).not.toMatch(/retrying/i);
+  });
 });

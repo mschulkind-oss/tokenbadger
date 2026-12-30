@@ -2,8 +2,8 @@ import { formatPercent, formatShortDate, formatTimeHHMM } from "./constants";
 
 export interface StaleSource {
   source: string;
-  label?: string;
-  as_of?: string;
+  newest?: string | null;
+  bound_hours?: number;
 }
 
 export interface FreshnessStripProps {
@@ -52,10 +52,14 @@ export function FreshnessStrip({
           <span
             key={item.source}
             className="tb-pill tb-pill-warning"
-            title={item.as_of ?? undefined}
+            title={
+              item.newest
+                ? `${item.newest}${typeof item.bound_hours === "number" ? ` (>${item.bound_hours}h)` : ""}`
+                : undefined
+            }
           >
-            {item.label ?? item.source}:{" "}
-            {item.as_of ? formatShortDate(item.as_of) : "stale"}
+            {item.source}:{" "}
+            {item.newest ? formatShortDate(item.newest) : "stale"}
           </span>
         ))}
       {onRetry && (

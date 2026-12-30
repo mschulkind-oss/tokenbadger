@@ -137,4 +137,77 @@ describe("SessionDetailView", () => {
     fireEvent.click(screen.getByRole("button", { name: /Back/ }));
     expect(onBack).toHaveBeenCalledTimes(1);
   });
+
+  it("clears previous session detail and error when sessionKey changes", async () => {
+    const detailA = {
+      header: {
+        session_key: "aaaa1111bbbb2222cccc3333",
+        project: "project-alpha",
+        models: ["claude-sonnet-4-5"],
+        started: "2026-12-08T10:00:00Z",
+        ended: "2026-12-08T10:15:00Z",
+        tokens: {
+          input: 1000,
+          output: 200,
+          cache_read: 0,
+          cache_write: 0,
+          reasoning: 0,
+          total: 1200,
+        },
+        cache: { pct: 0 },
+        cost: { blended_usd: 0.12, actual_usd: 0.12, shadow_usd: 0 },
+        grain: "sdk",
+        rows: 1,
+      },
+      requests: [],
+      lanes: [],
+      unattributed_lanes: [],
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes("aaaa1111bbbb2222cccc3333")) {
+          return Promise.resolve(
+            new Response(JSON.stringify(mockEnvelope(detailA)), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            }),
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({ error: "not_found" }), {
+            status: 404,
+            headers: { "Content-Type": "application/json" },
+          }),
+        );
+      }),
+    );
+
+    const { rerender } = render(
+      <SessionDetailView
+        sessionKey="aaaa1111bbbb2222cccc3333"
+        scope={emptyScope()}
+        onBack={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("project-alpha")).toBeInTheDocument();
+
+    rerender(
+      <SessionDetailView
+        sessionKey="dddd4444eeee5555ffff6666"
+        scope={emptyScope()}
+        onBack={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("Failed to load session vitals"),
+      ).toBeInTheDocument();
+    });
+    expect(screen.queryByText("project-alpha")).not.toBeInTheDocument();
+    expect(screen.queryByText("$0.12")).not.toBeInTheDocument();
+  });
 });

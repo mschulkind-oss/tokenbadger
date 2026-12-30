@@ -299,4 +299,53 @@ describe("CacheView", () => {
     expect(screen.queryByText("Multi-provider sessions")).not.toBeInTheDocument();
     expect(screen.queryByText(/Switches \(lower bound\)/)).not.toBeInTheDocument();
   });
+
+  it("renders without crashing when flapping is null or omitted in a partial response", async () => {
+    const partialPayload = {
+      window: {
+        pct: 50.0,
+        cached: 1000,
+        input: 1000,
+        denominator: "cached/(input+cached)",
+        units: 1,
+        units_unavailable: 0,
+      },
+      buckets: [
+        {
+          start: "2026-12-08T10:00:00Z",
+          end: "2026-12-08T11:00:00Z",
+          hit_rate_pct: 50.0,
+          cached_input_tokens: 1000,
+          uncached_input_tokens: 1000,
+        },
+      ],
+      bands: [],
+      savings: {
+        savings_actual_usd: 0.1,
+        savings_shadow_usd: null,
+        rate_card_version: "2026-12-01",
+        cached_tokens: 1000,
+        excluded_models: [],
+        caption: "savings caption",
+      },
+      flapping: null,
+      compaction_prefix_breaks: [],
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify(mockEnvelope(partialPayload)), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    );
+
+    render(<CacheView scope={emptyScope()} />);
+
+    expect(
+      await screen.findByText("Provider flapping data unavailable."),
+    ).toBeInTheDocument();
+  });
 });

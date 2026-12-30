@@ -13,6 +13,8 @@ import {
   foldShareSegments,
   formatCost,
   formatPercent,
+  formatShortDate,
+  formatTimeHHMM,
   formatTokens,
 } from "./index";
 
@@ -33,6 +35,15 @@ describe("design-system constants and honest formatters", () => {
     expect(formatCost(Number.NaN)).toBe("unknown");
     expect(formatCost(0)).toBe("$0.00");
     expect(formatCost(12.345)).toBe("$12.35");
+    expect(formatCost(-12.5)).toBe("-$12.50");
+    expect(formatCost(-125.4)).toBe("-$125");
+    expect(formatCost(-0.0042)).toBe("-$0.0042");
+    expect(formatCost(-0)).toBe("$0.00");
+
+    // Timestamps use America/New_York by default (EDT = UTC-4 in Oct, EST = UTC-5 in Dec)
+    expect(formatTimeHHMM("2026-10-13T14:30:00Z")).toBe("10:30");
+    expect(formatTimeHHMM("2026-12-08T04:15:00Z")).toBe("23:15");
+    expect(formatShortDate("2026-12-08T04:15:00Z")).toBe("Dec 7");
 
     expect(formatPercent(null)).toBe("unknown");
     expect(formatPercent(42.34)).toBe("42.3%");
@@ -120,8 +131,8 @@ describe("ProvenanceLine and FreshnessStrip", () => {
           stale={[
             {
               source: "generations",
-              label: "generations log",
-              as_of: "2026-10-13T12:00:00Z",
+              newest: "2026-10-13T12:00:00Z",
+              bound_hours: 2,
             },
           ]}
         />
@@ -139,7 +150,7 @@ describe("ProvenanceLine and FreshnessStrip", () => {
     expect(fresh).toHaveTextContent("offline");
     expect(fresh).toHaveTextContent("coverage 85%");
     expect(fresh).toHaveTextContent("reconnecting");
-    expect(fresh).toHaveTextContent("generations log:");
+    expect(fresh).toHaveTextContent("generations:");
   });
 });
 

@@ -3,7 +3,9 @@ import type { EChartsCoreOption } from "echarts/core";
 import {
   ApiV1Error,
   createSupersededFetcher,
+  envelopeMeta,
   fetchV1,
+  type ActiveEnvelopeMeta,
   type ServeEnvelope,
 } from "./apiV1";
 import {
@@ -130,10 +132,19 @@ export interface CachePayload {
 export interface CacheViewProps {
   scope: Scope;
   refreshTick?: number;
+  onEnvelope?: (meta: ActiveEnvelopeMeta | null) => void;
 }
 
-export function CacheView({ scope, refreshTick = 0 }: CacheViewProps) {
+export function CacheView({
+  scope,
+  refreshTick = 0,
+  onEnvelope,
+}: CacheViewProps) {
   const fetcherRef = useRef(createSupersededFetcher());
+  const onEnvelopeRef = useRef(onEnvelope);
+  useEffect(() => {
+    onEnvelopeRef.current = onEnvelope;
+  }, [onEnvelope]);
   const [envelope, setEnvelope] = useState<ServeEnvelope<CachePayload> | null>(
     null,
   );
@@ -158,6 +169,7 @@ export function CacheView({ scope, refreshTick = 0 }: CacheViewProps) {
       .then((res) => {
         if (!active) return;
         setEnvelope(res);
+        onEnvelopeRef.current?.(envelopeMeta(res));
         setError(null);
         setLoading(false);
       })
@@ -292,6 +304,7 @@ export function CacheView({ scope, refreshTick = 0 }: CacheViewProps) {
             subscriptionModelVersion={envelope.subscription_model_version}
             tagScope={envelope.tag_scope}
             partial={envelope.partial}
+            warningsCount={envelope.warnings?.length}
           />
         )}
       </div>
@@ -447,7 +460,11 @@ export function CacheView({ scope, refreshTick = 0 }: CacheViewProps) {
               <h3 style={{ margin: 0, fontSize: "13px", fontWeight: 600 }}>
                 Provider flapping
               </h3>
-              {data.flapping.omitted ? (
+              {!data.flapping ? (
+                <div style={{ fontSize: "12px", color: "var(--tb-ink-muted)" }}>
+                  Provider flapping data unavailable.
+                </div>
+              ) : data.flapping.omitted ? (
                 <div style={{ fontSize: "12px", color: "var(--tb-ink-muted)" }}>
                   Omitted: {data.flapping.omitted}
                 </div>

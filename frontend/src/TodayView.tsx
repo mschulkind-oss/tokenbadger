@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ApiV1Error,
   createSupersededFetcher,
+  envelopeMeta,
   fetchV1,
+  type ActiveEnvelopeMeta,
   type Capabilities,
   type ServeEnvelope,
 } from "./apiV1";
@@ -143,6 +145,7 @@ export interface TodayViewProps {
   ledgerGeneration: number;
   onSelectProject: (project: string) => void;
   onNavigate: (route: Route) => void;
+  onEnvelope?: (meta: ActiveEnvelopeMeta | null) => void;
 }
 
 interface CombinedModelRow {
@@ -196,6 +199,7 @@ export function TodayView({
   ledgerGeneration,
   onSelectProject,
   onNavigate,
+  onEnvelope,
 }: TodayViewProps) {
   const [envelope, setEnvelope] = useState<ServeEnvelope<TodayPayload> | null>(
     null,
@@ -205,6 +209,10 @@ export function TodayView({
   const [stale, setStale] = useState(false);
 
   const fetcherRef = useRef(createSupersededFetcher());
+  const onEnvelopeRef = useRef(onEnvelope);
+  useEffect(() => {
+    onEnvelopeRef.current = onEnvelope;
+  }, [onEnvelope]);
 
   const ledgerDisabled = capabilities?.planes.ledger.enabled === false;
 
@@ -218,6 +226,7 @@ export function TodayView({
         fetchV1<TodayPayload>("/api/v1/today", { scope, signal }),
       );
       setEnvelope(res);
+      onEnvelopeRef.current?.(envelopeMeta(res));
       setError(null);
       setStale(false);
     } catch (err) {
@@ -548,6 +557,7 @@ export function TodayView({
         n={envelope?.n}
         nUnit={envelope?.n_unit}
         partial={envelope?.partial}
+        warningsCount={envelope?.warnings?.length}
       />
 
       {error && (
@@ -746,7 +756,7 @@ export function TodayView({
               <div className="tb-panel-header">
                 <h2 className="tb-panel-title">Peak concurrency</h2>
               </div>
-              {payload.brief.peak_concurrency &&
+              {payload.brief?.peak_concurrency &&
               payload.brief.peak_concurrency.peak > 0 ? (
                 <button
                   type="button"

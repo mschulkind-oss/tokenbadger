@@ -172,4 +172,152 @@ describe("CoordinationView", () => {
     fireEvent.click(screen.getByText("run-alpha-1"));
     expect(screen.queryByText("agent-worker-1")).not.toBeInTheDocument();
   });
+
+  it("fetches lanes with AbortSignal, shows loading and error+retry, and clears on scope change", async () => {
+    const rollupsPayload = {
+      window: {},
+      rollups: {
+        runs: 1,
+        agents_median: 2.0,
+        agents_p90: 2.0,
+        agents_n: 1,
+        peak: 2,
+        peak_at: "2026-12-08T10:30:00Z",
+        peak_source: "run_lane_intervals_v2",
+        coordinator_pct: 50,
+        worker_pct: 50,
+        split_tokens: 1000,
+        role_unknown_tokens: 0,
+        role_unknown_runs: 0,
+        role_source: "sdk_root_vs_child_frame",
+        retry_rate_pct: 0,
+        retries: 0,
+        retry_unknown: 0,
+        eligible_calls: 2,
+        excluded_conflicts: 0,
+        excluded_replays: 0,
+        outcome_ok: 1,
+        outcome_error: 0,
+        outcome_abandoned: 0,
+        outcome_unknown: 0,
+        outcome_ok_pct: 100,
+        outcome_error_pct: 0,
+        outcome_abandoned_pct: 0,
+        outcome_unknown_pct: 0,
+        outcome_basis: "closed_without_error",
+        denominator_split: "sdk_frame_ancestry",
+        denominator_retry: "paired_distinct_invocations",
+        denominator_outcome: "paired_observations",
+        denominator_runs: "runs_in_window",
+      },
+      projects: [],
+      empty: false,
+    };
+
+    const runsPayload = {
+      window: {},
+      runs: [
+        {
+          run_key: "run-lazy-1",
+          project: "alpha",
+          started: "2026-12-08T10:00:00Z",
+          agents: 2,
+          tokens: {
+            input: 1000,
+            output: 200,
+            cache_read: 0,
+            cache_write: 0,
+            reasoning: 0,
+            total: 1200,
+          },
+          cost: { blended_usd: 0.5, actual_usd: 0.5, shadow_usd: 0 },
+          retries: 0,
+          outcome: "ok",
+          unattributed_lanes: 0,
+          partial: false,
+          lanes: [],
+        },
+      ],
+      empty: false,
+    };
+
+    let laneAttempts = 0;
+    const laneSignals: AbortSignal[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (url.includes("/lanes")) {
+          laneAttempts += 1;
+          if (init?.signal) laneSignals.push(init.signal);
+          if (laneAttempts === 1) {
+            return Promise.resolve(
+              new Response(JSON.stringify({ error: "boom" }), {
+                status: 500,
+                headers: { "Content-Type": "application/json" },
+              }),
+            );
+          }
+          return Promise.resolve(
+            new Response(
+              JSON.stringify(
+                mockEnvelope({
+                  lanes: [
+                    {
+                      agent_key: "agent-lazy-worker",
+                      agent_index: 1,
+                      session_key: "0123456789abcdef01234567",
+                      model: "claude-sonnet-4-5",
+                      tokens: {
+                        input: 500,
+                        output: 100,
+                        cache_read: 0,
+                        cache_write: 0,
+                        reasoning: 0,
+                        total: 600,
+                      },
+                      cost: { blended_usd: 0.25, actual_usd: 0.25, shadow_usd: 0 },
+                      retries: 0,
+                      outcome: "ok",
+                    },
+                  ],
+                }),
+              ),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            ),
+          );
+        }
+        if (url.includes("/api/v1/coordination/runs")) {
+          return Promise.resolve(
+            new Response(JSON.stringify(mockEnvelope(runsPayload)), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            }),
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify(mockEnvelope(rollupsPayload)), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+        );
+      }),
+    );
+
+    const { rerender } = render(<CoordinationView scope={emptyScope()} />);
+    expect(await screen.findByText("run-lazy-1")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("run-lazy-1"));
+    expect(await screen.findByText(/Failed to load lanes/)).toBeInTheDocument();
+    expect(laneSignals).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("agent-lazy-worker")).toBeInTheDocument();
+
+    rerender(
+      <CoordinationView scope={{ ...emptyScope(), range: "7d" }} />,
+    );
+    await waitFor(() => {
+      expect(screen.queryByText("agent-lazy-worker")).not.toBeInTheDocument();
+    });
+  });
 });

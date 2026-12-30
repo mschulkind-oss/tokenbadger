@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ApiV1Error,
   createSupersededFetcher,
+  envelopeMeta,
   fetchV1,
+  type ActiveEnvelopeMeta,
   type ServeEnvelope,
 } from "./apiV1";
 import {
@@ -65,6 +67,7 @@ export interface ProjectsViewProps {
   scope: Scope;
   onSelectProject: (repo: string) => void;
   refreshTick?: number;
+  onEnvelope?: (meta: ActiveEnvelopeMeta | null) => void;
 }
 
 function rowTokens(row: ProjectRow): number | null {
@@ -77,8 +80,13 @@ export function ProjectsView({
   scope,
   onSelectProject,
   refreshTick = 0,
+  onEnvelope,
 }: ProjectsViewProps) {
   const fetcherRef = useRef(createSupersededFetcher());
+  const onEnvelopeRef = useRef(onEnvelope);
+  useEffect(() => {
+    onEnvelopeRef.current = onEnvelope;
+  }, [onEnvelope]);
   const [envelope, setEnvelope] =
     useState<ServeEnvelope<ProjectRankingPayload> | null>(null);
   const [loading, setLoading] = useState(true);
@@ -102,6 +110,7 @@ export function ProjectsView({
       .then((res) => {
         if (!active) return;
         setEnvelope(res);
+        onEnvelopeRef.current?.(envelopeMeta(res));
         setError(null);
         setLoading(false);
       })
@@ -304,6 +313,7 @@ export function ProjectsView({
             subscriptionModelVersion={envelope.subscription_model_version}
             tagScope={envelope.tag_scope}
             partial={envelope.partial}
+            warningsCount={envelope.warnings?.length}
           />
         )}
       </div>
