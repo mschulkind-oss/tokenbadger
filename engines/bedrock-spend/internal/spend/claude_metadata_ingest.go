@@ -175,6 +175,29 @@ func seedMetadataSource(ctx context.Context, tx sqlRunner, path string, pairs ma
 	}
 	return rows.Err()
 }
+func needsTranscriptParse(src source, o source, ok bool, full bool, limits AdvanceOptions) bool {
+	return !ok || full || o.Stale || o.Agent != src.Agent || o.Meta != src.Meta ||
+		(limits.MaxLines > 0 && src.Agent == "pi" && o.EvidenceVersion < 1) ||
+		(limits.MaxLines > 0 && o.Cursor < o.Meta.Size && !o.IncompleteTail)
+}
+
+func hasPendingTranscriptWork(ctx context.Context, tx sqlRunner, d *discovery, full bool, limits AdvanceOptions) (bool, error) {
+	if len(d.Sources) == 0 {
+		return false, nil
+	}
+	old, err := loadSources(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	for _, src := range d.Sources {
+		o, ok := old[src.Path]
+		if needsTranscriptParse(src, o, ok, full, limits) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (e *Engine) updateClaudeMetadata(ctx context.Context, tx sqlRunner, d *discovery, full bool, stats *ScanStats, limits AdvanceOptions) error {
 	summary, summaryErr := metadataSummary(ctx, tx)
 	if summaryErr != nil {
@@ -279,7 +302,14 @@ func (e *Engine) updateClaudeMetadata(ctx context.Context, tx sqlRunner, d *disc
 	if limits.MaxLines > 0 && len(jobs) > 0 {
 		var class string
 		_ = tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='batch_class'").Scan(&class)
+		yieldToTranscript := false
 		if class == "metadata" && len(d.Sources) > 0 {
+			yieldToTranscript, err = hasPendingTranscriptWork(ctx, tx, d, full, limits)
+			if err != nil {
+				return err
+			}
+		}
+		if yieldToTranscript {
 			jobs = nil
 			_, err = tx.ExecContext(ctx, "INSERT INTO settings(key,value) VALUES('batch_class','transcript') ON CONFLICT(key) DO UPDATE SET value=excluded.value")
 		} else {

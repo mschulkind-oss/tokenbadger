@@ -1,9 +1,13 @@
 package backtest
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"testing"
+
+	"github.com/mschulkind-oss/bedrock-spend/internal/spend"
 )
 
 func TestCompareMissingOptionalAndNoRowNotZero(t *testing.T) {
@@ -288,5 +292,57 @@ func TestCompareCacheWrite30mTTL(t *testing.T) {
 	}
 	if len(c.Residuals.UnmatchedBilling) != 0 {
 		t.Fatalf("unexpected unmatched billing for 30m cacheWrite TTL: %+v", c.Residuals.UnmatchedBilling)
+	}
+}
+
+func TestExportAndCompareCacheWrite30mTTL(t *testing.T) {
+	root, s := syntheticDB(t)
+	ttl30m := "30m"
+	for i := range s.Meters {
+		if s.Meters[i].Meter == "cacheWrite" {
+			s.Meters[i].CacheWriteTTL = &ttl30m
+		}
+	}
+	mutateSyntheticDB(t, root, func(db *sql.DB) {
+		if _, err := db.Exec(`DELETE FROM selected_requests; DELETE FROM priced_requests;`); err != nil {
+			t.Fatal(err)
+		}
+		event := spend.Event{
+			EventID: "EVT-30M", Agent: "pi", Kind: "message",
+			Provider: text("amazon-bedrock"), Model: text("global.synthetic.model.v1"),
+			Timestamp: text("2026-10-01T01:00:00Z"),
+			Tokens:    spend.Tokens{Input: integer(1000), Output: integer(500), CacheRead: integer(2000), CacheWrite: integer(1000), Writes: map[string]*int64{"30m": integer(1000)}},
+		}
+		price := spend.Price{
+			Status: "priced", CostUSD: text("0.01485"), KnownCostUSD: "0.01485", Currency: "USD",
+			ListEstimate: true, CatalogRevision: "synthetic-catalog-v1", Mode: "historical",
+			RateID: text("synthetic-rate"), RateSource: text("SYNTHETIC-only"), Tokens: &event.Tokens,
+		}
+		raw, _ := json.Marshal(event)
+		p, _ := json.Marshal(price)
+		if _, err := db.Exec(`INSERT INTO selected_requests(id,event) VALUES('EVT-30M',?)`, string(raw)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO priced_requests(id,stamp,project,agent,model,price,contribution) VALUES('EVT-30M',0,'SYNTHETIC','pi','synthetic.model.v1',?,'{}')`, string(p)); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	inp, err := openInputs(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inp.root.Close()
+	est, err := export(inp, "copy.sqlite", s, "0000000000000000000000000000000000000000000000000000000000000000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, _, sh, _, eh := fixtures(t)
+	c, err := compare(r, s, sh, est, eh, "delivery-a.json", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Residuals.UnmatchedBilling) != 0 {
+		t.Fatalf("unexpected unmatched billing for exported 30m cacheWrite TTL: %+v", c.Residuals.UnmatchedBilling)
 	}
 }

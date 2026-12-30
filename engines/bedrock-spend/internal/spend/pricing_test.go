@@ -138,3 +138,23 @@ func TestEffectiveWindowSubDayCutover(t *testing.T) {
 		}
 	}
 }
+
+func TestCatalogCheckedOnValidation(t *testing.T) {
+	c, err := loadCatalog(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.CheckedOn < "2026-12-21" {
+		t.Fatalf("top-level checked_on %q lags catalog revision", c.CheckedOn)
+	}
+
+	staleEffective := `{"revision":"test-v1","checked_on":"2026-11-17","per_tokens":1000000,"entries":[{"model":"openai.gpt-6.1-sol","route":"global","tier":"standard","effective_from":"2026-12-01T00:00:00Z","input":"1","output":"2","cache_read":"0.1","cache_write":{"5m":"1.25"}}]}`
+	if _, err := loadCatalog([]byte(staleEffective)); err == nil {
+		t.Fatal("expected error when top-level checked_on precedes active entry effective_from")
+	}
+
+	staleEntryChecked := `{"revision":"test-v1","checked_on":"2026-11-17","per_tokens":1000000,"entries":[{"model":"openai.gpt-6.1-sol","route":"global","tier":"standard","checked_on":"2026-12-18","input":"1","output":"2","cache_read":"0.1","cache_write":{"5m":"1.25"}}]}`
+	if _, err := loadCatalog([]byte(staleEntryChecked)); err == nil {
+		t.Fatal("expected error when top-level checked_on lags entry checked_on")
+	}
+}

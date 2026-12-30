@@ -358,7 +358,7 @@ func (e *Engine) update(ctx context.Context, cfg SourceConfig, full bool, limits
 					f.Close()
 				}
 			}
-			if !ok || full || o.Stale || o.Agent != src.Agent || o.Meta != src.Meta || (limits.MaxLines > 0 && src.Agent == "pi" && o.EvidenceVersion < 1) || (limits.MaxLines > 0 && o.Cursor < o.Meta.Size && !o.IncompleteTail) {
+			if needsTranscriptParse(src, o, ok, full, limits) {
 				var p *source
 				if ok {
 					copy := o

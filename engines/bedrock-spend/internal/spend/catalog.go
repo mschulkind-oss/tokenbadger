@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	catalogSource "github.com/mschulkind-oss/bedrock-spend"
 )
@@ -15,6 +16,7 @@ type Catalog struct {
 	Entries   []Rate `json:"entries"`
 }
 type Rate struct {
+	Provider        string            `json:"provider"`
 	Model           string            `json:"model"`
 	Route           string            `json:"route"`
 	Tier            string            `json:"tier"`
@@ -28,6 +30,7 @@ type Rate struct {
 	LongMultipliers map[string]string `json:"long_multipliers"`
 	SourceURL       string            `json:"source_url"`
 	Confidence      string            `json:"confidence"`
+	CheckedOn       string            `json:"checked_on"`
 	RouteConfidence string            `json:"route_confidence"`
 	LongConfidence  string            `json:"long_context_confidence"`
 	TimePrecision   string            `json:"effective_time_precision"`
@@ -49,6 +52,10 @@ func loadCatalog(b []byte) (Catalog, error) {
 	if n != 1 || len(c.Entries) == 0 || c.Revision == "" {
 		return c, fmt.Errorf("invalid catalog denominator, revision or entries")
 	}
+	topChecked, hasTopChecked := parseEffectiveInstant(c.CheckedOn, true)
+	if c.CheckedOn != "" && !hasTopChecked {
+		return c, fmt.Errorf("invalid catalog checked_on")
+	}
 	for _, r := range c.Entries {
 		ps := []string{r.Input, r.Output, r.CacheRead}
 		for _, v := range r.CacheWrite {
@@ -61,6 +68,36 @@ func loadCatalog(b []byte) (Catalog, error) {
 			v, err := decimal(s)
 			if err != nil || v.Sign() < 0 {
 				return c, fmt.Errorf("invalid catalog rate")
+			}
+		}
+		if hasTopChecked {
+			var entryChecked time.Time
+			var hasEntryChecked bool
+			if r.CheckedOn != "" {
+				entryChecked, hasEntryChecked = parseEffectiveInstant(r.CheckedOn, true)
+				if !hasEntryChecked {
+					return c, fmt.Errorf("invalid entry checked_on")
+				}
+				if topChecked.Before(entryChecked) {
+					return c, fmt.Errorf("catalog checked_on lags entry checked_on")
+				}
+			}
+			if r.EffectiveFrom != nil && *r.EffectiveFrom != "" {
+				effFrom, ok := parseEffectiveInstant(*r.EffectiveFrom, false)
+				if !ok {
+					return c, fmt.Errorf("invalid entry effective_from")
+				}
+				expired := false
+				if r.EffectiveBefore != nil && *r.EffectiveBefore != "" {
+					if effBefore, ok := parseEffectiveInstant(*r.EffectiveBefore, false); ok && !effBefore.After(topChecked) {
+						expired = true
+					}
+				}
+				isBedrock := r.Provider == "" || r.Provider == "amazon-bedrock" || r.Provider == "bedrock"
+				activeWhenChecked := hasEntryChecked && !effFrom.After(entryChecked)
+				if !expired && (isBedrock || activeWhenChecked) && topChecked.Before(effFrom) {
+					return c, fmt.Errorf("catalog checked_on precedes active entry effective_from")
+				}
 			}
 		}
 	}

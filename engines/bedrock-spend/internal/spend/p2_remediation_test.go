@@ -199,3 +199,27 @@ func TestNormalizeResponsesMalformedCachedTokens(t *testing.T) {
 		})
 	}
 }
+
+func TestBoundedMetadataDoesNotWasteBatchesWhenTranscriptsIdle(t *testing.T) {
+	e, cfg, repo, _ := testEngine(t, 1)
+	transcript := filepath.Join(repo, ".yolo/home/pi/agent/sessions/a.jsonl")
+	writeRows(t, transcript, testHeader("s", repo, ""), testPi("t1", 3))
+	focusedFinish(t, e, cfg, AdvanceOptions{})
+
+	meta := filepath.Join(repo, ".yolo/home/claude/projects/.cloud-usage/claude-v2/m.jsonl")
+	writeRows(t, meta, focusedV2(t, 1), focusedV2(t, 2), focusedV2(t, 3))
+
+	for i := 0; i < 3; i++ {
+		state, err := e.Advance(testContext, cfg, AdvanceOptions{MaxLines: 1, MaxBytes: 1 << 20})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state.BytesCommitted == 0 {
+			t.Fatalf("batch %d wasted without committing metadata bytes: %+v", i+1, state)
+		}
+		wantComplete := i == 2
+		if state.Complete != wantComplete {
+			t.Fatalf("batch %d complete=%v, want %v", i+1, state.Complete, wantComplete)
+		}
+	}
+}

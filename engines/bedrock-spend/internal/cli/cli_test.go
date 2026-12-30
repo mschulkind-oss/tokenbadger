@@ -124,6 +124,18 @@ func TestInvalidConfigAndArguments(t *testing.T) {
 		{"watch", "--config", config, "--max-updates", "0"},
 		{"report", "--config", config, "--agent", "other"},
 		{"report", "--config", config, "--surprise"},
+		{"scan", "--config", config, "--mode", "bogus"},
+		{"scan", "--config", config, "--from", "2026-10-08"},
+		{"scan", "--config", config, "--poll-seconds", "-5"},
+		{"scan", "--config", config, "--max-updates", "1"},
+		{"scan", "--config", config, "--catalog", "c.json"},
+		{"scan", "--config", config, "--assumptions-file", "a.json"},
+		{"scan", "--config", config, "--project", "/tmp"},
+		{"scan", "--config", config, "--agent", "claude"},
+		{"scan", "--config", config, "--model", "claude-opus-5-5"},
+		{"scan", "--config", config, "--now", "2026-10-08T00:00:00Z"},
+		{"report", "--config", config, "--poll-seconds", "5"},
+		{"report", "--config", config, "--max-updates", "1"},
 	} {
 		if code, _, stderr := invoke(tc...); code != 2 || !strings.Contains(stderr, "bedrock-spend:") {
 			t.Errorf("invalid args accepted or lacked useful diagnostic: %#v => %d %q", tc, code, stderr)

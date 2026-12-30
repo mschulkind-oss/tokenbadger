@@ -72,18 +72,22 @@ func parseArgs(args []string) (options, error) {
 	f.StringVar(&o.format, "format", "human", "output format: human or json")
 	f.IntVar(&o.workers, "workers", 0, "bounded history parser workers (default: CPU-based)")
 	f.StringVar(&o.timezone, "timezone", "", "IANA timezone for calendar windows")
-	f.StringVar(&o.mode, "mode", "", "pricing mode: best_available, historical, or as_of_current_rates")
-	f.StringVar(&o.catalog, "catalog", "", "complete offline replacement catalog JSON")
-	f.StringVar(&o.assumptionsFile, "assumptions-file", "", "JSON list of scoped metadata assumptions")
-	f.Var((*stringsFlag)(&o.projects), "project", "include canonical project path (repeatable)")
-	f.Var((*stringsFlag)(&o.agents), "agent", "include agent claude or pi (repeatable)")
-	f.Var((*stringsFlag)(&o.models), "model", "include observed model (repeatable)")
-	f.StringVar(&o.fromDate, "from", "", "inclusive local date (requires --to)")
-	f.StringVar(&o.toDate, "to", "", "inclusive local date (requires --from)")
-	f.StringVar(&o.now, "now", "", "fixed aware ISO instant")
-	f.Float64Var(&o.pollSeconds, "poll-seconds", 60, "watch interval in seconds (default 60; 5 and 30 are supported)")
-	f.IntVar(&o.maxUpdates, "max-updates", 0, "stop watch after N reports (test/automation use)")
 	f.BoolVar(&o.details, "details", false, "show every coverage warning instead of summarized examples")
+	if o.command != "scan" {
+		f.StringVar(&o.mode, "mode", "", "pricing mode: best_available, historical, or as_of_current_rates")
+		f.StringVar(&o.catalog, "catalog", "", "complete offline replacement catalog JSON")
+		f.StringVar(&o.assumptionsFile, "assumptions-file", "", "JSON list of scoped metadata assumptions")
+		f.Var((*stringsFlag)(&o.projects), "project", "include canonical project path (repeatable)")
+		f.Var((*stringsFlag)(&o.agents), "agent", "include agent claude or pi (repeatable)")
+		f.Var((*stringsFlag)(&o.models), "model", "include observed model (repeatable)")
+		f.StringVar(&o.fromDate, "from", "", "inclusive local date (requires --to)")
+		f.StringVar(&o.toDate, "to", "", "inclusive local date (requires --from)")
+		f.StringVar(&o.now, "now", "", "fixed aware ISO instant")
+	}
+	if o.command == "watch" {
+		f.Float64Var(&o.pollSeconds, "poll-seconds", 60, "watch interval in seconds (default 60; 5 and 30 are supported)")
+		f.IntVar(&o.maxUpdates, "max-updates", 0, "stop watch after N reports (test/automation use)")
+	}
 	if err := f.Parse(args[1:]); err != nil {
 		return o, fmt.Errorf("invalid option: %w", err)
 	}
