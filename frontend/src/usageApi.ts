@@ -1,3 +1,6 @@
+// Wire-contract parser for /api/usage/v1 (mirrors internal/ledger/project/usage.go).
+// Retained for cross-language golden contract tests against frontend/src/testdata/ and frontend/src/test/fixtures/.
+
 import type {
   UsageCache,
   UsageClientCost,

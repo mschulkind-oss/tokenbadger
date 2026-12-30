@@ -1,4 +1,5 @@
-// Mirrors internal/ledger/wire/types.go (ledger v1).
+// Wire-contract types for /api/ledger/*; mirrors internal/ledger/wire/types.go (ledger v1).
+// Retained for cross-language golden contract tests against frontend/src/testdata/ledger-*.json.
 
 export const LEDGER_VERSION = "ledger-v1";
 export const COVERAGE_STATEMENT =

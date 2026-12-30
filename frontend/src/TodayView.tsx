@@ -144,7 +144,7 @@ export interface TodayViewProps {
   capabilities: Capabilities | null;
   ledgerGeneration: number;
   onSelectProject: (project: string) => void;
-  onNavigate: (route: Route) => void;
+  onNavigate: (route: Route, query?: Record<string, string>) => void;
   onEnvelope?: (meta: ActiveEnvelopeMeta | null) => void;
 }
 
@@ -736,6 +736,18 @@ export function TodayView({
                             >
                               {ev.text}
                             </button>
+                          ) : ev.link ? (
+                            <a
+                              href={
+                                ev.link.startsWith("#") ||
+                                ev.link.startsWith("http")
+                                  ? ev.link
+                                  : `#${ev.link}`
+                              }
+                              className="tb-link"
+                            >
+                              {ev.text}
+                            </a>
                           ) : (
                             <span>{ev.text}</span>
                           )}
@@ -751,6 +763,20 @@ export function TodayView({
                   })}
                 </ul>
               )}
+              {(payload.brief?.events_omitted ?? []).length > 0 && (
+                <div
+                  style={{
+                    fontSize: "12px",
+                    color: "var(--tb-ink-muted)",
+                    marginTop: "8px",
+                  }}
+                >
+                  Omitted:{" "}
+                  {(payload.brief?.events_omitted ?? [])
+                    .map((o) => `${o.type} (${o.reason})`)
+                    .join(" · ")}
+                </div>
+              )}
             </section>
 
             <section className="tb-panel" aria-label="Peak concurrency">
@@ -762,7 +788,14 @@ export function TodayView({
                 <button
                   type="button"
                   className="tb-peak-card"
-                  onClick={() => onNavigate({ page: "sessions", key: "" })}
+                  onClick={() =>
+                    onNavigate(
+                      { page: "sessions", key: "" },
+                      payload.brief?.peak_concurrency?.at
+                        ? { at: payload.brief.peak_concurrency.at }
+                        : undefined,
+                    )
+                  }
                 >
                   <strong className="tb-num">
                     {payload.brief.peak_concurrency.peak} agents at{" "}

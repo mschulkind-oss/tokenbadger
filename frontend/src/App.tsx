@@ -620,8 +620,21 @@ export function App() {
   }, []);
 
   const navigate = useCallback(
-    (nextRoute: Route, nextScope: Scope, presetOverride?: string) => {
-      const nextHash = encodeScope(nextRoute, nextScope);
+    (
+      nextRoute: Route,
+      nextScope: Scope,
+      presetOverride?: string,
+      extraQuery?: Record<string, string>,
+    ) => {
+      let nextHash = encodeScope(nextRoute, nextScope);
+      if (extraQuery) {
+        const extra = Object.entries(extraQuery)
+          .filter(([, v]) => v !== "")
+          .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`);
+        if (extra.length > 0) {
+          nextHash += (nextHash.includes("?") ? "&" : "?") + extra.join("&");
+        }
+      }
       currentCanonicalHashRef.current = nextHash;
       if (nextHash !== window.location.hash) {
         navDepthRef.current += 1;
@@ -1173,7 +1186,9 @@ export function App() {
                     : [...scope.project, project],
                 })
               }
-              onNavigate={(nextRoute) => navigate(nextRoute, scope)}
+              onNavigate={(nextRoute, query) =>
+                navigate(nextRoute, scope, undefined, query)
+              }
             />
           )}
 

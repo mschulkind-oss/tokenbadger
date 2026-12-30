@@ -84,6 +84,19 @@ export function isConvergedPage(page: string): page is ConvergedPage {
   return (CONVERGED_PAGES as readonly string[]).includes(page);
 }
 
+/**
+ * Read a single non-scope query parameter (e.g. `grain`, `panel`, `at`) from a hash URL.
+ */
+export function readHashQueryParam(
+  key: string,
+  hash: string = typeof window !== "undefined" ? window.location.hash : "",
+): string {
+  const qi = hash.indexOf("?");
+  if (qi < 0) return "";
+  const params = new URLSearchParams(hash.slice(qi + 1));
+  return params.get(key) ?? "";
+}
+
 export function emptyScope(): Scope {
   return {
     profile: "",

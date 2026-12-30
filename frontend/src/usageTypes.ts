@@ -1,3 +1,6 @@
+// Wire-contract types for /api/usage/v1 (mirrors internal/ledger/project/usage.go).
+// Retained for cross-language golden contract tests against frontend/src/testdata/ and frontend/src/test/fixtures/.
+
 export type UsageMode = "live" | "demo";
 export type UsageStatus =
   | "loading"

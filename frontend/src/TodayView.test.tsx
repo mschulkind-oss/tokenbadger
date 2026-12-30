@@ -292,7 +292,10 @@ describe("TodayView", () => {
     fireEvent.click(
       screen.getByRole("button", { name: /5 agents at/i }),
     );
-    expect(onNavigate).toHaveBeenCalledWith({ page: "sessions", key: "" });
+    expect(onNavigate).toHaveBeenCalledWith(
+      { page: "sessions", key: "" },
+      { at: "2026-12-08T09:30:00Z" },
+    );
   });
 
   it("renders honest empty state and Nothing unusual in this window for empty windows", async () => {
@@ -601,5 +604,57 @@ describe("TodayView", () => {
     fireEvent.click(within(byModel).getByRole("button", { name: /Today/ }));
     const rows = within(byModel).getAllByRole("row");
     expect(rows[1]).toHaveTextContent("cheap-billed");
+  });
+
+  it("passes ?at= on peak concurrency drill, honors BriefEvent.link, and discloses events_omitted", async () => {
+    const payload = makeTodayPayload();
+    payload.brief = {
+      events: [
+        {
+          type: "cache_drop",
+          key: "window",
+          time: "2026-12-08T10:15:00Z",
+          source: "window_rollup",
+          text: "Cache hit rate dropped 12 pts.",
+          link: "#/cache?range=today",
+        },
+      ],
+      events_omitted: [
+        { type: "quota_oscillation", reason: "insufficient_samples" },
+      ],
+      peak_concurrency: {
+        peak: 4,
+        at: "2026-12-08T10:30:00Z",
+        source: "ledger",
+        bins: [1, 2, 4, 2],
+      },
+    };
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse(makeEnvelope(payload)));
+    const onNavigate = vi.fn();
+
+    render(
+      <TodayView
+        scope={{ ...emptyScope(), range: "today" }}
+        mode="live"
+        capabilities={liveCapabilities}
+        ledgerGeneration={0}
+        onSelectProject={vi.fn()}
+        onNavigate={onNavigate}
+      />,
+    );
+
+    const link = await screen.findByRole("link", {
+      name: "Cache hit rate dropped 12 pts.",
+    });
+    expect(link).toHaveAttribute("href", "#/cache?range=today");
+    expect(
+      screen.getByText(/Omitted: quota_oscillation \(insufficient_samples\)/),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /4 agents at/ }));
+    expect(onNavigate).toHaveBeenCalledWith(
+      { page: "sessions", key: "" },
+      { at: "2026-12-08T10:30:00Z" },
+    );
   });
 });

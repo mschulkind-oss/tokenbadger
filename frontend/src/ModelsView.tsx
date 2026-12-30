@@ -23,7 +23,7 @@ import {
   formatTokens,
   type DataTableColumn,
 } from "./design-system";
-import { encodeScope, type Scope } from "./urlState";
+import { encodeScope, readHashQueryParam, type Scope } from "./urlState";
 
 const GRAIN_OPTIONS = [
   "",
@@ -262,7 +262,13 @@ export function ModelsView({
   useEffect(() => {
     onEnvelopeRef.current = onEnvelope;
   }, [onEnvelope]);
-  const [grain, setGrain] = useState<string>("");
+  const [grain, setGrain] = useState<string>(() => {
+    const initial = readHashQueryParam("grain");
+    return (GRAIN_OPTIONS as readonly string[]).includes(initial) ? initial : "";
+  });
+  const [panel] = useState<string>(() => readHashQueryParam("panel"));
+  const providersRef = useRef<HTMLDivElement | null>(null);
+  const scrolledPanelRef = useRef(false);
   const [sense, setSense] = useState<"shadow" | "actual">("shadow");
   const [trendMode, setTrendMode] = useState<"pct" | "abs">("pct");
   const [cardInput, setCardInput] = useState<string>("");
@@ -283,6 +289,20 @@ export function ModelsView({
   const [error, setError] = useState<ApiV1Error | Error | null>(null);
 
   const [retryTick, setRetryTick] = useState(0);
+
+  useEffect(() => {
+    if (
+      panel === "providers" &&
+      !scrolledPanelRef.current &&
+      envelope?.data?.providers &&
+      providersRef.current
+    ) {
+      scrolledPanelRef.current = true;
+      if (typeof providersRef.current.scrollIntoView === "function") {
+        providersRef.current.scrollIntoView({ block: "start" });
+      }
+    }
+  }, [panel, envelope]);
 
   const load = useCallback(() => {
     setRetryTick((c) => c + 1);
@@ -846,9 +866,16 @@ export function ModelsView({
 
           {data.providers && (
             <div
+              ref={providersRef}
+              id="models-panel-providers"
+              data-panel="providers"
+              data-active-panel={panel === "providers" ? "true" : undefined}
               style={{
                 background: "var(--tb-surface)",
-                border: "1px solid var(--tb-hairline)",
+                border:
+                  panel === "providers"
+                    ? "1px solid var(--tb-accent, #1d4ed8)"
+                    : "1px solid var(--tb-hairline)",
                 borderRadius: "var(--tb-radius-md)",
                 padding: "12px",
                 display: "flex",

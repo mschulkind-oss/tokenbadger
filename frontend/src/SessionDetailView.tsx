@@ -16,11 +16,13 @@ import {
   ProvenanceLine,
   SurfaceState,
   formatCost,
+  formatCount,
   formatPercent,
   formatTokens,
 } from "./design-system";
 import type { BlendedCost, TokenSums } from "./CoordinationView";
-import { encodeScope, type Scope } from "./urlState";
+import { dateTimeFormatter } from "./time";
+import { encodeScope, readHashQueryParam, type Scope } from "./urlState";
 
 export interface SessionListRow {
   session_key: string;
@@ -99,6 +101,20 @@ export interface SessionDetailViewProps {
   onEnvelope?: (meta: ActiveEnvelopeMeta | null) => void;
 }
 
+function formatRequestTime(iso?: string | null): string {
+  if (!iso) return PD.UNKNOWN_LABEL;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return dateTimeFormatter({
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).format(d);
+}
+
 function formatBlended(cost: BlendedCost | undefined): string {
   if (!cost) return PD.UNKNOWN_LABEL;
   if (cost.blended_usd !== null && cost.blended_usd !== undefined) {
@@ -129,6 +145,7 @@ export function SessionDetailView({
   const [error, setError] = useState<ApiV1Error | Error | null>(null);
 
   const [retryTick, setRetryTick] = useState(0);
+  const atParam = readHashQueryParam("at");
 
   const load = useCallback(() => {
     setRetryTick((c) => c + 1);
@@ -144,6 +161,7 @@ export function SessionDetailView({
         .run("sessions-list", (signal) =>
           fetchV1<SessionsListPayload>("/api/v1/sessions", {
             scope,
+            query: { at: atParam || undefined },
             signal,
           }),
         )
@@ -191,7 +209,7 @@ export function SessionDetailView({
     return () => {
       active = false;
     };
-  }, [sessionKey, scope, refreshTick, retryTick]);
+  }, [sessionKey, scope, atParam, refreshTick, retryTick]);
 
   useEffect(() => {
     const fetcher = fetcherRef.current;
@@ -218,6 +236,19 @@ export function SessionDetailView({
         >
           <h2 style={{ margin: 0, fontSize: "16px", fontWeight: 600 }}>
             Sessions
+            {(listEnv?.data?.at || atParam) && (
+              <span
+                className="tb-mono"
+                style={{
+                  fontSize: "12px",
+                  fontWeight: 400,
+                  color: "var(--tb-ink-muted)",
+                  marginLeft: "8px",
+                }}
+              >
+                at {formatRequestTime(listEnv?.data?.at || atParam)}
+              </span>
+            )}
           </h2>
           {listEnv && (
             <ProvenanceLine
@@ -246,8 +277,15 @@ export function SessionDetailView({
           <SurfaceState kind="loading" message="Loading sessions..." />
         )}
         {listEnv && (
-          <DataTable
-            columns={[
+          <>
+            {(listEnv.data?.rows_without_session ?? 0) > 0 && (
+              <div style={{ fontSize: "12px", color: "var(--tb-ink-muted)" }}>
+                {formatCount(listEnv.data.rows_without_session)} rows without a
+                session key excluded.
+              </div>
+            )}
+            <DataTable
+              columns={[
               {
                 key: "key",
                 label: "Session",
@@ -293,11 +331,12 @@ export function SessionDetailView({
                 render: (r) => r.outcome || PD.UNKNOWN_LABEL,
               },
             ]}
-            rows={rows}
-            rowKey={(r) => r.session_key}
-            emptyMessage="No sessions in window."
-            ariaLabel="Sessions list"
-          />
+              rows={rows}
+              rowKey={(r) => r.session_key}
+              emptyMessage="No sessions in window."
+              ariaLabel="Sessions list"
+            />
+          </>
         )}
       </section>
     );
@@ -416,7 +455,11 @@ export function SessionDetailView({
               }}
             >
               Request timeline (vitals only · grain:{" "}
-              {header.grain || PD.UNKNOWN_LABEL})
+              {header.grain || PD.UNKNOWN_LABEL}
+              {detail?.queue_stalls !== undefined && detail.queue_stalls > 0
+                ? ` · ${formatCount(detail.queue_stalls)} queue stall(s)`
+                : ""}
+              )
             </div>
             <DataTable
               columns={[
@@ -424,9 +467,7 @@ export function SessionDetailView({
                   key: "time",
                   label: "Time",
                   render: (r) => (
-                    <span className="tb-mono">
-                      {r.time || PD.UNKNOWN_LABEL}
-                    </span>
+                    <span className="tb-mono">{formatRequestTime(r.time)}</span>
                   ),
                 },
                 {
@@ -450,6 +491,19 @@ export function SessionDetailView({
                   label: "Cache read",
                   numeric: true,
                   render: (r) => formatTokens(r.cache_read),
+                },
+                {
+                  key: "ttft",
+                  label: "TTFT",
+                  numeric: true,
+                  render: (r) =>
+                    r.ttft_ms !== null && r.ttft_ms !== undefined ? (
+                      <span className="tb-mono">
+                        {Math.round(r.ttft_ms)} ms
+                      </span>
+                    ) : (
+                      PD.UNKNOWN_LABEL
+                    ),
                 },
                 {
                   key: "timing",
@@ -483,6 +537,22 @@ export function SessionDetailView({
                       );
                     }
                     return PD.UNKNOWN_LABEL;
+                  },
+                },
+                {
+                  key: "signals",
+                  label: "Signals",
+                  render: (r) => {
+                    const flags: string[] = [];
+                    if (r.queue_stall) flags.push("queue stall");
+                    if (r.compaction_prefix_break) flags.push("prefix break");
+                    return flags.length > 0 ? (
+                      <span className="tb-mono" style={{ fontSize: "11px" }}>
+                        {flags.join(" · ")}
+                      </span>
+                    ) : (
+                      "—"
+                    );
                   },
                 },
               ]}

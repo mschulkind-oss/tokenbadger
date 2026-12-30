@@ -442,4 +442,79 @@ describe("CacheView", () => {
       ],
     ]);
   });
+
+  it("renders excluded_models, switches_caveat, first_seen, and failover_traps", async () => {
+    const diagPayload = {
+      window: {
+        pct: 60.0,
+        cached: 6000,
+        input: 10000,
+        denominator: "input_plus_cache_read",
+      },
+      per_tag: [],
+      buckets: [],
+      bands: [],
+      savings: {
+        savings_actual_usd: 1.5,
+        savings_shadow_usd: 1.5,
+        rate_card_version: "2026-12-01",
+        cached_tokens: 6000,
+        excluded_models: ["local-test-model"],
+        caption: "saved",
+      },
+      flapping: {
+        sessions_total: 4,
+        sessions_multi_provider: 2,
+        multi_ratio_pct: 50.0,
+        switches_lower_bound: 3,
+        switches_per_session: 0.75,
+        switches_label: "lower bound",
+        switches_caveat: "Sticky routing may hide upstream failovers.",
+        first_seen: [
+          {
+            provider: "openrouter",
+            model: "claude-sonnet-4-5",
+            day: "2026-12-08",
+          },
+        ],
+        cold_heavy: { rows: [], floor_tokens: 50000 },
+        failover_traps: [
+          {
+            time: "2026-12-08T11:00:00Z",
+            session_key: "sess-trap-1",
+            provider_from: "anthropic",
+            provider_to: "bedrock",
+            reason: "rate_limit",
+          },
+        ],
+        candidates_note: "Detected across 2 sessions.",
+      },
+      compaction_prefix_breaks: [],
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify(mockEnvelope(diagPayload)), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    );
+
+    render(<CacheView scope={emptyScope()} />);
+
+    expect(
+      await screen.findByText(/local-test-model/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Sticky routing may hide upstream failovers."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/openrouter \(claude-sonnet-4-5, 2026-12-08\)/),
+    ).toBeInTheDocument();
+    expect(screen.getByText("sess-trap-1")).toBeInTheDocument();
+    expect(screen.getByText("anthropic → bedrock")).toBeInTheDocument();
+    expect(screen.getByText("rate_limit")).toBeInTheDocument();
+  });
 });

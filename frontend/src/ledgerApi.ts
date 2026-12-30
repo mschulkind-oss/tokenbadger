@@ -1,3 +1,6 @@
+// Wire-contract parser for /api/ledger/* (mirrors internal/ledger/wire/types.go).
+// Retained for cross-language golden contract tests against frontend/src/testdata/ledger-*.json.
+
 import {
   COVERAGE_STATEMENT,
   FLAG_CODES,

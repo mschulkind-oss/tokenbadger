@@ -434,4 +434,56 @@ describe("ModelsView", () => {
     rerender(<ModelsView scope={{ ...emptyScope(), range: "7d" }} />);
     expect(screen.queryByText(/Card card-v1:/)).not.toBeInTheDocument();
   });
+
+  it("initializes grain and panel from window.location.hash query parameters", async () => {
+    window.location.hash = "#/models?grain=sdk&panel=providers";
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify(
+          mockEnvelope({
+            mix: {
+              dimension: "family",
+              families: [],
+              buckets: [],
+              series: [],
+              empty: false,
+            },
+            ledger: [],
+            endpoint_health: { grain: "sdk", rows: [] },
+            waste: { sense: "shadow", floor_tokens: 1000, rows: [] },
+            providers: {
+              rows: [],
+              generations: 0,
+              adherence_text: "n/a",
+              upstream: false,
+            },
+            window_cost: { blended_usd: 1, actual_usd: 1, shadow_usd: 0 },
+            known_cost: 1,
+            cost_unknown_models: [],
+            empty: false,
+          }),
+        ),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<ModelsView scope={emptyScope()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Provider choice")).toBeInTheDocument();
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining("grain=sdk"),
+      expect.anything(),
+    );
+    expect(
+      (screen.getByLabelText("Timing grain") as HTMLSelectElement).value,
+    ).toBe("sdk");
+    expect(
+      document.getElementById("models-panel-providers")?.getAttribute("data-active-panel"),
+    ).toBe("true");
+    window.location.hash = "";
+  });
 });

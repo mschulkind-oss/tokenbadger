@@ -18,6 +18,7 @@ import {
   formatCost,
   formatCount,
   formatPercent,
+  formatTimeHHMM,
   formatTokens,
 } from "./design-system";
 import { encodeScope, type Scope } from "./urlState";
@@ -365,6 +366,23 @@ export function CacheView({
             ]}
           />
 
+          {data.savings?.excluded_models &&
+            data.savings.excluded_models.length > 0 && (
+              <div
+                style={{
+                  background: "var(--tb-surface)",
+                  border: "1px solid var(--tb-hairline)",
+                  borderRadius: "var(--tb-radius-md)",
+                  padding: "10px 12px",
+                  fontSize: "12px",
+                  color: "var(--tb-ink-muted)",
+                }}
+              >
+                <strong>Excluded from savings: </strong>
+                {data.savings.excluded_models.join(", ")}
+              </div>
+            )}
+
           {data.per_tag && data.per_tag.length > 0 && (
             <div
               style={{
@@ -477,9 +495,79 @@ export function CacheView({
                     {formatCount(data.flapping.switches_lower_bound)} ·{" "}
                     {data.flapping.switches_label}
                   </div>
+                  {data.flapping.switches_caveat && (
+                    <div
+                      style={{
+                        fontSize: "11px",
+                        color: "var(--tb-ink-muted)",
+                      }}
+                    >
+                      {data.flapping.switches_caveat}
+                    </div>
+                  )}
                   <div style={{ fontSize: "11px", color: "var(--tb-ink-muted)" }}>
                     {data.flapping.candidates_note}
                   </div>
+                  {data.flapping.first_seen &&
+                    data.flapping.first_seen.length > 0 && (
+                      <div
+                        style={{
+                          fontSize: "11px",
+                          color: "var(--tb-ink-muted)",
+                        }}
+                      >
+                        <strong>First seen: </strong>
+                        {data.flapping.first_seen
+                          .map((fs) => `${fs.provider} (${fs.model}, ${fs.day})`)
+                          .join(" · ")}
+                      </div>
+                    )}
+                  {data.flapping.failover_traps &&
+                    data.flapping.failover_traps.length > 0 && (
+                      <DataTable
+                        columns={[
+                          {
+                            key: "time",
+                            label: "Time",
+                            render: (r) =>
+                              r.time ? formatTimeHHMM(r.time) : PD.UNKNOWN_LABEL,
+                          },
+                          {
+                            key: "session",
+                            label: "Session",
+                            render: (r) =>
+                              r.session_key ? (
+                                <a
+                                  href={encodeScope(
+                                    `sessions/${r.session_key}`,
+                                    scope,
+                                  )}
+                                >
+                                  {r.session_key}
+                                </a>
+                              ) : (
+                                PD.UNKNOWN_LABEL
+                              ),
+                          },
+                          {
+                            key: "switch",
+                            label: "Switch",
+                            render: (r) =>
+                              `${r.provider_from ?? PD.UNKNOWN_LABEL} → ${r.provider_to ?? PD.UNKNOWN_LABEL}`,
+                          },
+                          {
+                            key: "reason",
+                            label: "Reason",
+                            render: (r) => r.reason || PD.UNKNOWN_LABEL,
+                          },
+                        ]}
+                        rows={data.flapping.failover_traps}
+                        rowKey={(r, i) =>
+                          `${r.session_key ?? "trap"}-${r.time ?? i}-${i}`
+                        }
+                        ariaLabel="Failover traps"
+                      />
+                    )}
                   {data.flapping.cold_heavy?.rows?.length > 0 && (
                     <DataTable
                       columns={[

@@ -210,4 +210,110 @@ describe("SessionDetailView", () => {
     expect(screen.queryByText("project-alpha")).not.toBeInTheDocument();
     expect(screen.queryByText("$0.12")).not.toBeInTheDocument();
   });
+
+  it("renders list mode, forwards ?at= from hash, and discloses rows_without_session", async () => {
+    window.location.hash = "#/sessions?at=2026-12-08T10:30:00Z";
+    const listPayload = {
+      window: { since: "2026-12-08T00:00:00Z", as_of: "2026-12-08T12:00:00Z" },
+      at: "2026-12-08T10:30:00Z",
+      rows: [
+        {
+          session_key: "0123456789abcdef01234567",
+          project: "alpha",
+          models: ["claude-sonnet-4-5"],
+          tokens: 12000,
+          cost: { blended_usd: 0.42, actual_usd: 0.42, shadow_usd: 0 },
+          outcome: "ok",
+        },
+      ],
+      rows_without_session: 7,
+      empty: false,
+    };
+
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify(mockEnvelope(listPayload)), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<SessionDetailView scope={emptyScope()} onBack={vi.fn()} />);
+
+    expect(
+      await screen.findByText("0123456789abcdef01234567"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("7 rows without a session key excluded."),
+    ).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining("at=2026-12-08T10%3A30%3A00Z"),
+      expect.anything(),
+    );
+    window.location.hash = "";
+  });
+
+  it("renders ttft_ms, queue_stall, compaction_prefix_break, queue_stalls, and formatted request time", async () => {
+    const detailPayload = {
+      header: {
+        session_key: "0123456789abcdef01234567",
+        project: "alpha",
+        models: ["claude-sonnet-4-5"],
+        tokens: {
+          input: 1000,
+          output: 200,
+          cache_read: 0,
+          cache_write: 0,
+          reasoning: 0,
+          total: 1200,
+        },
+        cache: { pct: null, null_reason: "no_cache" },
+        cost: { blended_usd: 0.1, actual_usd: 0.1, shadow_usd: 0 },
+        grain: "sdk",
+        rows: 1,
+      },
+      requests: [
+        {
+          time: "2026-12-08T15:05:09Z",
+          model: "claude-sonnet-4-5",
+          provider: "anthropic",
+          tokens: 1200,
+          cache_read: 0,
+          completed_ms: 900,
+          ttft_ms: 342,
+          queue_stall: true,
+          compaction_prefix_break: true,
+          grain: "sdk",
+        },
+      ],
+      lanes: [],
+      unattributed_lanes: [],
+      queue_stalls: 2,
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify(mockEnvelope(detailPayload)), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    );
+
+    render(
+      <SessionDetailView
+        sessionKey="0123456789abcdef01234567"
+        scope={emptyScope()}
+        onBack={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText(/2 queue stall\(s\)/)).toBeInTheDocument();
+    expect(screen.getByText("342 ms")).toBeInTheDocument();
+    expect(screen.getByText("queue stall · prefix break")).toBeInTheDocument();
+    expect(
+      screen.queryByText("2026-12-08T15:05:09Z"),
+    ).not.toBeInTheDocument();
+  });
 });
