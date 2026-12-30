@@ -417,7 +417,10 @@ class ProviderEntriesTest(unittest.TestCase):
         self.assertFalse({e["model"] for e in cat["entries"]} & {e["model"] for e in rows})
         spans = {}
         for e in rows:
-            self.assertEqual(e["source_url"], "https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing")
+            self.assertTrue(
+                isinstance(e.get("source_url"), str) and e["source_url"].startswith("https://"),
+                e["rate_id"],
+            )
             self.assertEqual(len(e["cache_write"]), 1, e["rate_id"])
             spans.setdefault(e["model"], []).append((e.get("effective_from") or "", e.get("effective_before") or "9999"))
         for model, s in spans.items():

@@ -3,9 +3,11 @@
   "label": "Python verification suite",
   "command": [
     "python3",
+    "-B",
     "-m",
-    "pytest",
-    "-q",
+    "unittest",
+    "discover",
+    "-s",
     "tests"
   ],
   "scope": "tree",
