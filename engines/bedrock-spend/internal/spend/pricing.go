@@ -3,7 +3,29 @@ package spend
 import (
 	"math/big"
 	"sort"
+	"time"
 )
+
+func parseEffectiveInstant(s string, endOfDay bool) (time.Time, bool) {
+	if s == "" {
+		return time.Time{}, false
+	}
+	if len(s) == 10 {
+		t, err := parseTime(s + "T00:00:00Z")
+		if err != nil {
+			return time.Time{}, false
+		}
+		if endOfDay {
+			t = t.Add(24*time.Hour - time.Nanosecond)
+		}
+		return t.UTC(), true
+	}
+	t, err := parseTime(s)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t.UTC(), true
+}
 
 func PriceEvent(e Event, c Catalog, q ReportQuery) Price {
 	working := e
@@ -216,18 +238,31 @@ func PriceEvent(e Event, c Catalog, q ReportQuery) Price {
 	if when == "" {
 		reasons = append(reasons, "timestamp-unknown")
 	}
-	day := ""
-	if len(when) >= 10 {
-		day = when[:10]
-	}
+	var selectionAt time.Time
+	var hasSelectionAt bool
 	if q.Mode == "as_of_current_rates" {
-		day = c.CheckedOn
+		selectionAt, hasSelectionAt = parseEffectiveInstant(c.CheckedOn, true)
+	} else if when != "" {
+		selectionAt, hasSelectionAt = parseEffectiveInstant(when, false)
 	}
 	effective := []Rate{}
 	for _, r := range matches {
-		if (r.EffectiveFrom == nil || *r.EffectiveFrom <= day) && (r.EffectiveBefore == nil || day < *r.EffectiveBefore) {
-			effective = append(effective, r)
+		if !hasSelectionAt {
+			continue
 		}
+		if r.EffectiveFrom != nil {
+			from, ok := parseEffectiveInstant(*r.EffectiveFrom, false)
+			if !ok || selectionAt.Before(from) {
+				continue
+			}
+		}
+		if r.EffectiveBefore != nil {
+			before, ok := parseEffectiveInstant(*r.EffectiveBefore, false)
+			if !ok || !selectionAt.Before(before) {
+				continue
+			}
+		}
+		effective = append(effective, r)
 	}
 	var rate *Rate
 	if len(effective) != 1 {

@@ -219,18 +219,32 @@ func (e *Engine) updateClaudeMetadata(ctx context.Context, tx sqlRunner, d *disc
 	jobs := []parseJob{}
 	changed := map[string]bool{}
 	verified := map[string]source{}
+	stale := func(o source, code string) error {
+		if !o.Stale {
+			if err := seedMetadataSource(ctx, tx, o.Path, stats.metadataPairs); err != nil {
+				return err
+			}
+			changed[o.Path] = true
+		}
+		o.Stale = true
+		old[o.Path] = o
+		if _, err := tx.ExecContext(ctx, "UPDATE claude_metadata_sources SET state=? WHERE path=?", encode(o), o.Path); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO claude_metadata_diagnostics(path,offset,code) VALUES(?,0,?)", o.Path, code)
+		return err
+	}
 	for _, s := range d.MetadataSources {
 		present[s.Path] = true
 		o, ok := old[s.Path]
 		if ok && !o.Stale && o.Meta == s.Meta {
 			f, openErr := os.Open(sourceReadPath(s))
 			if openErr != nil {
-				o.Stale = true
-				old[s.Path] = o
 				d.MetadataWarnings = append(d.MetadataWarnings, Diagnostic{Code: "claude-metadata-unreadable-source", Path: s.Path})
-				if _, err = tx.ExecContext(ctx, "UPDATE claude_metadata_sources SET state=? WHERE path=?", encode(o), s.Path); err != nil {
+				if err = stale(o, "claude-metadata-unreadable-source"); err != nil {
 					return err
 				}
+				continue
 			} else {
 				f.Close()
 			}
@@ -254,21 +268,6 @@ func (e *Engine) updateClaudeMetadata(ctx context.Context, tx sqlRunner, d *disc
 		} else {
 			verified[s.Path] = s
 		}
-	}
-	stale := func(o source, code string) error {
-		if !o.Stale {
-			if err := seedMetadataSource(ctx, tx, o.Path, stats.metadataPairs); err != nil {
-				return err
-			}
-			changed[o.Path] = true
-		}
-		o.Stale = true
-		old[o.Path] = o
-		if _, err := tx.ExecContext(ctx, "UPDATE claude_metadata_sources SET state=? WHERE path=?", encode(o), o.Path); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO claude_metadata_diagnostics(path,offset,code) VALUES(?,0,?)", o.Path, code)
-		return err
 	}
 	for p, o := range old {
 		if !present[p] && (within(p, d.UnsafePaths) || (!incompleteDiscovery(*d) && activeSource(p, *d))) {

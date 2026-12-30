@@ -13,7 +13,7 @@ import (
 
 const semanticVersion = selectionVersion + "-pricing2-bins2"
 
-func ensureGeneration(ctx context.Context, tx sqlRunner, q ReportQuery, c Catalog) error {
+func generationKey(q ReportQuery) string {
 	// Nil and empty both mean no assumptions; preserve nonempty list ordering.
 	if len(q.Assumptions) == 0 {
 		q.Assumptions = nil
@@ -22,12 +22,29 @@ func ensureGeneration(ctx context.Context, tx sqlRunner, q ReportQuery, c Catalo
 	if len(b) == 0 {
 		b = catalogSource.Catalog
 	}
-	key := digest(struct {
+	return digest(struct {
 		Catalog     string
 		Mode        string
 		Assumptions []Assumption
 		Version     string
 	}{string(b), q.Mode, q.Assumptions, semanticVersion})
+}
+
+func replacementPublicationActive(ctx context.Context, tx sqlRunner) (bool, error) {
+	var active int
+	err := tx.QueryRowContext(ctx, "SELECT active FROM replacement_publication WHERE id=1").Scan(&active)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	return active != 0, err
+}
+
+func ensureGeneration(ctx context.Context, tx sqlRunner, q ReportQuery, c Catalog) error {
+	// Nil and empty both mean no assumptions; preserve nonempty list ordering.
+	if len(q.Assumptions) == 0 {
+		q.Assumptions = nil
+	}
+	key := generationKey(q)
 	var previous string
 	_ = tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='generation'").Scan(&previous)
 	if previous == encode(key) {
@@ -246,8 +263,17 @@ func (e *Engine) Report(ctx context.Context, q ReportQuery) (Report, error) {
 		if err := ensureSelectionVersion(ctx, tx); err != nil {
 			return err
 		}
-		if err := ensureGeneration(ctx, tx, q, c); err != nil {
+		var previousGen string
+		_ = tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='generation'").Scan(&previousGen)
+		pubActive, err := replacementPublicationActive(ctx, tx)
+		if err != nil {
 			return err
+		}
+		onTheFly := pubActive && previousGen != encode(generationKey(q))
+		if !onTheFly {
+			if err := ensureGeneration(ctx, tx, q, c); err != nil {
+				return err
+			}
 		}
 		coverage := []Diagnostic{}
 		var raw string
@@ -262,81 +288,53 @@ func (e *Engine) Report(ctx context.Context, q ReportQuery) (Report, error) {
 		}
 		filter, args := filterSQL(q)
 		var undated int64
-		if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM published_priced_requests WHERE stamp IS NULL AND json_extract(price,'$.status') NOT IN ('excluded','zero-usage')"+filter, args...).Scan(&undated); err != nil {
-			return err
-		}
-		low, high := windows[0].firstMinute, windows[0].lastMinute
-		edges := map[int64]bool{}
-		for _, w := range windows {
-			low = min(low, w.firstMinute)
-			high = max(high, w.lastMinute)
-			if w.start%60000000 != 0 {
-				edges[minuteOf(w.start)] = true
-			}
-			if w.end%60000000 != 0 {
-				edges[minuteOf(w.end)] = true
-			}
-		}
-		queryArgs := append([]any{low, high}, args...)
-		rows, err := tx.QueryContext(ctx, "SELECT minute,project,agent,model,summary FROM published_minute_bins WHERE minute>=? AND minute<?"+filter, queryArgs...)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var minute int64
-			var project, agent, model, raw string
-			if err = rows.Scan(&minute, &project, &agent, &model, &raw); err != nil {
-				rows.Close()
-				return err
-			}
-			s, err := parseSummary(raw)
-			if err != nil {
-				rows.Close()
-				return err
-			}
-			project, model = displayDimension(project), displayDimension(model)
-			for i := range windows {
-				w := &windows[i]
-				if minute >= w.firstMinute && minute < w.lastMinute {
-					if err = w.add(s, project, agent, model); err != nil {
-						rows.Close()
-						return err
-					}
-				}
-			}
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return err
-		}
-		minutes := []int64{}
-		for minute := range edges {
-			minutes = append(minutes, minute)
-		}
-		sort.Slice(minutes, func(i, j int) bool { return minutes[i] < minutes[j] })
-		for _, minute := range minutes {
-			queryArgs = append([]any{minute * 60000000, (minute + 1) * 60000000}, args...)
-			rows, err = tx.QueryContext(ctx, "SELECT stamp,project,agent,model,contribution FROM published_priced_requests WHERE stamp>=? AND stamp<?"+filter, queryArgs...)
+		if onTheFly {
+			rows, err := tx.QueryContext(ctx, "SELECT event,billing FROM published_usage WHERE 1=1"+filter, args...)
 			if err != nil {
 				return err
 			}
 			for rows.Next() {
-				var stamp int64
-				var project, agent, model, raw string
-				if err = rows.Scan(&stamp, &project, &agent, &model, &raw); err != nil {
+				var rawEvent string
+				var rawBilling sql.NullString
+				if err = rows.Scan(&rawEvent, &rawBilling); err != nil {
 					rows.Close()
 					return err
 				}
-				s, err := parseSummary(raw)
+				var ev Event
+				if err = decode(rawEvent, &ev); err != nil {
+					rows.Close()
+					return err
+				}
+				if rawBilling.Valid && rawBilling.String != "" {
+					if err = decode(rawBilling.String, &ev.BillingMetadata); err != nil {
+						rows.Close()
+						return err
+					}
+				} else {
+					ev.BillingMetadata = nil
+				}
+				p := PriceEvent(ev, c, q)
+				s, err := contribution(ev, p)
 				if err != nil {
 					rows.Close()
 					return err
 				}
-				project, model = displayDimension(project), displayDimension(model)
+				if ev.Timestamp == nil {
+					if p.Status != "excluded" && p.Status != "zero-usage" {
+						undated++
+					}
+					continue
+				}
+				t, err := parseTime(*ev.Timestamp)
+				if err != nil {
+					rows.Close()
+					return err
+				}
+				stamp := t.UnixMicro()
+				project, agent, model := displayDimension(storedDimension(ev.Project)), ev.Agent, displayDimension(storedDimension(ev.Model))
 				for i := range windows {
 					w := &windows[i]
-					if stamp >= w.start && stamp < w.end && (minute < w.firstMinute || minute >= w.lastMinute) {
+					if stamp >= w.start && stamp < w.end {
 						if err = w.add(s, project, agent, model); err != nil {
 							rows.Close()
 							return err
@@ -348,6 +346,95 @@ func (e *Engine) Report(ctx context.Context, q ReportQuery) (Report, error) {
 			rows.Close()
 			if err != nil {
 				return err
+			}
+		} else {
+			if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM published_priced_requests WHERE stamp IS NULL AND json_extract(price,'$.status') NOT IN ('excluded','zero-usage')"+filter, args...).Scan(&undated); err != nil {
+				return err
+			}
+			low, high := windows[0].firstMinute, windows[0].lastMinute
+			edges := map[int64]bool{}
+			for _, w := range windows {
+				low = min(low, w.firstMinute)
+				high = max(high, w.lastMinute)
+				if w.start%60000000 != 0 {
+					edges[minuteOf(w.start)] = true
+				}
+				if w.end%60000000 != 0 {
+					edges[minuteOf(w.end)] = true
+				}
+			}
+			queryArgs := append([]any{low, high}, args...)
+			rows, err := tx.QueryContext(ctx, "SELECT minute,project,agent,model,summary FROM published_minute_bins WHERE minute>=? AND minute<?"+filter, queryArgs...)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var minute int64
+				var project, agent, model, raw string
+				if err = rows.Scan(&minute, &project, &agent, &model, &raw); err != nil {
+					rows.Close()
+					return err
+				}
+				s, err := parseSummary(raw)
+				if err != nil {
+					rows.Close()
+					return err
+				}
+				project, model = displayDimension(project), displayDimension(model)
+				for i := range windows {
+					w := &windows[i]
+					if minute >= w.firstMinute && minute < w.lastMinute {
+						if err = w.add(s, project, agent, model); err != nil {
+							rows.Close()
+							return err
+						}
+					}
+				}
+			}
+			err = rows.Err()
+			rows.Close()
+			if err != nil {
+				return err
+			}
+			minutes := []int64{}
+			for minute := range edges {
+				minutes = append(minutes, minute)
+			}
+			sort.Slice(minutes, func(i, j int) bool { return minutes[i] < minutes[j] })
+			for _, minute := range minutes {
+				queryArgs = append([]any{minute * 60000000, (minute + 1) * 60000000}, args...)
+				rows, err = tx.QueryContext(ctx, "SELECT stamp,project,agent,model,contribution FROM published_priced_requests WHERE stamp>=? AND stamp<?"+filter, queryArgs...)
+				if err != nil {
+					return err
+				}
+				for rows.Next() {
+					var stamp int64
+					var project, agent, model, raw string
+					if err = rows.Scan(&stamp, &project, &agent, &model, &raw); err != nil {
+						rows.Close()
+						return err
+					}
+					s, err := parseSummary(raw)
+					if err != nil {
+						rows.Close()
+						return err
+					}
+					project, model = displayDimension(project), displayDimension(model)
+					for i := range windows {
+						w := &windows[i]
+						if stamp >= w.start && stamp < w.end && (minute < w.firstMinute || minute >= w.lastMinute) {
+							if err = w.add(s, project, agent, model); err != nil {
+								rows.Close()
+								return err
+							}
+						}
+					}
+				}
+				err = rows.Err()
+				rows.Close()
+				if err != nil {
+					return err
+				}
 			}
 		}
 		for i := range windows {

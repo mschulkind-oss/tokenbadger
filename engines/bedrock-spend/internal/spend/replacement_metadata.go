@@ -268,6 +268,11 @@ func reduceReplacementPairs(ctx context.Context, tx sqlRunner, n int) (bool, rep
 	} else if err != sql.ErrNoRows {
 		return false, work, err
 	}
+	if _, err = tx.ExecContext(ctx, "DELETE FROM claude_metadata_diagnostics WHERE code='claude-metadata-unmatched' AND (path,offset) IN (SELECT path,offset FROM claude_metadata_records WHERE session_id=? AND request_id=?)", session, request); err != nil {
+		return false, work, err
+	}
+	work.Writes++
+	work.Bytes += int64(len(session) + len(request))
 	if state.Count == 0 {
 		_, err = tx.ExecContext(ctx, "DELETE FROM claude_metadata_key_state WHERE session_id=? AND request_id=?", session, request)
 		work.Writes++
@@ -280,7 +285,32 @@ func reduceReplacementPairs(ctx context.Context, tx sqlRunner, n int) (bool, rep
 		if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM claude_request_keys WHERE session_id=? AND request_id=?", session, request).Scan(&count); err != nil {
 			return false, work, err
 		}
-		next := metadataKeyState{Matched: count > 0, Unmatched: count == 0, Ambiguous: count > 1, Conflict: state.Conflict, Stale: !state.Active}
+		work.Queries++
+		if count == 0 {
+			if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO claude_metadata_diagnostics(path,offset,code) SELECT path,offset,'claude-metadata-unmatched' FROM claude_metadata_records WHERE session_id=? AND request_id=?", session, request); err != nil {
+				return false, work, err
+			}
+			work.Writes++
+			work.Bytes += int64(len(session) + len(request))
+		}
+		conflict := state.Conflict
+		if count > 0 && !conflict {
+			var identityConflict bool
+			if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM claude_request_keys k JOIN claude_request_identity i ON i.request=k.request WHERE k.session_id=? AND k.request_id=? AND i.state='conflict')`, session, request).Scan(&identityConflict); err != nil {
+				return false, work, err
+			}
+			work.Queries++
+			conflict = conflict || identityConflict
+		}
+		if count > 0 && !conflict {
+			var evidenceConflict bool
+			if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM claude_request_keys k JOIN claude_billing_metadata b ON b.request=k.request, json_each(b.state,'$.reasons') reason WHERE k.session_id=? AND k.request_id=? AND reason.value IN ('claude-metadata-provider-conflict','route-evidence-conflict','usage-snapshot-conflict'))`, session, request).Scan(&evidenceConflict); err != nil {
+				return false, work, err
+			}
+			work.Queries++
+			conflict = conflict || evidenceConflict
+		}
+		next := metadataKeyState{Matched: count > 0, Unmatched: count == 0, Ambiguous: count > 1, Conflict: conflict, Stale: !state.Active}
 		changeMetadataKeyCounts(&summary, next, 1)
 		_, err = tx.ExecContext(ctx, "INSERT INTO claude_metadata_key_state VALUES(?,?,?) ON CONFLICT(session_id,request_id) DO UPDATE SET state=excluded.state", session, request, encode(next))
 		work.Writes++

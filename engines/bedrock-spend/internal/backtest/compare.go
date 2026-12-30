@@ -146,7 +146,7 @@ func mapping(s scope, b billingRow) (*binding, *meterMapping, string) {
 	for _, m := range meterNames {
 		valid = valid || m == meter.Meter
 	}
-	if !valid || meter.Meter == "cacheWrite" && (meter.CacheWriteTTL == nil || (*meter.CacheWriteTTL != "5m" && *meter.CacheWriteTTL != "1h")) {
+	if !valid || meter.Meter == "cacheWrite" && (meter.CacheWriteTTL == nil || (*meter.CacheWriteTTL != "5m" && *meter.CacheWriteTTL != "30m" && *meter.CacheWriteTTL != "1h")) {
 		return nil, nil, "unmatchable-mapping"
 	}
 	var binding *binding

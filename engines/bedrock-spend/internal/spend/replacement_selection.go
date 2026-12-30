@@ -115,6 +115,7 @@ func aliasReplacement(ctx context.Context, tx sqlRunner, n int, missing bool) (b
 
 type selectionReduction struct {
 	Event                                                             Event
+	Attribution                                                       *Event
 	Count                                                             int
 	CursorStamp, CursorPath                                           string
 	CursorOffset                                                      int64
@@ -149,6 +150,10 @@ func (r *selectionReduction) add(ev Event, copy bool) {
 		if ev.Agent == "claude" && r.PriorOutput != nil && val(ev.Tokens.Output) < *r.PriorOutput {
 			r.CounterDecrease = true
 		}
+	}
+	if ev.SourceWorkspace != nil && (r.Attribution == nil || rankLess(*r.Attribution, ev)) {
+		attr := ev
+		r.Attribution = &attr
 	}
 	if ev.Agent == "claude" {
 		r.PriorOutput = integer(val(ev.Tokens.Output))
@@ -382,6 +387,9 @@ func replacementReducerFinalEvent(label string, r selectionReduction) Event {
 	ev := r.Event
 	ev.EventID = label
 	ev.Timestamp = r.Timestamp
+	if r.Attribution != nil {
+		ev.Project, ev.MappedCwd, ev.Cwd, ev.SourceWorkspace = r.Attribution.Project, r.Attribution.MappedCwd, r.Attribution.Cwd, r.Attribution.SourceWorkspace
+	}
 	ev.SnapshotCount = r.Count
 	ev.Provenance = r.Provenance
 	ev.Variants = r.Variants

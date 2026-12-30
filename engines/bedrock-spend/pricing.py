@@ -1,8 +1,26 @@
 """Offline decimal list-price estimation; never trust client-stored dollar amounts."""
+from datetime import datetime, timedelta
 from decimal import Decimal
 import json
 from pathlib import Path
 from core import iso_time, normalize_usage
+
+
+def effective_instant(value, *, end_of_day=False):
+    if not isinstance(value, str) or not value:
+        return None
+    if len(value) == 10:
+        parsed = iso_time(value + 'T00:00:00Z')
+        if parsed is None:
+            return None
+        dt = datetime.fromisoformat(parsed)
+        if end_of_day:
+            dt = dt + timedelta(days=1) - timedelta(microseconds=1)
+        return dt
+    parsed = iso_time(value)
+    if parsed is None:
+        return None
+    return datetime.fromisoformat(parsed)
 
 
 def load_catalog(path=None):
@@ -95,9 +113,13 @@ def price_event(event, catalog=None, *, mode='historical', assumptions=()):
     if model and route and tier and not matches: reasons.append('route-tier-price-unsupported')
     when=iso_time(working.get('timestamp'))
     if not when: reasons.append('timestamp-unknown')
-    selection_day=(catalog['checked_on'] if mode=='as_of_current_rates' else (when or '')[:10])
-    matches=[e for e in matches if (not e.get('effective_from') or e['effective_from']<=selection_day)
-             and (not e.get('effective_before') or selection_day<e['effective_before'])]
+    selection_at=(effective_instant(catalog['checked_on'], end_of_day=True)
+                  if mode=='as_of_current_rates'
+                  else effective_instant(when))
+    matches=[e for e in matches
+             if selection_at is not None
+             and (not e.get('effective_from') or effective_instant(e['effective_from'])<=selection_at)
+             and (not e.get('effective_before') or selection_at<effective_instant(e['effective_before']))]
     if len(matches)!=1:
         reasons.append('effective-rate-unknown' if not matches else 'effective-rate-ambiguous')
         rate=None

@@ -298,6 +298,8 @@ func preflightReplacementFacts(ctx context.Context, tx sqlRunner, budget *replac
 		preflightBytes += pathBytes + stampBytes + keyBytes + labelBytes + replacementReducerRangeBaseBytes
 		factSortBytes += 2*pathBytes + stampBytes + 32 + replacementReducerSortBaseBytes
 	}
+	err = facts.Err()
+	facts.Close()
 	if err != nil {
 		return 0, false, false, err
 	}

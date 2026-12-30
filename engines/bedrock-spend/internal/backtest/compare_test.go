@@ -273,3 +273,20 @@ func TestComparePendingNotAdmittedEmptyDelivery(t *testing.T) {
 		})
 	}
 }
+
+func TestCompareCacheWrite30mTTL(t *testing.T) {
+	r, s, sh, e, eh := fixtures(t)
+	ttl30m := "30m"
+	for i := range s.Meters {
+		if s.Meters[i].Meter == "cacheWrite" {
+			s.Meters[i].CacheWriteTTL = &ttl30m
+		}
+	}
+	c, err := compare(r, s, sh, e, eh, "delivery-a.json", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Residuals.UnmatchedBilling) != 0 {
+		t.Fatalf("unexpected unmatched billing for 30m cacheWrite TTL: %+v", c.Residuals.UnmatchedBilling)
+	}
+}

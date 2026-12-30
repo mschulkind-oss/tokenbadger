@@ -466,6 +466,18 @@ class PricingTest(unittest.TestCase):
         two=price_event(e,catalog,mode='as_of_current_rates')
         self.assertNotEqual(one['cost_usd'],two['cost_usd']); self.assertEqual(e,before)
 
+    def test_effective_window_sub_day_cutover(self):
+        raw=dict(input=0,output=100,cacheRead=0,cacheWrite=272001)
+        for ts, want_cost in (
+            ('2026-11-05T17:59:59Z', '0.6810025'),
+            ('2026-11-05T18:00:00Z', '1.361505'),
+            ('2026-11-05T20:00:00Z', '1.361505'),
+        ):
+            e=self.event(raw, model='global.openai.gpt-6.1-sol')
+            e['timestamp']=ts
+            p=price_event(e, mode='best_available')
+            self.assertEqual(p['cost_usd'], want_cost, f'{ts}: {p}')
+
 class ReportTest(unittest.TestCase):
     def test_windows_dst_unknown_and_breakdowns(self):
         e=PricingTest().event(); e.update(project='/p',agent='pi',event_id='x')

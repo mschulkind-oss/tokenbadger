@@ -283,7 +283,9 @@ func (e *Engine) update(ctx context.Context, cfg SourceConfig, full bool, limits
 		}
 		reselectAll := changedAttribution || priorSelection != encode(selectionVersion)
 		keys, fps := map[string]bool{}, map[string]bool{}
+		seededPaths := map[string]bool{}
 		seedSource := func(path string) error {
+			seededPaths[path] = true
 			if limits.MaxLines > 0 && len(keys)+len(fps) >= 2*limits.MaxLines {
 				return deferReplacementPath(ctx, tx, old[path])
 			}
@@ -340,12 +342,18 @@ func (e *Engine) update(ctx context.Context, cfg SourceConfig, full bool, limits
 			if ok && !o.Stale && o.Meta == src.Meta {
 				f, openErr := os.Open(sourceReadPath(src))
 				if openErr != nil {
+					if err = seedSource(src.Path); err != nil {
+						return err
+					}
+					changedSources[src.Path] = true
 					o.Stale = true
+					o.IngestionReadError = true
 					old[src.Path] = o
 					if _, err = tx.ExecContext(ctx, "UPDATE sources SET state=? WHERE path=?", encode(o), src.Path); err != nil {
 						return err
 					}
 					d.Warnings = append(d.Warnings, Diagnostic{Code: "unreadable-source", Path: src.Path})
+					continue
 				} else {
 					f.Close()
 				}
@@ -689,6 +697,22 @@ func (e *Engine) update(ctx context.Context, cfg SourceConfig, full bool, limits
 			if deferred {
 				if err = deferNewParsedPaths(ctx, tx, results, baseline); err != nil {
 					return err
+				}
+				seeded := make([]string, 0, len(seededPaths))
+				for p := range seededPaths {
+					seeded = append(seeded, p)
+				}
+				sort.Strings(seeded)
+				for _, p := range seeded {
+					if src, ok := old[p]; ok {
+						if err = deferReplacementPath(ctx, tx, src); err != nil {
+							return err
+						}
+					} else if src, ok := baseline[p]; ok {
+						if err = deferReplacementPath(ctx, tx, src); err != nil {
+							return err
+						}
+					}
 				}
 			}
 		}

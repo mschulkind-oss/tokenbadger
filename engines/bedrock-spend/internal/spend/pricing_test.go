@@ -115,3 +115,26 @@ func TestUsageSchemasAndProjection(t *testing.T) {
 		t.Fatal("privacy projection widened")
 	}
 }
+
+func TestEffectiveWindowSubDayCutover(t *testing.T) {
+	c, err := loadCatalog(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		ts     string
+		cost   string
+		rateID string
+	}{
+		{"2026-11-05T17:59:59Z", "0.6810025", "openai.gpt-6.1-sol:global:standard:no-long-context-before-2026-11-05"},
+		{"2026-11-05T18:00:00Z", "1.361505", "openai.gpt-6.1-sol:global:standard:start-unverified"},
+		{"2026-11-05T20:00:00Z", "1.361505", "openai.gpt-6.1-sol:global:standard:start-unverified"},
+	} {
+		e := pricingEvent(`{"input":0,"output":100,"cacheRead":0,"cacheWrite":272001}`, "global.openai.gpt-6.1-sol")
+		e.Timestamp = ptr(tc.ts)
+		p := PriceEvent(e, c, ReportQuery{Mode: "best_available"})
+		if str(p.CostUSD) != tc.cost || str(p.RateID) != tc.rateID {
+			t.Fatalf("%s: got cost=%s rateID=%s reasons=%v (want cost=%s rateID=%s)", tc.ts, str(p.CostUSD), str(p.RateID), p.Reasons, tc.cost, tc.rateID)
+		}
+	}
+}
