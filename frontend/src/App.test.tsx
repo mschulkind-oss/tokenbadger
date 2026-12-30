@@ -289,37 +289,40 @@ describe("converged global shell and capability-driven chrome", () => {
     );
 
     // Profile selector populated from /api/v1/capabilities
-    const profileSelect = await screen.findByLabelText("Profile");
+    const header = screen.getByRole("banner", { name: "Global controls" });
+    const profileSelect = await within(header).findByLabelText("Profile");
     expect(profileSelect).toHaveValue("personal");
     fireEvent.change(profileSelect, { target: { value: "work" } });
     expect(window.location.hash).toContain("profile=work");
 
     // Scope chips
-    expect(screen.getByText("project=alpha")).toBeInTheDocument();
-    expect(screen.getByText("harness=pi")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Remove project alpha" }));
-    expect(screen.queryByText("project=alpha")).not.toBeInTheDocument();
+    expect(within(header).getByText("project=alpha")).toBeInTheDocument();
+    expect(within(header).getByText("harness=pi")).toBeInTheDocument();
+    fireEvent.click(
+      within(header).getByRole("button", { name: "Remove project alpha" }),
+    );
+    expect(within(header).queryByText("project=alpha")).not.toBeInTheDocument();
 
     // Range presets + Custom ISO inputs
-    fireEvent.click(screen.getByRole("button", { name: "7d" }));
+    fireEvent.click(within(header).getByRole("button", { name: "7d" }));
     expect(window.location.hash).toContain("range=7d");
 
-    fireEvent.click(screen.getByRole("button", { name: "Custom" }));
-    fireEvent.change(screen.getByLabelText("Since (ISO)"), {
+    fireEvent.click(within(header).getByRole("button", { name: "Custom" }));
+    fireEvent.change(within(header).getByLabelText("Since (ISO)"), {
       target: { value: "2026-12-01T00:00:00Z" },
     });
-    fireEvent.change(screen.getByLabelText("As of (ISO)"), {
+    fireEvent.change(within(header).getByLabelText("As of (ISO)"), {
       target: { value: "2026-12-08T00:00:00Z" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    fireEvent.click(within(header).getByRole("button", { name: "Apply" }));
     expect(window.location.hash).toContain("range=custom");
     expect(window.location.hash).toContain("since=2026-12-01T00:00:00Z");
 
     // Freshness strip & CLI/JSON button
-    expect(screen.getByRole("status", { name: "Freshness" })).toHaveTextContent(
-      "live",
-    );
-    const cliBtn = screen.getByRole("button", {
+    expect(
+      within(header).getByRole("status", { name: "Freshness" }),
+    ).toHaveTextContent("live");
+    const cliBtn = within(header).getByRole("button", {
       name: "Copy CLI JSON command",
     });
     expect(cliBtn).toHaveTextContent("tokenbadger spend today");
@@ -344,9 +347,11 @@ describe("converged global shell and capability-driven chrome", () => {
     ).toBeInTheDocument();
     expect(FakeEventSource.instances).toHaveLength(0);
     expect(
-      vi.mocked(fetch).mock.calls.some(([input]) =>
-        String(input).startsWith("/api/v1/activity/snapshot"),
-      ),
+      vi
+        .mocked(fetch)
+        .mock.calls.some(([input]) =>
+          String(input).startsWith("/api/v1/activity/snapshot"),
+        ),
     ).toBe(false);
     expect(screen.getByRole("status", { name: "Freshness" })).toHaveTextContent(
       "offline",
@@ -364,7 +369,9 @@ describe("converged global shell and capability-driven chrome", () => {
     vi.stubGlobal("scrollTo", scrollToSpy);
 
     render(<App />);
-    expect(await screen.findByText("Brief moved to Today.")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Brief moved to Today."),
+    ).toBeInTheDocument();
     expect(window.location.hash).toBe("#/today?range=8h&project=alpha");
 
     // Simulate Back navigation to a hash with saved scroll position
@@ -463,16 +470,21 @@ describe("converged global shell and capability-driven chrome", () => {
     render(<App />);
     // While capabilities are still pending, activity snapshot must not be fetched.
     expect(
-      vi.mocked(fetch).mock.calls.some(([input]) =>
-        String(input).startsWith("/api/v1/activity/snapshot"),
-      ),
+      vi
+        .mocked(fetch)
+        .mock.calls.some(([input]) =>
+          String(input).startsWith("/api/v1/activity/snapshot"),
+        ),
     ).toBe(false);
 
     const disabledActivityCaps: Capabilities = {
       ...liveCapabilities,
       planes: {
         ...liveCapabilities.planes,
-        activity: { enabled: false, unavailable: "activity collector disabled" },
+        activity: {
+          enabled: false,
+          unavailable: "activity collector disabled",
+        },
       },
     };
     await act(async () => {
@@ -483,9 +495,11 @@ describe("converged global shell and capability-driven chrome", () => {
       await screen.findByText("activity collector disabled"),
     ).toBeInTheDocument();
     expect(
-      vi.mocked(fetch).mock.calls.some(([input]) =>
-        String(input).startsWith("/api/v1/activity/snapshot"),
-      ),
+      vi
+        .mocked(fetch)
+        .mock.calls.some(([input]) =>
+          String(input).startsWith("/api/v1/activity/snapshot"),
+        ),
     ).toBe(false);
   });
 
@@ -640,9 +654,7 @@ describe("converged global shell and capability-driven chrome", () => {
     expect(lastSeenBtn).toHaveAttribute("aria-pressed", "true");
     expect(customBtn).toHaveAttribute("aria-pressed", "false");
     expect(screen.queryByLabelText("Since (ISO)")).not.toBeInTheDocument();
-    expect(window.location.hash).toContain(
-      `since=${prevVisit.slice(0, 19)}Z`,
-    );
+    expect(window.location.hash).toContain(`since=${prevVisit.slice(0, 19)}Z`);
 
     window.localStorage.removeItem("tokenbadger.lastSeenAt");
   });
