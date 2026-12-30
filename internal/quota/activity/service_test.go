@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -446,5 +448,54 @@ func TestServiceRestartHydratesStateFromJournalHistory(t *testing.T) {
 	}
 	if !hasGapRecovered || !hasUsageChanged {
 		t.Fatalf("obs4 edges=%+v, want gap_recovered and usage_changed", obs4.Edges)
+	}
+}
+
+func TestServiceClaudeEndToEndIgnoredKeysAndShape(t *testing.T) {
+	home, config, state := fixture(t)
+	lock := filepath.Join(t.TempDir(), "lock")
+	coordDir := t.TempDir()
+	brokerCache := filepath.Join(t.TempDir(), "usage-cache.json")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"five_hour":{"utilization":25},"fable_extra":{"utilization":10},"unknown_scalar":"hi","unknown_obj":{"nested":123}}`))
+	}))
+	defer srv.Close()
+
+	s := start(context.Background(), Options{HomeDir: home, ClaudeConfigDir: config, StateDir: state, Interval: time.Hour}, func(ctx context.Context, token string, now time.Time, timeout time.Duration) (providerResponse, error) {
+		resp, err := FetchClaudeUsageCoordinated(ctx, srv.URL, token, now, srv.Client(), ClaudeCoordOptions{
+			CacheDir:    coordDir,
+			BrokerCache: brokerCache,
+		})
+		if err != nil {
+			return providerResponse{}, err
+		}
+		return providerResponseFromClaude(resp), nil
+	}, lock, "")
+	defer s.Close()
+
+	waitSnapshot(t, s, func(v Snapshot) bool { return v.Status == "ready" && len(v.Accounts) > 0 })
+
+	var snap Snapshot
+	if err := json.Unmarshal(s.JSON(), &snap); err != nil {
+		t.Fatal(err)
+	}
+	var claude *Account
+	for i := range snap.Accounts {
+		a := &snap.Accounts[i]
+		if a.Provider == "claude" && a.Latest != nil && a.Latest.Status == "ok" {
+			claude = a
+			break
+		}
+	}
+	if claude == nil {
+		t.Fatalf("claude ok account missing from snapshot: %+v", snap.Accounts)
+	}
+	if len(claude.Latest.IgnoredKeys) != 2 || claude.Latest.IgnoredKeys[0] != "unknown_obj" || claude.Latest.IgnoredKeys[1] != "unknown_scalar" {
+		t.Fatalf("IgnoredKeys = %v, want [unknown_obj unknown_scalar]", claude.Latest.IgnoredKeys)
+	}
+	if claude.Latest.IgnoredShape["unknown_scalar"] != "string" || claude.Latest.IgnoredShape["unknown_obj"] != "object" {
+		t.Fatalf("IgnoredShape = %v, want unknown_scalar=string and unknown_obj=object", claude.Latest.IgnoredShape)
 	}
 }

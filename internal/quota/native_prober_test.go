@@ -977,3 +977,78 @@ func TestNativeProber_AnthropicDelegatesToBrokerAndSharesCoordCache(t *testing.T
 		t.Fatalf("upstream hits after broker delegation = %d, want 1 (0 new calls)", hits.Load())
 	}
 }
+
+func TestNativeProber_CustomPlanIDRoutesByVendor(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"is_available":true,"balance_infos":[{"currency":"USD","total_balance":"12.34"}]}`))
+	}))
+	defer srv.Close()
+
+	p := NewNativeProber(nil)
+	p.DeepSeekBaseURL = srv.URL
+	p.envLookup = func(k string) string {
+		if k == "DEEPSEEK_API_KEY" {
+			return "ds-key"
+		}
+		return ""
+	}
+
+	customPlan := &Plan{
+		ID:      "deepseek-work",
+		Vendor:  "deepseek",
+		Enabled: true,
+	}
+	snap, err := p.Probe(context.Background(), customPlan)
+	if err != nil {
+		t.Fatalf("Probe custom plan ID: %v", err)
+	}
+	if snap.Plan != "deepseek-work" {
+		t.Errorf("snap.Plan = %q, want %q", snap.Plan, "deepseek-work")
+	}
+	if snap.Source != "native:deepseek" {
+		t.Errorf("snap.Source = %q, want %q", snap.Source, "native:deepseek")
+	}
+}
+
+func TestNativeProber_ProbeAllWithDebug_PopulatesPlansMissing(t *testing.T) {
+	deepseekSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"is_available":true,"balance_infos":[{"currency":"USD","total_balance":"5.00"}]}`))
+	}))
+	defer deepseekSrv.Close()
+
+	reg, err := NewRegistry(filepath.Join(t.TempDir(), "quota_config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep only deepseek and openrouter enabled; openrouter has no credentials so it will be missing.
+	for _, p := range reg.EnabledPlans() {
+		if p.ID != "deepseek" && p.ID != "openrouter" {
+			if err := reg.SetEnabled(p.ID, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	p := NewNativeProberWithRegistry(reg)
+	p.DeepSeekBaseURL = deepseekSrv.URL
+	p.envLookup = func(k string) string {
+		if k == "DEEPSEEK_API_KEY" {
+			return "ds-key"
+		}
+		return ""
+	}
+
+	snaps, dbg, err := p.ProbeAllWithDebug(context.Background())
+	if err != nil {
+		t.Fatalf("ProbeAllWithDebug: %v", err)
+	}
+	if len(snaps) != 1 || snaps[0].Plan != "deepseek" {
+		t.Fatalf("snaps = %+v, want single deepseek snapshot", snaps)
+	}
+	if len(dbg.PlansFound) != 1 || dbg.PlansFound[0] != "deepseek" {
+		t.Errorf("PlansFound = %v, want [deepseek]", dbg.PlansFound)
+	}
+	if len(dbg.PlansMissing) != 1 || dbg.PlansMissing[0] != "openrouter" {
+		t.Errorf("PlansMissing = %v, want [openrouter]", dbg.PlansMissing)
+	}
+}

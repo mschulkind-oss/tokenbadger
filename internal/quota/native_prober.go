@@ -65,7 +65,6 @@ type vendorBackoff struct {
 	currentBackoff time.Duration
 	lastReason     string
 	lastWas429     bool
-	consecutive2xx int
 }
 
 // NativeProber probes all 6 tracked LLM quota vendors directly from host
@@ -253,7 +252,6 @@ func (n *NativeProber) recordSuccess(vendor string) {
 	}
 	if b.lastWas429 {
 		b.currentBackoff /= 2
-		b.consecutive2xx = 0
 		if b.currentBackoff < nativeBaseBackoff {
 			delete(n.backoff, vendor)
 			return
@@ -326,7 +324,6 @@ func (n *NativeProber) recordFailure(vendor string, now time.Time, status int, r
 	b.nextAttemptAt = now.Add(jittered)
 	b.lastReason = reason
 	b.lastWas429 = status == http.StatusTooManyRequests
-	b.consecutive2xx = 0
 }
 
 // ProbeAll probes all enabled plans in Registry (or DefaultPlans if no Registry
@@ -396,11 +393,15 @@ func (n *NativeProber) ProbeAllWithDebug(ctx context.Context) ([]*QuotaSnapshot,
 
 	payloads := make(map[string]json.RawMessage, len(snaps))
 	found := make([]string, 0, len(snaps))
+	foundSet := make(map[string]struct{}, len(snaps))
 	for _, s := range snaps {
 		if s == nil {
 			continue
 		}
 		found = append(found, s.Plan)
+		if norm := NormalizePlanID(s.Plan); norm != "" {
+			foundSet[norm] = struct{}{}
+		}
 		full := s.rawPayloadFull
 		if full == "" {
 			full = s.RawPayload
@@ -412,6 +413,19 @@ func (n *NativeProber) ProbeAllWithDebug(ctx context.Context) ([]*QuotaSnapshot,
 			payloads[s.Plan] = json.RawMessage(full)
 		} else if b, merr := json.Marshal(full); merr == nil {
 			payloads[s.Plan] = b
+		}
+	}
+	var missing []string
+	for _, p := range n.enabledPlans() {
+		if p == nil {
+			continue
+		}
+		id := NormalizePlanID(p.ID)
+		if id == "" {
+			continue
+		}
+		if _, ok := foundSet[id]; !ok {
+			missing = append(missing, id)
 		}
 	}
 	var raw string
@@ -427,6 +441,7 @@ func (n *NativeProber) ProbeAllWithDebug(ctx context.Context) ([]*QuotaSnapshot,
 		Success:      err == nil && len(snaps) > 0,
 		StdoutBytes:  len(raw),
 		PlansFound:   found,
+		PlansMissing: missing,
 	}
 	if err != nil {
 		dbg.Error = err.Error()
@@ -511,18 +526,18 @@ func (n *NativeProber) Probe(ctx context.Context, plan *Plan) (*QuotaSnapshot, e
 		snap *QuotaSnapshot
 		err  error
 	)
-	switch planID {
-	case "anthropic-claude":
+	switch vendor {
+	case "anthropic":
 		snap, err = n.probeAnthropic(ctx, planID, now)
 	case "openrouter":
 		snap, err = n.probeOpenRouter(ctx, planID, now)
 	case "deepseek":
 		snap, err = n.probeDeepSeek(ctx, planID, now)
-	case "metamuse-coder":
+	case "metamuse":
 		snap, err = n.probeMetamuse(ctx, planID, now)
 	case "antigravity":
 		snap, err = n.probeAntigravity(ctx, planID, now)
-	case "openai-codex":
+	case "openai":
 		snap, err = n.probeOpenAICodex(ctx, planID, now)
 	default:
 		call.err = ErrUnsupportedPlan
