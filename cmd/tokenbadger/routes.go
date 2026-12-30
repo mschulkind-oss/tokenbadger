@@ -66,6 +66,10 @@ func runRoutes(args []string, out, diag io.Writer) int {
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
+	if fs.NArg() != 0 {
+		fmt.Fprintf(diag, "routes health: unexpected positional arguments: %v\n", fs.Args())
+		return 2
+	}
 	var sinceT, asOfT time.Time
 	if *since != "" {
 		t, err := time.Parse(time.RFC3339, *since)
@@ -83,6 +87,10 @@ func runRoutes(args []string, out, diag io.Writer) int {
 			return 2
 		}
 		asOfT = t.UTC()
+	}
+	if !sinceT.IsZero() && sinceT.After(asOfT) {
+		fmt.Fprintf(diag, "routes health: --since (%s) must not be after --as-of (%s)\n", sinceT.Format(time.RFC3339), asOfT.Format(time.RFC3339))
+		return 2
 	}
 	homesToRead := []string(piHomes)
 	if len(homesToRead) == 0 {

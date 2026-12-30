@@ -28,7 +28,7 @@ Usage:
   tokenbadger pricing shape [--profile <name|path>] [--since RFC3339] [--until RFC3339] [--role <role>] [--model <model>] [--harness <harness>] [--workspace <path>]
   tokenbadger pricing export [--json]
   tokenbadger pricing work-import --file <path> [--format auto|json|csv] [--provider <name>] [--json]
-  tokenbadger pricing experiment --account <id> [--max-requests 36] [--max-windows 1] [--model <model>] [--endpoint <endpoint>] [--prompt-sizes 4000,16000,32000] [--output-sizes 64,512] [--dry-run] [--json]
+  tokenbadger pricing experiment --account <id> --dry-run [--max-requests 36] [--max-windows 1] [--model <model>] [--endpoint <endpoint>] [--prompt-sizes 4000,16000,32000] [--output-sizes 64,512] [--json]  (dry-run only; live probe runner is not wired in this CLI build)
 `
 
 type pricingSubscriptionRow struct {
@@ -602,7 +602,7 @@ func runPricingExperimentWithDeps(
 	outputSizesFlag := fs.String("output-sizes", "", "comma-separated output token sizes for Arm C (default 64,512)")
 	contamFlag := fs.Float64("contamination-threshold", quota.DefaultContaminationThreshold, "outside-traffic drift threshold before abort")
 	jumpFlag := fs.Float64("unexpected-jump-threshold", quota.DefaultUnexpectedJumpThreshold, "single-request delta threshold before abort")
-	dryRunFlag := fs.Bool("dry-run", false, "validate spend bounds and print planned protocol without executing probes")
+	dryRunFlag := fs.Bool("dry-run", false, "validate spend bounds and print planned protocol without executing probes (required; live probe runner is not wired in this CLI build)")
 	jsonFlag := fs.Bool("json", false, "output JSON")
 	if err := fs.Parse(args); err != nil {
 		return 1

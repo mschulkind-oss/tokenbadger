@@ -14,33 +14,38 @@ import (
 	"testing"
 )
 
-var v1RouteLiteral = regexp.MustCompile(`"(/api/v1/[^"]+)"`)
+var v1RouteLiteral = regexp.MustCompile(`"(/api/v1/[^"?]+)"`)
 
 // registeredV1Routes reads every non-test Go file in internal/server and
-// returns the unique /api/v1/* route literals, sorted.
+// cmd/tokenbadger and returns the unique /api/v1/* route literals, sorted.
 func registeredV1Routes(t *testing.T) []string {
 	t.Helper()
-	serverDir := filepath.Join("..", "..", "internal", "server")
-	entries, err := os.ReadDir(serverDir)
-	if err != nil {
-		t.Fatal(err)
+	dirs := []string{
+		filepath.Join("..", "..", "internal", "server"),
+		".",
 	}
 	seen := map[string]bool{}
-	for _, e := range entries {
-		name := e.Name()
-		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		raw, err := os.ReadFile(filepath.Join(serverDir, name))
+	for _, dir := range dirs {
+		entries, err := os.ReadDir(dir)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, m := range v1RouteLiteral.FindAllStringSubmatch(string(raw), -1) {
-			route := m[1]
-			if route == "/api/v1/" {
+		for _, e := range entries {
+			name := e.Name()
+			if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 				continue
 			}
-			seen[route] = true
+			raw, err := os.ReadFile(filepath.Join(dir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, m := range v1RouteLiteral.FindAllStringSubmatch(string(raw), -1) {
+				route := m[1]
+				if route == "/api/v1/" {
+					continue
+				}
+				seen[route] = true
+			}
 		}
 	}
 	routes := make([]string, 0, len(seen))

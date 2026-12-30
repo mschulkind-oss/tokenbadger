@@ -14,9 +14,23 @@ import (
 )
 
 func TestWebDemoEndpoints(t *testing.T) {
-	handler := NewWebHandler(WebServerOptions{
-		DemoMode: true,
-	})
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "xdg-cfg"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "xdg-state"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(tmp, "xdg-cache"))
+	t.Setenv("TOKENBADGER_CONFIG", filepath.Join(tmp, "config.json"))
+	t.Setenv("TOKENBADGER_DB_DIR", filepath.Join(tmp, "durable"))
+	t.Setenv("TOKENBADGER_DURABLE_DIR", filepath.Join(tmp, "durable"))
+
+	var diag bytes.Buffer
+	_, serverOpts, cleanup, exitCode := prepareWebRuntime([]string{"--demo"}, &diag)
+	if exitCode >= 0 {
+		t.Fatalf("prepareWebRuntime(--demo) exited %d: %s", exitCode, diag.String())
+	}
+	defer cleanup()
+
+	handler := NewWebHandler(serverOpts)
 
 	endpoints := []string{
 		"/api/v1/brief?range=24h",
@@ -42,6 +56,36 @@ func TestWebDemoEndpoints(t *testing.T) {
 		}
 		if matched, ok := env["matched"].(float64); ok && matched <= 0 {
 			t.Fatalf("GET %s: expected matched > 0, got %v", ep, matched)
+		}
+	}
+
+	// /api/v1/today must return 503 ledger-unavailable in demo mode (no personal ledger opened).
+	todayRec := httptest.NewRecorder()
+	handler.ServeHTTP(todayRec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8310/api/v1/today", nil))
+	if todayRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("GET /api/v1/today in demo mode: status = %d, want 503; body = %s", todayRec.Code, todayRec.Body.String())
+	}
+
+	// /api/v1/quota/* endpoints must all return 200 valid JSON in demo mode.
+	quotaEndpoints := []string{
+		"/api/v1/quota",
+		"/api/v1/quota/history",
+		"/api/v1/quota/current",
+		"/api/v1/quota/edges",
+		"/api/v1/quota/correlate",
+		"/api/v1/quota/analysis",
+		"/api/v1/quota/cache-lifetimes",
+		"/api/v1/quota/sources",
+	}
+	for _, ep := range quotaEndpoints {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8310"+ep, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s in demo mode: status = %d, body = %s", ep, rec.Code, rec.Body.String())
+		}
+		var body any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("GET %s in demo mode: decode JSON: %v", ep, err)
 		}
 	}
 

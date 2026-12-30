@@ -447,6 +447,27 @@ func TestPricingExperimentValidationAndDryRun(t *testing.T) {
 	}
 }
 
+func TestPricingExperimentCLIRequiresDryRun(t *testing.T) {
+	var out, diag bytes.Buffer
+	code := run([]string{"pricing", "--help"}, &out, &diag, provider.Reader{})
+	if code != 0 {
+		t.Fatalf("pricing --help exited %d: %s", code, diag.String())
+	}
+	if !strings.Contains(out.String(), "dry-run only") {
+		t.Fatalf("pricing --help should mark experiment as dry-run only:\n%s", out.String())
+	}
+
+	out.Reset()
+	diag.Reset()
+	code = run([]string{"pricing", "experiment", "--account", "acct-1"}, &out, &diag, provider.Reader{})
+	if code != 1 {
+		t.Fatalf("pricing experiment without --dry-run exited %d, want 1", code)
+	}
+	if !strings.Contains(diag.String(), "live execution requires a configured window-state reader and probe runner") {
+		t.Fatalf("unexpected diagnostic: %s", diag.String())
+	}
+}
+
 func TestPricingExperimentOfflineExecution(t *testing.T) {
 	env := &fakeCLIExperimentEnv{}
 	var out, diag bytes.Buffer

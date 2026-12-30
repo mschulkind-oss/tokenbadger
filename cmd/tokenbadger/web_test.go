@@ -242,11 +242,20 @@ func TestCurrentQuotaEndpoint(t *testing.T) {
 		t.Fatalf("openai-codex not found in current plans")
 	}
 
-	// Test 5-second prober cache debouncing
+	// Repeat call reads the same cached quota_state.json snapshot.
 	rec2 := httptest.NewRecorder()
 	handler.ServeHTTP(rec2, req)
 	if rec2.Code != http.StatusOK {
 		t.Fatalf("second call status %d; expected 200", rec2.Code)
+	}
+	var resp2 CurrentQuotaResponse
+	decodeData(t, rec2.Body.Bytes(), &resp2)
+	if len(resp2.Plans) != len(resp.Plans) {
+		t.Fatalf("second call plans=%d, want %d", len(resp2.Plans), len(resp.Plans))
+	}
+	if (resp.StateUpdated == nil) != (resp2.StateUpdated == nil) ||
+		(resp.StateUpdated != nil && *resp.StateUpdated != *resp2.StateUpdated) {
+		t.Fatalf("second call StateUpdated=%v, want %v", resp2.StateUpdated, resp.StateUpdated)
 	}
 }
 
@@ -551,19 +560,15 @@ func TestInferenceSourcesEndpoint(t *testing.T) {
 }
 
 func TestWebBindDefaultsOverridesAndNonLoopbackGuard(t *testing.T) {
-	// Missing config.json in both offline and live modes: defaults to 127.0.0.1:8310 and does not write config.json.
+	// Missing config.json: defaults to 127.0.0.1:8310 and does not write config.json.
 	cfgDir := t.TempDir()
-	var host string
-	var port int
-	for _, offline := range []bool{true, false} {
-		missingCfg := filepath.Join(cfgDir, fmt.Sprintf("missing-config-%v.json", offline))
-		host, port, _ = resolveWebBindDefaults(missingCfg, offline)
-		if host != "127.0.0.1" || port != 8310 {
-			t.Fatalf("missing config (offline=%v) defaults = %s:%d, want 127.0.0.1:8310", offline, host, port)
-		}
-		if _, err := os.Stat(missingCfg); !os.IsNotExist(err) {
-			t.Fatalf("resolveWebBindDefaults (offline=%v) created %s", offline, missingCfg)
-		}
+	missingCfg := filepath.Join(cfgDir, "missing-config.json")
+	host, port, _ := resolveWebBindDefaults(missingCfg)
+	if host != "127.0.0.1" || port != 8310 {
+		t.Fatalf("missing config defaults = %s:%d, want 127.0.0.1:8310", host, port)
+	}
+	if _, err := os.Stat(missingCfg); !os.IsNotExist(err) {
+		t.Fatalf("resolveWebBindDefaults created %s", missingCfg)
 	}
 
 	// NewWebHandler in live mode must also not write TOKENBADGER_CONFIG.
@@ -583,7 +588,7 @@ func TestWebBindDefaultsOverridesAndNonLoopbackGuard(t *testing.T) {
 	if err := os.WriteFile(noPortCfg, []byte(`{"openrouter":{"auto_sync":true}}`), 0644); err != nil {
 		t.Fatal(err)
 	}
-	host, port, _ = resolveWebBindDefaults(noPortCfg, true)
+	host, port, _ = resolveWebBindDefaults(noPortCfg)
 	if host != "127.0.0.1" || port != 8310 {
 		t.Fatalf("no-port config defaults = %s:%d, want 127.0.0.1:8310", host, port)
 	}
@@ -593,7 +598,7 @@ func TestWebBindDefaultsOverridesAndNonLoopbackGuard(t *testing.T) {
 	if err := os.WriteFile(explicitCfg, []byte(`{"web":{"port":8080,"host":"127.0.0.1"}}`), 0644); err != nil {
 		t.Fatal(err)
 	}
-	host, port, _ = resolveWebBindDefaults(explicitCfg, true)
+	host, port, _ = resolveWebBindDefaults(explicitCfg)
 	if host != "127.0.0.1" || port != 8080 {
 		t.Fatalf("explicit config = %s:%d, want 127.0.0.1:8080", host, port)
 	}
@@ -616,16 +621,10 @@ func TestWebBindDefaultsOverridesAndNonLoopbackGuard(t *testing.T) {
 		{"--ledger", "/tmp/ledger.sqlite"},
 		{"-ledger", "/tmp/ledger.sqlite"},
 	} {
-		if !hasOfflineFlag(args) {
-			t.Fatalf("hasOfflineFlag(%v) = false, want true", args)
-		}
 		opt, err := parseWebOptions(args, "127.0.0.1", 8310, &bytes.Buffer{})
 		if err != nil || !opt.offline {
 			t.Fatalf("args %v: offline=%v err=%v", args, opt.offline, err)
 		}
-	}
-	if hasOfflineFlag([]string{"--port", "8310", "--demo"}) {
-		t.Fatalf("hasOfflineFlag unexpectedly returned true for live/demo flags")
 	}
 }
 

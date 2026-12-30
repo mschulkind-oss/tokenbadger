@@ -915,7 +915,7 @@ type webOptions struct {
 	profile          string
 }
 
-func resolveWebBindDefaults(configPath string, offline bool) (string, int, *config.UserConfig) {
+func resolveWebBindDefaults(configPath string) (string, int, *config.UserConfig) {
 	defaultHost := config.DefaultHost
 	defaultPort := convergedDefaultWebPort
 	if configPath == "" {
@@ -1042,24 +1042,6 @@ func openOfflineOrLiveLedger(ctx context.Context, explicitLedger, snapshotDir, s
 	return r, nil
 }
 
-func hasOfflineFlag(args []string) bool {
-	for _, a := range args {
-		trimmed := strings.TrimPrefix(a, "--")
-		if trimmed == a {
-			trimmed = strings.TrimPrefix(a, "-")
-		}
-		if trimmed == a {
-			continue
-		}
-		if trimmed == "offline" || strings.HasPrefix(trimmed, "offline=") ||
-			trimmed == "snapshot" || strings.HasPrefix(trimmed, "snapshot=") ||
-			trimmed == "ledger" || strings.HasPrefix(trimmed, "ledger=") {
-			return true
-		}
-	}
-	return false
-}
-
 func demoProfiles() ([]config.ProfileInfo, error) {
 	return []config.ProfileInfo{{Name: "default", Default: true, Exists: true}}, nil
 }
@@ -1095,7 +1077,7 @@ func prepareWebRuntime(args []string, diag io.Writer) (webOptions, WebServerOpti
 	noop := func() {}
 	defaultHost, defaultPort, userCfg := config.DefaultHost, convergedDefaultWebPort, config.DefaultUserConfig()
 	if !hasDemoFlag(args) {
-		defaultHost, defaultPort, userCfg = resolveWebBindDefaults("", hasOfflineFlag(args))
+		defaultHost, defaultPort, userCfg = resolveWebBindDefaults("")
 	}
 
 	o, err := parseWebOptions(args, defaultHost, defaultPort, diag)
