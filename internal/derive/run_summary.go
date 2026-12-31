@@ -330,6 +330,12 @@ func populateZeroObservationReasons(s *RunSummary, shapeMode string) {
 }
 
 func sumRunTokens(rows []local.Observation, nullReasons map[string]string) RunSummaryTokens {
+	if rowsHaveMixedGrains(rows) {
+		for _, k := range []string{"tokens.input", "tokens.cache_read", "tokens.cache_write", "tokens.output", "tokens.reasoning", "tokens.total"} {
+			nullReasons[k] = "mixed_grains_not_pooled"
+		}
+		return RunSummaryTokens{}
+	}
 	type acc struct {
 		sum     int64
 		has     bool

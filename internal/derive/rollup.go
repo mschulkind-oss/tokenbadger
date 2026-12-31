@@ -167,6 +167,43 @@ func PriceRollup(res local.Result, f Filter, card *pricing.Card, subs []pricing.
 	return out
 }
 
+// rowsHaveMixedGrains reports whether rows span more than one observation grain.
+func rowsHaveMixedGrains(rows []local.Observation) bool {
+	if len(rows) < 2 {
+		return false
+	}
+	first := rows[0].Grain
+	for _, o := range rows[1:] {
+		if o.Grain != first {
+			return true
+		}
+	}
+	return false
+}
+
+// rollupObservations prices additive observations through pricing.Rollup while
+// refusing to pool distinct grains. When rows span more than one grain, it
+// returns mixed_grains_not_pooled with nil dollar totals.
+func rollupObservations(rows []local.Observation, card *pricing.Card, subs []pricing.Subscription) pricing.Totals {
+	if len(rows) == 0 {
+		return pricing.Rollup(nil, card, subs)
+	}
+	if rowsHaveMixedGrains(rows) {
+		return pricing.Totals{
+			Cost: pricing.Cost{
+				ActualNull: "mixed_grains_not_pooled",
+				ShadowNull: "mixed_grains_not_pooled",
+				Unknown:    []string{"mixed_grains_not_pooled"},
+			},
+		}
+	}
+	mixes := make([]pricing.Mix, 0, len(rows))
+	for _, o := range rows {
+		mixes = append(mixes, MixOf(o))
+	}
+	return pricing.Rollup(mixes, card, subs)
+}
+
 // MixOf turns one observation into its pricing input. Regime is classified
 // here and nowhere else; the provider is the route a subscription is
 // configured under.

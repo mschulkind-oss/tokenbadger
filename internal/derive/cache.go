@@ -41,10 +41,15 @@ const (
 type cacheSums struct {
 	cached, input      int64
 	units, unavailable int
+	mixedGrains        bool
 }
 
 func cacheSumsOf(rows []local.Observation) cacheSums {
 	var s cacheSums
+	if rowsHaveMixedGrains(rows) {
+		s.mixedGrains = true
+		return s
+	}
 	for _, o := range rows {
 		if o.Tokens.Input.Value == nil || o.Tokens.CacheRead.Value == nil {
 			s.unavailable++
@@ -61,6 +66,10 @@ func cacheSumsOf(rows []local.Observation) cacheSums {
 // with the two null reasons and no mean-of-buckets shortcut.
 func (s cacheSums) rate() CacheHitRate {
 	out := CacheHitRate{Denominator: CacheDenominator, Units: s.units, UnitsUnavailable: s.unavailable}
+	if s.mixedGrains {
+		out.NullReason = "mixed_grains_not_pooled"
+		return out
+	}
 	if s.units == 0 {
 		out.NullReason = CacheNullNoUnits
 		return out

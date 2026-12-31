@@ -46,6 +46,7 @@ func Sessions(res local.Result, f Filter, at time.Time, card *pricing.Card, subs
 		project  string
 		start    time.Time
 		end      time.Time
+		rows     []local.Observation
 		mixes    []pricing.Mix
 		total    *int64
 		totalNil bool
@@ -73,6 +74,7 @@ func Sessions(res local.Result, f Filter, at time.Time, card *pricing.Card, subs
 		if o.Time.After(g.end) {
 			g.end = o.Time
 		}
+		g.rows = append(g.rows, o)
 		g.mixes = append(g.mixes, MixOf(o))
 		g.total, g.totalNil = addToken(g.total, o.Tokens.Total.Value, g.totalNil)
 	}
@@ -90,7 +92,8 @@ func Sessions(res local.Result, f Filter, at time.Time, card *pricing.Card, subs
 				continue
 			}
 		}
-		roll := pricing.Rollup(g.mixes, card, subs)
+		mixed := rowsHaveMixedGrains(g.rows)
+		roll := rollupObservations(g.rows, card, subs)
 		row := SessionRow{
 			Key:     g.key,
 			Project: g.project,
@@ -101,7 +104,7 @@ func Sessions(res local.Result, f Filter, at time.Time, card *pricing.Card, subs
 		if !g.start.IsZero() {
 			row.Started = g.start.UTC().Format(time.RFC3339)
 		}
-		if !g.totalNil {
+		if !mixed && !g.totalNil {
 			row.Tokens = g.total
 		}
 		out.Rows = append(out.Rows, row)
@@ -180,7 +183,7 @@ func SessionDetail(res local.Result, f Filter, key, grain string, card *pricing.
 		Models:     orderedModels(mixesOf(rows), card, subs),
 		Tokens:     sessionTokenSums(rows),
 		Cache:      cacheSumsOf(rows).rate(),
-		Cost:       blendedOf(pricing.Rollup(mixesOf(rows), card, subs)),
+		Cost:       blendedOf(rollupObservations(rows, card, subs)),
 		Rows:       len(rows),
 	}
 	if len(rows) == 0 {
@@ -441,22 +444,45 @@ func requestRows(rows []local.Observation, grain string, breaksByIndex map[int]C
 	return out
 }
 
-// requestCompletedMS is the row's own completion time on its grain: the
-// performance record's turn span, or the tokstats record's duration. A row
-// reads only its own grain's timing, never another's.
+// requestCompletedMS is the row's own completion time on its grain:
+// E2EMS then DurationMS for tokstats, TurnMS then EndedAt-TurnStartedAt for
+// legacy_tokrate, and TurnMS for SDK grains. Grains without a defined
+// completion boundary return nil.
 func requestCompletedMS(o local.Observation) *float64 {
 	switch o.Grain {
-	case "tokstats", "legacy_tokrate":
-		if o.TokStats != nil && o.TokStats.DurationMS != nil {
-			v := float64(*o.TokStats.DurationMS)
+	case "tokstats":
+		if o.TokStats != nil {
+			if o.TokStats.E2EMS != nil && *o.TokStats.E2EMS > 0 {
+				v := float64(*o.TokStats.E2EMS)
+				return &v
+			}
+			if o.TokStats.DurationMS != nil && *o.TokStats.DurationMS > 0 {
+				v := float64(*o.TokStats.DurationMS)
+				return &v
+			}
+		}
+		return nil
+	case "legacy_tokrate":
+		if o.Performance != nil {
+			if o.Performance.TurnMS != nil && *o.Performance.TurnMS > 0 {
+				v := *o.Performance.TurnMS
+				return &v
+			}
+			if o.Performance.AnchoredBy == "turn_start" && o.Performance.TurnStartedAt != nil && o.Performance.EndedAt != nil && *o.Performance.EndedAt > *o.Performance.TurnStartedAt {
+				v := float64(*o.Performance.EndedAt - *o.Performance.TurnStartedAt)
+				return &v
+			}
+		}
+		return nil
+	case "sdk", "sdk_stream_invocation", "sdk_assistant_message":
+		if o.Performance != nil && o.Performance.TurnMS != nil && *o.Performance.TurnMS > 0 {
+			v := *o.Performance.TurnMS
 			return &v
 		}
 		return nil
+	default:
+		return nil
 	}
-	if o.Performance != nil {
-		return o.Performance.TurnMS
-	}
-	return nil
 }
 
 func requestPromptTokens(t local.Tokens) *int64 {
@@ -472,8 +498,11 @@ func requestPromptTokens(t local.Tokens) *int64 {
 }
 
 // sessionTokenSums is one session's per-type total. A type is null when a
-// contributing row did not report it.
+// contributing row did not report it, or when rows span multiple grains.
 func sessionTokenSums(rows []local.Observation) TokenSums {
+	if rowsHaveMixedGrains(rows) {
+		return TokenSums{}
+	}
 	sum := func(get func(local.Observation) *int64) *int64 {
 		var total *int64
 		missing := false

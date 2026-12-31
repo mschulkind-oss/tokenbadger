@@ -1034,3 +1034,34 @@ func TestBriefEvents_QuotaOscillation(t *testing.T) {
 		t.Fatalf("unexpected quota_oscillation text: %q", ev.Text)
 	}
 }
+
+func TestBriefEvents_SDKQueueStallSeparatesGrainsAndHonorsFilter(t *testing.T) {
+	t0 := time.Date(2026, 10, 10, 1, 0, 0, 0, time.UTC)
+	ttft := 75_000.0
+	done := 80_000.0
+	res := local.Result{
+		SDKObservations: []local.SDKObservation{
+			{
+				Key: "s1", Grain: SpeedGrainSDKStream, Provider: "anthropic", Model: "claude-sonnet-4-5",
+				Repo: "alpha", Time: t0, FirstContentMS: &ttft, CompletedMS: &done,
+			},
+			{
+				Key: "s2", Grain: SpeedGrainSDKMessage, Provider: "anthropic", Model: "claude-sonnet-4-5",
+				Repo: "alpha", Time: t0, FirstContentMS: &ttft, CompletedMS: &done,
+			},
+		},
+	}
+	evs := queueStallEvents(res, nil, Filter{Agent: "pi"}, BriefInputs{})
+	if len(evs) != 2 {
+		t.Fatalf("expected 2 separate grain events, got %d (%+v)", len(evs), evs)
+	}
+	if evs[0].StallCount != 1 || evs[1].StallCount != 1 {
+		t.Fatalf("expected StallCount=1 per grain, got %d and %d", evs[0].StallCount, evs[1].StallCount)
+	}
+	if evs := queueStallEvents(res, nil, Filter{Agent: "claude"}, BriefInputs{}); len(evs) != 0 {
+		t.Fatalf("Agent=claude should filter out pi SDK stalls, got %+v", evs)
+	}
+	if evs := queueStallEvents(res, nil, Filter{ModelType: "open_weight"}, BriefInputs{}); len(evs) != 0 {
+		t.Fatalf("ModelType=open_weight should filter out claude SDK stalls, got %+v", evs)
+	}
+}

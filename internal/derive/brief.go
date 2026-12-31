@@ -435,6 +435,7 @@ func topSessions(rows []local.Observation, card *pricing.Card, subs []pricing.Su
 	type group struct {
 		raw      string
 		project  string
+		rows     []local.Observation
 		mixes    []pricing.Mix
 		start    time.Time
 		output   *int64
@@ -458,6 +459,7 @@ func topSessions(rows []local.Observation, card *pricing.Card, subs []pricing.Su
 		if o.Repo != "" {
 			g.project = o.Repo
 		}
+		g.rows = append(g.rows, o)
 		g.mixes = append(g.mixes, MixOf(o))
 		if o.Tokens.Output.Value == nil {
 			g.outputOK = false
@@ -474,7 +476,8 @@ func topSessions(rows []local.Observation, card *pricing.Card, subs []pricing.Su
 
 	out := make([]BriefSession, 0, len(groups))
 	for _, g := range groups {
-		roll := pricing.Rollup(g.mixes, card, subs)
+		roll := rollupObservations(g.rows, card, subs)
+		mixed := rowsHaveMixedGrains(g.rows)
 		row := BriefSession{
 			Key:         HashedSessionKey(g.raw),
 			Project:     g.project,
@@ -484,7 +487,7 @@ func topSessions(rows []local.Observation, card *pricing.Card, subs []pricing.Su
 			ActualCost:  roll.Actual,
 			ShadowCost:  roll.Shadow,
 		}
-		if g.outputOK {
+		if g.outputOK && !mixed {
 			row.TokensOutput = g.output
 		}
 		if roll.Blended == nil {

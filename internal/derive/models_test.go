@@ -150,14 +150,14 @@ func TestModelsMixBucketingRule(t *testing.T) {
 		t.Fatalf("clipped buckets = %+v, want last end at as_of", cm.Buckets)
 	}
 	// The sparkline uses the same buckets: one value per bucket.
-	// deepseek-v4.1-flash is metered/marketplace (Shadow == nil), so every CostPerOutput value is nil.
+	// deepseek-v4.1-flash is metered/marketplace with non-nil Blended cost, so CostPerOutput returns positive values.
 	cpo := CostPerOutput(res, clipped, &card, subs, "deepseek-v4.1-flash")
 	if len(cpo) != 2 {
 		t.Fatalf("sparkline points = %d, want 2 (one per bucket)", len(cpo))
 	}
 	for i, v := range cpo {
-		if v != nil {
-			t.Fatalf("cpo[%d] = %v, want nil for metered/marketplace model without shadow cost", i, *v)
+		if v == nil || *v <= 0 {
+			t.Fatalf("cpo[%d] = %v, want positive blended cost per output for metered model", i, v)
 		}
 	}
 	// A subscription model has non-nil Shadow cost, so CostPerOutput returns positive values.
@@ -699,5 +699,124 @@ func TestCounterfactualsFromObservationsNilBaseCard(t *testing.T) {
 		if c.VsBaselinePct != nil || c.SavingsUSD != nil {
 			t.Fatalf("candidate should have nil baseline comparisons when baseCard is nil, got %+v", c)
 		}
+	}
+}
+
+func TestCostPerOutput_MeteredModelUsesBlended(t *testing.T) {
+	c := streamlakeCard(t)
+	o := modelRow(t, "2026-10-10T01:00:00Z", "alpha", "m1", "openrouter", "s1", 1_000_000, 100_000, 0)
+	o.Grain = "tokstats"
+	res := local.Result{Observations: []local.Observation{o}}
+	f := Filter{
+		Since: briefAt("2026-10-10T00:00:00Z"),
+		AsOf:  briefAt("2026-10-10T02:00:00Z"),
+	}
+	pts := CostPerOutput(res, f, &c, nil, pricing.ModelFamily("m1"))
+	if len(pts) != 1 || pts[0] == nil || *pts[0] <= 0 {
+		t.Fatalf("expected non-nil positive CostPerOutput for metered model, got %+v", pts)
+	}
+}
+
+func TestMixedGrainRefusal_AcrossDerivedAggregations(t *testing.T) {
+	c := streamlakeCard(t)
+	t0 := briefAt("2026-10-10T01:00:00Z")
+	o1 := modelRow(t, "2026-10-10T01:00:00Z", "alpha", "m1", "openrouter", "s1", 1000, 2000, 500)
+	o1.Grain = "tokstats"
+	o2 := modelRow(t, "2026-10-10T01:05:00Z", "alpha", "m1", "openrouter", "s1", 1000, 2000, 500)
+	o2.Grain = "legacy_tokrate"
+	res := local.Result{Observations: []local.Observation{o1, o2}}
+	f := Filter{
+		Since: briefAt("2026-10-10T00:00:00Z"),
+		AsOf:  briefAt("2026-10-10T02:00:00Z"),
+	}
+
+	// Projects
+	proj := Projects(res, f, &c, nil)
+	if len(proj.Rows) != 1 || proj.Rows[0].BlendedCost != nil || proj.Rows[0].TokensIn != nil || proj.Rows[0].DominantModel != nil {
+		t.Fatalf("Projects should refuse mixed-grain pooling (including DominantModel), got %+v", proj.Rows)
+	}
+
+	// ModelMix (families and series points)
+	mix := ModelMix(res, f, &c, nil)
+	if len(mix.Families) != 1 || mix.Families[0].Cost != nil || mix.Families[0].Tokens != nil {
+		t.Fatalf("ModelMix should refuse mixed-grain pooling, got %+v", mix.Families)
+	}
+	if len(mix.Series) != 1 || len(mix.Series[0].Points) == 0 {
+		t.Fatalf("ModelMix should emit series points, got %+v", mix.Series)
+	}
+	for _, pt := range mix.Series[0].Points {
+		if pt.Cost != nil || pt.Tokens != nil {
+			t.Fatalf("ModelMix.Series point should refuse mixed-grain pooling, got %+v", pt)
+		}
+	}
+
+	// ModelMix "Other" fold combining two families on distinct grains
+	var otherObs []local.Observation
+	for i := 0; i < ShareTopN+2; i++ {
+		// Give the top ShareTopN higher tokens so the last two land in Other on distinct grains.
+		tok := int64(10_000)
+		grain := "tokstats"
+		if i == ShareTopN {
+			tok = 100
+			grain = "tokstats"
+		} else if i == ShareTopN+1 {
+			tok = 100
+			grain = "legacy_tokrate"
+		}
+		o := modelRow(t, "2026-10-10T01:00:00Z", "alpha", "m-"+string(rune('a'+i)), "openrouter", "s1", tok, tok, tok)
+		o.Grain = grain
+		otherObs = append(otherObs, o)
+	}
+	otherMix := ModelMix(local.Result{Observations: otherObs}, f, &c, nil)
+	sawOther := false
+	for _, s := range otherMix.Series {
+		if !s.Other {
+			continue
+		}
+		sawOther = true
+		for _, pt := range s.Points {
+			if pt.Cost != nil || pt.Tokens != nil {
+				t.Fatalf("ModelMix.Series Other fold should refuse mixed-grain pooling, got %+v", pt)
+			}
+		}
+	}
+	if !sawOther {
+		t.Fatalf("expected Other series in ModelMix, got %+v", otherMix.Series)
+	}
+
+	// SessionList (Sessions)
+	sl := Sessions(res, f, time.Time{}, &c, nil)
+	if len(sl.Rows) != 1 || sl.Rows[0].Cost.Blended != nil || sl.Rows[0].Cost.NullReason != "mixed_grains_not_pooled" || sl.Rows[0].Tokens != nil {
+		t.Fatalf("Sessions should refuse mixed-grain pooling, got %+v", sl.Rows)
+	}
+
+	// EffectiveRate
+	eff := EffectiveRate(res, f, &c, nil, pricing.ModelFamily("m1"))
+	if eff.Blended != nil || eff.NullReason != "mixed_grains_not_pooled" {
+		t.Fatalf("EffectiveRate should refuse mixed-grain pooling, got %+v", eff)
+	}
+
+	// CacheRate
+	cr := CacheRate(res, f)
+	if cr.Pct != nil || cr.NullReason != "mixed_grains_not_pooled" {
+		t.Fatalf("CacheRate should refuse mixed-grain pooling, got %+v", cr)
+	}
+
+	// SessionDetail
+	sd, err := SessionDetail(res, f, SessionKey("s1"), "", &c, nil)
+	if err != nil {
+		t.Fatalf("SessionDetail: %v", err)
+	}
+	if sd.Header.Cost.Blended != nil || sd.Header.Cost.NullReason != "mixed_grains_not_pooled" || sd.Header.Tokens.Input != nil {
+		t.Fatalf("SessionDetail should refuse mixed-grain pooling, got %+v", sd.Header)
+	}
+
+	// BuildRunSummary tokens
+	rs, err := BuildRunSummary(res, RunSummaryOptions{Since: f.Since, AsOf: f.AsOf, GeneratedAt: t0, PPIShapeMode: "none"})
+	if err != nil {
+		t.Fatalf("BuildRunSummary: %v", err)
+	}
+	if rs.Tokens.Total != nil || rs.NullReasons["tokens.total"] != "mixed_grains_not_pooled" {
+		t.Fatalf("BuildRunSummary should refuse mixed-grain token pooling, got %+v (%v)", rs.Tokens, rs.NullReasons)
 	}
 }

@@ -459,22 +459,56 @@ func TestSessionDetailCompactionPrefixBreakFlagsTimeline(t *testing.T) {
 	}
 }
 
-func TestRequestCompletedMS_LegacyTokrateDoesNotFallThroughToPerformance(t *testing.T) {
-	turnMS := 4321.0
-	durMS := int64(1234)
-	obsPerfOnly := local.Observation{
+func TestRequestCompletedMS_LegacyTokrateAndTokstatsE2E(t *testing.T) {
+	turnMS := 1234.0
+	start := int64(10_000)
+	end := int64(12_500)
+	e2e := int64(3_456)
+	dur := int64(3_000)
+
+	legacyTurn := local.Observation{
 		Grain:       "legacy_tokrate",
 		Performance: &local.Performance{TurnMS: &turnMS},
 	}
-	if got := requestCompletedMS(obsPerfOnly); got != nil {
-		t.Fatalf("legacy_tokrate with Performance only = %v, want nil", *got)
+	if got := requestCompletedMS(legacyTurn); got == nil || *got != 1234.0 {
+		t.Fatalf("legacy_tokrate TurnMS = %v, want 1234", got)
 	}
-	obsTokStats := local.Observation{
-		Grain:       "legacy_tokrate",
+
+	legacySpan := local.Observation{
+		Grain: "legacy_tokrate",
+		Performance: &local.Performance{
+			AnchoredBy:    "turn_start",
+			TurnStartedAt: &start,
+			EndedAt:       &end,
+		},
+	}
+	if got := requestCompletedMS(legacySpan); got == nil || *got != 2500.0 {
+		t.Fatalf("legacy_tokrate span = %v, want 2500", got)
+	}
+
+	tokE2E := local.Observation{
+		Grain:    "tokstats",
+		TokStats: &local.TokStats{E2EMS: &e2e, DurationMS: &dur},
+	}
+	if got := requestCompletedMS(tokE2E); got == nil || *got != 3456.0 {
+		t.Fatalf("tokstats E2EMS = %v, want 3456", got)
+	}
+
+	for _, sdkGrain := range []string{"sdk", "sdk_stream_invocation", "sdk_assistant_message"} {
+		sdkObs := local.Observation{
+			Grain:       sdkGrain,
+			Performance: &local.Performance{TurnMS: &turnMS},
+		}
+		if got := requestCompletedMS(sdkObs); got == nil || *got != 1234.0 {
+			t.Fatalf("%s TurnMS = %v, want 1234", sdkGrain, got)
+		}
+	}
+
+	unknownGrain := local.Observation{
+		Grain:       "core",
 		Performance: &local.Performance{TurnMS: &turnMS},
-		TokStats:    &local.TokStats{DurationMS: &durMS},
 	}
-	if got := requestCompletedMS(obsTokStats); got == nil || *got != 1234.0 {
-		t.Fatalf("legacy_tokrate with TokStats = %v, want 1234", got)
+	if got := requestCompletedMS(unknownGrain); got != nil {
+		t.Fatalf("unknown grain CompletedMS = %v, want nil", got)
 	}
 }

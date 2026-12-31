@@ -208,15 +208,17 @@ type MixFamily struct {
 
 // familyAgg is one family's additive rows and known totals.
 type familyAgg struct {
+	rows      []local.Observation
 	mixes     []pricing.Mix
 	sessions  map[string]struct{}
-	rows      int
+	count     int
 	tokens    *int64
 	tokensBad bool
 }
 
 // bucketAgg is one bucket's additive rows and known totals.
 type bucketAgg struct {
+	rows      []local.Observation
 	mixes     []pricing.Mix
 	sessions  map[string]struct{}
 	tokens    *int64
@@ -238,7 +240,7 @@ type mixBuilder struct {
 	buckets   map[time.Time]*bucketAgg
 	// famBucket and famSessions keep each family's per-bucket evidence so a
 	// series point is priced from its own rows, never by differencing totals.
-	famBucket   map[string]map[time.Time][]pricing.Mix
+	famBucket   map[string]map[time.Time][]local.Observation
 	famSessions map[string]map[time.Time]map[string]struct{}
 	out         MixPayload
 }
@@ -249,7 +251,7 @@ func ModelMix(res local.Result, f Filter, card *pricing.Card, subs []pricing.Sub
 	width, widthName := bucketWidth(f)
 	m := &mixBuilder{f: f, card: card, subs: subs, width: width, widthName: widthName,
 		families: map[string]*familyAgg{}, buckets: map[time.Time]*bucketAgg{},
-		famBucket:   map[string]map[time.Time][]pricing.Mix{},
+		famBucket:   map[string]map[time.Time][]local.Observation{},
 		famSessions: map[string]map[time.Time]map[string]struct{}{},
 		out: MixPayload{BucketWidth: widthName, ShareTopN: ShareTopN,
 			Buckets: []MixBucket{}, Series: []MixSeries{}, Families: []MixFamily{}}}
@@ -281,13 +283,15 @@ func (m *mixBuilder) add(o local.Observation) {
 		m.starts = append(m.starts, start)
 	}
 	mix := MixOf(o)
+	agg.rows = append(agg.rows, o)
 	agg.mixes = append(agg.mixes, mix)
-	agg.rows++
+	agg.count++
+	bagg.rows = append(bagg.rows, o)
 	bagg.mixes = append(bagg.mixes, mix)
 	if m.famBucket[fam] == nil {
-		m.famBucket[fam] = map[time.Time][]pricing.Mix{}
+		m.famBucket[fam] = map[time.Time][]local.Observation{}
 	}
-	m.famBucket[fam][start] = append(m.famBucket[fam][start], mix)
+	m.famBucket[fam][start] = append(m.famBucket[fam][start], o)
 
 	tokens := totalTokens(o)
 	if tokens == nil {
@@ -314,12 +318,12 @@ func (m *mixBuilder) add(o local.Observation) {
 	m.famSessions[fam][start][o.Session] = struct{}{}
 }
 
-// roll prices one row set through the one repricer.
-func (m *mixBuilder) roll(mixes []pricing.Mix) *float64 {
-	if len(mixes) == 0 {
+// roll prices one row set through the one grain-safe repricer.
+func (m *mixBuilder) roll(rows []local.Observation) *float64 {
+	if len(rows) == 0 {
 		return nil
 	}
-	return pricing.Rollup(mixes, m.card, m.subs).Blended
+	return rollupObservations(rows, m.card, m.subs).Blended
 }
 
 func (m *mixBuilder) finish() {
@@ -333,10 +337,13 @@ func (m *mixBuilder) finish() {
 	sessionsTotal := 0
 	for _, fam := range m.order {
 		agg := m.families[fam]
-		c := m.roll(agg.mixes)
+		c := m.roll(agg.rows)
 		famCost[fam] = c
 		if c != nil {
 			knownCost += *c
+		}
+		if rowsHaveMixedGrains(agg.rows) {
+			agg.tokensBad = true
 		}
 		if !agg.tokensBad && agg.tokens != nil {
 			knownTokens += *agg.tokens
@@ -347,7 +354,7 @@ func (m *mixBuilder) finish() {
 	}
 	for _, fam := range m.order {
 		agg := m.families[fam]
-		row := MixFamily{Family: fam, Cost: famCost[fam], Sessions: famSessions[fam], Rows: agg.rows}
+		row := MixFamily{Family: fam, Cost: famCost[fam], Sessions: famSessions[fam], Rows: agg.count}
 		if !agg.tokensBad {
 			row.Tokens = agg.tokens
 		}
@@ -368,7 +375,7 @@ func (m *mixBuilder) finish() {
 	for _, start := range m.starts {
 		b := m.buckets[start]
 		var tokens *int64
-		if !b.tokensBad {
+		if !b.tokensBad && !rowsHaveMixedGrains(b.rows) {
 			tokens = b.tokens
 		}
 		for _, fam := range m.order {
@@ -381,7 +388,7 @@ func (m *mixBuilder) finish() {
 			End:              bucketEnd(start, m.width, m.f).UTC().Format(time.RFC3339),
 			Width:            m.widthName,
 			Tokens:           tokens,
-			Cost:             m.roll(b.mixes),
+			Cost:             m.roll(b.rows),
 			Sessions:         len(b.sessions),
 			TokenUnknownRows: b.unknown,
 		})
@@ -426,37 +433,32 @@ func (m *mixBuilder) finish() {
 	}
 }
 
-// series is one trend series. The "Other" fold sums its members' known
-// dollars and unions their sessions per bucket; it is a display fold of the
-// trend, never a hidden model (the ledger lists every family).
+// series is one trend series. The "Other" fold combines its members' rows per
+// bucket and unions their sessions; it is a display fold of the trend, never a
+// hidden model (the ledger lists every family).
 func (m *mixBuilder) series(name string, other bool, members []string, bucketKnownCost map[time.Time]float64) MixSeries {
 	out := MixSeries{Family: name, Other: other, Points: []MixPoint{}}
 	for _, start := range m.starts {
 		point := MixPoint{Start: start.UTC().Format(time.RFC3339)}
 		sessions := map[string]struct{}{}
-		var cost *float64
-		var tokens *int64
-		tokensBad := false
 		for _, fam := range members {
-			if c := m.roll(m.famBucket[fam][start]); c != nil {
-				if cost == nil {
-					v := *c
-					cost = &v
-				} else {
-					v := *cost + *c
-					cost = &v
-				}
-			}
 			for key := range m.famSessions[fam][start] {
 				sessions[key] = struct{}{}
 			}
 		}
-		for _, mix := range m.bucketMixes(members, start) {
-			if mix.Input == nil || mix.Output == nil || mix.CacheRead == nil {
-				tokensBad = true
-				break
+		rows := m.bucketRows(members, start)
+		cost := m.roll(rows)
+		var tokens *int64
+		tokensBad := rowsHaveMixedGrains(rows)
+		if !tokensBad {
+			for _, o := range rows {
+				mix := MixOf(o)
+				if mix.Input == nil || mix.Output == nil || mix.CacheRead == nil {
+					tokensBad = true
+					break
+				}
+				tokens, _ = addToken(tokens, ptrI64(*mix.Input+*mix.Output+*mix.CacheRead), false)
 			}
-			tokens, _ = addToken(tokens, ptrI64(*mix.Input+*mix.Output+*mix.CacheRead), false)
 		}
 		if tokensBad {
 			tokens = nil
@@ -475,8 +477,8 @@ func (m *mixBuilder) series(name string, other bool, members []string, bucketKno
 	return out
 }
 
-func (m *mixBuilder) bucketMixes(members []string, start time.Time) []pricing.Mix {
-	var out []pricing.Mix
+func (m *mixBuilder) bucketRows(members []string, start time.Time) []local.Observation {
+	var out []local.Observation
 	for _, fam := range members {
 		out = append(out, m.famBucket[fam][start]...)
 	}
@@ -601,9 +603,13 @@ func effectiveFor(rows []local.Observation, card *pricing.Card, subs []pricing.S
 		}
 		tokens, _ = addToken(tokens, t, false)
 	}
-	roll := pricing.Rollup(mixes, card, subs)
+	roll := rollupObservations(rows, card, subs)
 	out.Blended, out.Actual, out.Shadow = roll.Blended, roll.Actual, roll.Shadow
 	out.cost = roll.Cost
+	if rowsHaveMixedGrains(rows) {
+		out.NullReason = "mixed_grains_not_pooled"
+		return out
+	}
 	if tokensBad {
 		out.NullReason = NullTokensUnknown
 		return out
@@ -636,7 +642,7 @@ func effectiveFor(rows []local.Observation, card *pricing.Card, subs []pricing.S
 func CostPerOutput(res local.Result, f Filter, card *pricing.Card, subs []pricing.Subscription, family string) []*float64 {
 	width, _ := bucketWidth(f)
 	type agg struct {
-		mixes  []pricing.Mix
+		rows   []local.Observation
 		output *int64
 		bad    bool
 	}
@@ -653,7 +659,7 @@ func CostPerOutput(res local.Result, f Filter, card *pricing.Card, subs []pricin
 			buckets[start] = a
 			starts = append(starts, start)
 		}
-		a.mixes = append(a.mixes, MixOf(o))
+		a.rows = append(a.rows, o)
 		if o.Tokens.Output.Value == nil {
 			a.bad = true
 			continue
@@ -665,8 +671,8 @@ func CostPerOutput(res local.Result, f Filter, card *pricing.Card, subs []pricin
 	for _, start := range starts {
 		a := buckets[start]
 		var value *float64
-		if !a.bad && a.output != nil && *a.output > 0 {
-			if cost := pricing.Rollup(a.mixes, card, subs).Shadow; cost != nil {
+		if !a.bad && !rowsHaveMixedGrains(a.rows) && a.output != nil && *a.output > 0 {
+			if cost := rollupObservations(a.rows, card, subs).Blended; cost != nil {
 				v := *cost / float64(*a.output)
 				value = &v
 			}
@@ -873,6 +879,7 @@ func WasteRanking(res local.Result, f Filter, card *pricing.Card, subs []pricing
 		raw    string
 		repo   string
 		start  time.Time
+		rows   []local.Observation
 		mixes  []pricing.Mix
 		output *int64
 		bad    bool
@@ -894,6 +901,7 @@ func WasteRanking(res local.Result, f Filter, card *pricing.Card, subs []pricing
 		if o.Repo != "" {
 			g.repo = o.Repo
 		}
+		g.rows = append(g.rows, o)
 		g.mixes = append(g.mixes, MixOf(o))
 		if o.Tokens.Output.Value == nil {
 			g.bad = true
@@ -911,7 +919,7 @@ func WasteRanking(res local.Result, f Filter, card *pricing.Card, subs []pricing
 			out.BelowFloor++
 			continue
 		}
-		roll := pricing.Rollup(g.mixes, card, subs)
+		roll := rollupObservations(g.rows, card, subs)
 		cost := roll.Shadow
 		if sense == WasteSenseActual {
 			cost = roll.Actual

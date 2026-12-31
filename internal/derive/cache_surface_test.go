@@ -486,3 +486,26 @@ func TestCacheCompactionPrefixBreakSeparateFromFlapping(t *testing.T) {
 		t.Fatalf("link = %q, want session detail link", ev.Link)
 	}
 }
+
+func TestMergeSDKFailoverTraps_SeparatesGrains(t *testing.T) {
+	t0 := briefAt("2026-10-10T01:00:00Z")
+	ttft := 75_000.0
+	done := 80_000.0
+	sdk := []local.SDKObservation{
+		{
+			Key: "s1", RunKey: "r1", Grain: SpeedGrainSDKStream, Provider: "anthropic", Model: "claude-sonnet-4-5",
+			Repo: "alpha", Time: t0, FirstContentMS: &ttft, CompletedMS: &done,
+		},
+		{
+			Key: "s2", RunKey: "r1", Grain: SpeedGrainSDKMessage, Provider: "anthropic", Model: "claude-sonnet-4-5",
+			Repo: "alpha", Time: t0, FirstContentMS: &ttft, CompletedMS: &done,
+		},
+	}
+	got := mergeSDKFailoverTraps(nil, sdk, Filter{})
+	if len(got) != 2 {
+		t.Fatalf("expected 2 separate grain failover trap events, got %d (%+v)", len(got), got)
+	}
+	if got[0].StallCount != 1 || got[1].StallCount != 1 {
+		t.Fatalf("expected StallCount=1 per grain, got %d and %d", got[0].StallCount, got[1].StallCount)
+	}
+}

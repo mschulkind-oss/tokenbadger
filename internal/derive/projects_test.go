@@ -332,3 +332,18 @@ func TestProjectsExcludesAmbiguousAndSDK(t *testing.T) {
 		t.Fatalf("SDK/workflow evidence entered the ranking: %v vs %v", sdk.KnownCost, want.KnownCost)
 	}
 }
+
+func TestProjectsNoPartialTokenSumsOnTrailingUnavailable(t *testing.T) {
+	card := streamlakeCard(t)
+	res := local.Result{
+		Observations: []local.Observation{
+			obsAt("2026-10-10T01:00:00Z", "alpha", "m1", "openrouter", ptrI(100), ptrI(50), ptrI(200)),
+			obsAt("2026-10-10T02:00:00Z", "alpha", "m1", "openrouter", nil, nil, nil),
+		},
+	}
+	row := projectRow(t, Projects(res, Filter{}, &card, nil), "alpha")
+	if row.TokensUncached != nil || row.TokensCached != nil || row.TokensOut != nil || row.TokensIn != nil {
+		t.Fatalf("expected all nil token sums when trailing row has unavailable tokens, got uncached=%v cached=%v out=%v in=%v",
+			row.TokensUncached, row.TokensCached, row.TokensOut, row.TokensIn)
+	}
+}

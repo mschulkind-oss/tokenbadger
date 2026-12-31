@@ -169,6 +169,11 @@ func CacheSavings(rows []local.Observation, card *pricing.Card, subs []pricing.S
 		uncached, cached := card.InputPerM, card.CacheReadPerM
 		out.UncachedRatePerM, out.CachedRatePerM = &uncached, &cached
 	}
+	if rowsHaveMixedGrains(rows) {
+		out.ActualNullReason = "mixed_grains_not_pooled"
+		out.ShadowNullReason = "mixed_grains_not_pooled"
+		return out
+	}
 	excluded := map[string]bool{}
 	actual := 0.0
 	included := 0
@@ -468,6 +473,9 @@ func coldHeavy(rows []local.Observation, f Filter, tagSlugs []string) ColdHeavyP
 		output        int64
 		outputKnown   bool
 		tokensKnown   bool
+		grain         string
+		hasGrain      bool
+		mixed         bool
 		providers     map[string]struct{}
 		repos         map[string]struct{}
 		start         time.Time
@@ -481,9 +489,11 @@ func coldHeavy(rows []local.Observation, f Filter, tagSlugs []string) ColdHeavyP
 		}
 		s := byKey[o.Session]
 		if s == nil {
-			s = &session{providers: map[string]struct{}{}, repos: map[string]struct{}{}, start: o.Time}
+			s = &session{grain: o.Grain, hasGrain: true, providers: map[string]struct{}{}, repos: map[string]struct{}{}, start: o.Time}
 			byKey[o.Session] = s
 			order = append(order, o.Session)
+		} else if s.hasGrain && o.Grain != s.grain {
+			s.mixed = true
 		}
 		if o.Time.Before(s.start) {
 			s.start = o.Time
@@ -512,7 +522,7 @@ func coldHeavy(rows []local.Observation, f Filter, tagSlugs []string) ColdHeavyP
 	candidates := make([]ranked, 0, len(order))
 	for _, raw := range order {
 		s := byKey[raw]
-		if !s.tokensKnown || s.input+s.cached == 0 {
+		if s.mixed || !s.tokensKnown || s.input+s.cached == 0 {
 			out.TokensUnknown++
 			continue
 		}
@@ -834,7 +844,11 @@ func mergeSDKFailoverTraps(existing []FailoverTrapEvent, sdkRows []local.SDKObse
 			sk = HashedSessionKey(x.RunKey)
 			multi = len(runProviders[x.RunKey]) >= 2
 		}
-		recordFailoverTrap(groups, "sdk", sk, x.Provider, x.Model, x.Time, *x.FirstContentMS, decode, multi)
+		grain := x.Grain
+		if grain == "" {
+			grain = "sdk"
+		}
+		recordFailoverTrap(groups, grain, sk, x.Provider, x.Model, x.Time, *x.FirstContentMS, decode, multi)
 	}
 	if len(groups) == 0 {
 		return existing

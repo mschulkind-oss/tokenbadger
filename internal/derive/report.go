@@ -526,10 +526,33 @@ func SummarizeSDK(rows []local.SDKObservation) []SDKRequestSummary {
 func reconcileProviders(observations []local.Observation, p provider.Result, completeDays map[string]bool, cost CostOptions) reconcile.Result {
 	card, cardErr := pricing.ResolveOptionalCard(cost.CardVersion)
 
+	// Pick a single grain when observations span multiple grains so
+	// reconcileProviders never pools mixed-grain counts or dollars.
+	grainCounts := map[string]int{}
+	for _, o := range observations {
+		if o.Disposition == "ambiguous_identity" || strings.TrimSpace(o.Provider) == "" {
+			continue
+		}
+		if o.Grain != "" {
+			grainCounts[o.Grain]++
+		}
+	}
+	pickedGrain := ""
+	if len(grainCounts) > 1 {
+		pops := make([]GrainPopulation, 0, len(grainCounts))
+		for g, n := range grainCounts {
+			pops = append(pops, GrainPopulation{Grain: g, N: n})
+		}
+		pickedGrain, _ = PickGrain(pops)
+	}
+
 	observed := make([]reconcile.ObservedBucket, 0, len(observations))
 	observedProviders := make(map[string]bool)
 	for _, o := range observations {
 		if o.Disposition == "ambiguous_identity" {
+			continue
+		}
+		if pickedGrain != "" && o.Grain != pickedGrain {
 			continue
 		}
 		prov := strings.ToLower(strings.TrimSpace(o.Provider))

@@ -144,6 +144,7 @@ func (r ProjectRow) Priced() pricing.Cost { return r.cost }
 // repos) and the count of rows with no session key.
 func projectRows(res local.Result, f Filter, card *pricing.Card, subs []pricing.Subscription) ([]ProjectRow, int, int) {
 	type group struct {
+		rows               []local.Observation
 		mixes              []pricing.Mix
 		sessions           map[string]struct{}
 		rowsWithoutSession int
@@ -173,6 +174,7 @@ func projectRows(res local.Result, f Filter, card *pricing.Card, subs []pricing.
 			groups[o.Repo] = g
 			order = append(order, o.Repo)
 		}
+		g.rows = append(g.rows, o)
 		g.mixes = append(g.mixes, MixOf(o))
 		if o.Session == "" {
 			g.rowsWithoutSession++
@@ -187,7 +189,8 @@ func projectRows(res local.Result, f Filter, card *pricing.Card, subs []pricing.
 	rows := make([]ProjectRow, 0, len(order))
 	for _, repo := range order {
 		g := groups[repo]
-		roll := pricing.Rollup(g.mixes, card, subs)
+		roll := rollupObservations(g.rows, card, subs)
+		mixed := rowsHaveMixedGrains(g.rows)
 		row := ProjectRow{
 			Repo:               repo,
 			BlendedCost:        roll.Blended,
@@ -197,14 +200,22 @@ func projectRows(res local.Result, f Filter, card *pricing.Card, subs []pricing.
 			RowsWithoutSession: g.rowsWithoutSession,
 			cost:               roll.Cost,
 		}
-		row.TokensUncached = g.input
-		row.TokensCached = g.cacheRead
-		row.TokensOut = g.output
-		if g.input != nil && g.cacheRead != nil {
-			in := *g.input + *g.cacheRead
-			row.TokensIn = &in
+		if !mixed {
+			if !g.inputNil {
+				row.TokensUncached = g.input
+			}
+			if !g.cacheNil {
+				row.TokensCached = g.cacheRead
+			}
+			if !g.outputNil {
+				row.TokensOut = g.output
+			}
+			if !g.inputNil && !g.cacheNil && g.input != nil && g.cacheRead != nil {
+				in := *g.input + *g.cacheRead
+				row.TokensIn = &in
+			}
+			row.DominantModel = dominantModel(g.mixes, card, subs)
 		}
-		row.DominantModel = dominantModel(g.mixes, card, subs)
 		rows = append(rows, row)
 	}
 	return rows, len(sessionSet), rowsWithoutSession

@@ -406,11 +406,17 @@ func BuildBreakdown(res local.Result, f Filter) (Breakdown, error) {
 		groups := make([]GroupRow, 0, len(b.groups))
 		for _, ga := range b.groups {
 			row := *ga.row
+			if rowsHaveMixedGrains(ga.obs) {
+				row.Tokens = TokenTotals{}
+			}
 			row.Cost = costTotalFromObservations(ga.obs, card, f.Subscriptions)
 			if f.ThenBy != "" {
 				subs := make([]GroupRow, 0, len(ga.subs))
 				for _, sg := range ga.subs {
 					sr := sg.row
+					if rowsHaveMixedGrains(sg.obs) {
+						sr.Tokens = TokenTotals{}
+					}
 					sr.Cost = costTotalFromObservations(sg.obs, card, f.Subscriptions)
 					subs = append(subs, sr)
 				}
@@ -420,9 +426,13 @@ func BuildBreakdown(res local.Result, f Filter) (Breakdown, error) {
 			groups = append(groups, row)
 		}
 		sortGroupRows(groups)
+		tok := b.tokens
+		if rowsHaveMixedGrains(b.obs) {
+			tok = TokenTotals{}
+		}
 		out.Buckets = append(out.Buckets, Bucket{
 			Period: b.period, Start: b.start, End: b.end,
-			Units: b.units, Tokens: b.tokens,
+			Units: b.units, Tokens: tok,
 			Cost:   costTotalFromObservations(b.obs, card, f.Subscriptions),
 			Groups: groups,
 		})

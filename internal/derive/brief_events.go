@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/mschulkind-oss/tokenbadger/internal/local"
+	"github.com/mschulkind-oss/tokenbadger/internal/pricing"
 	"github.com/mschulkind-oss/tokenbadger/internal/uistate"
 )
 
@@ -449,7 +450,11 @@ func queueStallEvents(res local.Result, rows []local.Observation, f Filter, in B
 			d := *x.CompletedMS - *x.FirstContentMS
 			decode = &d
 		}
-		record("sdk", x.Provider, x.Model, x.Time, *x.FirstContentMS, decode, x.RunKey)
+		grain := x.Grain
+		if grain == "" {
+			grain = "sdk"
+		}
+		record(grain, x.Provider, x.Model, x.Time, *x.FirstContentMS, decode, x.RunKey)
 	}
 
 	if len(groups) == 0 {
@@ -556,6 +561,15 @@ func sdkMatchesFilter(x local.SDKObservation, f Filter) bool {
 		return false
 	}
 	if len(f.Providers) > 0 && !contains(f.Providers, x.Provider) {
+		return false
+	}
+	if f.Agent != "" && f.Agent != "pi" {
+		return false
+	}
+	if f.Role != "" && f.Role != "unassigned" {
+		return false
+	}
+	if f.ModelType != "" && pricing.ClassifyModelType(x.Model) != f.ModelType {
 		return false
 	}
 	return true
