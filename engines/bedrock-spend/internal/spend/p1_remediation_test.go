@@ -262,8 +262,14 @@ func TestUnreadableUnchangedSourceAndMetadataTransitionsToStaleOnce(t *testing.T
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.Chmod(transcript, 0o644) })
-		if _, err := e.Advance(testContext, cfg, AdvanceOptions{}); err != nil {
-			t.Fatal(err)
+		for range 5 {
+			st, err := e.Advance(testContext, cfg, AdvanceOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st.Phase == "failed" {
+				break
+			}
 		}
 		var rawSel string
 		if err := e.db.QueryRowContext(testContext, "SELECT event FROM selected_requests WHERE id='claude:msg-u1'").Scan(&rawSel); err != nil {
