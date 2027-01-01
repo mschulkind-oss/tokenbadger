@@ -46,10 +46,16 @@ printf '%s\n' "$@" > "$HOME/launch-args"
 					}
 					t.Setenv("PATH", t.TempDir())
 				}
-				var shell string
+				var shell, execArg string
 				for _, line := range strings.Split(unit, "\n") {
 					if strings.HasPrefix(line, "ExecStart=/bin/sh -c '") {
-						shell = strings.TrimSuffix(strings.TrimPrefix(line, "ExecStart=/bin/sh -c '"), "'")
+						rest := strings.TrimPrefix(line, "ExecStart=/bin/sh -c '")
+						if idx := strings.LastIndex(rest, "' _ "); idx >= 0 {
+							shell = rest[:idx]
+							execArg = strings.Trim(rest[idx+len("' _ "):], `"`)
+						} else {
+							shell = strings.TrimSuffix(rest, "'")
+						}
 					}
 				}
 				if shell == "" {
@@ -58,7 +64,12 @@ printf '%s\n' "$@" > "$HOME/launch-args"
 				// systemd turns $$ into a literal $ before invoking the shell.
 				shell = strings.ReplaceAll(shell, "$$", "$")
 				shell = strings.ReplaceAll(shell, "%h", home)
-				if out, err := exec.Command("/bin/sh", "-c", shell).CombinedOutput(); err != nil {
+				execArg = strings.ReplaceAll(execArg, "%h", home)
+				cmdArgs := []string{"-c", shell}
+				if execArg != "" {
+					cmdArgs = append(cmdArgs, "_", execArg)
+				}
+				if out, err := exec.Command("/bin/sh", cmdArgs...).CombinedOutput(); err != nil {
 					t.Fatalf("launcher: %v: %s", err, out)
 				}
 				data, err := os.ReadFile(filepath.Join(home, "launch-args"))
