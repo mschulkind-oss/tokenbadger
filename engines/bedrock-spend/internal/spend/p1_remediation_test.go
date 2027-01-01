@@ -266,7 +266,7 @@ func TestUnreadableUnchangedSourceAndMetadataTransitionsToStaleOnce(t *testing.T
 			t.Fatal(err)
 		}
 		var rawSel string
-		if err := e.db.QueryRowContext(testContext, "SELECT event FROM selected_requests WHERE id='claude:req-u1'").Scan(&rawSel); err != nil {
+		if err := e.db.QueryRowContext(testContext, "SELECT event FROM selected_requests WHERE id='claude:msg-u1'").Scan(&rawSel); err != nil {
 			t.Fatal(err)
 		}
 		var sel Event
