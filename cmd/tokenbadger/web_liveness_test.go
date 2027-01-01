@@ -95,8 +95,8 @@ func TestQuotaLivenessFresh(t *testing.T) {
 	if lv.LastSeenAgeSeconds == nil || *lv.LastSeenAgeSeconds != 30 {
 		t.Fatalf("age = %v, want 30", lv.LastSeenAgeSeconds)
 	}
-	if lv.StaleAfterSeconds != 360 {
-		t.Fatalf("stale_after_seconds = %v, want default 360 (3x120s)", lv.StaleAfterSeconds)
+	if lv.StaleAfterSeconds != 180 {
+		t.Fatalf("stale_after_seconds = %v, want default 180 (3x60s)", lv.StaleAfterSeconds)
 	}
 }
 

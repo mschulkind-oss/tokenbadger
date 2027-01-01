@@ -22,16 +22,15 @@ import (
 )
 
 const (
-	nativePerVendorTimeout      = 10 * time.Second
-	nativeProbeAllTimeout       = 30 * time.Second
-	nativeMaxBodyBytes          = 64 << 10
-	nativeMaxConcurrency        = 6
-	nativeBaseBackoff           = 60 * time.Second
-	nativeMaxBackoff            = 900 * time.Second
-	anthropic429BaseBackoff     = 5 * time.Minute
-	anthropic429MaxBackoff      = 30 * time.Minute
-	anthropicActivePollInterval = 5 * time.Minute
-	anthropicIdlePollInterval   = 10 * time.Minute
+	nativePerVendorTimeout  = 10 * time.Second
+	nativeProbeAllTimeout   = 30 * time.Second
+	nativeMaxBodyBytes      = 64 << 10
+	nativeMaxConcurrency    = 6
+	nativeBaseBackoff       = 60 * time.Second
+	nativeMaxBackoff        = 900 * time.Second
+	anthropic429BaseBackoff = 5 * time.Minute
+	anthropic429MaxBackoff  = 30 * time.Minute
+	anthropicPollInterval   = 60 * time.Second
 )
 
 // ErrUnavailable indicates a native vendor collector cannot probe because
@@ -115,8 +114,6 @@ type NativeProber struct {
 	anthropicCache      *QuotaSnapshot
 	anthropicCacheAt    time.Time
 	anthropicNextPollAt time.Time
-	anthropicLastPct    float64
-	anthropicHasLastPct bool
 	agyPlan             string
 	agyPlanAt           time.Time
 }
@@ -671,26 +668,14 @@ func (n *NativeProber) storeAnthropicCache(snap *QuotaSnapshot, now time.Time) {
 		return
 	}
 	cp := cloneQuotaSnapshot(snap)
-	curPct := snap.UsedPercent
-	if bw, ok := SelectBindingWindow(snap.Windows); ok {
-		curPct = bw.UsedPercent
-	}
-
-	n.mu.Lock()
-	changed := n.anthropicHasLastPct && curPct != n.anthropicLastPct
-	n.anthropicLastPct = curPct
-	n.anthropicHasLastPct = true
 
 	var interval time.Duration
 	if n.AnthropicMinPollInterval > 0 {
 		interval = n.AnthropicMinPollInterval
-	} else if changed && curPct > 0 && curPct < 100 {
-		interval = n.jitterDuration(anthropicActivePollInterval, 0.15)
 	} else {
-		// Steady/unchanged or pinned at 0%/100%: poll slower to stay well
-		// below Anthropic's rate limits.
-		interval = n.jitterDuration(anthropicIdlePollInterval, 0.15)
+		interval = n.jitterDuration(anthropicPollInterval, 0.15)
 	}
+	n.mu.Lock()
 	n.anthropicCache = cp
 	n.anthropicCacheAt = now
 	n.anthropicNextPollAt = now.Add(interval)

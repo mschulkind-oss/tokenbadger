@@ -125,7 +125,7 @@ func TestCoordinatedClaudeUsage_DelegatesToBrokerCacheAndBackoff(t *testing.T) {
 	t.Run("broker fresh payload avoids upstream call", func(t *testing.T) {
 		brokerPath := filepath.Join(t.TempDir(), "usage-cache.json")
 		doc := map[string]any{
-			"observed_at":      now.Add(-90 * time.Second).Format(time.RFC3339),
+			"observed_at":      now.Add(-30 * time.Second).Format(time.RFC3339),
 			"consecutive_429s": 0,
 			"body":             json.RawMessage(`{"five_hour":{"utilization":55,"resets_at":"2026-12-20T10:00:00Z"}}`),
 		}

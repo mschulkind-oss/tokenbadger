@@ -115,7 +115,7 @@ func generateUnitWithLaunchPath(opts UnitOptions) (string, string) {
 	}
 	intervalSec := opts.IntervalSec
 	if intervalSec <= 0 {
-		intervalSec = 120
+		intervalSec = 60
 	}
 
 	home, homeErr := os.UserHomeDir()
@@ -266,7 +266,7 @@ func InstallWithOptions(opts InstallOptions) (*ServiceInstallResult, error) {
 
 	intervalSec := opts.IntervalSec
 	if intervalSec <= 0 {
-		intervalSec = 120
+		intervalSec = 60
 	}
 
 	// Inspect the installed unit before overwriting it. Never infer consent

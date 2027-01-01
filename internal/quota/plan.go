@@ -142,7 +142,7 @@ func NewRegistry(configPath string) (*Registry, error) {
 		configPath: configPath,
 		config: &Config{
 			Plans:       DefaultPlans(),
-			IntervalSec: 120,
+			IntervalSec: 60,
 			DurableDir:  resolveDurableDir(),
 		},
 	}

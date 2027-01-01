@@ -266,7 +266,7 @@ func printMetamuseHelp(w io.Writer) {
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "USEFUL COMMANDS:")
 	fmt.Fprintln(w, "  tokenbadger quota status --plan metamuse-coder   Check live quota status")
-	fmt.Fprintln(w, "  tokenbadger quota watch --interval 120          Watch quota and log transitions")
+	fmt.Fprintln(w, "  tokenbadger quota watch --interval 60           Watch quota and log transitions")
 	fmt.Fprintln(w, "  tokenbadger quota edges --plan metamuse-coder   Inspect recorded edge transitions")
 	fmt.Fprintln(w, "  tokenbadger doctor                              Verify prober and auth discovery")
 }
@@ -422,7 +422,7 @@ func runQuotaWatch(args []string, out, diag io.Writer, tracker *quota.Tracker) i
 	}
 
 	fs := flag.NewFlagSet("quota watch", flag.ContinueOnError)
-	interval := fs.Int("interval", 120, "polling interval in seconds")
+	interval := fs.Int("interval", 60, "polling interval in seconds")
 	web := fs.Bool("web", webEnabled, "serve embedded web dashboard in background")
 	port := fs.Int("web-port", defaultWebPort, "port for embedded web dashboard (0 to disable)")
 	host := fs.String("web-host", defaultWebHost, "host interface for embedded web dashboard")
@@ -1302,7 +1302,7 @@ func runQuotaService(args []string, out, diag io.Writer) int {
 		execPath := fs.String("exec-path", "", "explicit executable path for ExecStart")
 		workingDir := fs.String("working-dir", "", "working directory for service (defaults to git repo root)")
 		dbDir := fs.String("db-dir", "", "database/telemetry directory for service (defaults to project db directory)")
-		interval := fs.Int("interval", 120, "polling interval seconds")
+		interval := fs.Int("interval", 60, "polling interval seconds")
 		restart := fs.Bool("restart", true, "restart service after installing")
 		start := fs.Bool("start", false, "start service after installing")
 		useYoloHost := fs.Bool("yolo-host", true, "wrap ExecStart with yolo host (using --credentials-only when supported by the target yolo binary)")
@@ -1383,7 +1383,7 @@ func runQuotaService(args []string, out, diag io.Writer) int {
 		_ = fs.Parse(args[1:])
 		unit := quota.GenerateUnitWithOptions(quota.UnitOptions{
 			ExecPath:         "%h/.local/bin/tokenbadger",
-			IntervalSec:      120,
+			IntervalSec:      60,
 			UseYoloHost:      *useYoloHost,
 			OpenAICodexGrant: *codexGrant,
 		})

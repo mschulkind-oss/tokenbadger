@@ -890,31 +890,31 @@ func TestNativeProberAdaptiveAnthropicCadenceAndSingleFlight(t *testing.T) {
 		t.Fatalf("hits after 2 concurrent probes = %d, want 1 (single-flight)", hits.Load())
 	}
 
-	// 2. First reading (no prior delta) uses idle 10m interval -> cached at +9m, live at +10m.
-	curNow = baseNow.Add(9 * time.Minute)
+	// 2. Unified 60s poll interval -> cached at +50s, live at +60s.
+	curNow = baseNow.Add(50 * time.Second)
 	if _, err := np.Probe(context.Background(), plan); err != nil {
-		t.Fatalf("probe at +9m: %v", err)
+		t.Fatalf("probe at +50s: %v", err)
 	}
 	if hits.Load() != 1 {
-		t.Fatalf("hits at +9m = %d, want 1 (idle 10m cache)", hits.Load())
+		t.Fatalf("hits at +50s = %d, want 1 (60s cache)", hits.Load())
 	}
 
-	// +10m -> live probe sees utilization move 20% -> 35% (active!), switches to 5m interval.
-	curNow = baseNow.Add(10 * time.Minute)
+	// +60s -> live probe fires.
+	curNow = baseNow.Add(60 * time.Second)
 	if _, err := np.Probe(context.Background(), plan); err != nil {
-		t.Fatalf("probe at +10m: %v", err)
+		t.Fatalf("probe at +60s: %v", err)
 	}
 	if hits.Load() != 2 {
-		t.Fatalf("hits at +10m = %d, want 2", hits.Load())
+		t.Fatalf("hits at +60s = %d, want 2", hits.Load())
 	}
 
-	// +15m (+5m after active change) -> live probe fires!
-	curNow = baseNow.Add(15 * time.Minute)
+	// +120s (+60s later) -> live probe fires again on the same 60s timer.
+	curNow = baseNow.Add(120 * time.Second)
 	if _, err := np.Probe(context.Background(), plan); err != nil {
-		t.Fatalf("probe at +15m: %v", err)
+		t.Fatalf("probe at +120s: %v", err)
 	}
 	if hits.Load() != 3 {
-		t.Fatalf("hits at +15m = %d, want 3 (active 5m interval)", hits.Load())
+		t.Fatalf("hits at +120s = %d, want 3 (unified 60s interval)", hits.Load())
 	}
 }
 

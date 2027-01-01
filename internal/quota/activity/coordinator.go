@@ -17,14 +17,13 @@ import (
 )
 
 const (
-	// DefaultClaudePollInterval is the minimum standalone spacing between
-	// upstream /api/oauth/usage calls (~12 req/hr, safely below Anthropic's
-	// ~28-30 req/hr rolling 60-minute window).
-	DefaultClaudePollInterval = 5 * time.Minute
+	// DefaultClaudePollInterval is the unified spacing between upstream
+	// /api/oauth/usage calls. Backoff on HTTP 429 remains 5m..30m.
+	DefaultClaudePollInterval = 60 * time.Second
 
 	// defaultBrokerCacheTTL bounds how long a yolo-jail claude-oauth-broker
 	// cached payload is reused without calling Anthropic directly.
-	defaultBrokerCacheTTL = 10 * time.Minute
+	defaultBrokerCacheTTL = 60 * time.Second
 
 	// claude429BaseBackoff and claude429MaxBackoff enforce a coordinated
 	// cooldown floor on HTTP 429 even when Anthropic returns Retry-After: 0.
@@ -55,10 +54,10 @@ type ClaudeCoordOptions struct {
 	// path. Empty checks TOKENBADGER_CLAUDE_BROKER_CACHE, then XDG data dir.
 	BrokerCache string
 	// MinInterval is the minimum spacing between upstream 200 OK calls.
-	// Zero defaults to DefaultClaudePollInterval (5m).
+	// Zero defaults to DefaultClaudePollInterval (60s).
 	MinInterval time.Duration
 	// BrokerTTL bounds how long a fresh broker cache payload is reused.
-	// Zero defaults to defaultBrokerCacheTTL (10m).
+	// Zero defaults to defaultBrokerCacheTTL (60s).
 	BrokerTTL time.Duration
 }
 
