@@ -591,11 +591,9 @@ func EffectiveRate(res local.Result, f Filter, card *pricing.Card, subs []pricin
 // the cached rate -- that is what "cache-adjusted" means here.
 func effectiveFor(rows []local.Observation, card *pricing.Card, subs []pricing.Subscription) EffectiveRow {
 	out := EffectiveRow{Rows: len(rows)}
-	mixes := make([]pricing.Mix, 0, len(rows))
 	var tokens *int64
 	tokensBad := len(rows) == 0
 	for _, o := range rows {
-		mixes = append(mixes, MixOf(o))
 		t := totalTokens(o)
 		if t == nil {
 			tokensBad = true

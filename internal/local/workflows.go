@@ -341,11 +341,11 @@ func reconcileWorkflows(r *Result, warn func(string, string), o Options) {
 			r.Duplicates++
 			continue
 		}
-		if a.Disposition == "included" && !o.AsOf.IsZero() && !a.ObservedAt.IsZero() && a.ObservedAt.After(o.AsOf) {
+		if (a.Disposition == "" || a.Disposition == "included") && !o.AsOf.IsZero() && !a.ObservedAt.IsZero() && a.ObservedAt.After(o.AsOf) {
 			a.Disposition = "historical_unavailable"
 			warn("workflow_historical_unavailable", a.Repo)
 		}
-		if a.Disposition == "included" {
+		if a.Disposition == "" || a.Disposition == "included" {
 			if conflictedSessions[a.Session] {
 				a.Disposition = "ambiguous_overlap"
 				warn("workflow_overlap", a.Repo)
